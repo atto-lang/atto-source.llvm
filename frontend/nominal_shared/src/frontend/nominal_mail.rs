@@ -1629,6 +1629,28 @@ pub(super) fn contains_return(body: &[Stmt]) -> bool {
         _ => false,
     })
 }
+pub(super) fn one_persistence_modifier() -> String {
+    error("E_ACTOR_PERSISTENCE_MODIFIER: an actor has at most one of `persistent` and `durable`")
+}
+impl Parser {
+    /// `durable`, or a refusal of `persistent`, which needs hooks of its own.
+    pub(super) fn durable_modifier(&mut self) -> Result<bool, String> {
+        let durable = self.eat("durable");
+        if !durable && !self.eat("persistent") {
+            return Ok(false);
+        }
+        if matches!(self.peek(), "durable" | "persistent") {
+            return Err(one_persistence_modifier());
+        }
+        if !durable {
+            return Err(error(
+                "persistent actors, with their own load_state and save_state, are not supported yet; the runtime stores the state of a `durable actor`",
+            ));
+        }
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::parse;
@@ -1682,27 +1704,5 @@ mod tests {
             "let flags:[bool];let items:class $InvertedArray.Item{val $n:[int];\
              val $colour:[enum Colour{Red{},Blue{}}];};"
         );
-    }
-}
-
-pub(super) fn one_persistence_modifier() -> String {
-    error("E_ACTOR_PERSISTENCE_MODIFIER: an actor has at most one of `persistent` and `durable`")
-}
-impl Parser {
-    /// `durable`, or a refusal of `persistent`, which needs hooks of its own.
-    pub(super) fn durable_modifier(&mut self) -> Result<bool, String> {
-        let durable = self.eat("durable");
-        if !durable && !self.eat("persistent") {
-            return Ok(false);
-        }
-        if matches!(self.peek(), "durable" | "persistent") {
-            return Err(one_persistence_modifier());
-        }
-        if !durable {
-            return Err(error(
-                "persistent actors, with their own load_state and save_state, are not supported yet; the runtime stores the state of a `durable actor`",
-            ));
-        }
-        Ok(true)
     }
 }

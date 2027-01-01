@@ -100,7 +100,15 @@ atto_deploy_control_started_v1(control);
   back a few at a time. The version is unloaded when no key needs its `downgrade to`
   block. If some cannot be converted, it stays loaded, and this is tried again
   every 30 seconds.
-- A canary counts messages that were saved and keys that stopped.
+- A canary counts messages that were saved, and keys that stopped or could not start.
+- If the process ends while a version is being tried, the next one starts on the
+  version before. Keys that only the tried version can read stop with their next
+  message, the others run, and `atto_saved_error` says so after the table opens.
+  Stage that version again and they go on; after an abort they no longer need it.
+  Without an endpoint such a table does not open.
+- An `on_start` that fails counts as a failure of its version. One that is running
+  when its shard goes back is stopped, and the old version starts the key. Until
+  then no new key of the table can start: they start one after another.
 - With a store, the next process starts on the promoted version. If that fails, it
   starts on `options.version` and `atto_saved_error` says why.
 - `--key-argument` and `--drain-policy` are refused, as both are for actors that

@@ -68,6 +68,8 @@ class SavedDeploy {
             return ATTO_DEPLOY_STALE_EPOCH;
         if (candidate_)
             return refuse(ATTO_DEPLOY_BUSY, "another version is staged");
+        if (moving())
+            return refuse(ATTO_DEPLOY_BUSY, "shards are still going back to the version before");
         try {
             table_->admit(request.candidate_id);
         } catch (const std::exception &failure) {
@@ -146,7 +148,7 @@ class SavedDeploy {
         const auto seen = table_->evidence(candidate_);
         const auto count = [](uint64_t value) { return static_cast<int64_t>(value); };
         const auto elapsed = now > step_began_ ? count(now - step_began_) : 0, most = count(policy_.max_ticks);
-        auto action = atto_canary_decide_v1(share(bps_), count(seen.stopped - at_start_.stopped), count(policy_.max_failures),
+        auto action = atto_canary_decide_v1(share(bps_), count(seen.failed - at_start_.failed), count(policy_.max_failures),
                                             count(seen.saved - at_step_.saved), count(policy_.min_samples), elapsed, most);
         if (policy_.held) {
             waiting_ = action == ATTO_CANARY_ADVANCE;
@@ -248,7 +250,7 @@ class SavedDeploy {
         out->candidate_bps = deploy.bps_;
         out->on_candidate = deploy.share(deploy.bps_);
         out->samples = seen.saved - deploy.at_step_.saved;
-        out->failures = seen.stopped - deploy.at_start_.stopped;
+        out->failures = seen.failed - deploy.at_start_.failed;
         out->routing_epoch = deploy.epoch_;
         out->waiting = deploy.phase_ == ATTO_CANARY_RUNNING && deploy.waiting_;
         return status;

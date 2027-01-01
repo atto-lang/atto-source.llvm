@@ -255,7 +255,7 @@ struct AttoSavedHostV1 {
 };
 struct AttoSavedTableV1 {
     struct Evidence {
-        uint64_t saved = 0, stopped = 0; // messages, and the times that a key stopped
+        uint64_t saved = 0, failed = 0; // messages, and the times that a key stopped or could not start
     };
 
   private:
@@ -267,6 +267,7 @@ struct AttoSavedTableV1 {
     struct Stop {
         std::string reason;
         uint64_t version = 0;
+        bool unread = false; // no loaded version could say what its saved state means
     };
     struct Shard {
         LocalActor *lane = nullptr;
@@ -311,6 +312,10 @@ struct AttoSavedTableV1 {
     std::vector<Shard> shards_;
     std::mutex first_mutex_; // of `first_`. Taken before the other one
     LocalActor *first_ = nullptr; // makes the first state of keys
+    // While it does, guarded by `mutex_`: for a key of which shard, and with which version.
+    const Shard *starting_ = nullptr;
+    SavedCodeRef starting_code_;
+    std::string warning_;
 
     saved::Address at(const std::string &key) const { return {tenant_, domain_, actor_, key}; }
 
@@ -446,8 +451,17 @@ struct AttoSavedTableV1 {
         return out;
     }
 
+    bool reads(const SavedCodeRef &code, const saved::SavedStates &group) const {
+        try {
+            (void)load(code, group.schema, group.sample);
+            return true;
+        } catch (const saved::Error &) {
+            return false;
+        }
+    }
     /// Before a version runs: can it take up what the file holds? No state is changed.
-    SavedCodeRef version(uint64_t id) {
+    /// States that the versions which run now cannot read either do not count.
+    SavedCodeRef version(uint64_t id, bool opens_anyway = false) {
         if (const auto known = versions_.find(id); known != versions_.end())
             return known->second;
         std::shared_ptr<MailImage> image;
@@ -460,7 +474,14 @@ struct AttoSavedTableV1 {
             code = saved_code(host_.context, image, actor_);
         }
         for (const auto &group : store_.saved_states(tenant_, domain_, actor_))
-            (void)load(code, group.schema, group.sample);
+            try {
+                (void)load(code, group.schema, group.sample);
+            } catch (const saved::Error &failure) {
+                if (shards_.empty() ? !opens_anyway : std::any_of(shards_.begin(), shards_.end(), [&](const auto &shard) { return reads(shard.code, group); }))
+                    throw;
+                if (shards_.empty())
+                    warning_ = std::to_string(group.actors) + " keys were saved by a version that is not loaded, and stop until it is staged again: " + failure.what();
+            }
         for (const auto &group : store_.waiting_messages(tenant_, domain_, actor_))
             if (const auto mail = saved::decode_mail(group.greatest); !code->ordinal(mail.kind))
                 throw saved::Error("messages wait that this version does not receive: " + std::to_string(group.messages));
@@ -485,10 +506,10 @@ struct AttoSavedTableV1 {
         return code;
     }
 
-    AttoSavedStatusV1 stop(Shard &shard, const std::string &key, const std::string &reason) {
+    AttoSavedStatusV1 stop(Shard &shard, const std::string &key, const std::string &reason, bool unread = false) {
         shard.active.erase(key);
-        shard.stopped[key] = {reason, shard.code->image->id};
-        ++evidence_[shard.code->image->id].stopped;
+        shard.stopped[key] = {reason, shard.code->image->id, unread};
+        evidence_[shard.code->image->id].failed += !unread;
         saved_error = reason;
         return ATTO_SAVED_STOPPED;
     }
@@ -504,11 +525,11 @@ struct AttoSavedTableV1 {
         if (shard.returns)
             again(shard, before);
     }
-    /// Continues the keys that stopped on a version.
-    static uint64_t again(Shard &shard, uint64_t version) {
+    /// Continues the keys that stopped on a version, or without one those whose state was not read.
+    static uint64_t again(Shard &shard, std::optional<uint64_t> version) {
         uint64_t count = 0;
         for (auto stop = shard.stopped.begin(); stop != shard.stopped.end();) {
-            if (stop->second.version != version) {
+            if (version ? stop->second.version != *version : !stop->second.unread) {
                 ++stop;
                 continue;
             }
@@ -600,6 +621,8 @@ struct AttoSavedTableV1 {
     }
 
   public:
+    /// With `atto deploy`, keys that this version cannot read do not keep the others from
+    /// running: a version that was tried may have saved them when the last process ended.
     AttoSavedTableV1(AttoSavedHostV1 &host, const AttoSavedTableOptionsV1 &options)
         : host_(host), tenant_(options.tenant), domain_(options.domain), actor_(options.actor),
           address_("atto-va1" + part(domain_, "domain", 128) + part(actor_, "actor type", 128)), sink_(options.sink),
@@ -607,7 +630,7 @@ struct AttoSavedTableV1 {
         (void)part(tenant_, "tenant", 128);
         if (!options.shards || options.shards >= max_actor_slots)
             throw saved::Error("a table has 1 to " + std::to_string(max_actor_slots - 1) + " shards");
-        const auto code = version(options.version);
+        const auto code = version(options.version, options.deploy != nullptr);
         {
             saved::Store::Transaction describing(store_);
             store_.describe(code->state);
@@ -620,6 +643,7 @@ struct AttoSavedTableV1 {
             shard.code = code;
         }
     }
+    const std::string &warning() const { return warning_; }
     uint32_t shard_of(const std::string &key) const {
         uint64_t remainder = 0;
         for (const auto byte : atto::event_sourced_v1::sha256(address_ + part(key, "key", 256)))
@@ -631,25 +655,36 @@ struct AttoSavedTableV1 {
         if (message.id.empty() || message.id.size() > 1024 || !saved::valid_utf8(message.id))
             throw saved::Error("a message ID has 1 to 1024 bytes of UTF-8");
         std::unique_lock<std::mutex> lock(mutex_);
-        const auto code = shard.code;
-        if (!code->ordinal(kind))
+        if (!shard.code->ordinal(kind))
             throw saved::Error("actor " + actor_ + " does not receive a message of this type");
+        SavedCodeRef code;
         std::optional<saved::Bytes> first;
         if (!shard.active.count(key) && !store_.exists(at(key))) {
             // Without the table's lock: on_start may take its time.
             lock.unlock();
             std::lock_guard<std::mutex> making(first_mutex_);
             lock.lock();
-            if (!store_.exists(at(key))) { // another thread may have been first
-                lock.unlock();
+            while (!first && !store_.exists(at(key))) { // another thread may have been first
+                code = shard.next ? shard.next : shard.code;
                 SavedTurn turn;
                 turn.code = code;
                 turn.first = true;
                 saved_make(turn, saved_kinds(code->state.fields));
                 saved_lane_start(host_.context, *first_, std::move(turn));
+                starting_ = &shard;
+                starting_code_ = code;
+                lock.unlock();
                 (void)saved_lane_wait(host_.context, *first_, std::nullopt);
-                first = saved_lane_take(host_.context, *first_, *code).state;
                 lock.lock();
+                starting_ = nullptr;
+                starting_code_ = nullptr;
+                try {
+                    first = saved_lane_take(host_.context, *first_, *code).state;
+                } catch (const SavedTakenBack &) { // the version before makes it
+                } catch (const std::exception &) {
+                    ++evidence_[code->image->id].failed;
+                    throw;
+                }
             }
         }
         saved::Store::Transaction accepting(store_);
@@ -674,6 +709,7 @@ struct AttoSavedTableV1 {
             const auto key = saved_name = shard.ready.front();
             shard.unschedule(key);
             shard.busy = true;
+            bool loading = false;
             try {
                 auto &active = activate(lock, shard, key);
                 if (active.waiting.empty() || shard.next) { // the sink may have taken its time, and `atto deploy` changed the shard
@@ -682,7 +718,9 @@ struct AttoSavedTableV1 {
                     continue;
                 }
                 const auto mail = saved::decode_mail(active.waiting.front().payload);
+                loading = true;
                 auto turn = load(shard.code, active.saved.schema, active.saved.state);
+                loading = false;
                 turn.message = message(*shard.code, mail);
                 saved_lane_start(host_.context, *shard.lane, std::move(turn));
                 shard.unschedule(key); // the sink may have sent it a message
@@ -692,7 +730,7 @@ struct AttoSavedTableV1 {
                 return ATTO_SAVED_OK;
             } catch (const std::exception &failure) {
                 shard.unschedule(key);
-                const auto status = stop(shard, key, failure.what());
+                const auto status = stop(shard, key, failure.what(), loading);
                 release(shard);
                 return status;
             }
@@ -798,10 +836,13 @@ struct AttoSavedTableV1 {
                 continue;
             }
             shard.busy = true;
+            bool loading = false;
             try {
                 auto &active = activate(lock, shard, key);
                 if (active.saved.schema != code->state.schema) {
+                    loading = true;
                     auto turn = load(code, active.saved.schema, active.saved.state);
+                    loading = false;
                     saved_lane_start(host_.context, *shard.lane, std::move(turn));
                     lock.unlock();
                     (void)saved_lane_wait(host_.context, *shard.lane, std::nullopt); // a block never waits
@@ -813,7 +854,7 @@ struct AttoSavedTableV1 {
                 settle(shard, key);
             } catch (const std::exception &failure) {
                 shard.unschedule(key);
-                (void)stop(shard, key, failure.what());
+                (void)stop(shard, key, failure.what(), loading);
                 release(shard);
                 ++failed;
             }
@@ -834,6 +875,8 @@ struct AttoSavedTableV1 {
             versions_.erase(known);
         (void)version(id);
         leaving_.erase(id);
+        for (auto &shard : shards_) // it may be the one that saved them
+            (void)again(shard, std::nullopt);
     }
     /// The first `share` shards run `candidate` and the others `stable`. A shard
     /// that runs a message changes when that has ended. One that goes back does not
@@ -846,6 +889,8 @@ struct AttoSavedTableV1 {
             const auto &wanted = versions_.at(i < share ? candidate : stable);
             shard.next = shard.code == wanted ? nullptr : wanted;
             shard.returns = i >= share;
+            if (shard.returns && starting_ == &shard && starting_code_ != wanted)
+                saved_lane_cancel(host_.context, *first_);
             if (!shard.next)
                 continue;
             if (!shard.busy) {
@@ -910,12 +955,16 @@ struct AttoSavedTableV1 {
             return false;
         }
         const auto states = store_.saved_states(tenant_, domain_, actor_);
-        auto kept = versions_.extract(found);
-        try {
+        const auto readable = [&] {
+            std::vector<bool> out;
             for (const auto &shard : shards_)
                 for (const auto &group : states)
-                    (void)load(shard.code, group.schema, group.sample);
-        } catch (const saved::Error &) {
+                    out.push_back(reads(shard.code, group));
+            return out;
+        };
+        const auto before = readable();
+        auto kept = versions_.extract(found);
+        if (readable() != before) {
             versions_.insert(std::move(kept));
             // Some were busy, or cannot be converted.
             if (leaving.converted)
@@ -1075,6 +1124,8 @@ AttoSavedStatusV1 atto_saved_table_open(AttoSavedHostV1 *host, const AttoSavedTa
         deploy->serve(**out, chosen.version);
         if (atto_deploy_control_add_target_v1(options->deploy, name, options->actor, &SavedDeploy::operations, deploy) != ATTO_DEPLOY_OK)
             throw saved::Error(std::string("`atto deploy` does not take this table: the name ") + name + " is used already, or not one of letters, digits, dots, _ and -");
+        if (const auto &warning = (*out)->warning(); !warning.empty())
+            passed_over += (passed_over.empty() ? "" : "; ") + warning;
         saved_error = passed_over;
         return ATTO_SAVED_OK;
     });

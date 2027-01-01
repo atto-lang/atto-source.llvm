@@ -75,13 +75,14 @@ typedef struct {
     /* Optional: lets `atto deploy` change the version, shard by shard. The host opens
      * the endpoint, with a store if a promoted version should outlive the process,
      * and calls atto_deploy_control_poll_v1 from one thread. It closes the endpoint
-     * before the host. If the store has a version, the table starts on that one; if
-     * that fails it starts on `version`, and atto_saved_error says why. Do not call
-     * atto_saved_move for this table. */
+     * before the host. If the store has a version, the table starts on that one; if that
+     * fails it starts on `version`. Keys that the version cannot read stop, but do not
+     * keep the table from opening. atto_saved_error tells of both, also with OK. Do not
+     * call atto_saved_move for this table. */
     struct AttoDeployControlV1 *deploy;
     const char *deploy_name; /* null: the name of the actor */
 } AttoSavedTableOptionsV1;
-/* Refused if this version cannot take up what the file holds. */
+/* Without `deploy`, refused if this version cannot take up what the file holds. */
 AttoSavedStatusV1 atto_saved_table_open(AttoSavedHostV1 *host, const AttoSavedTableOptionsV1 *options, AttoSavedTableV1 **out);
 
 /* Store a message for a key: OK or DUPLICATE. Repeat it with the same ID if the

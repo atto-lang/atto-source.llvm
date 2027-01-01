@@ -45,7 +45,7 @@ std::string new_file() {
     static int files = 0;
     return directory + "/actors-" + std::to_string(++files) + ".db";
 }
-bool reason(const char *part) { return std::string(atto_saved_error()).find(part) != std::string::npos; }
+bool reason(const std::string &part) { return std::string(atto_saved_error()).find(part) != std::string::npos; }
 
 /// A table as a program would use it.
 struct Host {
@@ -440,7 +440,7 @@ struct Endpoint {
         need(ask("issue\tLedger") == 0, "issue");
         auto id = field("operation");
         id[id.find(':')] = '\t';
-        return ask(verb + "\tLedger\t" + id + "\t" + epoch + (rest.empty() ? "" : "\t" + rest));
+        return ask(verb + "\tLedger\t" + id + (verb == "canary-cancel" ? "" : "\t" + epoch) + (rest.empty() ? "" : "\t" + rest));
     }
     int stage(const std::string &version) {
         const auto &[image, sha256] = images.at(version);
@@ -505,9 +505,10 @@ void deploys_change_the_version() {
         need(atto_saved_finish(h.table, 3, -1, nullptr) == ATTO_SAVED_OK && atto.becomes("candidate_unhealthy", "0"), "then it has changed");
         // One that goes back does not wait: the message runs again on the old version.
         need(h.tell(last, "slow", "slow") == ATTO_SAVED_OK && atto_saved_start(h.table, 3) == ATTO_SAVED_OK, "a message that waits for a minute");
-        need(atto.change("traffic", "0") == 0 && atto_saved_finish(h.table, 3, 20000, nullptr) == ATTO_SAVED_OK, "it ends at once");
+        need(atto.change("traffic", "0") == 0 && atto.change("abort") == 0 && atto.stage("V2") == ATTO_DEPLOY_BUSY && atto.field("reason").find("still going back") != std::string::npos, atto.reply);
+        need(atto_saved_finish(h.table, 3, 20000, nullptr) == ATTO_SAVED_OK, "it ends at once");
         is(file, last, "start,one,two,wait, 3 1", 1);
-        need(h.run().empty() && atto.change("abort") == 0, "it runs on the old version");
+        need(h.run().empty(), "it runs on the old version");
         is(file, last, "start,one,two,wait,slow, 4 0", 0);
         need(atto.becomes("images", "0"), "unloaded");
 
@@ -532,7 +533,7 @@ void deploys_change_the_version() {
         need(h.run().empty() && atto.becomes("candidate_bps", "10000"), "the second step");
         tell_all("eight");
         need(h.run().empty() && atto.becomes("canary", "promoted") && atto.field("stable") == images.at("V2").second, atto.reply);
-        need(atto.change("canary-cancel") != 0 && atto.change("promote") == ATTO_DEPLOY_NO_CANDIDATE, "it is over");
+        need(atto.change("canary-cancel") == ATTO_DEPLOY_NO_CANDIDATE && atto.change("promote") == ATTO_DEPLOY_NO_CANDIDATE, "it is over");
     }
     {
         // The next process starts on the promoted version.
@@ -546,6 +547,78 @@ void deploys_change_the_version() {
     }
     Host h(file, 4, "", "Ledger", false);
     need(h.open("") == ATTO_SAVED_ERROR && reason("history is gone"), "without the store it does not");
+}
+/// The process ends while some shards try a version, which only its own block can take back.
+void a_deploy_that_was_cut_short() {
+    for (const auto &store : {std::string(), socket_directory + "/cut" + carriers}) {
+        const auto file = new_file();
+        std::vector<std::string> keys;
+        std::set<std::string> saved_by_it;
+        const auto tell_all = [&](Host &h, const std::string &text) {
+            for (const auto &key : keys)
+                need(h.tell(key, text, text) == ATTO_SAVED_OK, "accepted");
+            return h.run();
+        };
+        need(store.empty() || mkdir(store.c_str(), 0700) == 0, "a directory for the store");
+        for (int i = 0; i < 12; ++i)
+            keys.push_back("k" + std::to_string(i));
+        {
+            Host h(file, 4, "", "Ledger", false);
+            Endpoint atto(store);
+            h.deploy = atto.control;
+            need(h.open("") == ATTO_SAVED_OK && tell_all(h, "one").empty() && atto.stage("V2") == 0 && atto.change("traffic", "5000") == 0, atto.reply);
+            need(tell_all(h, "two").empty(), "both versions");
+            for (const auto &key : keys)
+                if (h.shard(key) < 2)
+                    saved_by_it.insert(key);
+            need(!saved_by_it.empty() && saved_by_it.size() < keys.size(), "keys on both");
+        }
+        Host h(file, 4, "", "Ledger", false);
+        Endpoint atto(store);
+        h.deploy = atto.control;
+        need(h.open("") == ATTO_SAVED_OK && reason(std::to_string(saved_by_it.size()) + " keys were saved by a version that is not loaded"), "it opens, and says what is missing");
+        for (const auto &key : keys)
+            need(h.tell(key, "three", "three") == ATTO_SAVED_OK, "accepted");
+        std::set<std::string> stopped;
+        for (std::set<std::string> more; !(more = h.run()).empty();)
+            stopped.insert(more.begin(), more.end());
+        need(stopped == saved_by_it, "only the keys that it cannot read stop");
+        need(atto.stage("Slow") == 0 && atto.change("abort") == 0 && atto.becomes("images", "0"), "another version can be tried meanwhile: " + atto.reply);
+        need(atto.stage("V2") == 0 && h.run().empty(), "with that version they go on");
+        need(atto.change("abort") == 0 && atto.becomes("images", "0"), "and no longer need it");
+        for (const auto &key : keys)
+            is(file, key, "start,one,two,three, 3 1", 0);
+    }
+}
+void a_deploy_that_cannot_start_keys() {
+    Host h(new_file(), 4, "", "Ledger", false);
+    Endpoint atto;
+    h.deploy = atto.control;
+    need(h.open("") == ATTO_SAVED_OK, "a table");
+    std::vector<std::string> keys; // of the first shard, then of the last
+    for (const uint32_t shard : {0u, 0u, 3u})
+        for (int i = 0;; ++i)
+            if (const auto key = "n" + std::to_string(i); h.shard(key) == shard && std::find(keys.begin(), keys.end(), key) == keys.end()) {
+                keys.push_back(key);
+                break;
+            }
+    need(atto.stage("StartFails") == 0 && atto.change("canary-start", "2500,10000\t1,60000,0") == 0, atto.reply);
+    need(h.tell(keys[0], "1", "one") == ATTO_SAVED_ERROR && reason("on_start failed") && atto.becomes("canary", "rolled-back"), "the canary sees it");
+    need(h.tell(keys[0], "1", "one") == ATTO_SAVED_OK && h.run().empty() && atto.becomes("images", "0"), "the version before can");
+    is(h.file, keys[0], "start,one, 1 1", 0);
+    // One that waits for a minute, and with it every new key.
+    need(atto.stage("SlowStart") == 0 && atto.change("canary-start", "2500,10000\t1,60000,0") == 0, atto.reply);
+    std::vector<std::thread> tellers;
+    std::atomic<int> told{0};
+    for (const auto &key : {keys[1], keys[2]}) {
+        tellers.emplace_back([&h, &told, key] { told += h.tell(key, "1", "one") == ATTO_SAVED_OK; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(200)); // the first one has begun
+    }
+    need(told == 0 && atto.change("canary-cancel") == 0, atto.reply);
+    for (auto &teller : tellers)
+        teller.join();
+    need(told == 2 && h.run().empty() && atto.becomes("images", "0"), "the version before starts both");
+    is(h.file, keys[1], "start,one, 1 1", 0);
 }
 void arrays_and_enums() {
     const char *const shelf = "let level:enum Level{Low{},High{by:int;unit:enum Unit{Meter{},Foot{}};},Named{text:String;loud:bool;}};"
@@ -663,6 +736,8 @@ int main(int argc, char **argv) {
     outputs_of_another_program_arrive();
     outputs_go_to_the_sink();
     deploys_change_the_version();
+    a_deploy_that_was_cut_short();
+    a_deploy_that_cannot_start_keys();
     arrays_and_enums();
     what_is_refused();
     std::filesystem::remove_all(socket_directory);
