@@ -3233,7 +3233,10 @@ static int io_register(OresNativeActorScheduler* s, int fd, uint32_t events, uin
         | ((events & ORES_NATIVE_IO_READABLE) ? EPOLLIN : 0)
         | ((events & ORES_NATIVE_IO_WRITABLE) ? EPOLLOUT : 0);
     ev.data.u64 = token;
-    return epoll_ctl(s->io_poll_fd, EPOLL_CTL_ADD, fd, &ev) == 0;
+    /* A descriptor whose last wait was delivered is still known, but off. Closing
+     * it makes the kernel forget it, and then it has to be added again. */
+    return epoll_ctl(s->io_poll_fd, EPOLL_CTL_MOD, fd, &ev) == 0
+        || (errno == ENOENT && epoll_ctl(s->io_poll_fd, EPOLL_CTL_ADD, fd, &ev) == 0);
 #elif defined(ORES_SCHED_IO_KQUEUE)
     struct kevent ev[2];
     int n = 0;
@@ -3329,16 +3332,23 @@ static void io_drain_wake(OresNativeActorScheduler* s) {
 #endif
 }
 
-/* Free a watch slot (deregistering it from the kernel). Lock held. */
-static void io_release_watch_locked(OresNativeActorScheduler* s, uint32_t watch1) {
+/* Free a watch slot. fired: the kernel delivered this one-shot wait, so it is
+ * off already. Only a kqueue wait for both directions can have a filter left. */
+static void io_free_watch_locked(OresNativeActorScheduler* s, uint32_t watch1, int fired) {
     const uint32_t i = watch1 - 1;
     if (!s->io_enabled || watch1 == 0 || i >= s->io_capacity || s->io_fd[i] < 0) abort();
-    io_deregister(s, s->io_fd[i], s->io_events[i]);
+#if defined(ORES_SCHED_IO_KQUEUE)
+    fired = fired && (s->io_events[i] & (s->io_events[i] - 1)) == 0;
+#endif
+    if (!fired) io_deregister(s, s->io_fd[i], s->io_events[i]);
     s->io_fd[i] = -1;
     if (++s->io_generation[i] == 0) s->io_generation[i] = 1;
     s->io_next[i] = s->io_free;
     s->io_free = (int32_t)i;
     --s->io_armed;
+}
+static void io_release_watch_locked(OresNativeActorScheduler* s, uint32_t watch1) {
+    io_free_watch_locked(s, watch1, 0);
 }
 
 /* Turn kernel readiness into READY wakes on the owning actor lanes. A token
@@ -3355,7 +3365,7 @@ static size_t io_deliver_locked(OresNativeActorScheduler* s, const IoEvent* ev, 
         WakeCredit* w = &s->actors[s->io_owner_slot[i]].wakes[s->io_owner_credit[i]];
         if (w->io_watch != i + 1 || w->state != WAKE_TRANSFERRED) abort();
         w->io_revents = ev[k].revents;
-        io_release_watch_locked(s, w->io_watch);
+        io_free_watch_locked(s, w->io_watch, 1);
         w->io_watch = 0;
         ++s->io_delivered;
         (void)publish_wake_locked(s, w, ORES_NATIVE_WAKE_READY);

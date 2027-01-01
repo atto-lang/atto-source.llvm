@@ -117,8 +117,10 @@ void oreslang_int_array_test_set_next_token(uint64_t value) {
 #endif
 
 static void erase_bytes(void* data, size_t count) {
-    volatile unsigned char* bytes = (volatile unsigned char*)data;
-    for (size_t i = 0; i < count; ++i) bytes[i] = 0;
+    if (!count) return;
+    /* The empty asm reads the memory, so the compiler cannot drop the clear. */
+    memset(data, 0, count);
+    __asm__ __volatile__("" : : "r"(data) : "memory");
 }
 
 /* Only backing storage is counted: metadata wiping does not prove old
