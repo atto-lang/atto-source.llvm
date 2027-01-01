@@ -136,7 +136,7 @@ void settle_thread(OresSourceRootContextV1 &context, int64_t id) {
 }
 #endif
 // The program ends only after its threads have, unless the whole process has
-// been told to stop.
+// been told to stop. A program inside an app cannot leave its threads behind.
 bool await_threads(OresSourceRootContextV1 &context, const sigset_t &signals) {
     for (;;) {
         {
@@ -145,16 +145,14 @@ bool await_threads(OresSourceRootContextV1 &context, const sigset_t &signals) {
             if (!context.running_threads)
                 return true;
         }
-        if (context.cancellation.load(std::memory_order_acquire))
+        if (!context.cancellation.load(std::memory_order_acquire)) {
+            if (const int signal = stop_request(context, signals)) {
+                context.cancellation.store(signal, std::memory_order_release);
+                context.exit_code = 128 + signal;
+                continue;
+            }
+        } else if (!has_app_host) {
             return false;
-        sigset_t pending;
-        require(sigpending(&pending) == 0);
-        if (sigismember(&pending, SIGINT) || sigismember(&pending, SIGTERM)) {
-            int signal;
-            require(sigwait(&signals, &signal) == 0);
-            context.cancellation.store(signal, std::memory_order_release);
-            context.exit_code = 128 + signal;
-            continue;
         }
         std::unique_lock<std::mutex> lock(context.finish_mutex);
         context.finished.wait_for(lock, std::chrono::milliseconds(10));

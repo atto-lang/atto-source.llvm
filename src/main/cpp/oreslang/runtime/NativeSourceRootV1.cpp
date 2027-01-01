@@ -971,6 +971,7 @@ struct OresSourceRootContextV1 {
     Unwinding unwinding;
     std::atomic<bool> cleanup_over{false}; // cleanup ran out of time
     std::atomic<int> cancellation{0};
+    std::atomic<int> host_stop{0}; // the app around this program asks it to end
     std::mutex wake_mutex, finish_mutex;
     std::condition_variable finished;
     bool done = false;
@@ -1497,6 +1498,24 @@ bool complete_mixed(OresSourceRootContextV1 &context, Pending &pending) {
         return true;
     }
     return false;
+}
+#if defined(ATTO_APP_HOST) && ATTO_APP_HOST
+constexpr bool has_app_host = true;
+#else
+constexpr bool has_app_host = false;
+#endif
+// The signal that asks this program to end, or 0. Inside an app, signals belong
+// to the app, and it asks instead.
+int stop_request(OresSourceRootContextV1 &context, const sigset_t &signals) {
+    if (has_app_host)
+        return context.host_stop.exchange(0, std::memory_order_acq_rel);
+    sigset_t pending;
+    require(sigpending(&pending) == 0);
+    if (!sigismember(&pending, SIGINT) && !sigismember(&pending, SIGTERM))
+        return 0;
+    int signal;
+    require(sigwait(&signals, &signal) == 0);
+    return signal;
 }
 #include "AttoSourceThreadsV1.inc"
 #if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
@@ -3569,15 +3588,9 @@ void limit_cleanup(OresSourceRootContextV1 &context, const sigset_t &signals, bo
         return;
     if (!deadline)
         deadline = now_ns() + cleanup_deadline_ns;
-    sigset_t pending;
-    require(sigpending(&pending) == 0);
-    const bool again = sigismember(&pending, SIGINT) || sigismember(&pending, SIGTERM);
-    if (again) {
-        int signal;
-        require(sigwait(&signals, &signal) == 0);
-        if (!signalled)
-            context.cancellation.store(signal, std::memory_order_release);
-    }
+    const int again = stop_request(context, signals);
+    if (again && !signalled)
+        context.cancellation.store(again, std::memory_order_release);
     if (!again && now_ns() < deadline)
         return;
     std::lock_guard<std::mutex> wake_lock(context.wake_mutex);
@@ -3715,21 +3728,34 @@ void close_vm(OresSourceRootContextV1 &context) {
     require(ores_native_vm_close(context.vm));
     context.vm = nullptr;
 }
+// Whether the host thread only waits for something that wakes it. It has to look
+// again soon while an actor that it must account for is ending.
+bool host_rests(OresSourceRootContextV1 &context) {
+    if (context.cancellation.load(std::memory_order_acquire))
+        return false;
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    return std::none_of(context.actors.begin(), context.actors.end(), [](const auto &entry) {
+        const LocalActor &actor = entry.second;
+        return actor.under_workers ? !actor.terminal_published && (actor.stopped || !actor.mail) : actor.pool && actor.stopped;
+    });
+}
 [[maybe_unused]] int run(OresSourceRootContextV1 &context) {
     auto host_poll = std::chrono::microseconds(10000);
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
     if (atto_schedule_active())
         host_poll = std::chrono::microseconds(100); // thousands of short runs wait here
 #endif
+#if !defined(ATTO_APP_HOST) || !ATTO_APP_HOST
     Nonblocking endpoints(context.stdio);
+#endif
 #if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
     ActorControl control(context.config.actor_control);
 #endif
-    require(::signal(SIGPIPE, SIG_IGN) != SIG_ERR);
     sigset_t signals;
     require(sigemptyset(&signals) == 0 && sigaddset(&signals, SIGINT) == 0 &&
             sigaddset(&signals, SIGTERM) == 0);
-    require(pthread_sigmask(SIG_BLOCK, &signals, nullptr) == 0);
+    if (!has_app_host)
+        require(::signal(SIGPIPE, SIG_IGN) != SIG_ERR && pthread_sigmask(SIG_BLOCK, &signals, nullptr) == 0);
     require(load_descriptors(context) && load_pipe_descriptors(context) && load_mail_descriptors(context));
 #if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
     ActorDeploy deploy(context);
@@ -3738,9 +3764,10 @@ void close_vm(OresSourceRootContextV1 &context) {
     require(ores_native_actor_scheduler_try_send(context.scheduler, context.root, 0) ==
                 ORES_NATIVE_SEND_ACCEPTED);
     uint64_t cleanup_deadline = 0;
+    bool rests = false; // an idle app should not wake a phone a hundred times a second
     std::unique_lock<std::mutex> lock(context.finish_mutex);
     while (!context.done) {
-        context.finished.wait_for(lock, host_poll);
+        context.finished.wait_for(lock, rests ? 10 * host_poll : host_poll);
         lock.unlock();
         publish_worker_notices(context);
         reap_pools(context);
@@ -3749,13 +3776,10 @@ void close_vm(OresSourceRootContextV1 &context) {
         deploy.poll();
         mail_expire_drains(context);
 #endif
+        rests = has_app_host && host_rests(context);
         lock.lock();
-        sigset_t pending;
-        require(sigpending(&pending) == 0);
-        if (!context.cancellation.load(std::memory_order_acquire) &&
-            (sigismember(&pending, SIGINT) || sigismember(&pending, SIGTERM))) {
-            int signal;
-            require(sigwait(&signals, &signal) == 0);
+        const int signal = context.cancellation.load(std::memory_order_acquire) ? 0 : stop_request(context, signals);
+        if (signal) {
             context.cancellation.store(signal, std::memory_order_release);
             std::lock_guard<std::mutex> wake_lock(context.wake_mutex);
             if (context.ticket.slot_generation)
@@ -3814,12 +3838,16 @@ void close_vm(OresSourceRootContextV1 &context) {
     if (!context.exit_code && !context.cancellation.load(std::memory_order_acquire))
         deploy.started();
 #endif
+#if !defined(ATTO_APP_HOST) || !ATTO_APP_HOST
     if (!threads_ended) {
         // The process was told to stop while threads still run. They use the
         // context, so nothing may be destroyed: leave all of it to the system.
         endpoints.restore();
         _exit(context.exit_code);
     }
+#else
+    require(threads_ended);
+#endif
     return context.exit_code;
 }
 } // namespace
@@ -4654,6 +4682,8 @@ extern "C" int32_t ores_source_cli_sqlite_connection_close(int64_t connection, O
 #endif
 #if defined(ATTO_SAVED_ACTOR_HOST) && ATTO_SAVED_ACTOR_HOST
 #include "AttoSavedActorsV1.inc"
+#elif defined(ATTO_APP_HOST) && ATTO_APP_HOST
+#include "AttoAppHostV1.inc"
 #else
 int main(int argc, char **argv) {
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
