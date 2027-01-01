@@ -12,7 +12,7 @@ add_test(NAME tenant_vm_assembly_unit_tests COMMAND "${CARGO}" test --release --
     --manifest-path "${TOOLS}/lower-assembly/Cargo.toml" --target-dir "${CMAKE_CURRENT_BINARY_DIR}/lower-assembly")
 
 # In the order of their kinds, which the table and parent.hex rely on.
-set(PROGRAMS counter sum divide load calls parent overlap)
+set(PROGRAMS counter sum divide load calls parent overlap atto_counter atto_gate)
 list(TRANSFORM PROGRAMS REPLACE "(.+)" "${ASSEMBLY}/\\1.hex")
 add_executable(tenant_vm_assembly_suite atto-suite/runner.c)
 target_link_libraries(tenant_vm_assembly_suite PRIVATE tenantvm Threads::Threads)

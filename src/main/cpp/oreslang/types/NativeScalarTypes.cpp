@@ -404,6 +404,7 @@ void validate_native_scalar_types(const Program& program) {
             case E::RecordConstruct: {
                 const bool owning = owned_result(e.name);
                 const auto& cls = owning ? *classes.at(e.name) : immutable_record(e.name);
+                if (e.struct_literal) fail(e.offset, "E_UNSUPPORTED: a struct value is not supported here");
                 if (e.arguments.size() != cls.constructor_parameters.size()) fail(e.offset, "record constructor argument arity mismatch");
                 for (std::size_t i = 0; i < e.arguments.size(); ++i) {
                     const auto expected = constructor_parameter_type(cls, i);
