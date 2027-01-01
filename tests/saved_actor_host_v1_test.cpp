@@ -349,6 +349,48 @@ void outputs_of_another_program_arrive() {
     is(file, "a", "start,one,two,out, 3 1", 0);
     is(file, "b", "start,out, 1 1", 0);
 }
+void outputs_go_to_the_sink() {
+    const auto file = new_file();
+    using Sent = std::vector<std::string>;
+    {
+        Host h(file, 4, "Durable");
+        need(h.tell("a", "1", "one") == ATTO_SAVED_OK && h.tell("a", "2", "late") == ATTO_SAVED_OK && h.run().empty(), "two messages");
+        need(h.sent == Sent{"a 1/0 one", "a 1/1 10", "a 1/2 1", "a 2/0 late", "a 2/1 10", "a 2/2 0", "a 2/3 later"}, "their outputs, in order");
+        h.sent.clear();
+        need(h.tell("a", "3", "panic") == ATTO_SAVED_OK && h.run() == std::set<std::string>{"a"} && h.sent.empty(), "a receive that fails has none");
+        need(atto_saved_resume(h.table, "a", 1) == ATTO_SAVED_OK && h.run().empty() && h.sent.empty(), "nor when its message is dropped");
+        h.sink = [&](const std::string &key, const std::string &text) { // an output becomes messages, also to its own key
+            need(text != "four" || (h.tell(key, "own", "five") == ATTO_SAVED_OK && h.tell("b", "other", "six") == ATTO_SAVED_OK), "the sink tells");
+            need(atto_saved_dispatch(h.table, h.shard(key), nullptr) == ATTO_SAVED_BUSY, "its shard is busy");
+            return 0;
+        };
+        need(h.tell("a", "4", "four") == ATTO_SAVED_OK && h.run().empty() && h.run().empty(), "a message that makes others");
+        need(h.sent.size() == 9 && h.sent[3] == "a own/0 five", "the message to its own key comes after its outputs");
+        // A saved turn stands although the sink refuses its output.
+        h.sent.clear();
+        h.sink = [](const auto &, const std::string &text) { return text == "10" ? 1 : 0; };
+        need(h.tell("a", "7", "seven") == ATTO_SAVED_OK && h.tell("a", "8", "eight") == ATTO_SAVED_OK && h.run() == std::set<std::string>{"a"}, "the sink refuses");
+        need(atto_saved_key(h.table, "a") == ATTO_SAVED_STOPPED && reason("not delivered: 7/1"), "the reason");
+        is(file, "a", "start,one,late,four,five,seven, 5 1", 1);
+    }
+    {
+        Host h(file, 4, "Durable");
+        need(atto_saved_resume(h.table, "a", 0) == ATTO_SAVED_OK && h.run().empty(), "another host goes on");
+        need(h.sent == Sent{"a 7/1 10", "a 7/2 0", "a 8/0 eight", "a 8/1 10", "a 8/2 0"}, "with the outputs that are left");
+        need(h.move_all(1, 1) == ATTO_SAVED_OK, "a version that is not durable can take over");
+        is(file, "a", "start,one,late,four,five,seven,eight, 6 0", 0);
+    }
+    // Without a sink the key stops; the output waits in the file.
+    Host h(new_file(), 1, "Durable");
+    AttoSavedTableV1 *silent = nullptr;
+    const auto other = new_file();
+    const AttoSavedTableOptionsV1 options{other.c_str(), "tenant", "test", "Ledger", h.load("Durable"), 1, nullptr, nullptr};
+    const AttoSavedValueV1 one{ATTO_SAVED_STRING, 0, "one", 3};
+    need(atto_saved_table_open(h.host, &options, &silent) == ATTO_SAVED_OK && atto_saved_tell(silent, "a", "1", &one) == ATTO_SAVED_OK, "a table without a sink");
+    need(atto_saved_dispatch(silent, 0, nullptr) == ATTO_SAVED_STOPPED && reason("not delivered: 1/0"), "nobody took it");
+    Host early(new_file(), 1, "EarlyOutput");
+    need(early.tell("a", "1", "one") == ATTO_SAVED_ERROR && reason("on_start failed") && early.sent.empty(), "on_start has no message for an output");
+}
 void arrays_and_enums() {
     const char *const shelf = "let level:enum Level{Low{},High{by:int;unit:enum Unit{Meter{},Foot{}};},Named{text:String;loud:bool;}};"
                               "let sizes:[int];let flags:[bool];let units:[enum Unit{Meter{},Foot{}}];"
@@ -459,6 +501,7 @@ int main(int argc, char **argv) {
     a_later_version_opens_the_file();
     a_state_type_that_is_not_loaded();
     outputs_of_another_program_arrive();
+    outputs_go_to_the_sink();
     arrays_and_enums();
     what_is_refused();
     std::printf("PASS saved actor host: %d checks\n", checks);

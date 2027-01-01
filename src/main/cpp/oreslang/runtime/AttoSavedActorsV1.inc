@@ -165,6 +165,7 @@ void saved_lane_start(OresSourceRootContextV1 &context, LocalActor &actor, Saved
     auto &lane = *mail.lane;
     require(!mail.spawned && !mail.ended && mail.frames.empty() && mail.inbox.empty());
     lane.failed = nullptr;
+    lane.outputs.clear();
     lane.convert = turn.move != nullptr;
     mail.arrays.reset(); // before the heap they are in
     mail.memory = std::move(turn.memory);
@@ -201,8 +202,13 @@ bool saved_lane_wait(OresSourceRootContextV1 &context, LocalActor &actor, std::o
     actor.mail->lane->rested.wait(lock, rests);
     return true;
 }
-/// The state after a turn that has ended. Throws if the turn failed.
-saved::Bytes saved_lane_take(OresSourceRootContextV1 &context, LocalActor &actor, const SavedCode &code) {
+/// What a turn leaves: the state and the outputs of its message.
+struct SavedTaken {
+    saved::Bytes state;
+    std::vector<MailOutput> outputs;
+};
+/// Of a turn that has ended. Throws if the turn failed.
+SavedTaken saved_lane_take(OresSourceRootContextV1 &context, LocalActor &actor, const SavedCode &code) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     auto &mail = *actor.mail;
     const auto drop = [](MailActor *of) {
@@ -212,7 +218,7 @@ saved::Bytes saved_lane_take(OresSourceRootContextV1 &context, LocalActor &actor
     const std::unique_ptr<MailActor, decltype(drop)> after(&mail, drop);
     if (mail.lane->failed)
         throw saved::Error(mail.lane->failed);
-    return saved::encode(code.state.fields, saved_values(mail, code.state.fields));
+    return {saved::encode(code.state.fields, saved_values(mail, code.state.fields)), std::move(mail.lane->outputs)};
 }
 } // namespace
 
@@ -457,19 +463,10 @@ struct AttoSavedTableV1 {
         else if (shard.active.size() > idle_keys)
             shard.active.erase(found);
     }
-    /// Takes the key over in the store and sends what its last owner left unsent.
-    /// The shard is busy; the sink runs without the lock.
-    Active &activate(std::unique_lock<std::mutex> &lock, Shard &shard, const std::string &key) {
-        if (const auto found = shard.active.find(key); found != shard.active.end())
-            return found->second;
-        saved::Store::Transaction taking(store_);
-        auto taken = store_.activate(at(key));
-        taking.commit();
-        auto &active = shard.active[key]; // at once, so that it gets the messages that the sink sends
-        active.epoch = taken.epoch;
-        active.saved = std::move(taken.saved);
-        active.waiting.assign(std::make_move_iterator(taken.inbox.begin()), std::make_move_iterator(taken.inbox.end()));
-        for (const auto &output : taken.outbox) {
+    /// Gives the sink outputs that are in the file. The shard is busy; the sink runs
+    /// without the lock.
+    void deliver(std::unique_lock<std::mutex> &lock, const std::string &key, const Active &active, const std::vector<saved::Record> &outputs) {
+        for (const auto &output : outputs) {
             const auto mail = saved::decode_mail(output.payload);
             if (mail.kind == saved::Mail::Kind::none)
                 throw saved::Error("an output waits whose type is not supported here");
@@ -486,10 +483,32 @@ struct AttoSavedTableV1 {
             store_.acknowledge(at(key), output.id);
             noting.commit();
         }
+    }
+    /// Takes the key over in the store and sends what its last owner left unsent.
+    /// The shard is busy; the sink runs without the lock.
+    Active &activate(std::unique_lock<std::mutex> &lock, Shard &shard, const std::string &key) {
+        if (const auto found = shard.active.find(key); found != shard.active.end())
+            return found->second;
+        saved::Store::Transaction taking(store_);
+        auto taken = store_.activate(at(key));
+        taking.commit();
+        auto &active = shard.active[key]; // at once, so that it gets the messages that the sink sends
+        active.epoch = taken.epoch;
+        active.saved = std::move(taken.saved);
+        active.waiting.assign(std::make_move_iterator(taken.inbox.begin()), std::make_move_iterator(taken.inbox.end()));
+        deliver(lock, key, active, taken.outbox);
         return active;
     }
-    void save(Active &active, const SavedCode &code, const std::string &key, saved::Bytes state, bool with_message) {
-        saved::Snapshot next{code.state.schema, active.saved.version + 1, std::move(state)};
+    /// Returns the outputs, which are then in the file.
+    std::vector<saved::Record> save(Active &active, const SavedCode &code, const std::string &key, SavedTaken taken, bool with_message) {
+        saved::Snapshot next{code.state.schema, active.saved.version + 1, std::move(taken.state)};
+        std::vector<saved::Record> outputs;
+        for (const auto &output : taken.outputs) {
+            const auto kind = output.kind == ORES_SOURCE_MAIL_STATE_INT    ? saved::Mail::Kind::number
+                              : output.kind == ORES_SOURCE_MAIL_STATE_BOOL ? saved::Mail::Kind::flag
+                                                                           : saved::Mail::Kind::text;
+            outputs.push_back({active.waiting.front().id + "/" + std::to_string(outputs.size()), saved::encode(saved::Mail{kind, output.number, output.text})});
+        }
         saved::Store::Transaction saving(store_);
         if (with_message)
             store_.check_turn(at(key), active.epoch, active.waiting.front().id, next.version, active.saved.schema);
@@ -498,13 +517,14 @@ struct AttoSavedTableV1 {
         if (next.schema != active.saved.schema)
             store_.describe(code.state);
         if (with_message)
-            store_.save_turn(at(key), active.waiting.front().id, next, active.saved.schema, {});
+            store_.save_turn(at(key), active.waiting.front().id, next, active.saved.schema, outputs);
         else
             store_.convert(at(key), next, active.saved.schema);
         saving.commit();
         active.saved = std::move(next);
         if (with_message)
             active.waiting.pop_front();
+        return outputs;
     }
     Shard &shard_at(uint32_t shard) {
         if (shard >= shards_.size())
@@ -561,7 +581,7 @@ struct AttoSavedTableV1 {
                 saved_make(turn, saved_kinds(code->state.fields));
                 saved_lane_start(host_.context, *first_, std::move(turn));
                 (void)saved_lane_wait(host_.context, *first_, std::nullopt);
-                first = saved_lane_take(host_.context, *first_, *code);
+                first = saved_lane_take(host_.context, *first_, *code).state;
                 lock.lock();
             }
         }
@@ -601,6 +621,7 @@ struct AttoSavedTableV1 {
                 shard.unschedule(key); // the sink may have sent it a message
                 shard.running = true;
                 shard.key = key;
+                saved_name = key;
                 return ATTO_SAVED_OK;
             } catch (const std::exception &failure) {
                 shard.busy = false;
@@ -621,15 +642,21 @@ struct AttoSavedTableV1 {
         lock.lock();
         if (!shard.running) // another thread has saved it
             return ATTO_SAVED_IDLE;
-        shard.running = shard.busy = false;
+        shard.running = false;
         const auto key = saved_name = shard.key;
         try {
-            save(shard.active.at(key), *shard.code, key, saved_lane_take(host_.context, *shard.lane, *shard.code), true);
+            auto &active = shard.active.at(key);
+            deliver(lock, key, active, save(active, *shard.code, key, saved_lane_take(host_.context, *shard.lane, *shard.code), true));
+            shard.busy = false;
         } catch (const std::exception &failure) {
+            shard.busy = false;
+            shard.unschedule(key); // the sink may have sent it a message
+            saved_name = key;
             // A commit that failed may have happened. Only a new activation can tell.
             return stop(shard, key, failure.what());
         }
         settle(shard, key);
+        saved_name = key; // the sink may have used the table
         return ATTO_SAVED_OK;
     }
     AttoSavedStatusV1 status(const std::string &key) {
@@ -714,7 +741,7 @@ struct AttoSavedTableV1 {
                     lock.unlock();
                     (void)saved_lane_wait(host_.context, *shard.lane, std::nullopt); // a block never waits
                     lock.lock();
-                    save(active, *code, key, saved_lane_take(host_.context, *shard.lane, *code), false);
+                    (void)save(active, *code, key, saved_lane_take(host_.context, *shard.lane, *code), false);
                     ++converted;
                 }
                 shard.busy = false;

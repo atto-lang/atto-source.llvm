@@ -353,6 +353,13 @@ struct MailMove {
 // key of its own: its host loads it with the state of one key and one message,
 // takes the new state when everything has ended, and loads the next key.
 // Guarded by mailbox_mutex.
+// A value that a saved actor gave to self.send.
+struct MailOutput {
+    uint64_t kind;
+    int64_t number;
+    std::string text;
+};
+constexpr size_t mail_outputs = 4096; // of one message, as in atto-source.net
 struct MailLane {
     bool convert = false;       // run the migration block of `move` first
     const char *failed = nullptr; // what failed. Nothing of this turn is kept then
@@ -360,6 +367,7 @@ struct MailLane {
     // What `convert` reads, when no loaded version has that state.
     OresSourceMailActorDescriptorV1 before{};
     std::vector<uint64_t> before_kinds;
+    std::vector<MailOutput> outputs; // of this turn
 };
 constexpr size_t mail_capacity = 512, mail_live_receives = 64, mail_restarts = 3;
 constexpr size_t mail_tasks = 128; // of one actor, until they are awaited
@@ -737,6 +745,7 @@ void mail_lane_failed(OresSourceRootContextV1 &context, LocalActor &actor, const
     mail.memory.reset();
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     mail.lane->failed = what;
+    mail.lane->outputs.clear();
     for (auto &message : mail.inbox) // one that a migration came before. The file still has it
         wipe(message.payload);
     mail.inbox.clear();
@@ -1284,6 +1293,7 @@ void mail_wake(OresSourceRootContextV1 &context, LocalActor &actor, OresNativeWa
 }
 #if defined(ORES_SOURCE_HAS_MAIL_ACTORS) && ORES_SOURCE_HAS_MAIL_ACTORS
 // Checks a guest's descriptor table and numbers its actor names.
+constexpr uint64_t mail_modes = ORES_SOURCE_MAIL_ACTOR_SERIAL | ORES_SOURCE_MAIL_ACTOR_ISOLATED | ATTO_SOURCE_MAIL_ACTOR_HOSTED;
 bool mail_admit_table(OresSourceRootContextV1 &context, MailImage &image, const OresSourceMailActorDescriptorV1 *table,
                       uint64_t count) {
     if (!table || !count || count > 4096)
@@ -1298,7 +1308,7 @@ bool mail_admit_table(OresSourceRootContextV1 &context, MailImage &image, const 
             !descriptor.name_utf8 || !descriptor.name_bytes || descriptor.name_bytes > 1024 ||
             !valid_text({descriptor.name_utf8, descriptor.name_bytes}) || !descriptor.messages ||
             !descriptor.message_count || descriptor.message_count > 64 || descriptor.init_count > 16 ||
-            descriptor.state_count > 64 || descriptor.serial > ORES_SOURCE_MAIL_ACTOR_ISOLATED || !valid(descriptor.start) || !valid(descriptor.receive) ||
+            descriptor.state_count > 64 || descriptor.serial > mail_modes || !valid(descriptor.start) || !valid(descriptor.receive) ||
             (descriptor.tear_down.init && !valid(descriptor.tear_down)))
             return false;
         for (uint64_t j = 0; j < descriptor.message_count; ++j)

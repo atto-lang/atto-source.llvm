@@ -22,7 +22,9 @@ typedef struct {
 } OresSourceMailCallbacksV1;
 /* How an actor takes its turns: the `serial` word of its descriptor. A runtime
  * that does not know a bit refuses the program. */
-enum { ORES_SOURCE_MAIL_ACTOR_SERIAL = 1, ORES_SOURCE_MAIL_ACTOR_ISOLATED = 2 };
+/* HOSTED: the actor is durable or calls `self.send`, so only a host may start it,
+ * as a saved actor. */
+enum { ORES_SOURCE_MAIL_ACTOR_SERIAL = 1, ORES_SOURCE_MAIL_ACTOR_ISOLATED = 2, ATTO_SOURCE_MAIL_ACTOR_HOSTED = 4 };
 typedef struct {
     uint32_t abi_version, struct_size;
     const char *name_utf8;
@@ -77,6 +79,9 @@ int32_t ores_source_mail_broadcast(int64_t entries, int64_t payload, const OresS
 int32_t ores_source_mail_report(int64_t report, uint64_t what, int64_t index, int64_t *out);
 int32_t ores_source_mail_state_get(uint64_t field, int64_t *out);
 int32_t ores_source_mail_state_set(uint64_t field, int64_t value);
+/* self.send: an output of the message that a saved actor handles. kind is 1 int,
+ * 2 bool, 3 String. The host saves it together with the state, then delivers it. */
+int32_t atto_source_mail_output_v1(uint64_t kind, int64_t value);
 /* Arrays in state, counted in state_kinds order. An actor owns one region with
  * one array for each. Their tokens last as long as the incarnation, so every
  * hook works on them in place.

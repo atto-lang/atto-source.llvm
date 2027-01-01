@@ -38,6 +38,22 @@ receive has ended. Ordinary actors commit at every `await`.
 A receive cannot start actors or threads, and cannot send to other actors. They
 would do their work although the turn is never saved.
 
+## Outputs
+
+`self.send(value)` in a receive gives the host an `int`, `bool` or `String`. The
+outputs of a message are saved together with the state, and then go to the `sink`
+of the table in order. A receive that fails has no outputs. At most 4096 belong to
+one message.
+
+The ID of an output is the message ID, `/` and its position, such as `order-7/0`.
+After a crash the same output can come again, with the same ID. If the sink does
+not take an output, the message counts as done but the key stops. The host offers
+the outputs that are left when it resumes the key.
+
+`define durable actor` says that the actor must be stored. A program cannot `spawn`
+such an actor, or one that uses `self.send`: nothing would keep its state or take
+its outputs. An actor without the word can still be a saved actor.
+
 ## Versions
 
 `atto_saved_move` gives one shard another version. The state of a key is converted
@@ -58,7 +74,4 @@ be used for an actor with arrays.
   Unicode normal form C, which this runtime cannot check.
 - The state of a key is at most 1 MiB. All tables of a host have at most 1023
   actors: one for each shard, and one more for each table.
-- `self.send(value)`, which gives an output to the host, and
-  `define durable actor` are not in this compiler yet. Outputs that a Java or .NET
-  program stored are delivered.
 - `atto deploy` does not reach saved actors yet.

@@ -15,12 +15,12 @@
 -    pub(crate) state_kinds: Vec<u64>,
 +    pub state_kinds: Vec<u64>,
      /// Each state field and its first runtime cell; an enum takes several, and an
-@@ -36,3 +36,3 @@
+@@ -40,3 +40,3 @@
  /// version of the actor that it has the same messages, arguments and state.
 -pub(crate) struct MailActorContract {
 +pub struct MailActorContract {
      pub messages: String,
-@@ -42,9 +42,9 @@
+@@ -46,12 +46,12 @@
  /// One descriptor of the compiled general actor table. Hooks index `tasks`.
 -pub(crate) struct MailActorProgram {
 -    pub(crate) name: String,
@@ -30,13 +30,18 @@
 +    pub serial: bool,
      /// Runs on a carrier of its own.
 -    pub(crate) isolated: bool,
++    pub isolated: bool,
+     /// Only a host may start it: it is durable or has outputs.
+-    pub(crate) hosted: bool,
+-    pub(crate) outputs: bool,
 -    pub(crate) messages: Vec<ActorValueLayout>,
 -    pub(crate) init: Vec<ActorValueLayout>,
-+    pub isolated: bool,
++    pub hosted: bool,
++    pub outputs: bool,
 +    pub messages: Vec<ActorValueLayout>,
 +    pub init: Vec<ActorValueLayout>,
      /// "customer:String,number:int" for an operator who chooses a rollout's
-@@ -52,11 +52,11 @@
+@@ -59,11 +59,11 @@
      /// differ only in the names are compatible.
 -    pub(crate) arguments: String,
 -    pub(crate) state_kinds: Vec<u64>,
@@ -56,12 +61,12 @@
 +    pub fields: Vec<MailField>,
 +    pub migrations: Vec<MailMigration>,
  }
-@@ -80,3 +80,3 @@
+@@ -87,3 +87,3 @@
  impl MailActorProgram {
 -    pub(crate) fn state_arrays(&self) -> usize {
 +    pub fn state_arrays(&self) -> usize {
          let kinds = self.state_kinds.iter();
-@@ -1510,3 +1510,3 @@
+@@ -1642,3 +1642,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

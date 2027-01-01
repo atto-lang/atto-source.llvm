@@ -24,6 +24,15 @@ const versions = {
   Numbers: change(ledger, ['ActorMail<String>', 'ActorMail<int>'], ['val text = mail.value', 'val text = to_string(mail.value)']),
   Init: change(ledger, ['  on_start', '  init(int first): void using state.write { self.handle_state(critical-write |s| -> { set s.count <- first; }); }\n\n  on_start']),
   StartFails: change(ledger, ['set s.log <- s.log + "start,";', 'set s.count <- Integer.div_trunc(s.count, s.count);']),
+  Durable: change(ledger, ['define actor Ledger', 'define durable actor Ledger'],
+    ['    if text eq "wait"', `    self.send(text);
+    self.send(Integer.div_trunc(20, 2));
+    self.send(text eq "one");
+    if text eq "late" do await process.sleep_async(5); self.send("later"); fi
+    if text eq "wait"`]),
+  EarlyOutput: change(ledger, ['  on_start(): void using state.write {', `  fnc announce(): void { self.send("early"); }
+  on_start(): void using state.write {
+    self.announce();`]),
   Counter: change(ledger, ['actor Ledger', 'actor Counter']),
   ShelfV1: shelf,
   ShelfMore: change(shelf, ['new InvertedArray<Row>();\n', 'new InvertedArray<Row>();\n    let int extra = 1;\n']),

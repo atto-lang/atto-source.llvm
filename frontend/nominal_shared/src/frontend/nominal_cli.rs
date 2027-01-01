@@ -106,6 +106,8 @@ pub enum CliOp {
     MailTargets,
     MailBroadcast(Option<u32>),
     MailReport,
+    /// An output of the message for the host: 1 int, 2 bool, 3 String.
+    MailOutput(i64),
     MailStateGet(usize),
     MailStateSet(usize),
     /// Array of the running actor by position, and how many arrays from there
@@ -193,7 +195,7 @@ impl Checker<'_> {
                 ));
             }
             let taken = self.state_taken.clone();
-            let (body, returned) = self.statements(&mut arm_scope, body)?;
+            let (body, returned) = self.arm(&mut arm_scope, body)?;
             if !returned && self.state_taken != taken {
                 return Err(error(
                     "critical state take must agree on every continuing branch",
