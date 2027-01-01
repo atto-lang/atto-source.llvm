@@ -1314,10 +1314,16 @@ if(BUILD_TESTING)
         tests/native_http_actor_turn_test.cpp
         src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp
         src/main/cpp/oreslang/runtime/NativeHttpClientV1.cpp
+        src/main/cpp/oreslang/runtime/NativeHttpProxyV1.cpp
         src/main/cpp/oreslang/runtime/NativeRecordRegion.c ${native_actor_string_ingress_sources})
     add_executable(oreslang-native-http-client-v1-test
         tests/native_http_client_v1_test.cpp
         src/main/cpp/oreslang/runtime/NativeHttpClientV1.cpp
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+    add_executable(oreslang-native-http-proxy-v1-test
+        tests/native_http_proxy_v1_test.cpp
+        src/main/cpp/oreslang/runtime/NativeHttpClientV1.cpp
+        src/main/cpp/oreslang/runtime/NativeHttpProxyV1.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     add_executable(oreslang-native-actor-string-state-test
         tests/native_actor_string_state_test.c
@@ -1328,12 +1334,13 @@ if(BUILD_TESTING)
         tests/native_source_http_actor_operations_test.cpp
         src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp
         src/main/cpp/oreslang/runtime/NativeHttpClientV1.cpp
+        src/main/cpp/oreslang/runtime/NativeHttpProxyV1.cpp
         src/main/cpp/oreslang/runtime/NativeRecordRegion.c
         src/main/cpp/oreslang/runtime/NativeSourceHttpActorOperationsV1.cpp
         ${native_actor_string_ingress_sources})
     foreach(target IN ITEMS oreslang-native-actor-string-ingress-test oreslang-native-http-actor-turn-test
             oreslang-native-source-http-actor-operations-test oreslang-native-actor-string-state-test
-            oreslang-native-http-client-v1-test)
+            oreslang-native-http-client-v1-test oreslang-native-http-proxy-v1-test)
         target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
         set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
         target_compile_options(${target} PRIVATE
@@ -1343,6 +1350,9 @@ if(BUILD_TESTING)
     target_compile_features(oreslang-native-http-actor-turn-test PRIVATE cxx_std_17)
     target_compile_features(oreslang-native-source-http-actor-operations-test PRIVATE cxx_std_17)
     target_compile_features(oreslang-native-http-client-v1-test PRIVATE cxx_std_17)
+    target_compile_features(oreslang-native-http-proxy-v1-test PRIVATE cxx_std_17)
+    add_test(NAME native_http_proxy_v1 COMMAND oreslang-native-http-proxy-v1-test)
+    set_tests_properties(native_http_proxy_v1 PROPERTIES TIMEOUT 60)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME native_http_client_v1 COMMAND "${Python3_EXECUTABLE}"
@@ -2833,6 +2843,7 @@ if(BUILD_TESTING)
             examples/native-http/server.cpp
             src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp
             src/main/cpp/oreslang/runtime/NativeHttpClientV1.cpp
+            src/main/cpp/oreslang/runtime/NativeHttpProxyV1.cpp
             src/main/cpp/oreslang/runtime/NativeSourceHttpActorOperationsV1.cpp
             tests/native_http_carrier_topology_guest.c ${native_source_http_runtime})
         target_compile_definitions(oreslang-native-http-carrier-topology-server PRIVATE ORES_NATIVE_HTTP_SOURCE_ROOT=1)

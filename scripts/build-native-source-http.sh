@@ -31,6 +31,7 @@ done
   "$root/examples/native-http/server.cpp" \
   "$root/src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp" \
   "$root/src/main/cpp/oreslang/runtime/NativeHttpClientV1.cpp" \
+  "$root/src/main/cpp/oreslang/runtime/NativeHttpProxyV1.cpp" \
   "$root/src/main/cpp/oreslang/runtime/NativeSourceHttpActorOperationsV1.cpp" \
   "$object" "${runtime[@]}" -o "$output/native-http-server"
 python3 - "$root" "$output" "$object" "$clang" "$cxx" "${SANITIZE:-0}" <<'PY'
