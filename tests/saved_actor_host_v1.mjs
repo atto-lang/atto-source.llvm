@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Compiles the versions of two saved actors and a host program, and runs its checks.
-//   node tests/saved_actor_host_v1.mjs --compiler PATH [--sanitize 1|thread] [--carriers 1,4] [--kills 20] [--also COMMAND]
+//   node tests/saved_actor_host_v1.mjs --compiler PATH [--sanitize 1|thread] [--carriers 1,4] [--kills 20] [--also COMMAND] [--power-cuts 20]
 // COMMAND is the host of another backend that understands `crash FILE`, like
 // verification/Ores.Net.DurableGeneralActors of atto-source.net. Then the two are
 // killed in turn on the same file.
+// --power-cuts also runs scripts/test-saved-actor-power-cut.sh, on Linux with sudo.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -92,6 +93,9 @@ try {
     assert(Number(count) >= (accepted[key] ?? 0) && Number(count) <= tried[key], `${key}: ${accepted[key]} accepted, ${tried[key]} tried, ${count} ran`);
   }
   console.log(`PASS saved actor host: ${kills} kills, ${gains.join(' + ')} new messages, by key ${stdout.trim().split('\n').join(', ')}`);
+  const cuts = option('power-cuts');
+  if (cuts)
+    process.stdout.write((await run('sudo', ['-E', 'bash', join(root, 'scripts/test-saved-actor-power-cut.sh'), cuts, ...hosts.map((host) => host.join(' '))], { timeout: 600000 })).stdout);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
