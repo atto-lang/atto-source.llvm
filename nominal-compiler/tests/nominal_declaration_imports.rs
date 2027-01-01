@@ -324,3 +324,80 @@ fn an_imported_generic_function_finds_its_type_arguments() {
         assert_eq!(result, Some(expected), "{main}");
     }
 }
+
+#[test]
+fn one_import_binds_several_names() {
+    let main = "pub fnc main(): int {
+        val C c = C.Blue;
+        if c != C.Blue do return 0; fi
+        return new Square(twice(1)).area() + id<int>(3);
+    }";
+    let files = [("lib/s.atto", SHARED)];
+    for list in [
+        "class Square, fnc (twice, same as id), enum Color as C",
+        "([class Square], fnc [twice, same as id], enum Color as C,)",
+        "// The library.\n  class Square, /* and */\n  (fnc twice, same as id),\n  enum [Color as C]\n ",
+    ] {
+        let source = format!("import {list} from \"./lib/s.atto\"; // one file\n{main}");
+        assert_eq!(run_package(&source, &files), Some(7), "{list}");
+    }
+    let plain = "import fnc twice, same from \"./lib/s.atto\";
+        pub fnc main(): int { return twice(same<int>(4)); }";
+    assert_eq!(run_package(plain, &files), Some(8));
+    // The file is read once, with what it imports itself.
+    let outer = "import fnc twice, same from \"./s.atto\";
+        pub fnc four(): int { return twice(2); }
+        pub fnc five(): int { return same<int>(5); }";
+    let files = [("lib/s.atto", SHARED), ("lib/o.atto", outer)];
+    let source = "import fnc five, four from \"./lib/o.atto\";
+        import fnc twice from \"./lib/s.atto\";
+        pub fnc main(): int { return twice(four()) * 10 + five(); }";
+    assert_eq!(run_package(source, &files), Some(85));
+    for (list, reason) in [
+        ("class Square, fnc twice, same", "needs a kind"),
+        ("fnc twice, twice", "E_LINK_DUP_BINDING"),
+        ("fnc twice, hidden", "private"),
+        ("fnc twice, Square", "E_IMPORT"),
+    ] {
+        let source = format!("import {list} from \"./lib/s.atto\";\n{main}");
+        let error = refused(&source, &files);
+        assert!(error.contains(reason), "{list}: {error}");
+    }
+}
+
+#[test]
+fn modules_of_one_file_are_imported_together() {
+    let library = "define module a as pub fnc one(): int { return 1; } end
+        define module b.c as pub fnc two(): int { return 2; } end
+        pub fnc three(): int { return 3; }";
+    let source = "import module (a as first, b.c), fnc three from \"./lib/m.atto\";
+        pub fnc main(): int { return first.one() * 100 + b.c.two() * 10 + three(); }";
+    assert_eq!(run_package(source, &[("lib/m.atto", library)]), Some(123));
+    let library = "define module m as pub fnc one(): int { return 1; } end
+        pub type Count = int;";
+    let source = "import module m, type Count from \"./lib/m.atto\";
+        pub fnc main(): int { val Count n = m.one(); return n; }";
+    assert_eq!(run_package(source, &[("lib/m.atto", library)]), Some(1));
+}
+
+#[test]
+fn a_file_imports_many_names() {
+    let program = |count: usize| {
+        let library: String = (0..count)
+            .map(|n| format!("pub fnc f{n}(): int {{ return {n}; }}\n"))
+            .collect();
+        let names: Vec<String> = (0..count).map(|n| format!("f{n}")).collect();
+        let calls: Vec<String> = names.iter().map(|name| format!("{name}()")).collect();
+        let source = format!(
+            "import fnc {} from \"./lib/m.atto\";\npub fnc main(): int {{ return {}; }}",
+            names.join(", "),
+            calls.join(" + ")
+        );
+        (source, library)
+    };
+    let (source, library) = program(40);
+    assert_eq!(run_package(&source, &[("lib/m.atto", &library)]), Some(780));
+    let (source, library) = program(65);
+    let error = refused(&source, &[("lib/m.atto", &library)]);
+    assert!(error.contains("E_LINK_IMPORT_LIMIT"), "{error}");
+}

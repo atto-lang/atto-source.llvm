@@ -4,6 +4,9 @@
 use crate::frontend::{
     DEFAULT_NAMESPACE, line_break_width, quoted_source::scan_quoted, skip_block_comment,
 };
+#[path = "import_statement.rs"]
+mod import_statement;
+
 use crate::functional_pipelines;
 use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 use crate::open_source_file;
@@ -12,11 +15,12 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-const MAX_IMPORTS: usize = 8;
+/// Imported names in one file.
+const MAX_IMPORTS: usize = 64;
 const MAX_MODULE_BYTES: u64 = 16 * 1024;
 const MAX_NOMINAL_MODULE_BYTES: u64 = 64 * 1024;
-const MAX_SOURCE_GRAPH_EDGES: usize = 32;
-const MAX_EXPANDED_SOURCE_GRAPH_EDGES: usize = 512;
+const MAX_SOURCE_GRAPH_EDGES: usize = 256;
+const MAX_EXPANDED_SOURCE_GRAPH_EDGES: usize = 1024;
 const MAX_SOURCE_GRAPH_DEPTH: usize = 16;
 const MAX_MANIFEST_BYTES: u64 = 4096;
 const MAX_SPECIFIER_BYTES: usize = 256;
@@ -259,7 +263,7 @@ pub(crate) struct ImportHeader<'a> {
 }
 
 pub(crate) fn source_with_import_header(source: &str) -> Result<Option<ImportHeader<'_>>, String> {
-    if !source.contains("import ") {
+    if !source.contains("import") {
         return Ok(None);
     }
     let bytes = source.as_bytes();
@@ -295,7 +299,12 @@ pub(crate) fn source_with_import_header(source: &str) -> Result<Option<ImportHea
         } else if matches!(bytes[at], b' ' | b'\t') {
             at += 1;
         } else {
-            if at_line_start && bytes[at..].starts_with(b"import ") {
+            let import = bytes[at..].strip_prefix(b"import");
+            if at_line_start
+                && import
+                    .and_then(<[u8]>::first)
+                    .is_some_and(u8::is_ascii_whitespace)
+            {
                 if offsets.len() == MAX_IMPORTS {
                     return Err("E_LINK_IMPORT_LIMIT".into());
                 }
@@ -334,18 +343,37 @@ fn split_entry(header: ImportHeader<'_>) -> Result<(String, Vec<NamedImport>), S
         while end < source.len() && line_break_width(bytes, end) == 0 {
             end += 1;
         }
-        let next = end + line_break_width(bytes, end);
+        let mut next = end + line_break_width(bytes, end);
         if let Some(offset) = offsets.next_if(|offset| *offset < end) {
             if declarations_started {
                 return Err("E_LINK_IMPORT_ORDER".into());
             }
-            let item = parse_import_line(&source[offset..end])?;
-            if !unique.insert(item.local_name.clone()) {
-                return Err("E_LINK_DUP_BINDING".into());
+            let (statement, after) = import_statement::read(source, offset)?;
+            while end < after || end < source.len() && line_break_width(bytes, end) == 0 {
+                end += 1;
             }
-            imports.push(item);
-            // Preserve the line boundary so a removed import cannot merge tokens.
-            stripped.push_str(&source[end..next]);
+            next = end + line_break_width(bytes, end);
+            let rest = source[after..end].trim();
+            if !rest.is_empty() && !rest.starts_with("//") {
+                return Err("E_LINK_IMPORT_SYNTAX: an import ends its line".into());
+            }
+            for import in import_statement::split(&statement)? {
+                let item = parse_import_line(&import)?;
+                if !unique.insert(item.local_name.clone()) {
+                    return Err("E_LINK_DUP_BINDING".into());
+                }
+                imports.push(item);
+            }
+            if imports.len() > MAX_IMPORTS {
+                return Err("E_LINK_IMPORT_LIMIT".into());
+            }
+            // Keep the line breaks, so that later lines keep their numbers and
+            // a removed import cannot merge tokens.
+            stripped.extend(
+                source[start..next]
+                    .chars()
+                    .filter(|c| matches!(c, '\r' | '\n')),
+            );
         } else {
             let line = &source[start..next];
             let trimmed = line.trim();
@@ -953,7 +981,9 @@ fn declared_names(source: &str) -> Result<(Header, HashSet<String>), String> {
         let before = &words[..at];
         let declares = matches!(
             before,
-            [.., "define", "module"] | [.., "define", "pub", "module"]
+            [.., "define", "module"]
+                | [.., "define", "pub", "module"]
+                | [.., "define", "pub", "pkg", "module"]
         );
         if declares && !matches!(before, [.., "internal", "define", "module"]) {
             names.insert((*word).to_owned());
@@ -1281,6 +1311,11 @@ fn package_files(package: &PackageRoot, module_bytes: u64) -> Result<Vec<Candida
     Ok(files)
 }
 
+/// Two files are in one package when its manifest is in the same folder.
+fn package_name(package: &PackageRoot) -> String {
+    package.directory.display().to_string()
+}
+
 fn scope_name(package: &PackageRoot, namespace: &str) -> String {
     format!("{}:{namespace}", package.directory.display())
 }
@@ -1292,8 +1327,16 @@ fn mentions_declaration(source: &str, used: &HashSet<String>) -> bool {
         words.windows(2).any(|pair| {
             matches!(
                 pair[0],
-                "fnc" | "routine" | "class" | "struct" | "interface" | "enum" | "actor" | "type"
-            ) && used.contains(pair[1])
+                "fnc"
+                    | "routine"
+                    | "class"
+                    | "struct"
+                    | "interface"
+                    | "enum"
+                    | "actor"
+                    | "type"
+                    | "module"
+            ) && used.contains(pair[1].split('.').next().unwrap_or(pair[1]))
         })
     })
 }
@@ -1440,6 +1483,8 @@ impl SourceGraph<'_> {
                     source_identity: Some(file.path.clone()),
                     scope: Some(scope.clone()),
                     importer_scope: entry_scope.map(str::to_owned),
+                    package: Some(package_name(package)),
+                    importer_package: Some(package_name(root)),
                 };
                 let mut new = Vec::new();
                 loaded_files(std::slice::from_ref(&unit), &mut new);
@@ -1464,6 +1509,8 @@ impl SourceGraph<'_> {
             return Err("E_LINK_SOURCE_GRAPH_DEPTH".into());
         }
         let mut units = Vec::with_capacity(imports.len());
+        // The unit that already holds the imports of each file.
+        let mut read: HashMap<PathBuf, usize> = HashMap::new();
         for import in imports {
             self.expanded_edges += 1;
             self.edges
@@ -1497,6 +1544,8 @@ impl SourceGraph<'_> {
                     source_identity: None,
                     scope: None,
                     importer_scope: None,
+                    package: None,
+                    importer_package: root.map(package_name),
                 });
                 continue;
             }
@@ -1529,6 +1578,30 @@ impl SourceGraph<'_> {
             } else {
                 (resolve_import(entry, root, &import.specifier)?, None, root)
             };
+            // Another name of a file that this file already imports from. The
+            // typed graph reads the imports of a file once.
+            if let Some(first) = read.get(&path).filter(|_| !scalar) {
+                let first: &LinkedUnit = &units[*first];
+                let (source, scope) = (first.source.clone(), first.scope.clone());
+                let namespace = namespace
+                    .map(|key| published_header(owner, &path, &source, key))
+                    .transpose()?;
+                units.push(LinkedUnit {
+                    kind: import.kind,
+                    exported_name,
+                    local_name: import.local_name,
+                    expected_namespace: namespace,
+                    compiler_owned: false,
+                    source,
+                    imports: Vec::new(),
+                    source_identity: Some(path),
+                    scope,
+                    importer_scope: importer_scope.map(str::to_owned),
+                    package: Some(package_name(owner)),
+                    importer_package: Some(package_name(root)),
+                });
+                continue;
+            }
             // The scalar graph has no staged initializer SCC lowering. Detect
             // cycles using the resolved file identity, before reading a peer.
             if !self.visiting.insert(path.clone()) {
@@ -1546,6 +1619,7 @@ impl SourceGraph<'_> {
             };
             let imports = self.resolve(&path, Some(owner), scope.as_deref(), imports, depth + 1)?;
             self.visiting.remove(&path);
+            read.insert(path.clone(), units.len());
             units.push(LinkedUnit {
                 kind: import.kind,
                 exported_name,
@@ -1557,6 +1631,8 @@ impl SourceGraph<'_> {
                 source_identity: Some(path),
                 scope,
                 importer_scope: importer_scope.map(str::to_owned),
+                package: Some(package_name(owner)),
+                importer_package: Some(package_name(root)),
             });
         }
         Ok(units)

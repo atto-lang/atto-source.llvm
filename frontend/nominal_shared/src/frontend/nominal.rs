@@ -48,6 +48,8 @@ mod errors;
 #[path = "nominal_function.rs"]
 mod function;
 pub use function::Targets;
+#[allow(unused_imports)] // Used by the copy in atto-source.rs.
+pub use interface::{ActorInterface, ActorKind, ActorType};
 #[path = "nominal_actor.rs"]
 mod generic_actor;
 #[path = "nominal_generics.rs"]
@@ -56,6 +58,9 @@ mod generics;
 mod held;
 #[path = "nominal_inference.rs"]
 mod inference;
+#[allow(dead_code)]
+#[path = "nominal_interface.rs"]
+mod interface;
 #[path = "nominal_inverted.rs"]
 mod inverted;
 #[path = "nominal_mail.rs"]
@@ -290,7 +295,7 @@ struct Parameter {
 struct RawField {
     name: String,
     ty: TypeSyntax,
-    public: bool,
+    public: Visibility,
     mutable: bool,
     writable_ref: bool,
     init: Option<Expr>,
@@ -302,7 +307,7 @@ struct RawClass {
     type_parameters: Vec<generics::TypeParameter>,
     /// A concrete copy of a generic class.
     copy: bool,
-    public: bool,
+    public: Visibility,
     /// Declared as a struct: built by a field literal, never by `new`.
     value_type: bool,
     /// Declared `inverted`: collections of it are stored in columns.
@@ -318,7 +323,7 @@ struct RawInterface {
     name: String,
     /// Not empty only for a generic interface, like `RawClass::type_parameters`.
     type_parameters: Vec<generics::TypeParameter>,
-    public: bool,
+    public: Visibility,
     parents: Vec<TypeSyntax>,
     methods: Vec<RawInterfaceMethod>,
 }
@@ -331,7 +336,7 @@ struct RawInterfaceMethod {
 }
 #[derive(Clone)]
 struct RawConstructor {
-    public: bool,
+    public: Visibility,
     /// Written `private`: only the class itself may call it.
     class_only: bool,
     params: Vec<Parameter>,
@@ -346,7 +351,7 @@ struct RawFunction {
     copy: bool,
     type_parameter: Option<String>,
     lifetimes: Vec<String>,
-    public: bool,
+    public: Visibility,
     receiver: Receiver,
     routine: bool,
     suspends: bool,
@@ -359,7 +364,7 @@ struct RawFunction {
 #[derive(Clone)]
 struct RawActor {
     name: String,
-    public: bool,
+    public: Visibility,
     contract: Option<(TypeSyntax, TypeSyntax)>,
     pipe_contract: Option<(TypeSyntax, TypeSyntax)>,
     isolated: bool,
@@ -525,11 +530,23 @@ fn fails(statement: &Stmt) -> bool {
     }
 }
 
+/// Who may use a declaration or a member, besides its own file or class.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Visibility {
+    /// No keyword: for a top-level declaration, the files of the namespace.
+    Private,
+    /// `pub[pkg]`: the files of the package.
+    Package,
+    /// `pub`.
+    Public,
+}
+
 /// Which other files of its namespace may use a file's declarations.
 #[derive(Clone, Default)]
 struct Reach {
     /// The namespace with its package. `None` is a file on its own.
     scope: Option<String>,
+    package: Option<String>,
     /// The members of a module need `pub`, whoever asks.
     module: bool,
     /// Top-level declarations written `internal`.
@@ -546,6 +563,18 @@ impl Reach {
             && self.scope == with.scope
             && !self.internal.contains(name)
     }
+    /// Whether `user` may use the top-level `name` of this file.
+    fn admits(&self, name: &str, visibility: Visibility, user: &Reach) -> bool {
+        self.opens(visibility, user) || self.shares(name, user)
+    }
+    /// Whether `visibility` opens a declaration of this file to `user`.
+    fn opens(&self, visibility: Visibility, user: &Reach) -> bool {
+        match visibility {
+            Visibility::Private => false,
+            Visibility::Package => self.package.is_some() && self.package == user.package,
+            Visibility::Public => true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -553,7 +582,9 @@ struct RawUnit {
     reach: Reach,
     namespace: Option<String>,
     module: Option<(String, bool)>,
-    // Modules declared inside the program's own file, in source order.
+    /// Whether the module is `internal` to its file.
+    internal_module: bool,
+    // Modules declared in the file, in source order.
     file_modules: Vec<RawUnit>,
     classes: Vec<RawClass>,
     interfaces: Vec<RawInterface>,
@@ -566,7 +597,7 @@ struct RawUnit {
     /// `T` of every written `InvertedArray<T>`.
     stores: Vec<TypeSyntax>,
     /// Type aliases and whether each is public, until `alias::expand`.
-    aliases: Vec<(String, TypeSyntax, bool)>,
+    aliases: Vec<(String, TypeSyntax, Visibility)>,
     imports: HashMap<String, usize>,
     /// Imports of one declaration.
     named: namespace::Named,
@@ -616,6 +647,14 @@ fn is_minimum_magnitude(token: &str) -> bool {
 
 impl Parser {
     fn new(source: &str, imports: &[LinkedUnit]) -> Result<Self, String> {
+        Self::with_modules(source, imports, std::iter::empty())
+    }
+    /// `shared` are the dotted modules of other files seen without an import.
+    fn with_modules<'a>(
+        source: &str,
+        imports: &'a [LinkedUnit],
+        shared: impl Iterator<Item = &'a str>,
+    ) -> Result<Self, String> {
         let modules = imports
             .iter()
             .filter(|unit| {
@@ -624,7 +663,8 @@ impl Parser {
                     LinkedImportKind::Module | LinkedImportKind::Namespace
                 )
             })
-            .map(|unit| unit.local_name.as_str());
+            .map(|unit| unit.local_name.as_str())
+            .chain(shared);
         Ok(Self {
             tokens: crate::module_names::normalize(lex(source)?, modules).map_err(error)?,
             at: 0,
@@ -811,7 +851,7 @@ impl Parser {
                 if args.len() == 4 {
                     return Err(error("type argument limit"));
                 }
-                args.push(self.ty(depth + 1)?);
+                args.push(self.type_argument(depth + 1)?);
                 if !self.eat(",") {
                     break;
                 }
@@ -1338,6 +1378,13 @@ impl Parser {
                 let index = self.expr(0, depth + 1)?;
                 self.need("]")?;
                 value = Expr::Index(Box::new(value), Box::new(index));
+                continue;
+            }
+            if let Some(owner) = self.variant_owner(&value) {
+                value = owner;
+                continue;
+            }
+            if self.variant_clause(&mut value)? {
                 continue;
             }
             if let Some(arguments) = self.call_type_arguments(&value) {
@@ -2097,7 +2144,7 @@ impl Parser {
     fn function(
         &mut self,
         name: String,
-        public: bool,
+        public: Visibility,
         method: bool,
         routine: bool,
     ) -> Result<RawFunction, String> {
@@ -2197,7 +2244,7 @@ impl Parser {
             body,
         })
     }
-    fn class(&mut self, public: bool) -> Result<RawClass, String> {
+    fn class(&mut self, public: Visibility) -> Result<RawClass, String> {
         let name = self.name()?;
         errors::reserved(&name)?;
         self.cover_type(Some(("class", &name)));
@@ -2223,8 +2270,8 @@ impl Parser {
         let mut constructor = None;
         while !self.eat("end") {
             let member = self.at;
-            let member_public = self.eat("pub");
-            let class_only = !member_public && self.eat("private");
+            let member_public = self.visibility()?;
+            let class_only = member_public == Visibility::Private && self.eat("private");
             if matches!(self.peek(), "val" | "final" | "let") {
                 let mutable = self.eat("let");
                 let permits_mut = mutable || self.eat("val");
@@ -2303,9 +2350,6 @@ impl Parser {
                 }
                 let method = self.name()?;
                 let mut function = self.function(method, member_public, !static_method, false)?;
-                if !function.type_parameters.is_empty() {
-                    return Err(error(generics::GENERIC_METHOD));
-                }
                 function.static_method = static_method;
                 function.suspends = suspends;
                 methods.push(function);
@@ -2332,7 +2376,7 @@ impl Parser {
             extends,
         })
     }
-    fn interface(&mut self, public: bool) -> Result<RawInterface, String> {
+    fn interface(&mut self, public: Visibility) -> Result<RawInterface, String> {
         let name = self.name()?;
         errors::reserved(&name)?;
         let type_parameters = self.type_parameters()?;
@@ -2353,6 +2397,9 @@ impl Parser {
         while !self.eat("end") {
             self.eat("pub");
             let name = self.name()?;
+            if self.peek() == "<" {
+                return Err(error(generics::INTERFACE_METHOD));
+            }
             let (params, receiver) = self.parameters(true)?;
             if !self.eat(":") {
                 self.need("->")?;
@@ -2377,7 +2424,7 @@ impl Parser {
             methods,
         })
     }
-    fn actor(&mut self, public: bool) -> Result<RawActor, String> {
+    fn actor(&mut self, public: Visibility) -> Result<RawActor, String> {
         let isolated = self.eat("isolated");
         let serial = if isolated { false } else { self.eat("serial") };
         let unary = !isolated && !serial && self.eat("unary");
@@ -2624,10 +2671,27 @@ impl Parser {
             )),
         }
     }
+    /// `pub`, `pub[pkg]` or nothing.
+    fn visibility(&mut self) -> Result<Visibility, String> {
+        if !self.eat("pub") {
+            return Ok(Visibility::Private);
+        }
+        if matches!(self.peek(), "[" | "(") {
+            let package = self.eat("[") && self.eat("pkg") && self.eat("]");
+            return package.then_some(Visibility::Package).ok_or_else(|| {
+                error("E_VISIBILITY: only `pub` and `pub[pkg]` are visibility keywords")
+            });
+        }
+        Ok(Visibility::Public)
+    }
     fn at_module(&self) -> bool {
         let word = |offset| self.tokens.get(self.at + offset).map(String::as_str);
-        word(0) == Some("define")
-            && (word(1) == Some("module") || (word(1) == Some("pub") && word(2) == Some("module")))
+        let marker = match (word(1), word(2)) {
+            (Some("pub"), Some("[")) => 4,
+            (Some("pub"), _) => 1,
+            _ => 0,
+        };
+        word(0) == Some("define") && word(1 + marker) == Some("module")
     }
     fn unit_body(&mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
         let namespace_header = if self.eat("use") {
@@ -2650,16 +2714,15 @@ impl Parser {
         };
         let module = if module {
             if !self.at_module() {
-                return Err(error(
-                    "an imported module file must start with its module; import a file without one as a namespace",
-                ));
+                return Err(error("a compiler library must start with its module"));
             }
             self.need("define")?;
-            let public = self.eat("pub");
+            let public = self.visibility()?;
             self.need("module")?;
             let name = self.name()?;
             self.need("as")?;
-            Some((name, public))
+            // Every file of the package may use a plain module as well.
+            Some((name, public == Visibility::Public))
         } else {
             None
         };
@@ -2691,7 +2754,9 @@ impl Parser {
                 }
                 let outer = std::mem::take(&mut self.targets);
                 let outer_stores = std::mem::take(&mut self.stores);
-                file_modules.push(self.unit_body(true, false)?);
+                let mut module = self.unit_body(true, false)?;
+                module.internal_module = internal_module;
+                file_modules.push(module);
                 self.targets = outer;
                 self.stores = outer_stores;
                 continue;
@@ -2699,7 +2764,7 @@ impl Parser {
             if module.is_none() && self.eat("internal") {
                 internal.insert(self.internal_name()?);
             }
-            let mut public = self.eat("pub");
+            let mut public = self.visibility()?;
             if self.eat("declare") {
                 self.need("actor")?;
                 declared.push(self.name()?);
@@ -2711,7 +2776,7 @@ impl Parser {
                 grouped.extend(block.first().map(|method| method.owner.clone()));
                 methods.extend(block);
             } else if self.eat("define") {
-                public |= self.eat("pub");
+                public = public.max(self.visibility()?);
                 if self.eat("state") {
                     self.need("on")?;
                     self.need("actor")?;
@@ -2730,6 +2795,10 @@ impl Parser {
                     enums.push(self.enumeration(public)?);
                 } else if self.eat("interface") {
                     interfaces.push(self.interface(public)?);
+                } else if self.peek() == "untrusted" {
+                    return Err(error(
+                        "an untrusted actor runs only inside a tenant VM, which this program is not",
+                    ));
                 } else if matches!(
                     self.peek(),
                     "actor" | "isolated" | "serial" | "unary" | "shared"
@@ -2833,6 +2902,8 @@ impl Parser {
         if allow_library
             && file_modules.len() == 1
             && classes.is_empty()
+            && errors.is_empty()
+            && aliases.is_empty()
             && enums.is_empty()
             && interfaces.is_empty()
             && actors.is_empty()
@@ -2845,12 +2916,14 @@ impl Parser {
         Ok(RawUnit {
             reach: Reach {
                 scope: None,
+                package: None,
                 module: module.is_some(),
                 internal,
             },
             uses_http,
             namespace,
             module,
+            internal_module: false,
             file_modules,
             classes,
             interfaces,
@@ -2873,24 +2946,20 @@ struct ModuleGraph {
     units: Vec<RawUnit>,
     paths: HashMap<PathBuf, usize>,
     libraries: HashMap<String, usize>,
+    /// The modules of files that hold more than one module.
+    modules: HashMap<(PathBuf, String), usize>,
+    dotted: namespace::DottedModules,
     /// Files that an import binds as a whole.
     bound: HashSet<usize>,
 }
 impl ModuleGraph {
-    /// Adds the program's file and the modules declared in it. A file module
-    /// sees the file's imports and the modules written before it.
-    fn add_root(&mut self, mut root: RawUnit) -> usize {
-        for mut module in std::mem::take(&mut root.file_modules) {
-            module.imports = root.imports.clone();
-            module.named = root.named.clone();
-            module.reach.scope.clone_from(&root.reach.scope);
-            let name = module.module.as_ref().map(|(name, _)| name.clone());
-            root.imports
-                .extend(name.map(|name| (name, self.units.len())));
-            self.units.push(module);
+    /// Adds the program's file and the modules declared in it.
+    fn add_root(&mut self, mut root: RawUnit) -> Result<usize, String> {
+        for module in std::mem::take(&mut root.file_modules) {
+            self.add_file_module(&mut root, module)?;
         }
         self.units.push(root);
-        self.units.len() - 1
+        Ok(self.units.len() - 1)
     }
     fn imported(&mut self, unit: &LinkedUnit) -> Result<usize, String> {
         if unit.compiler_owned {
@@ -2907,7 +2976,7 @@ impl ModuleGraph {
                 "flow" => Some(cli::Provider::Flow),
                 _ => None,
             };
-            Self::validate_export(&parsed, unit)?;
+            Self::validate_export(&parsed, (false, None), unit)?;
             self.bind_imports(&mut parsed, &unit.imports)?;
             let index = self.units.len();
             self.units.push(parsed);
@@ -2918,18 +2987,65 @@ impl ModuleGraph {
             .source_identity
             .as_ref()
             .ok_or_else(|| error("missing resolved source identity"))?;
-        if let Some(index) = self.paths.get(path).copied() {
-            Self::validate_export(&self.units[index], unit)?;
-            return Ok(index);
+        let module = (path.clone(), unit.exported_name.clone());
+        if let Some(file) = self.paths.get(path).copied() {
+            let found = self.modules.get(&module).copied();
+            let exported = found.map(|index| &self.units[index]);
+            let parsed = &self.units[file];
+            let modules = self.modules.keys().any(|(other, _)| other == path);
+            let modules = modules || parsed.module.is_some();
+            Self::validate_export(parsed, (modules, exported), unit)?;
+            return Ok(found
+                .filter(|_| unit.kind == LinkedImportKind::Module)
+                .unwrap_or(file));
         }
-        let module = unit.kind == LinkedImportKind::Module;
-        let mut parsed = Parser::new(&unit.source, &unit.imports)?.unit(module, false)?;
-        Self::validate_export(&parsed, unit)?;
+        let mut parsed = {
+            let shared = self.dotted.seen_from(unit.scope.as_deref());
+            Parser::with_modules(&unit.source, &unit.imports, shared)?.unit(false, true)?
+        };
+        let mut modules = parsed.file_modules.iter();
+        let exported = modules.find(|inner| inner.is_module(&module.1));
+        let modules = parsed.module.is_some() || !parsed.file_modules.is_empty();
+        Self::validate_export(&parsed, (modules, exported), unit)?;
         self.bind_imports(&mut parsed, &unit.imports)?;
         parsed.reach.scope.clone_from(&unit.scope);
+        parsed.reach.package.clone_from(&unit.package);
+        for mut inner in std::mem::take(&mut parsed.file_modules) {
+            inner.namespace.clone_from(&parsed.namespace);
+            let Some((name, _)) = inner.module.clone() else {
+                continue;
+            };
+            let index = self.add_file_module(&mut parsed, inner)?;
+            self.modules.insert((path.clone(), name), index);
+        }
         let index = self.units.len();
         self.units.push(parsed);
         self.paths.insert(path.clone(), index);
+        Ok(self
+            .modules
+            .get(&module)
+            .copied()
+            .filter(|_| unit.kind == LinkedImportKind::Module)
+            .unwrap_or(index))
+    }
+    /// Adds a module declared in `file`. It sees the file's imports and the
+    /// modules written before it.
+    fn add_file_module(
+        &mut self,
+        file: &mut RawUnit,
+        mut module: RawUnit,
+    ) -> Result<usize, String> {
+        module.imports = file.imports.clone();
+        module.named = file.named.clone();
+        module.reach.scope.clone_from(&file.reach.scope);
+        module.reach.package.clone_from(&file.reach.package);
+        let index = self.units.len();
+        if let Some((name, _)) = &module.module
+            && file.imports.insert(name.clone(), index).is_some()
+        {
+            return Err(error("duplicate module binding"));
+        }
+        self.units.push(module);
         Ok(index)
     }
     /// A namespace import binds one file, so no other imported file may add to
@@ -2965,7 +3081,13 @@ impl ModuleGraph {
             let Some(scope) = unit.reach.scope.as_deref() else {
                 continue;
             };
-            if unit.reach.module {
+            if let Some((name, _)) = &unit.module {
+                let internal = unit.internal_module;
+                let key = (scope, name.clone());
+                let (first, first_internal) = *seen.entry(key).or_insert((index, internal));
+                if self.file(first) != self.file(index) && !(internal && first_internal) {
+                    return Err(self.duplicate_name(name, first, index));
+                }
                 continue;
             }
             let classes = unit.classes.iter().map(|class| class.name.as_str());
@@ -2994,28 +3116,46 @@ impl ModuleGraph {
                 let internal = unit.reach.internal.contains(name);
                 let (first, first_internal) =
                     *seen.entry((scope, key)).or_insert((index, internal));
-                if first != index && !(internal && first_internal) {
-                    return Err(error(format!(
-                        "E_DUPLICATE_NAME: {name} is declared in two files of one namespace: {} and {}",
-                        self.file(first),
-                        self.file(index)
-                    )));
+                if first != index
+                    && !(internal && first_internal)
+                    && (self.units[first].module.is_none() || self.file(first) != self.file(index))
+                {
+                    return Err(self.duplicate_name(name, first, index));
                 }
             }
         }
         Ok(())
     }
+    fn duplicate_name(&self, name: &str, first: usize, second: usize) -> String {
+        error(format!(
+            "E_DUPLICATE_NAME: {name} is declared in two files of one namespace: {} and {}",
+            self.file(first),
+            self.file(second)
+        ))
+    }
     fn file(&self, unit: usize) -> String {
-        let path = self.paths.iter().find(|(_, index)| **index == unit);
+        let files = self.paths.iter().map(|(path, index)| (path, *index));
+        let modules = self.modules.iter().map(|((path, _), index)| (path, *index));
+        let path = files.chain(modules).find(|(_, index)| *index == unit);
         path.map_or("the program's file".into(), |(path, _)| {
             path.display().to_string()
         })
     }
-    fn validate_export(parsed: &RawUnit, unit: &LinkedUnit) -> Result<(), String> {
+    /// Checks an import of a file: whether it holds modules, and the one of
+    /// that name if it holds several.
+    fn validate_export(
+        parsed: &RawUnit,
+        (modules, module): (bool, Option<&RawUnit>),
+        unit: &LinkedUnit,
+    ) -> Result<(), String> {
+        // A file loaded for its namespace is not bound to a name.
+        if unit.local_name.starts_with('$') {
+            return Ok(());
+        }
         if unit.kind != LinkedImportKind::Module {
-            if parsed.module.is_some() || !parsed.file_modules.is_empty() {
+            if unit.kind == LinkedImportKind::Namespace && modules {
                 return Err(error(
-                    "only the modules of a file that declares modules can be imported yet",
+                    "a file that declares modules cannot be imported as a namespace yet",
                 ));
             }
             if unit.kind != LinkedImportKind::Namespace {
@@ -3033,10 +3173,16 @@ impl ModuleGraph {
                 _ => Ok(()),
             };
         }
+        if !modules && !unit.compiler_owned {
+            return Err(error(
+                "the file declares no module; import a file without one as a namespace",
+            ));
+        }
         // A file path never leaves its package, so only an import from another
         // package, which has an expected namespace, needs the module to be `pub`.
         let needs_public = unit.expected_namespace.is_some() && !unit.compiler_owned;
-        if parsed
+        if module
+            .unwrap_or(parsed)
             .module
             .as_ref()
             .is_none_or(|(name, public)| name != &unit.exported_name || (!public && needs_public))
@@ -3537,6 +3683,9 @@ pub struct Program {
     pub threads: Vec<ThreadEntry>,
     pub serve_callbacks: Vec<usize>,
     pub mail_actors: Vec<MailActorProgram>,
+    /// The actors another host could run, in source order.
+    #[allow(dead_code)]
+    pub actor_interfaces: Vec<ActorInterface>,
     /// The code word and name of each error class, to report an uncaught one.
     pub errors: Vec<(i64, String)>,
 }
@@ -3618,13 +3767,13 @@ impl TypedValue {
 struct Field {
     name: String,
     ty: Ty,
-    public: bool,
+    public: Visibility,
     mutable: bool,
     writable_ref: bool,
     init: Option<Expr>,
 }
 struct Interface {
-    public: bool,
+    public: Visibility,
     /// Every interface this one extends, directly or not.
     ancestors: Vec<usize>,
     methods: HashMap<(String, usize), InterfaceMethod>,
@@ -3650,7 +3799,7 @@ impl InterfaceMethod {
 struct Class {
     name: String,
     unit: usize,
-    public: bool,
+    public: Visibility,
     value_type: bool,
     inverted: bool,
     /// The class behind `InvertedArray` of this one.
@@ -3727,7 +3876,7 @@ struct Signature {
     unit: usize,
     owner: Option<usize>,
     constructor: Option<usize>,
-    public: bool,
+    public: Visibility,
     routine: bool,
     suspends: bool,
     actor: Option<usize>,
@@ -4415,7 +4564,7 @@ impl Declarations {
                 || self.units.len() != 1
                 || self.units[unit].module.is_some()
                 || function.name.starts_with('$')
-                || (owner.is_none() && function.public)
+                || (owner.is_none() && function.public != Visibility::Private)
             {
                 return Err(error(
                     "E_LIFETIME: elided field result requires a synchronous single-file checked callable",
@@ -4426,7 +4575,7 @@ impl Declarations {
                 .map(Some);
         }
         if owner.is_some()
-            || function.public
+            || function.public != Visibility::Private
             || function.routine
             || function.suspends
             || function.static_method
@@ -4545,7 +4694,7 @@ impl Declarations {
         if !matches!(receiver.as_ref(), Expr::Name(name) if name == origin)
             || !self.classes[parent_class].fields.iter().any(|candidate| {
                 candidate.name == *field
-                    && (candidate.public || owner == Some(parent_class))
+                    && (candidate.public == Visibility::Public || owner == Some(parent_class))
                     && candidate.ty == result
             })
         {
@@ -4747,7 +4896,7 @@ impl Declarations {
         // Arbitrary generic members, owned generic returns and generic
         // module exports still require their own effect/type contracts.
         if owner.is_some()
-            || function.public
+            || function.public != Visibility::Private
             || function.routine
             || function.suspends
             || function.static_method
@@ -5190,19 +5339,22 @@ impl Declarations {
                         "actor {qualified}: only a general actor, whose receive takes ActorMail<T>, can migrate its state yet"
                     )));
                 }
+                if actor.isolated {
+                    // Never run it on the shared carriers instead.
+                    return Err(error(format!(
+                        "actor {qualified}: only a general actor, whose receive takes ActorMail<T>, can be isolated yet"
+                    )));
+                }
                 if actor.on_start.is_some() {
                     return Err(error("actor declares both init and on_start"));
                 }
                 let id = result.actors.len();
                 let index = result.functions.len();
                 let generic = if let Some((request, reply)) = actor.contract {
-                    if actor.isolated
-                        || actor.members.iter().any(|(member, _)| member.suspends)
+                    if actor.members.iter().any(|(member, _)| member.suspends)
                         || actor.receive.suspends
                     {
-                        return Err(error(
-                            "generic actor isolation/member suspension profile unavailable",
-                        ));
+                        return Err(error("generic actor member suspension profile unavailable"));
                     }
                     let message = result.resolve_member(unit, &request)?;
                     let reply = result.resolve_member(unit, &reply)?;
@@ -5674,7 +5826,7 @@ impl Declarations {
                 } else {
                     Loan::Borrow
                 };
-                if !implementation.public
+                if implementation.public != Visibility::Public
                     || implementation.params.first().map(|param| param.loan) != Some(receiver)
                     || implementation.result != contract.result
                     || implementation.params[1..]
@@ -6771,6 +6923,9 @@ impl<'d> Checker<'d> {
             let value = Self::returned(scope, value);
             return self.expression_expected(scope, &value, expected);
         }
+        if let Some(value) = self.open_variant(scope, expr, expected)? {
+            return Ok(value);
+        }
         if let Some(ty) = expected
             && let Some(value) = self.function_value(scope, expr, ty)?
         {
@@ -6961,6 +7116,13 @@ impl<'d> Checker<'d> {
     fn guard_expression_allowed(expr: &Expr) -> bool {
         match expr {
             Expr::Int(_) | Expr::Bool(_) | Expr::Text(_) | Expr::Name(_) => true,
+            // `Poll<int>.Pending`, or `Poll.Pending` before its type is known.
+            Expr::Member(owner, _)
+                if matches!(owner.as_ref(), Expr::Type(_))
+                    || inference::open_site(owner).is_some() =>
+            {
+                true
+            }
             Expr::Member(receiver, _) => Self::guard_expression_allowed(receiver),
             Expr::Prefix(op, operand) => {
                 matches!(op.as_str(), "!" | "not" | "-" | "copy!!")
@@ -7237,7 +7399,7 @@ impl<'d> Checker<'d> {
             .enumerate()
             .find(|(_, candidate)| candidate.name == field)
             .ok_or_else(|| error("E_LIFETIME: unknown immediate result field"))?;
-        if !selected.public || selected.ty != Ty::Int {
+        if selected.public != Visibility::Public || selected.ty != Ty::Int {
             return Err(error(
                 "E_LIFETIME: result permits only an immediate public int field read",
             ));
@@ -7319,6 +7481,9 @@ impl<'d> Checker<'d> {
             && let Some((callee, site)) = inference::open_site(callee)
         {
             return self.open_call(scope, callee, site, args);
+        }
+        if let Some(value) = self.open_variant(scope, expr, None)? {
+            return Ok(value);
         }
         if let Some(value) = self.struct_literal(scope, expr)? {
             return Ok(value);
@@ -7687,7 +7852,10 @@ impl<'d> Checker<'d> {
                     // Like a function, a constructor without `pub` belongs to its module.
                     let own_module = signature.unit == self.signature.unit
                         && !self.declarations.class_only_constructors.contains(&class);
-                    if !signature.public && !own_module && self.signature.owner != Some(class) {
+                    if !self.opens(signature.public, signature.unit)
+                        && !own_module
+                        && self.signature.owner != Some(class)
+                    {
                         return Err(error("private explicit constructor"));
                     }
                     if arguments.len() != signature.params.len() {
@@ -7873,7 +8041,8 @@ impl<'d> Checker<'d> {
                             .ok_or_else(|| error("unknown moved field"))?;
                         let binding = Self::local(scope, name)?;
                         if !field.ty.owner()
-                            || (!field.public && self.signature.owner != Some(class))
+                            || (self.signature.owner != Some(class)
+                                && !self.opens(field.public, self.declarations.classes[class].unit))
                             || binding.access != Access::Own
                             || binding.moved_fields.contains(&index)
                             || self.temporary_loans.contains(&binding.index)
@@ -8529,9 +8698,7 @@ impl<'d> Checker<'d> {
                         .static_names
                         .get(&(class, name.clone(), args.len()))
                         .ok_or_else(|| error(format!("unknown static method or arity {name}")))?;
-                    if self.signature.owner != Some(class)
-                        && !self.declarations.functions[index].public
-                    {
+                    if self.signature.owner != Some(class) && !self.opens_function(index) {
                         return Err(error("private static method"));
                     }
                     index
@@ -8897,9 +9064,7 @@ impl<'d> Checker<'d> {
                         .get(&(class, name.clone(), args.len()))
                         .ok_or_else(|| error(format!("unknown method or arity {name}")))?;
                     self.declarations.uses_method(index);
-                    if self.signature.owner != Some(class)
-                        && !self.declarations.functions[index].public
-                    {
+                    if self.signature.owner != Some(class) && !self.opens_function(index) {
                         return Err(error("private method"));
                     }
                     let signature = &self.declarations.functions[index];
@@ -10616,7 +10781,12 @@ fn checked(
     require_entry: bool,
     report: Option<&mut BorrowReport<'_>>,
 ) -> Result<Option<Program>, String> {
-    let root = Parser::new(source, imports)?.unit(false, !require_entry)?;
+    let dotted = namespace::DottedModules::of(imports)?;
+    let scope = imports
+        .iter()
+        .find_map(|unit| unit.importer_scope.as_deref());
+    let root = Parser::with_modules(source, imports, dotted.seen_from(scope))?
+        .unit(false, !require_entry)?;
     checked_root(root, imports, require_entry, report)
 }
 
@@ -10626,7 +10796,10 @@ fn checked_root(
     require_entry: bool,
     mut report: Option<&mut BorrowReport<'_>>,
 ) -> Result<Option<Program>, String> {
-    let mut graph = ModuleGraph::default();
+    let mut graph = ModuleGraph {
+        dotted: namespace::DottedModules::of(imports)?,
+        ..ModuleGraph::default()
+    };
     let library_module = root.module.is_some();
     if !require_entry
         && !library_module
@@ -10641,6 +10814,9 @@ fn checked_root(
     targets::wrap_result_main(&mut root);
     graph.bind_imports(&mut root, imports)?;
     root.reach.scope = imports.iter().find_map(|unit| unit.importer_scope.clone());
+    root.reach.package = imports
+        .iter()
+        .find_map(|unit| unit.importer_package.clone());
     let mut names: HashSet<&str> = root.imports.keys().map(String::as_str).collect();
     for module in &root.file_modules {
         if let Some((name, _)) = &module.module
@@ -10649,9 +10825,10 @@ fn checked_root(
             return Err(error("duplicate module binding"));
         }
     }
-    let root_id = graph.add_root(root);
+    let root_id = graph.add_root(root)?;
     graph.check_whole_namespaces(root_id)?;
     graph.check_shared_names()?;
+    graph.share_modules();
     let mut pass = |units, answers: &_, found| {
         checked_units(
             units,
@@ -10664,7 +10841,11 @@ fn checked_root(
     let mut answers = inference::Answers::default();
     let generic = |unit: &RawUnit| {
         let mut functions = unit.functions.iter();
+        let mut enums = unit.enums.iter();
+        let mut methods = unit.classes.iter().flat_map(|class| &class.methods);
         functions.any(|function| !function.type_parameters.is_empty())
+            || methods.any(|method| !method.type_parameters.is_empty())
+            || enums.any(|item| !item.type_parameters.is_empty())
     };
     if !graph.units.iter().any(generic) {
         return pass(graph.units, &answers, Rc::default());
@@ -10709,7 +10890,7 @@ fn checked_units(
     };
     let root_suspends = if let Some(entry) = entry {
         let signature = &declarations.functions[entry];
-        if !signature.public
+        if signature.public != Visibility::Public
             || !signature.params.is_empty()
             || !matches!(signature.result, Ty::Int | Ty::Void)
         {
@@ -10904,10 +11085,12 @@ fn checked_units(
         ));
     }
     let mail_actors = declarations.mail_programs(&mail_tasks);
+    let actor_interfaces = declarations.actor_interfaces()?;
     let array_free = declarations.array_free_types();
     let threads = declarations.thread_entries.take();
     Ok(entry.map(|entry| Program {
         mail_actors,
+        actor_interfaces,
         errors: declarations.error_identities(),
         functions,
         array_free,
@@ -10952,6 +11135,48 @@ mod library_checks {
         return;
       }
     end"#;
+
+    #[test]
+    fn a_host_learns_the_types_an_actor_takes_keeps_and_answers() {
+        let program = parse(
+            r#"
+            define enum Job { Write { text: String }, Stop }
+            define actor Clerk as
+              let Job last = Job.Stop;
+              let Array<int> seen = new Array<int>();
+              init(String first): void { }
+              receive(ActorMail<Job | String> mail): void { }
+            end
+            define class Ask implements UnaryRequest<int> as pub val int value; end
+            define unary actor Adder receives Ask sends int as
+              receive(ActorMail<Ask> mail): int { return mail.value.value; }
+            end
+            pub fnc main(): int { return 0; }
+            "#,
+            &[],
+        )
+        .unwrap();
+        let names = |types: &[ActorType]| {
+            let names: Vec<_> = types.iter().map(|ty| ty.name.clone()).collect();
+            names.join(" ")
+        };
+        let [clerk, adder] = &program.actor_interfaces[..] else {
+            panic!("two actors")
+        };
+        assert_eq!((clerk.actor, clerk.name.as_str()), (0, "Clerk"));
+        assert!(matches!(clerk.kind, ActorKind::Mail(0)));
+        assert_eq!(names(&clerk.init), "String");
+        assert_eq!(clerk.messages.len(), 2);
+        assert!(clerk.messages[0].name.contains("Job"));
+        assert_eq!(clerk.messages[1].name, "String");
+        assert!(clerk.replies.is_empty());
+        let state: Vec<_> = clerk.state.iter().flatten().collect();
+        assert_eq!(state[0].name, clerk.messages[0].name);
+        assert_eq!(state[1].name, "[int]");
+        assert!(matches!(adder.kind, ActorKind::Request));
+        assert!(names(&adder.messages).contains("Ask"));
+        assert_eq!(names(&adder.replies), "int");
+    }
 
     #[test]
     fn spawn_supervisor_selection_is_explicit_and_authenticated() {
@@ -11417,6 +11642,8 @@ mod library_checks {
             source_identity: Some(PathBuf::from("/library.atto")),
             scope: None,
             importer_scope: None,
+            package: None,
+            importer_package: None,
         };
         let source = "pub fnc main(): int { val b = new library.Box(); return b.answer(); }";
         assert!(parse(source, &[imported("Entry")]).is_ok());

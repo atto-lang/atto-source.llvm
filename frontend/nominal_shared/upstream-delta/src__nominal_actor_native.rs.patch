@@ -27,12 +27,12 @@
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -407,3 +407,3 @@
+@@ -413,3 +413,3 @@
  impl TaskImports<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
          let mut import = |symbol, argc| declare(module, symbol, Linkage::Import, argc, &[I32]);
-@@ -419,3 +419,3 @@
+@@ -425,3 +425,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,

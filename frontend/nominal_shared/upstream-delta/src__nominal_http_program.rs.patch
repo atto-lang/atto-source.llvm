@@ -1,117 +1,22 @@
 --- a/src/nominal_http_program.rs
 +++ b/src/nominal_http_program.rs
-@@ -3,5 +3,6 @@
+@@ -3,6 +3,6 @@
  //! Root and actor continuation PCs represent compiled guest control flow.
+-use super::array_lifetime::{RECORDS, RoundFrees, TEXT};
 +use super::array_lifetime::{RoundFrees, RECORDS, TEXT};
  use super::*;
  use crate::nominal_frontend::{
 -    ActorSignature, CliOp, HttpOp, NioOp, SELECT_RESULT_SCHEMA, TrapLayers,
 +    ActorSignature, CliOp, HttpOp, NioOp, TrapLayers, SELECT_RESULT_SCHEMA,
  };
-@@ -98,2 +99,7 @@
- }
-+/// The functions that run inside this frame: where their slots are, and how many.
-+type InlineSlots = BTreeMap<usize, (i32, usize)>;
-+/// The loops whose rounds free their text and objects: which, and where the
-+/// marks are. A loop is known by its place in the program.
-+type RoundSlots = BTreeMap<*const Instruction, (RoundFrees, i32)>;
- impl RootLayout {
-@@ -104,4 +110,3 @@
-         graph: &FunctionGraph<'_>,
--    ) -> Result<(Self, BTreeMap<usize, i32>), String> {
--        let mut locals = i32::try_from(function.locals * 8).map_err(|e| e.to_string())?;
-+    ) -> Result<(Self, InlineSlots, RoundSlots), String> {
-         let mut inline_offsets = BTreeMap::new();
-@@ -118,9 +123,25 @@
-         }
-+        // A round may end after a suspension, so its marks are in the frame. Those
-+        // of a function that calls itself are saved with its other slots.
-+        let mut rounds = RoundSlots::new();
-+        let mut mark = |function, mut words: usize, offset: i32| {
-+            for (at, frees) in graph.handles.rounds(program, function) {
-+                let slot = i32::try_from(words * 8).map_err(|e| e.to_string())?;
-+                let slot = offset
-+                    .checked_add(slot)
-+                    .ok_or("E_HTTP_ROOT_ROUND_STORAGE")?;
-+                rounds.insert(std::ptr::from_ref(at), (frees, slot));
-+                words += 2;
-+            }
-+            Ok::<_, String>(words)
-+        };
-+        let words = mark(function, function.locals, 0)?;
-+        let mut locals = i32::try_from(words * 8).map_err(|e| e.to_string())?;
-         for index in &inline {
--            inline_offsets.insert(*index, locals);
--            locals = locals
--                .checked_add(
--                    i32::try_from((program.functions[*index].locals + FRAME_EXTRA_WORDS) * 8)
--                        .map_err(|e| e.to_string())?,
--                )
-+            let helper = &program.functions[*index];
-+            let words = mark(helper, helper.locals + FRAME_EXTRA_WORDS, locals)?;
-+            inline_offsets.insert(*index, (locals, words));
-+            locals = i32::try_from(words * 8)
-+                .ok()
-+                .and_then(|bytes| locals.checked_add(bytes))
-                 .ok_or("E_HTTP_ROOT_INLINE_STORAGE")?;
-@@ -144,2 +165,3 @@
-             inline_offsets,
-+            rounds,
-         ))
-@@ -219,2 +241,4 @@
-     offset: i32,
-+    /// Its locals, the extra slots and the marks of its loops.
-+    words: usize,
-     /// Where each recursive call continues, in the order of their numbers.
-@@ -233,3 +257,4 @@
-     program: &'p Program,
--    inline_offsets: BTreeMap<usize, i32>,
-+    inline_offsets: InlineSlots,
-+    rounds: RoundSlots,
-     inline_active: Vec<InlineFrame>,
-@@ -245,2 +270,34 @@
- impl RootLower<'_, '_, '_> {
-+    /// Whether the rounds of this loop free what they made.
-+    fn mark_round(&mut self, at: &Instruction) -> bool {
-+        let Some((frees, slot)) = self.rounds.get(&std::ptr::from_ref(at)) else {
-+            return false;
-+        };
-+        let marks = self.lower.handle_marks(frees.tables);
-+        for (mark, offset) in marks.into_iter().zip([*slot, *slot + 8]) {
-+            if let Some(mark) = mark {
-+                let flags = MemFlagsData::new();
-+                self.lower
-+                    .builder
-+                    .ins()
-+                    .store(flags, mark, self.storage, offset);
-+            }
-+        }
-+        true
-+    }
-+    fn end_round(&mut self, at: &Instruction) -> Result<(), String> {
-+        let Some((frees, slot)) = self.rounds.get(&std::ptr::from_ref(at)) else {
-+            return Ok(());
-+        };
-+        let marks = [(TEXT, *slot), (RECORDS, *slot + 8)].map(|(table, offset)| {
-+            (frees.tables & table != 0).then(|| {
-+                let flags = MemFlagsData::new();
-+                self.lower
-+                    .builder
-+                    .ins()
-+                    .load(I64, flags, self.storage, offset)
-+            })
-+        });
-+        self.lower.release_handles(marks, &frees.kept)
-+    }
-     fn return_status(&mut self, status: i64) {
-@@ -269,5 +326,3 @@
+@@ -326,5 +326,3 @@
          zero_guard(self.lower.builder, scratch, self.lower.fail);
 -        let begin = if self.task_result.is_some()
 -            && let Some(v2) = &self.lower.imports.v2
 -        {
 +        let begin = if let (true, Some(v2)) = (self.task_result.is_some(), &self.lower.imports.v2) {
              v2.task_begin
-@@ -322,7 +377,8 @@
+@@ -379,7 +377,8 @@
      fn retire_lane_arrays(&mut self) {
 -        if self.lane_callback
 -            && let (Some(context), Some(arrays)) =
@@ -124,210 +29,100 @@
 +                end_array_scratch(self.lower.builder, arrays, context);
 +            }
          }
-@@ -370,5 +426,3 @@
+@@ -427,5 +426,3 @@
          }
 -        let end = if self.task_result.is_some()
 -            && let Some(v2) = &self.lower.imports.v2
 -        {
 +        let end = if let (true, Some(v2)) = (self.task_result.is_some(), &self.lower.imports.v2) {
              v2.task_end
-@@ -966,5 +1020,2 @@
-     }
--    fn frame_words(&self, frame: &InlineFrame) -> usize {
--        self.program.functions[frame.index].locals + FRAME_EXTRA_WORDS
--    }
-     fn frame_memory(&mut self, words: usize, push: bool) -> Result<Value, String> {
-@@ -994,3 +1045,3 @@
-             .iter()
--            .map(|frame| (frame.offset, self.frame_words(frame)))
-+            .map(|frame| (frame.offset, frame.words))
-             .collect::<Vec<_>>();
-@@ -1028,3 +1079,4 @@
-         let frame = &self.inline_active[position];
--        frame.offset + ((self.frame_words(frame) - 1) * 8) as i32
-+        let locals = self.program.functions[frame.index].locals;
-+        frame.offset + ((locals + FRAME_EXTRA_WORDS - 1) * 8) as i32
-     }
-@@ -1163,3 +1215,3 @@
-         }
--        let offset = *self
-+        let (offset, words) = *self
-             .inline_offsets
-@@ -1180,2 +1232,3 @@
-             offset,
-+            words,
-             sites: Vec::new(),
-@@ -1458,4 +1511,4 @@
+@@ -1514,4 +1511,4 @@
          }
 -        if let Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args) = pending.as_ref()
 -            && let Some(probe) = self.lower.imports.channel_probe
 +        if let (Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args), Some(probe)) =
 +            (pending.as_ref(), self.lower.imports.channel_probe)
          {
-@@ -1963,5 +2016,6 @@
-                     let scoped = *scoped && self.may_scope_loop();
-+                    let frees = !scoped && self.mark_round(instruction);
-                     let header = self.lower.builder.create_block();
-                     let exit = self.lower.builder.create_block();
--                    let next = if scoped {
-+                    let next = if scoped || frees {
-                         self.lower.builder.create_block()
-@@ -1989,6 +2043,10 @@
-                     }
--                    if scoped {
-+                    if scoped || frees {
-                         self.lower.builder.switch_to_block(next);
-                         self.lower.builder.seal_block(next);
--                        self.end_scratch()?;
-+                        if scoped {
-+                            self.end_scratch()?;
-+                        } else {
-+                            self.end_round(instruction)?;
-+                        }
-                         self.lower.builder.ins().jump(header, &[]);
-@@ -2045,2 +2103,3 @@
-                     self.statements(init)?;
-+                    let frees = !scoped && self.mark_round(instruction);
-                     let header = self.lower.builder.create_block();
-@@ -2079,2 +2138,5 @@
-                     }
-+                    if frees {
-+                        self.end_round(instruction)?;
-+                    }
-                     self.lower.builder.ins().jump(header, &[]);
-@@ -2092,2 +2154,3 @@
-                     self.lower.store_local(*counter_index, zero)?;
-+                    let frees = self.mark_round(instruction);
-                     let header = self.lower.builder.create_block();
-@@ -2127,2 +2190,5 @@
-                     self.lower.store_local(*counter_index, next)?;
-+                    if frees {
-+                        self.end_round(instruction)?;
-+                    }
-                     self.lower.builder.ins().jump(header, &[]);
-@@ -2215,3 +2281,3 @@
+@@ -2284,3 +2281,3 @@
  fn refs_for_helpers(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -2224,3 +2290,3 @@
+@@ -2293,3 +2290,3 @@
  fn refs_for_text(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -2278,3 +2344,3 @@
+@@ -2347,3 +2344,3 @@
  fn emit_root(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2288,3 +2354,3 @@
-     }
--    let (layout, inline_offsets) =
-+    let (layout, inline_offsets, rounds) =
-         RootLayout::for_function(function, imports.arrays.is_some(), program, graph)?;
-@@ -2389,2 +2455,3 @@
-         inline_offsets,
-+        rounds,
-         inline_active: Vec::new(),
-@@ -2488,3 +2555,3 @@
+@@ -2558,3 +2555,3 @@
  fn emit_serve_lane(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2518,3 +2585,4 @@
-     }
--    let (layout, inline_offsets) = RootLayout::for_function(function, false, program, graph)?;
-+    let (layout, inline_offsets, rounds) =
-+        RootLayout::for_function(function, false, program, graph)?;
-     let (step, retire) = *graph.serve.get(&index).ok_or("E_HTTP_SERVE_CALLBACK")?;
-@@ -2611,2 +2679,3 @@
-         inline_offsets,
-+        rounds,
-         inline_active: Vec::new(),
-@@ -2680,3 +2749,3 @@
+@@ -2752,3 +2749,3 @@
  fn emit_root_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3768,3 +3837,3 @@
+@@ -3840,3 +3837,3 @@
  fn emit_http_invocation_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3813,3 +3882,3 @@
+@@ -3885,3 +3882,3 @@
  fn emit_actor<'a>(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3947,5 +4016,3 @@
+@@ -4019,5 +4016,3 @@
      builder.switch_to_block(start);
 -    if invocation.is_some()
 -        && let Some(context) = array_context
 -    {
 +    if let (true, Some(context)) = (invocation.is_some(), array_context) {
          init_array_context(&mut builder, context);
-@@ -4036,3 +4103,3 @@
+@@ -4108,3 +4103,3 @@
      // failure. The runtime sees the incomplete authenticated actor frame.
 -    if !persistent && let (Some(arrays), Some(context)) = (&failure_arrays, array_context) {
 +    if let (false, Some(arrays), Some(context)) = (persistent, &failure_arrays, array_context) {
          close_arrays(&mut builder, arrays, context);
-@@ -4474,3 +4541,3 @@
+@@ -4546,3 +4541,3 @@
  fn emit_task(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4484,3 +4551,3 @@
-     let (init, resume, retire) = *graph.tasks.get(&index).ok_or("E_TASK_CALLBACK")?;
--    let (layout, inline_offsets) =
-+    let (layout, inline_offsets, rounds) =
-         RootLayout::for_function(function, imports.arrays.is_some(), program, graph)?;
-@@ -4591,5 +4658,3 @@
+@@ -4663,5 +4658,3 @@
          .store(MemFlagsData::new(), one, storage, layout.initialized);
 -    if let Some(arrays) = array_context
 -        && task.layout.is_none()
 -    {
 +    if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
          init_array_context(&mut b, arrays);
-@@ -4634,2 +4699,3 @@
-         inline_offsets,
-+        rounds,
-         inline_active: Vec::new(),
-@@ -4745,3 +4811,3 @@
+@@ -4818,3 +4811,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4787,3 +4853,3 @@
-     let actor = &program.actors[index];
--    let (layout, _) =
-+    let (layout, ..) =
-         RootLayout::for_function(&program.functions[actor.function], true, program, graph)?;
-@@ -4797,3 +4863,3 @@
+@@ -4870,3 +4863,3 @@
  pub(super) fn emit_pipe_receive(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4806,3 +4872,4 @@
-     let function = &program.functions[actor.function];
--    let (mut layout, inline_offsets) = RootLayout::for_function(function, true, program, graph)?;
-+    let (mut layout, inline_offsets, rounds) =
-+        RootLayout::for_function(function, true, program, graph)?;
-     layout.bytes += (actor.fields.len() * 16) as i64;
-@@ -4898,2 +4965,3 @@
-         inline_offsets,
-+        rounds,
-         inline_active: vec![],
-@@ -5010,3 +5078,3 @@
+@@ -5085,3 +5078,3 @@
      fn client_capabilities_and_array_owners_survive_native_actor_continuations() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imported = LinkedUnit {
-@@ -5074,3 +5142,3 @@
+@@ -5151,3 +5144,3 @@
      #[test]
 -    fn checked_state_loan_and_timer_emit_real_native_object() {
 +    fn checked_state_loan_and_timer_emit_llvm_ir() {
          let source = actor_source(
-@@ -5089,4 +5157,5 @@
+@@ -5166,4 +5159,5 @@
          let program = nominal_frontend::parse(&source, &[]).expect("typed actor source");
 -        let object = super::super::emit(&program).expect("native actor object");
 -        assert!(object.len() > 1000);

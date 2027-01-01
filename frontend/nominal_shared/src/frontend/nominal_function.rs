@@ -608,7 +608,7 @@ impl Checker<'_> {
             unit,
             owner: self.signature.owner,
             constructor: None,
-            public: false,
+            public: Visibility::Private,
             routine: false,
             suspends: false,
             actor: None,

@@ -101,7 +101,7 @@ def main():
     if "mod coverage;" in nominal:
         coverage = read("src/frontend/nominal_coverage.rs")
         write("src/frontend/nominal_coverage.rs", coverage.replace("pub(crate)", "pub"))
-    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace"):
+    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "interface"):
         if f"mod {module};" in nominal:
             path = f"src/frontend/nominal_{module}.rs"
             write(path, read(path).replace("pub(crate)", "pub"))
@@ -153,6 +153,8 @@ def main():
     write("src/module_link.rs", linkage)
 
     write("src/module_names.rs", read("src/module_names.rs"))
+    if "mod import_statement;" in linkage:
+        write("src/import_statement.rs", read("src/import_statement.rs"))
 
     cli = read("src/main.rs")
     source_open = excerpt(cli, "// Resolve source paths through openat directory descriptors",
@@ -293,6 +295,8 @@ pub fn borrow_report_file(path: &Path, compiler_git_sha: &str, digest: impl Fn(&
         lib = lib.replace("Instruction,", "Instruction, StreamStage,", 1)
     if "pub(crate) struct TaskSignature" in nominal:
         lib = lib.replace("Program, Ty,", "Program, TaskSignature, Ty,")
+    if "pub(crate) use interface::{ActorInterface, ActorKind, ActorType}" in nominal:
+        lib = lib.replace("ActorSignature, ActorStateField,", "ActorInterface, ActorKind, ActorSignature, ActorStateField, ActorType,", 1)
     write("src/lib.rs", lib + source_open)
 
     tracked_sources.extend(library_paths)

@@ -312,7 +312,7 @@ impl Checker<'_> {
             let signature = &self.declarations.functions[callback];
             if !signature.suspends
                 || signature.result != Ty::Void
-                || !signature.public
+                || signature.public != Visibility::Public
                 || signature.params.len() != 2
                 || signature.params[0].loan != Loan::Borrow
                 || signature.params[1].ty != Ty::HttpExchange

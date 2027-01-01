@@ -1,4 +1,4 @@
-//! Generic classes and functions, compiled as one concrete copy per use
+//! Generic classes, interfaces, enums and functions, compiled as one concrete copy per use
 //! (atto-spec generic-callables-v1). The pass runs after linking and before any
 //! declaration is resolved, so the checker only ever sees concrete types.
 //!
@@ -6,28 +6,29 @@
 //! `$unit.<index>.<name>`, which names the same declaration from every file.
 //! A call may leave its type arguments out; `inference` then finds them.
 use super::*;
-use inference::{Answers, Site, Templates};
+use inference::{Answer, Answers, MethodKey, Site, Target, Templates};
 
 const MAX_COPIES: usize = 256;
 /// `f<T>` calling `f<Pair<T, T>>` doubles the name of each copy.
 const MAX_COPY_NAME: usize = 1024;
 pub(super) const UNIT: &str = "$unit";
 
-/// `T`, or `T: Eq` for a type whose values `eq` can compare.
+/// `T`, or `T: Eq` for a type whose values `eq` can compare. `T = int` is used
+/// where nothing else says what `T` is.
 #[derive(Clone)]
 pub(super) struct TypeParameter {
     pub(super) name: String,
     pub(super) equality: bool,
+    pub(super) default: Option<TypeSyntax>,
 }
 impl TypeParameter {
     /// Whether the receiver of a method names the parameters of its class. It
     /// may leave out a limit, but not add one.
     pub(super) fn repeats(receiver: &[Self], class: &[Self]) -> bool {
         receiver.len() == class.len()
-            && receiver
-                .iter()
-                .zip(class)
-                .all(|(own, of)| own.name == of.name && (of.equality || !own.equality))
+            && receiver.iter().zip(class).all(|(own, of)| {
+                own.name == of.name && own.default.is_none() && (of.equality || !own.equality)
+            })
     }
 }
 
@@ -78,20 +79,37 @@ impl Parser {
                     self.peek()
                 )));
             }
-            names.push(TypeParameter { name, equality });
+            let default = if self.eat("=") {
+                Some(self.ty(0)?)
+            } else {
+                None
+            };
+            names.push(TypeParameter {
+                name,
+                equality,
+                default,
+            });
             if names.len() > 4 {
                 return Err(error("type parameter limit"));
-            }
-            if self.peek() == "=" {
-                return Err(error(
-                    "E_GENERIC: defaults of type parameters are not supported yet",
-                ));
             }
             if !self.eat(",") {
                 break;
             }
         }
         self.need(">")?;
+        for (at, parameter) in names.iter().enumerate() {
+            let later = |name: &str| names[at..].iter().any(|known| known.name == name);
+            if parameter
+                .default
+                .as_ref()
+                .is_some_and(|ty| mentions(ty, &later))
+            {
+                return Err(error(format!(
+                    "E_GENERIC: the default of {} may use only the type parameters before it",
+                    parameter.name
+                )));
+            }
+        }
         self.cover_refuse("generic declarations");
         Ok(names)
     }
@@ -104,22 +122,82 @@ impl Parser {
             "E_GENERIC: ActorTargets is not supported in a generic declaration yet",
         ))
     }
+    /// One type argument: a type, or `T = type` for the parameter `T`.
+    pub(super) fn type_argument(&mut self, depth: usize) -> Result<TypeSyntax, String> {
+        if self.tokens.get(self.at + 1).is_none_or(|next| next != "=") {
+            return self.ty(depth);
+        }
+        let label = self.name()?;
+        self.need("=")?;
+        Ok(labeled(&label, self.ty(depth)?))
+    }
     /// The type arguments of `name<int>(...)`. Without a closing `>` directly
     /// before `(`, the `<` is a comparison and nothing is read.
     pub(super) fn call_type_arguments(&mut self, callee: &Expr) -> Option<Vec<TypeSyntax>> {
-        if self.peek() != "<" || !matches!(callee, Expr::Name(_) | Expr::Member(..)) {
+        if !matches!(callee, Expr::Name(_) | Expr::Member(..)) {
+            return None;
+        }
+        self.type_arguments_before(|parser| parser.peek() == "(")
+    }
+    /// `Poll<int>` directly before the `.` of a variant. A comparison never
+    /// has a `.` there.
+    pub(super) fn variant_owner(&mut self, owner: &Expr) -> Option<Expr> {
+        let name = owner_path(owner)?;
+        let args = self.type_arguments_before(|parser| parser.peek() == ".")?;
+        Some(owner_type(name, args))
+    }
+    /// `Poll.Pending with <T=int>`, which means `Poll<T=int>.Pending`.
+    pub(super) fn variant_clause(&mut self, value: &mut Expr) -> Result<bool, String> {
+        if self.peek() != "with" || self.tokens.get(self.at + 1).is_none_or(|next| next != "<") {
+            return Ok(false);
+        }
+        let variant = match value {
+            Expr::Call(callee, _) | Expr::Variant(callee, _) => callee.as_mut(),
+            value => value,
+        };
+        let (path, owner, name) = match variant {
+            Expr::Member(owner, name) if matches!(owner.as_ref(), Expr::Type(_)) => {
+                return Err(error(format!(
+                    "E_GENERIC: the type arguments of {name} are given twice"
+                )));
+            }
+            Expr::Member(owner, name) => (owner_path(owner), owner, name),
+            _ => return Err(error(CLAUSE)),
+        };
+        let path = path.ok_or_else(|| error(CLAUSE))?;
+        self.at += 2;
+        let mut args = Vec::new();
+        loop {
+            if args.len() == 4 {
+                return Err(error(format!(
+                    "E_GENERIC: {name} has more than 4 type arguments"
+                )));
+            }
+            args.push(self.type_argument(0)?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.need(">")?;
+        **owner = owner_type(path, args);
+        Ok(true)
+    }
+    /// `<int, E=String>`, if what comes after it fits. Otherwise the `<` is a
+    /// comparison and nothing is read.
+    fn type_arguments_before(&mut self, fits: impl Fn(&Self) -> bool) -> Option<Vec<TypeSyntax>> {
+        if self.peek() != "<" {
             return None;
         }
         let (at, targets) = (self.at, self.targets.len());
         self.at += 1;
-        let mut arguments = Vec::new();
-        while let Ok(ty) = self.ty(0) {
-            arguments.push(ty);
-            if arguments.len() < 4 && self.eat(",") {
+        let mut args = Vec::new();
+        while let Ok(ty) = self.type_argument(0) {
+            args.push(ty);
+            if args.len() < 4 && self.eat(",") {
                 continue;
             }
-            if self.eat(">") && self.peek() == "(" {
-                return Some(arguments);
+            if self.eat(">") && fits(self) {
+                return Some(args);
             }
             break;
         }
@@ -127,6 +205,87 @@ impl Parser {
         self.targets.truncate(targets);
         None
     }
+}
+
+const CLAUSE: &str = "E_GENERIC: `with <T=int>` gives type arguments to a variant of an enum";
+/// `Poll` or `module.Poll`.
+fn owner_path(owner: &Expr) -> Option<Vec<String>> {
+    match owner {
+        Expr::Name(name) => Some(vec![name.clone()]),
+        Expr::Member(module, name) => match module.as_ref() {
+            Expr::Name(module) => Some(vec![module.clone(), name.clone()]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+fn path_expr(path: &[String]) -> Expr {
+    let mut names = path.iter().cloned();
+    let first = Expr::Name(names.next().expect("a name"));
+    names.fold(first, |owner, name| Expr::Member(Box::new(owner), name))
+}
+fn owner_type(name: Vec<String>, args: Vec<TypeSyntax>) -> Expr {
+    Expr::Type(TypeSyntax {
+        name,
+        args,
+        lifetime: None,
+    })
+}
+
+const LABEL: &str = "$named";
+/// The type argument `label = ty`.
+pub(super) fn labeled(label: &str, ty: TypeSyntax) -> TypeSyntax {
+    TypeSyntax {
+        name: vec![LABEL.into(), label.to_owned()],
+        args: vec![ty],
+        lifetime: None,
+    }
+}
+fn mentions(ty: &TypeSyntax, names: &dyn Fn(&str) -> bool) -> bool {
+    matches!(ty.name.as_slice(), [name] if names(name))
+        || ty.args.iter().any(|ty| mentions(ty, names))
+}
+/// Type arguments in the order of the parameters, as far as they are given:
+/// first by position, then by name (atto-spec 02-types-and-patterns).
+pub(super) fn arrange(
+    name: &str,
+    parameters: &[TypeParameter],
+    arguments: &[TypeSyntax],
+) -> Result<Vec<Option<TypeSyntax>>, String> {
+    if arguments.len() > parameters.len() {
+        return Err(error(format!(
+            "E_GENERIC: {name} takes {} type arguments, found {}",
+            parameters.len(),
+            arguments.len()
+        )));
+    }
+    let mut found = vec![None; parameters.len()];
+    let mut by_name = false;
+    for (position, argument) in arguments.iter().enumerate() {
+        let (at, ty) = match (argument.name.as_slice(), argument.args.as_slice()) {
+            ([marker, label], [ty]) if marker == LABEL => {
+                by_name = true;
+                let mut names = parameters.iter().map(|parameter| &parameter.name);
+                let at = names.position(|name| name == label).ok_or_else(|| {
+                    error(format!("E_GENERIC: {name} has no type parameter {label}"))
+                })?;
+                (at, ty)
+            }
+            _ if by_name => {
+                return Err(error(
+                    "E_GENERIC: a type argument without a name follows a named one",
+                ));
+            }
+            _ => (position, argument),
+        };
+        if found[at].replace(ty.clone()).is_some() {
+            return Err(error(format!(
+                "E_GENERIC: {} of {name} is given twice",
+                parameters[at].name
+            )));
+        }
+    }
+    Ok(found)
 }
 
 /// A type or call reached by `walk`. The outermost type is given; an expression
@@ -149,7 +308,12 @@ pub(super) fn walk_parameters(
         .iter_mut()
         .try_for_each(|parameter| visit(Node::Type(&mut parameter.ty)))
 }
+fn walk_defaults(parameters: &mut [TypeParameter], visit: &mut Visit<'_>) -> Result<(), String> {
+    let mut defaults = parameters.iter_mut().flat_map(|known| &mut known.default);
+    defaults.try_for_each(|ty| visit(Node::Type(ty)))
+}
 fn walk_function(function: &mut RawFunction, visit: &mut Visit<'_>) -> Result<(), String> {
+    walk_defaults(&mut function.type_parameters, visit)?;
     walk_parameters(&mut function.params, visit)?;
     visit(Node::Type(&mut function.result))?;
     walk_body(&mut function.body, visit)
@@ -164,6 +328,7 @@ pub(super) fn walk_fields(fields: &mut [RawField], visit: &mut Visit<'_>) -> Res
     Ok(())
 }
 pub(super) fn walk_class(class: &mut RawClass, visit: &mut Visit<'_>) -> Result<(), String> {
+    walk_defaults(&mut class.type_parameters, visit)?;
     walk_fields(&mut class.fields, visit)?;
     for method in &mut class.methods {
         walk_function(method, visit)?;
@@ -178,6 +343,7 @@ pub(super) fn walk_class(class: &mut RawClass, visit: &mut Visit<'_>) -> Result<
         .try_for_each(|ty| visit(Node::Type(ty)))
 }
 fn walk_interface(interface: &mut RawInterface, visit: &mut Visit<'_>) -> Result<(), String> {
+    walk_defaults(&mut interface.type_parameters, visit)?;
     for method in &mut interface.methods {
         walk_parameters(&mut method.params, visit)?;
         visit(Node::Type(&mut method.result))?;
@@ -224,8 +390,9 @@ pub(super) fn walk_unit(unit: &mut RawUnit, visit: &mut Visit<'_>) -> Result<(),
     for function in &mut unit.functions {
         walk_function(function, visit)?;
     }
-    for ty in unit.enums.iter_mut().flat_map(enums::RawEnum::types_mut) {
-        visit(Node::Type(ty))?;
+    for item in &mut unit.enums {
+        walk_defaults(&mut item.type_parameters, visit)?;
+        item.types_mut().try_for_each(|ty| visit(Node::Type(ty)))?;
     }
     unit.targets
         .iter_mut()
@@ -429,6 +596,7 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
 enum Copy {
     Class(RawClass),
     Interface(RawInterface),
+    Enum(enums::RawEnum),
     Function(RawFunction),
 }
 #[derive(Default)]
@@ -442,12 +610,18 @@ struct Expander {
     reach: Vec<Reach>,
     /// Classes, interfaces and enums that are not generic, and whether each is
     /// public.
-    types: HashMap<(usize, String), bool>,
+    types: HashMap<(usize, String), Visibility>,
     actors: HashSet<(usize, String)>,
     classes: HashMap<(usize, String), RawClass>,
     interfaces: HashMap<(usize, String), RawInterface>,
+    enums: HashMap<(usize, String), enums::RawEnum>,
     /// By unit, name and parameter count, like every other function.
     functions: HashMap<(usize, String, usize), RawFunction>,
+    /// Generic methods of the classes that exist, with the types of their class
+    /// in place.
+    methods: HashMap<MethodKey, RawFunction>,
+    /// The names and parameter counts of all generic methods.
+    method_names: HashSet<(String, usize)>,
     /// The functions that are not generic.
     plain: HashSet<(usize, String, usize)>,
     made: HashSet<(usize, String, Option<usize>)>,
@@ -458,6 +632,8 @@ struct Expander {
     site: Site,
     /// Copies whose own types and calls are still to be expanded.
     queue: VecDeque<(usize, Copy)>,
+    /// Copies of methods, made once their class is there.
+    method_queue: VecDeque<(MethodKey, String, Vec<TypeSyntax>)>,
 }
 
 /// Replaces every generic use in `units` by a concrete copy. A call without
@@ -474,7 +650,30 @@ pub(super) fn expand(units: &mut [RawUnit], answers: &Answers) -> Result<Templat
         expander.site = (index, String::new(), 0);
         walk_unit(unit, &mut |node| expander.node(index, node))?;
     }
-    while let Some((index, copy)) = expander.queue.pop_front() {
+    let mut waited = 0;
+    loop {
+        let Some((index, copy)) = expander.queue.pop_front() else {
+            let Some((key, name, arguments)) = expander.method_queue.pop_front() else {
+                break;
+            };
+            // A method of a class that only another method's copy will name.
+            if !expander.methods.contains_key(&key) && waited < expander.method_queue.len() {
+                waited += 1;
+                expander.method_queue.push_back((key, name, arguments));
+                continue;
+            }
+            waited = 0;
+            let method = expander.method_copy(&key, name, &arguments)?;
+            let (unit, class, ..) = &key;
+            units[*unit]
+                .classes
+                .iter_mut()
+                .find(|known| known.name == *class)
+                .ok_or_else(|| error(format!("E_GENERIC: no class {class}")))?
+                .methods
+                .push(method);
+            continue;
+        };
         match copy {
             Copy::Class(mut class) => {
                 expander.site = (index, class.name.clone(), 0);
@@ -484,6 +683,10 @@ pub(super) fn expand(units: &mut [RawUnit], answers: &Answers) -> Result<Templat
             Copy::Interface(mut interface) => {
                 walk_interface(&mut interface, &mut |node| expander.node(index, node))?;
                 units[index].interfaces.push(interface);
+            }
+            Copy::Enum(mut item) => {
+                item.types_mut().try_for_each(|ty| expander.ty(index, ty))?;
+                units[index].enums.push(item);
             }
             Copy::Function(mut function) => {
                 let arity = function.params.len();
@@ -496,17 +699,12 @@ pub(super) fn expand(units: &mut [RawUnit], answers: &Answers) -> Result<Templat
     for (unit, local, copy) in std::mem::take(&mut expander.called) {
         units[unit].named.functions.insert(local, copy);
     }
-    let mut functions = std::mem::take(&mut expander.functions);
-    for ((unit, ..), function) in &mut functions {
-        walk_function(function, &mut |node| {
-            if let Node::Type(ty) = node {
-                expander.remember_heads(*unit, ty);
-            }
-            Ok(())
-        })?;
-    }
+    expander.remember_signatures()?;
+    expander.remember_enums();
     let mut templates = expander.templates;
-    templates.functions = functions;
+    templates.functions = expander.functions;
+    templates.enums = expander.enums;
+    templates.methods = expander.methods;
     Ok(templates)
 }
 
@@ -524,10 +722,13 @@ impl Expander {
             self.types.insert(key(&interface.name), interface.public);
         }
         unit.interfaces = plain;
-        for item in &unit.enums {
-            let (name, public) = item.export();
-            self.types.insert(key(name), public);
+        let (generic_enums, plain): (Vec<_>, Vec<_>) = std::mem::take(&mut unit.enums)
+            .into_iter()
+            .partition(|item| !item.type_parameters.is_empty());
+        for item in &plain {
+            self.types.insert(key(&item.name), item.public);
         }
+        unit.enums = plain;
         for actor in &unit.actors {
             self.actors.insert(key(&actor.name));
         }
@@ -537,8 +738,14 @@ impl Expander {
         for class in &plain {
             self.types.insert(key(&class.name), class.public);
         }
-        unit.classes = plain;
         let mut parameters = Vec::new();
+        for class in plain.iter().chain(&generic) {
+            parameters.extend(self.declare_methods(class)?);
+        }
+        unit.classes = plain;
+        for class in &mut unit.classes {
+            self.take_methods(index, class);
+        }
         for class in generic {
             let key = key(&class.name);
             if RESERVED.contains(&class.name.as_str())
@@ -569,6 +776,20 @@ impl Expander {
             parameters.extend(interface.type_parameters.iter().cloned());
             self.interfaces.insert(key, interface);
         }
+        for item in generic_enums {
+            let key = key(&item.name);
+            if RESERVED.contains(&item.name.as_str())
+                || self.types.contains_key(&key)
+                || self.actors.contains(&key)
+                || self.classes.contains_key(&key)
+                || self.interfaces.contains_key(&key)
+                || self.enums.contains_key(&key)
+            {
+                return Err(error(format!("E_DUPLICATE: generic enum {}", item.name)));
+            }
+            parameters.extend(item.type_parameters.iter().cloned());
+            self.enums.insert(key, item);
+        }
         let (generic, plain): (Vec<_>, Vec<_>) = std::mem::take(&mut unit.functions)
             .into_iter()
             .partition(|function| !function.type_parameters.is_empty());
@@ -598,6 +819,7 @@ impl Expander {
                 || self.actors.contains(&key)
                 || self.classes.contains_key(&key)
                 || self.interfaces.contains_key(&key)
+                || self.enums.contains_key(&key)
             {
                 return Err(error(format!(
                     "E_GENERIC: type parameter {name} is also a declared type"
@@ -606,12 +828,185 @@ impl Expander {
         }
         Ok(())
     }
+    /// Records the names of the generic methods of `class`, and returns their
+    /// type parameters.
+    fn declare_methods(&mut self, class: &RawClass) -> Result<Vec<TypeParameter>, String> {
+        let mut parameters = Vec::new();
+        for method in &class.methods {
+            if method.type_parameters.is_empty() {
+                continue;
+            }
+            let arity = method.params.len();
+            let same =
+                |other: &&RawFunction| other.name == method.name && other.params.len() == arity;
+            if class.methods.iter().filter(same).count() > 1 {
+                return Err(error(format!(
+                    "E_DUPLICATE: generic method {} of class {}",
+                    method.name, class.name
+                )));
+            }
+            for parameter in &method.type_parameters {
+                let mut of_class = class.type_parameters.iter();
+                if of_class.any(|known| known.name == parameter.name) {
+                    return Err(error(format!(
+                        "E_GENERIC: method {} uses {}, which is a type parameter of its class {}",
+                        method.name, parameter.name, class.name
+                    )));
+                }
+            }
+            self.method_names.insert((method.name.clone(), arity));
+            parameters.extend(method.type_parameters.iter().cloned());
+        }
+        Ok(parameters)
+    }
+    /// Moves the generic methods out of a class that is about to be read.
+    fn take_methods(&mut self, unit: usize, class: &mut RawClass) {
+        let (generic, plain): (Vec<_>, Vec<_>) = std::mem::take(&mut class.methods)
+            .into_iter()
+            .partition(|method| !method.type_parameters.is_empty());
+        class.methods = plain;
+        for method in generic {
+            let key = (
+                unit,
+                class.name.clone(),
+                method.name.clone(),
+                method.params.len(),
+            );
+            self.methods.insert(key, method);
+        }
+    }
+    /// The concrete copy `copy` of a generic method, with its own uses expanded.
+    fn method_copy(
+        &mut self,
+        key: &MethodKey,
+        copy: String,
+        arguments: &[TypeSyntax],
+    ) -> Result<RawFunction, String> {
+        let (unit, class, name, arity) = key;
+        let mut method = self
+            .methods
+            .get(key)
+            .cloned()
+            .ok_or_else(|| error(format!("E_GENERIC: no generic method {name}")))?;
+        let places = (*unit, *unit);
+        let (_, arguments) = self.bind(places, name, &method.type_parameters, arguments)?;
+        self.site = (*unit, format!("{class}.{copy}/{arity}"), 0);
+        method.name = copy;
+        method.type_parameters.clear();
+        method.copy = true;
+        walk_function(&mut method, &mut |node| {
+            if let Node::Type(ty) = node {
+                substitute(ty, &arguments);
+            }
+            Ok(())
+        })?;
+        walk_function(&mut method, &mut |node| self.node(*unit, node))?;
+        Ok(method)
+    }
+    /// Type arguments in a form that means the same in every unit.
+    fn settle(&mut self, unit: usize, arguments: &mut [TypeSyntax]) -> Result<(), String> {
+        for argument in arguments {
+            self.ty(unit, argument)?;
+            let ty = match (argument.name.first(), argument.args.as_mut_slice()) {
+                (Some(marker), [ty]) if marker == LABEL => ty,
+                _ => argument,
+            };
+            *ty = self.resolved(unit, ty)?;
+        }
+        Ok(())
+    }
+    /// `value.name(...)`, where some class has a generic method of that name.
+    /// Only the checker knows the class of `value`, also when the type arguments
+    /// are written.
+    fn method(
+        &mut self,
+        unit: usize,
+        callee: &mut Expr,
+        written: Option<Vec<TypeSyntax>>,
+        arity: usize,
+    ) -> Result<(), String> {
+        let name = match callee {
+            Expr::Member(_, name) if self.method_names.contains(&(name.clone(), arity)) => name,
+            Expr::Name(name) | Expr::Member(_, name) if written.is_some() => {
+                return Err(error(format!(
+                    "E_GENERIC: no generic function {name} with {arity} parameters"
+                )));
+            }
+            _ => return Ok(()),
+        };
+        let site = self.site.clone();
+        self.site.2 += 1;
+        match self.answers.get(&site).cloned() {
+            Some(Answer::Method((owner, class), mut arguments)) => {
+                self.settle(unit, &mut arguments)?;
+                let copy = copy_name(name, &arguments);
+                if self.is_new((owner, format!("{class}.{copy}"), Some(arity)))? {
+                    let key = (owner, class, name.clone(), arity);
+                    self.method_queue.push_back((key, copy.clone(), arguments));
+                }
+                *name = copy;
+            }
+            Some(_) => {}
+            None => {
+                let mut written = written;
+                if let Some(written) = &mut written {
+                    self.settle(unit, written)?;
+                }
+                self.templates.sites.push((site, Target::Method(written)));
+                let call = std::mem::replace(callee, Expr::Int(0));
+                *callee = inference::open_callee(call, self.templates.sites.len() - 1);
+            }
+        }
+        Ok(())
+    }
     fn node(&mut self, unit: usize, node: Node<'_>) -> Result<(), String> {
         match node {
             Node::Type(ty) => self.ty(unit, ty),
             Node::Expr(Expr::Call(callee, arguments)) => self.callee(unit, callee, arguments.len()),
+            Node::Expr(Expr::Member(owner, _)) => self.variant(unit, owner),
             Node::Expr(_) | Node::Place(_) | Node::Store(..) => Ok(()),
         }
+    }
+    /// `Poll.Ready` where `Poll` is generic. The type arguments that are not
+    /// written follow from the type that is expected there, or from the fields.
+    fn variant(&mut self, unit: usize, owner: &mut Expr) -> Result<(), String> {
+        let (path, written) = match owner {
+            Expr::Type(ty) => (ty.name.clone(), ty.args.clone()),
+            _ => match owner_path(owner) {
+                Some(path) => (path, Vec::new()),
+                None => return Ok(()),
+            },
+        };
+        let Some(key) = self.place(unit, &path) else {
+            return Ok(());
+        };
+        let Some(item) = self.enums.get(&key) else {
+            return Ok(());
+        };
+        let given = arrange(&key.1, &item.type_parameters, &written)?;
+        if given.iter().all(Option::is_some) {
+            return Ok(());
+        }
+        let site = self.site.clone();
+        self.site.2 += 1;
+        if let Some(Answer::Types(arguments)) = self.answers.get(&site) {
+            let mut ty = TypeSyntax {
+                name: path,
+                args: arguments.clone(),
+                lifetime: None,
+            };
+            self.ty(unit, &mut ty)?;
+            *owner = Expr::Type(ty);
+            return Ok(());
+        }
+        let mut written = written;
+        self.settle(unit, &mut written)?;
+        self.templates
+            .sites
+            .push((site, Target::Enum(key, written)));
+        let name = path_expr(&path);
+        *owner = inference::open_callee(name, self.templates.sites.len() - 1);
+        Ok(())
     }
     /// The unit and name of `name` or `import.name`, as written in `unit`.
     fn place(&self, unit: usize, path: &[String]) -> Option<(usize, String)> {
@@ -624,6 +1019,7 @@ impl Expander {
                         || self.actors.contains(&key)
                         || self.classes.contains_key(&key)
                         || self.interfaces.contains_key(&key)
+                        || self.enums.contains_key(&key)
                 }))
             }
             [module, name] => Some((*self.imports[unit].get(module)?, name.clone())),
@@ -646,13 +1042,15 @@ impl Expander {
         let mut owner = unit;
         if !own && !self.imports[unit].contains_key(name) {
             owner = (0..self.reach.len())
-                .find(|owner| declares(*owner) && self.reaches(*owner, name, unit))
+                .find(|owner| {
+                    declares(*owner) && self.reaches(*owner, name, unit, Visibility::Private)
+                })
                 .unwrap_or(unit);
         }
         (owner, name.to_owned())
     }
-    fn reaches(&self, owner: usize, name: &str, unit: usize) -> bool {
-        owner == unit || self.reach[owner].shares(name, &self.reach[unit])
+    fn reaches(&self, owner: usize, name: &str, unit: usize, public: Visibility) -> bool {
+        owner == unit || self.reach[owner].admits(name, public, &self.reach[unit])
     }
     /// Replaces the generic classes and interfaces named in `ty` by their copies.
     fn ty(&mut self, unit: usize, ty: &mut TypeSyntax) -> Result<(), String> {
@@ -666,15 +1064,25 @@ impl Expander {
         let Some(key) = self.place(unit, &ty.name) else {
             return Ok(());
         };
+        let generic = self.classes.contains_key(&key)
+            || self.interfaces.contains_key(&key)
+            || self.enums.contains_key(&key);
+        let is_labeled = |ty: &TypeSyntax| ty.name.first().is_some_and(|name| name == LABEL);
+        if !generic && ty.args.iter().any(is_labeled) {
+            return Err(error(format!(
+                "E_GENERIC: {} has no type parameters with names",
+                ty.name.join(".")
+            )));
+        }
         // Like in `resolve_type`, this name was checked where it was written.
         let unit = if marked { key.0 } else { unit };
         if let Some(interface) = self.interfaces.get(&key) {
-            if !self.reaches(key.0, &key.1, unit) && !interface.public {
+            if !self.reaches(key.0, &key.1, unit, interface.public) {
                 return Err(error(format!("private interface {}", interface.name)));
             }
             let mut interface = interface.clone();
             let (name, arguments) =
-                self.bind(unit, &key.1, &interface.type_parameters, &ty.args)?;
+                self.bind((unit, key.0), &key.1, &interface.type_parameters, &ty.args)?;
             if self.is_new((key.0, name.clone(), None))? {
                 self.remember(&key, &name, &interface.type_parameters, &arguments);
                 interface.name.clone_from(&name);
@@ -690,14 +1098,32 @@ impl Expander {
             *ty = placed(key.0, name);
             return Ok(());
         }
+        if let Some(item) = self.enums.get(&key) {
+            if !self.reaches(key.0, &key.1, unit, item.public) {
+                return Err(error(format!("private enum {}", item.name)));
+            }
+            let mut item = item.clone();
+            let (name, arguments) =
+                self.bind((unit, key.0), &key.1, &item.type_parameters, &ty.args)?;
+            if self.is_new((key.0, name.clone(), None))? {
+                self.remember(&key, &name, &item.type_parameters, &arguments);
+                item.name.clone_from(&name);
+                item.type_parameters.clear();
+                item.types_mut().for_each(|ty| substitute(ty, &arguments));
+                self.queue.push_back((key.0, Copy::Enum(item)));
+            }
+            *ty = placed(key.0, name);
+            return Ok(());
+        }
         let Some(class) = self.classes.get(&key) else {
             return Ok(());
         };
-        if !self.reaches(key.0, &key.1, unit) && !class.public {
+        if !self.reaches(key.0, &key.1, unit, class.public) {
             return Err(error(format!("private class {}", class.name)));
         }
         let mut class = class.clone();
-        let (name, arguments) = self.bind(unit, &key.1, &class.type_parameters, &ty.args)?;
+        let (name, arguments) =
+            self.bind((unit, key.0), &key.1, &class.type_parameters, &ty.args)?;
         if self.is_new((key.0, name.clone(), None))? {
             self.remember(&key, &name, &class.type_parameters, &arguments);
             class.name.clone_from(&name);
@@ -712,6 +1138,7 @@ impl Expander {
                 }
                 Ok(())
             })?;
+            self.take_methods(key.0, &mut class);
             self.queue.push_back((key.0, Copy::Class(class)));
         }
         *ty = placed(key.0, name);
@@ -729,8 +1156,7 @@ impl Expander {
             Expr::Name(name) => vec![name.clone()],
             Expr::Member(module, name) => match module.as_ref() {
                 Expr::Name(module) => vec![module.clone(), name.clone()],
-                _ if written.is_some() => return Err(error(GENERIC_METHOD)),
-                _ => return Ok(()),
+                _ => return self.method(unit, callee, written, arity),
             },
             _ => return Ok(()),
         };
@@ -748,26 +1174,28 @@ impl Expander {
         let function = place
             .and_then(|(owner, name)| Some((owner, self.functions.get(&(owner, name, arity))?)));
         let Some((owner, function)) = function else {
-            return match written {
-                None => Ok(()),
-                Some(_) if path.len() == 2 && !self.imports[unit].contains_key(&path[0]) => {
-                    Err(error(GENERIC_METHOD))
-                }
-                Some(_) => Err(error(format!(
-                    "E_GENERIC: no generic function {name} with {arity} parameters"
-                ))),
-            };
+            return self.method(unit, callee, written, arity);
         };
-        if !self.reaches(owner, &function.name, unit) && !function.public {
+        if !self.reaches(owner, &function.name, unit, function.public) {
             return Err(error("private imported function"));
         }
-        let found = if written.is_none() {
+        // What is left out follows from the arguments of the call.
+        let complete = function.type_parameters.len();
+        let found = if written
+            .as_ref()
+            .is_none_or(|written| written.len() < complete)
+        {
             let site = self.site.clone();
             self.site.2 += 1;
-            let Some(found) = self.answers.get(&site) else {
+            let key = (owner, function.name.clone(), arity);
+            let Some(Answer::Types(found)) = self.answers.get(&site) else {
+                let mut written = written;
+                if let Some(written) = &mut written {
+                    self.settle(unit, written)?;
+                }
                 self.templates
                     .sites
-                    .push((site, (owner, function.name.clone(), arity)));
+                    .push((site, Target::Function(key, written)));
                 let call = std::mem::replace(callee, Expr::Int(0));
                 *callee = inference::open_callee(call, self.templates.sites.len() - 1);
                 return Ok(());
@@ -781,8 +1209,12 @@ impl Expander {
         for ty in &mut arguments {
             self.ty(unit, ty)?;
         }
-        let (copy, arguments) =
-            self.bind(unit, &function.name, &function.type_parameters, &arguments)?;
+        let (copy, arguments) = self.bind(
+            (unit, owner),
+            &function.name,
+            &function.type_parameters,
+            &arguments,
+        )?;
         // `f<int>` of another file, under the name it has here.
         let local = format!("{name}{}", &copy[function.name.len()..]);
         if owner != unit && path.len() == 1 {
@@ -806,12 +1238,54 @@ impl Expander {
         }
         Ok(())
     }
-    /// Records what each generic type in the signature of a generic function
-    /// names; inference reads the signature once the generics are gone.
+    /// Inference reads the signatures of generic functions and methods and the
+    /// fields of generic enums once the generics are gone from the units.
+    fn remember_signatures(&mut self) -> Result<(), String> {
+        let mut types = Vec::new();
+        let functions = self.functions.iter_mut().map(|(key, item)| (key.0, item));
+        let methods = self.methods.iter_mut().map(|(key, item)| (key.0, item));
+        for (unit, function) in functions.chain(methods) {
+            walk_function(function, &mut |node| {
+                if let Node::Type(ty) = node {
+                    types.push((unit, ty.clone()));
+                }
+                Ok(())
+            })?;
+        }
+        for (key, item) in &mut self.enums {
+            types.extend(item.types_mut().map(|ty| (key.0, ty.clone())));
+        }
+        for (unit, ty) in types {
+            self.remember_heads(unit, &ty);
+        }
+        Ok(())
+    }
+    /// A pattern may name a generic enum without type arguments, in every way
+    /// that its file can name it.
+    fn remember_enums(&mut self) {
+        for unit in 0..self.imports.len() {
+            let own = self.enums.keys().map(|(_, name)| vec![name.clone()]);
+            let named = self.named[unit].types.keys().map(|name| vec![name.clone()]);
+            let modules = self.imports[unit].iter().flat_map(|(module, owner)| {
+                let names = self.enums.keys().filter(move |(unit, _)| unit == owner);
+                names.map(move |(_, name)| vec![module.clone(), name.clone()])
+            });
+            for path in own.chain(named).chain(modules).collect::<Vec<_>>() {
+                if let Some(key) = self.place(unit, &path)
+                    && self.enums.contains_key(&key)
+                {
+                    self.templates.heads.insert((unit, path), key);
+                }
+            }
+        }
+    }
+    /// Records what a generic type names in `unit`.
     fn remember_heads(&mut self, unit: usize, ty: &TypeSyntax) {
         if !ty.args.is_empty()
             && let Some(key) = self.place(unit, &ty.name)
-            && (self.classes.contains_key(&key) || self.interfaces.contains_key(&key))
+            && (self.classes.contains_key(&key)
+                || self.interfaces.contains_key(&key)
+                || self.enums.contains_key(&key))
         {
             self.templates.heads.insert((unit, ty.name.clone()), key);
         }
@@ -845,25 +1319,37 @@ impl Expander {
         }
         Ok(self.made.insert(key))
     }
-    /// Resolves type arguments written in `unit`; returns the name of the copy.
+    /// Resolves type arguments written in `unit` for a declaration in `owner`,
+    /// whose defaults are read there. Returns the name of the copy.
     fn bind(
         &mut self,
-        unit: usize,
+        (unit, owner): (usize, usize),
         name: &str,
         parameters: &[TypeParameter],
         arguments: &[TypeSyntax],
     ) -> Result<(String, HashMap<String, TypeSyntax>), String> {
-        if parameters.len() != arguments.len() {
-            return Err(error(format!(
-                "E_GENERIC: {name} takes {} type arguments, found {}",
-                parameters.len(),
-                arguments.len()
-            )));
+        let given = arrange(name, parameters, arguments)?;
+        let mut known = HashMap::new();
+        let mut arguments = Vec::new();
+        for (parameter, given) in parameters.iter().zip(given) {
+            let ty = match (given, &parameter.default) {
+                (Some(ty), _) => self.resolved(unit, &ty)?,
+                (None, Some(default)) => {
+                    let mut ty = default.clone();
+                    substitute(&mut ty, &known);
+                    self.ty(owner, &mut ty)?;
+                    self.resolved(owner, &ty)?
+                }
+                (None, None) => {
+                    return Err(error(format!(
+                        "E_GENERIC: {name} needs a type argument for {}",
+                        parameter.name
+                    )));
+                }
+            };
+            known.insert(parameter.name.clone(), ty.clone());
+            arguments.push(ty);
         }
-        let arguments = arguments
-            .iter()
-            .map(|ty| self.resolved(unit, ty))
-            .collect::<Result<Vec<_>, _>>()?;
         for (parameter, argument) in parameters.iter().zip(&arguments) {
             if parameter.equality {
                 self.templates
@@ -871,10 +1357,8 @@ impl Expander {
                     .push((name.to_owned(), argument.clone()));
             }
         }
-        let shown: Vec<_> = arguments.iter().map(shown).collect();
-        let name = format!("{name}<{}>", shown.join(", "));
-        let names = parameters.iter().map(|parameter| parameter.name.clone());
-        Ok((name, names.zip(arguments).collect()))
+        let name = copy_name(name, &arguments);
+        Ok((name, known))
     }
     /// `ty` in a form that means the same in every unit.
     fn resolved(&self, unit: usize, ty: &TypeSyntax) -> Result<TypeSyntax, String> {
@@ -909,7 +1393,7 @@ impl Expander {
             return Err(error("E_GENERIC: an actor cannot be a type argument yet"));
         }
         match self.types.get(&key) {
-            Some(false) if !self.reaches(key.0, &key.1, unit) => {
+            Some(public) if !self.reaches(key.0, &key.1, unit, *public) => {
                 Err(error(format!("private type {written}")))
             }
             Some(_) if ty.args.is_empty() => Ok(placed(key.0, key.1)),
@@ -917,7 +1401,13 @@ impl Expander {
         }
     }
 }
-pub(super) const GENERIC_METHOD: &str = "E_GENERIC: generic methods are not supported yet";
+pub(super) const INTERFACE_METHOD: &str =
+    "E_GENERIC_DISPATCH_OPEN: a generic method of an interface is not supported yet";
+
+fn copy_name(name: &str, arguments: &[TypeSyntax]) -> String {
+    let shown: Vec<_> = arguments.iter().map(shown).collect();
+    format!("{name}<{}>", shown.join(", "))
+}
 
 /// The unit and name in a type made by `placed`.
 pub(super) fn placed_name(path: &[String]) -> Result<Option<(usize, String)>, String> {
@@ -940,6 +1430,7 @@ fn shown(ty: &TypeSyntax) -> String {
     let args: Vec<_> = ty.args.iter().map(shown).collect();
     match ty.name.as_slice() {
         [marker, unit, name] if marker == UNIT => format!("{name}@{unit}"),
+        [marker, label] if marker == LABEL => format!("{label} = {}", args.join(", ")),
         [name] if name == "$product" => format!("({})", args.join(", ")),
         [name] if name == "$union" => args.join(" | "),
         [name] if name == "$fnc" => format!("fnc({}) => {}", args[1..].join(", "), args[0]),

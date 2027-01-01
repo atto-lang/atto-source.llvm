@@ -40,7 +40,7 @@ fn builder_class(index: usize) -> RawClass {
             args: vec![],
             lifetime: None,
         },
-        public: false,
+        public: Visibility::Private,
         mutable,
         writable_ref: false,
         init: None,
@@ -49,7 +49,7 @@ fn builder_class(index: usize) -> RawClass {
         name: format!("$ActorTargetsBuilder{index}"),
         type_parameters: vec![],
         copy: false,
-        public: true,
+        public: Visibility::Public,
         value_type: false,
         inverted: false,
         fields: vec![
@@ -776,7 +776,7 @@ pub(super) fn wrap_result_main(root: &mut RawUnit) {
     else {
         return;
     };
-    if main.result.name.as_slice() != ["Result"] || !main.public {
+    if main.result.name.as_slice() != ["Result"] || main.public != Visibility::Public {
         return;
     }
     main.name = "$main".into();
@@ -829,6 +829,6 @@ pub(super) fn wrap_result_main(root: &mut RawUnit) {
             ],
         ),
     ];
-    main.public = false;
+    main.public = Visibility::Private;
     root.functions.push(wrapper);
 }

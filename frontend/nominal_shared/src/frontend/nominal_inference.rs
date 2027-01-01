@@ -7,13 +7,25 @@
 //! pass that is kept has only calls with type arguments, so a call means the
 //! same whether they were written or not.
 use super::*;
-use generics::{TypeParameter, UNIT, placed};
+use generics::{TypeParameter, UNIT, arrange, labeled, placed};
 
 /// The declaration a call is in, and its place among the open calls there.
 pub(super) type Site = (usize, String, usize);
-pub(super) type Answers = HashMap<Site, Vec<TypeSyntax>>;
+pub(super) type Answers = HashMap<Site, Answer>;
+/// What the checker found out about one open site. Type arguments carry the name
+/// of their parameter; one that is not there has a default.
+#[derive(Clone)]
+pub(super) enum Answer {
+    Types(Vec<TypeSyntax>),
+    /// A generic method of this class, and the type arguments of the method.
+    Method(Named, Vec<TypeSyntax>),
+    /// An ordinary method that shares its name with a generic one.
+    Plain,
+}
+/// The unit and name of a class, and the name and parameter count of a method.
+pub(super) type MethodKey = (usize, String, String, usize);
 /// A unit and the name of a declaration in it.
-type Named = (usize, String);
+pub(super) type Named = (usize, String);
 /// A chain of calls that each wait for the one before needs one pass per link.
 pub(super) const MAX_PASSES: usize = 64;
 
@@ -43,16 +55,26 @@ const SIMPLE: &[&str] = &[
     "SelectResult",
 ];
 
+/// What an open site uses: a function with its parameter count, an enum, or a
+/// method, with the type arguments that are written.
+pub(super) enum Target {
+    Function((usize, String, usize), Option<Vec<TypeSyntax>>),
+    Enum(Named, Vec<TypeSyntax>),
+    Method(Option<Vec<TypeSyntax>>),
+}
+
 /// What the checker needs to know about the generic declarations.
 #[derive(Default)]
 pub(super) struct Templates {
     pub(super) functions: HashMap<(usize, String, usize), RawFunction>,
-    /// The generic class or interface behind each copy, and its arguments.
+    pub(super) enums: HashMap<Named, enums::RawEnum>,
+    pub(super) methods: HashMap<MethodKey, RawFunction>,
+    /// The generic class, interface or enum behind each copy, and its arguments.
     pub(super) origins: HashMap<Named, (Named, Vec<TypeSyntax>)>,
     /// The generic declaration behind each type name that a generic function
     /// writes, by the file it is written in.
     pub(super) heads: HashMap<(usize, Vec<String>), Named>,
-    pub(super) sites: Vec<(Site, (usize, String, usize))>,
+    pub(super) sites: Vec<(Site, Target)>,
     /// Arguments of `T: Eq` parameters, with the declaration that asks.
     pub(super) equalities: Vec<(String, TypeSyntax)>,
 }
@@ -183,6 +205,22 @@ impl Declarations {
             .map(|ty| self.resolve_type(0, ty).ok())
             .collect()
     }
+    /// The type arguments that are written decide before anything else.
+    fn give(
+        &self,
+        known: &mut Known<'_>,
+        name: &str,
+        written: &[TypeSyntax],
+    ) -> Result<(), String> {
+        let parameters = known.parameters;
+        for (parameter, ty) in parameters.iter().zip(arrange(name, parameters, written)?) {
+            if let Some(ty) = ty {
+                let ty = self.resolve_type(0, &ty)?;
+                known.types.insert(&parameter.name, ty);
+            }
+        }
+        Ok(())
+    }
     /// Reads the type parameters in `pattern` off the type of its argument. The
     /// first answer stays; the ordinary check reports an argument against it.
     fn learn(&self, known: &mut Known<'_>, pattern: &TypeSyntax, ty: Ty) {
@@ -256,6 +294,12 @@ impl Declarations {
             None => syntax,
         })
     }
+    /// Whether `path`, written in `unit`, names the generic enum behind `ty`.
+    pub(super) fn copies_enum(&self, ty: Ty, unit: usize, path: &[String]) -> bool {
+        let copy = self.declared(ty);
+        let origin = copy.and_then(|copy| self.templates.origins.get(&copy));
+        origin.is_some_and(|(origin, _)| Some(origin) == self.generic_named(unit, path).as_ref())
+    }
     /// `T: Eq` takes the types that `eq` compares by value.
     pub(super) fn check_equalities(&self) -> Result<(), String> {
         for (name, ty) in &self.templates.equalities {
@@ -302,13 +346,126 @@ impl Checker<'_> {
             return self.call(scope, callee, args, false);
         }
         let declarations = self.declarations;
-        let (site, key) = &declarations.templates.sites[site];
+        let (site, target) = &declarations.templates.sites[site];
+        let (key, written) = match target {
+            Target::Function(key, written) => (key, written.as_deref()),
+            Target::Method(written) => {
+                return self.open_method(scope, callee, site, written.as_deref(), args);
+            }
+            Target::Enum(..) => return Err(error("a generic enum is not a function")),
+        };
         let function = &declarations.templates.functions[key];
+        let (answer, ty) = self.read_call(scope, key.0, function, written, args)?;
+        let answer = Answer::Types(answer);
+        declarations.found.borrow_mut().insert(site.clone(), answer);
+        ty
+    }
+    /// The class whose method `receiver.name(...)` calls, if it is a class.
+    fn receiver_class(&mut self, scope: &Scope, receiver: &Expr) -> Result<Option<usize>, String> {
+        let declarations = self.declarations;
+        let unit = self.signature.unit;
+        let ty = match receiver {
+            Expr::Name(name) if scope.contains_key(name) => scope[name].ty,
+            receiver => {
+                // `Utility.pick(1)` and `module.Utility.pick(1)` name the class.
+                let path = match receiver {
+                    Expr::Name(name) => vec![name.clone()],
+                    Expr::Member(module, name) => match module.as_ref() {
+                        Expr::Name(module) if !scope.contains_key(module) => {
+                            vec![module.clone(), name.clone()]
+                        }
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                let named = match path.as_slice() {
+                    [name] => Some((unit, name.clone())),
+                    [module, name] => {
+                        let owner = declarations.units[unit].imports.get(module);
+                        owner.map(|owner| (*owner, name.clone()))
+                    }
+                    _ => None,
+                };
+                if let Some(class) = named.and_then(|key| declarations.class_names.get(&key)) {
+                    return Ok(Some(*class));
+                }
+                let imported = matches!(path.as_slice(), [name] if declarations.units[unit].imports.contains_key(name));
+                if imported {
+                    return Ok(None);
+                }
+                let loans = self.temporary_loans.clone();
+                let value = self.expression(&mut scope.clone(), receiver)?;
+                self.temporary_loans = loans;
+                value.ty
+            }
+        };
+        Ok(match ty {
+            Ty::Class(class) | Ty::Shared(class) | Ty::Row(class) => Some(class),
+            _ => None,
+        })
+    }
+    /// A call of a method that may be generic. This pass is not kept.
+    fn open_method(
+        &mut self,
+        scope: &mut Scope,
+        callee: &Expr,
+        site: &Site,
+        written: Option<&[TypeSyntax]>,
+        args: &[Expr],
+    ) -> Result<TypedValue, String> {
+        let Expr::Member(receiver, name) = callee else {
+            return Err(error("a generic method is called on an object"));
+        };
+        let declarations = self.declarations;
+        let class = self.receiver_class(scope, receiver)?;
+        let place = class.and_then(|class| declarations.declared(Ty::Class(class)));
+        let found = place.and_then(|(unit, class)| {
+            let key = (unit, class, name.clone(), args.len());
+            let method = declarations.templates.methods.get(&key)?;
+            Some((key, method))
+        });
+        let Some(((unit, owner, ..), method)) = found else {
+            if written.is_some() {
+                return Err(error(format!(
+                    "E_GENERIC: no generic method {name} with {} parameters",
+                    args.len()
+                )));
+            }
+            declarations
+                .found
+                .borrow_mut()
+                .insert(site.clone(), Answer::Plain);
+            return self.call(scope, callee, args, false);
+        };
+        if self.signature.owner != class && !self.opens(method.public, unit) {
+            return Err(error("private method"));
+        }
+        let (answer, ty) = self.read_call(scope, unit, method, written, args)?;
+        declarations
+            .found
+            .borrow_mut()
+            .insert(site.clone(), Answer::Method((unit, owner), answer));
+        ty
+    }
+    /// The type arguments of a call, and the value it gives in this pass.
+    #[allow(clippy::type_complexity)]
+    fn read_call(
+        &mut self,
+        scope: &mut Scope,
+        owner: usize,
+        function: &RawFunction,
+        written: Option<&[TypeSyntax]>,
+        args: &[Expr],
+    ) -> Result<(Vec<TypeSyntax>, Result<TypedValue, String>), String> {
+        let declarations = self.declarations;
         let mut known = Known {
-            owner: key.0,
+            owner,
             parameters: &function.type_parameters,
             types: HashMap::new(),
         };
+        if let Some(written) = written {
+            declarations.give(&mut known, &function.name, written)?;
+        }
         let mut problem = None;
         let mut functions = Vec::new();
         for (position, arg) in args.iter().enumerate() {
@@ -348,9 +505,13 @@ impl Checker<'_> {
         }
         let mut answer = Vec::new();
         for parameter in &function.type_parameters {
+            let name = parameter.name.as_str();
+            if parameter.default.is_some() && !known.types.contains_key(name) {
+                continue;
+            }
             let ty = known
                 .types
-                .get(parameter.name.as_str())
+                .get(name)
                 .and_then(|ty| declarations.written(*ty))
                 .ok_or_else(|| {
                     let reason = problem
@@ -358,21 +519,175 @@ impl Checker<'_> {
                         .map_or(String::new(), |message| format!(" ({message})"));
                     error(format!(
                         "E_GENERIC: write the type arguments of {}; {} does not follow from the arguments{reason}",
+                        function.name, parameter.name
+                    ))
+                })?;
+            answer.push(labeled(name, ty));
+        }
+        // Going on finds the other open calls of this body in the same pass.
+        let value = declarations
+            .close(&known, &function.result)
+            .ok_or_else(|| error(format!("the result of {} has no copy yet", function.name)))
+            .map(|ty| {
+                if ty.owner() {
+                    TypedValue::owned(ty, Value::Int(0))
+                } else {
+                    TypedValue::plain(ty, Value::Int(0))
+                }
+            });
+        Ok((answer, value))
+    }
+}
+/// `Poll.Ready`, `Poll.Count(7)` or `Poll.Ready { value: 7 }` with an open
+/// owner: the name before the variant, its site, the variant and its fields.
+type OpenVariant<'a> = (&'a Expr, usize, &'a str, Vec<(Option<&'a str>, &'a Expr)>);
+fn open_variant(expr: &Expr) -> Option<OpenVariant<'_>> {
+    let (path, fields) = match expr {
+        Expr::Member(..) => (expr, vec![]),
+        Expr::Call(callee, args) => (
+            callee.as_ref(),
+            args.iter().map(|arg| (None, arg)).collect(),
+        ),
+        Expr::Variant(callee, fields) => (
+            callee.as_ref(),
+            fields
+                .iter()
+                .map(|(name, value)| (Some(name.as_str()), value))
+                .collect(),
+        ),
+        _ => return None,
+    };
+    let Expr::Member(owner, variant) = path else {
+        return None;
+    };
+    let (owner, site) = open_site(owner)?;
+    Some((owner, site, variant, fields))
+}
+/// `expr` as it was written, before its owner became an open site.
+fn closed_variant(expr: &Expr) -> Expr {
+    match expr {
+        Expr::Member(owner, name) => {
+            let owner = open_site(owner).map_or(owner.as_ref(), |(owner, _)| owner);
+            Expr::Member(Box::new(owner.clone()), name.clone())
+        }
+        Expr::Call(callee, args) => Expr::Call(Box::new(closed_variant(callee)), args.clone()),
+        Expr::Variant(callee, fields) => {
+            Expr::Variant(Box::new(closed_variant(callee)), fields.clone())
+        }
+        expr => expr.clone(),
+    }
+}
+
+impl Checker<'_> {
+    /// A variant of a generic enum that waits for its type arguments. The
+    /// expected type decides; without one, the fields do. This pass is not kept.
+    pub(super) fn open_variant(
+        &mut self,
+        scope: &mut Scope,
+        expr: &Expr,
+        expected: Option<Ty>,
+    ) -> Result<Option<TypedValue>, String> {
+        let Some((owner, site, variant, given)) = open_variant(expr) else {
+            return Ok(None);
+        };
+        let root = match owner {
+            Expr::Member(module, _) => module.as_ref(),
+            owner => owner,
+        };
+        if matches!(root, Expr::Name(name) if scope.contains_key(name)) {
+            return self.expression(scope, &closed_variant(expr)).map(Some);
+        }
+        let declarations = self.declarations;
+        let (site, Target::Enum(key, written)) = &declarations.templates.sites[site] else {
+            return Err(error("a generic function has no variants"));
+        };
+        let item = &declarations.templates.enums[key];
+        let fields = item
+            .fields(variant)
+            .ok_or_else(|| error(format!("unknown enum variant {variant}")))?;
+        let mut known = Known {
+            owner: key.0,
+            parameters: &item.type_parameters,
+            types: HashMap::new(),
+        };
+        declarations.give(&mut known, &key.1, written)?;
+        let wanted = expected.and_then(|ty| declarations.arguments_of(ty, key));
+        for (parameter, ty) in item
+            .type_parameters
+            .iter()
+            .zip(wanted.into_iter().flatten())
+        {
+            known.types.entry(&parameter.name).or_insert(ty);
+        }
+        let mut problem = None;
+        let mut waiting = given;
+        // A field may need what a later one says, so go on while that helps.
+        loop {
+            let before = waiting.len();
+            let mut left = Vec::new();
+            for (field, value) in waiting {
+                let (_, pattern) = fields
+                    .iter()
+                    .find(|(name, _)| name.as_deref() == field)
+                    .ok_or_else(|| error(format!("E_TYPE: enum variant {variant} field")))?;
+                let wanted = declarations.close(&known, pattern);
+                let mut attempt = scope.clone();
+                match self.expression_expected(&mut attempt, value, wanted) {
+                    Ok(found) => {
+                        *scope = attempt;
+                        declarations.learn(&mut known, pattern, found.ty);
+                    }
+                    Err(message) => {
+                        problem = Some(message);
+                        left.push((field, value));
+                    }
+                }
+            }
+            if left.is_empty() || left.len() == before {
+                break;
+            }
+            waiting = left;
+        }
+        let mut answer = Vec::new();
+        for parameter in &item.type_parameters {
+            let name = parameter.name.as_str();
+            if parameter.default.is_some() && !known.types.contains_key(name) {
+                continue;
+            }
+            let ty = known
+                .types
+                .get(name)
+                .and_then(|ty| declarations.written(*ty))
+                .ok_or_else(|| {
+                    let reason = problem
+                        .as_ref()
+                        .map_or(String::new(), |message| format!(" ({message})"));
+                    error(format!(
+                        "E_GENERIC: write the type arguments, as in {}<...>.{variant}; {} does not follow from the expected type or the fields{reason}",
                         key.1, parameter.name
                     ))
                 })?;
-            answer.push(ty);
+            answer.push(labeled(name, ty));
         }
+        let answer = Answer::Types(answer);
         declarations.found.borrow_mut().insert(site.clone(), answer);
-        // Going on finds the other open calls of this body in the same pass.
+        let whole = TypeSyntax {
+            name: vec![key.1.clone()],
+            args: item
+                .type_parameters
+                .iter()
+                .map(|parameter| TypeSyntax {
+                    name: vec![parameter.name.clone()],
+                    args: Vec::new(),
+                    lifetime: None,
+                })
+                .collect(),
+            lifetime: None,
+        };
         let ty = declarations
-            .close(&known, &function.result)
-            .ok_or_else(|| error(format!("the result of {} has no copy yet", key.1)))?;
-        Ok(if ty.owner() {
-            TypedValue::owned(ty, Value::Int(0))
-        } else {
-            TypedValue::plain(ty, Value::Int(0))
-        })
+            .close(&known, &whole)
+            .ok_or_else(|| error(format!("{} has no copy for these types yet", key.1)))?;
+        Ok(Some(TypedValue::plain(ty, Value::Int(0))))
     }
 }
 /// The argument without the words that lend, move or copy it.

@@ -254,14 +254,20 @@ pub(super) fn emit_descriptors(
     program: &Program,
 ) -> Result<(), String> {
     const SIZE: i64 = 152;
-    if program.actors.is_empty()
-        || program.actors.len() > 256
-        || program.actors.iter().any(|actor| actor.generic.is_none())
-    {
+    if program.actors.is_empty() || program.actors.len() > 256 {
         return Err("E_GENERIC_ACTOR_DESCRIPTOR_LIMIT".into());
     }
     let mut descriptors = Vec::new();
-    for (index, actor) in program.actors.iter().enumerate() {
+    // General actors have a table of their own.
+    for (index, actor) in program
+        .actors
+        .iter()
+        .enumerate()
+        .filter(|(_, actor)| actor.mail.is_none())
+    {
+        if actor.generic.is_none() {
+            return Err("E_GENERIC_ACTOR_DESCRIPTOR".into());
+        }
         let receive = receive_wrapper(module, imports, graph, program, index)?;
         let data = module
             .declare_data(

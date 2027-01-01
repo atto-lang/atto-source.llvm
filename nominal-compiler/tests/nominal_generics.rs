@@ -228,14 +228,13 @@ fn what_is_not_supported_is_rejected() {
         ),
         (class("fnc id<T, T>(T v): T { return v; }"), "duplicate type parameter T"),
         (class("fnc id<T: Any>(T v): T { return v; }"), "Eq is the only limit"),
-        (class("fnc id<T = int>(T v): T { return v; }"), "defaults of type parameters"),
         (
             class("define class T as pub val int x; end fnc id<T>(T v): T { return v; }"),
             "type parameter T is also a declared type",
         ),
         (
-            class("define class C as pub val int x; pick<T>(T v): T { return v; } end"),
-            "generic methods are not supported",
+            class("define interface C as pick<T>(T v): T; end"),
+            "E_GENERIC_DISPATCH_OPEN",
         ),
         (
             class("define class B<T> as pub val T x; end define class B as pub val int x; end"),
@@ -247,7 +246,7 @@ fn what_is_not_supported_is_rejected() {
         ),
         (
             "define class B<T> as pub val T x; end pub fnc main(): int { val B b = new B<int>(1); return 0; }".into(),
-            "B takes 1 type arguments, found 0",
+            "B needs a type argument for T",
         ),
         // Each copy asks for a larger one.
         (

@@ -36,4 +36,9 @@ pub struct LinkedUnit {
     pub scope: Option<String>,
     #[allow(dead_code)]
     pub importer_scope: Option<String>,
+    /// The packages of this file and of the file that imports it.
+    #[allow(dead_code)]
+    pub package: Option<String>,
+    #[allow(dead_code)]
+    pub importer_package: Option<String>,
 }

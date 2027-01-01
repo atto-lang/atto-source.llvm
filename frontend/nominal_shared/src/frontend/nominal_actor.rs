@@ -171,7 +171,8 @@ impl Declarations {
         let public = self.units[home]
             .actors
             .iter()
-            .any(|actor| actor.name == declared && actor.public);
+            .find(|actor| actor.name == declared)
+            .map_or(Visibility::Private, |actor| actor.public);
         if !self.admits((owner, name, None), unit, public) {
             return Err(error("private actor"));
         }
@@ -514,7 +515,7 @@ impl Checker<'_> {
             && (self.signature.name != "main"
                 || self.signature.unit + 1 != self.declarations.units.len()
                 || self.signature.owner.is_some()
-                || !self.signature.public
+                || self.signature.public != Visibility::Public
                 || !self.signature.params.is_empty())
         {
             return Err(error(
@@ -540,18 +541,17 @@ impl Checker<'_> {
                     .expect(*ty, ty.owner())?,
             );
         }
+        // Its place among the unary actors, which have a table of their own.
+        let descriptor = self.declarations.actors[..id]
+            .iter()
+            .filter(|a| a.generic.is_some())
+            .count();
         Ok(self.cli_value(
             Ty::SpawnFuture(id),
             if contract.v2 {
-                CliOp::ActorSpawnV2(
-                    self.declarations.actors[..id]
-                        .iter()
-                        .filter(|a| a.generic.is_some())
-                        .count(),
-                    selection,
-                )
+                CliOp::ActorSpawnV2(descriptor, selection)
             } else {
-                CliOp::ActorSpawn(id, selection)
+                CliOp::ActorSpawn(descriptor, selection)
             },
             operands,
         ))
@@ -729,7 +729,7 @@ impl Checker<'_> {
             unit: self.signature.unit,
             owner: None,
             constructor: None,
-            public: false,
+            public: Visibility::Private,
             routine: false,
             suspends: true,
             actor: None,

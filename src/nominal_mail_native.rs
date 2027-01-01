@@ -399,7 +399,12 @@ pub(super) fn emit_descriptors(
         put64(&mut bytes, base + 32, actor.messages.len() as u64);
         put64(&mut bytes, base + 48, actor.init.len() as u64);
         put64(&mut bytes, base + 64, actor.state_kinds.len() as u64);
-        put64(&mut bytes, base + 72, u64::from(actor.serial));
+        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own.
+        put64(
+            &mut bytes,
+            base + 72,
+            u64::from(actor.serial) | u64::from(actor.isolated) << 1,
+        );
         let name = data(
             module,
             &format!("atto_mail_name_{index}"),

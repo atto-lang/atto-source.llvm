@@ -493,3 +493,103 @@ fn type_arguments_are_found_across_files() {
     let source = program("", "return item_of(new Box<int>(8));");
     assert_eq!(run_package(&source, &files), Some(8));
 }
+
+#[test]
+fn modules_need_no_import() {
+    // One module, several modules, and modules beside other declarations.
+    let files = [
+        (
+            "one.atto",
+            "define module one as
+               pub fnc next(int n): int { return two.twice(n) + 1; }
+               pub define class Item as pub val int n; end
+             end",
+        ),
+        (
+            "two.atto",
+            "define module two as pub fnc twice(int n): int { return n * 2; } end
+             define pub module net.http as pub fnc port(): int { return base() + 80; } end
+             fnc base(): int { return 8000; }",
+        ),
+        ("broken.atto", "define module other as fnc unused( { end"),
+    ];
+    for (main, expected) in [
+        ("return one.next(4);", 9),
+        ("return two.twice(4);", 8),
+        ("return net.http.port();", 8080),
+        ("val one.Item item = new one.Item(6); return item.n;", 6),
+        ("return base() + two.twice(1);", 8002),
+    ] {
+        let found = run_package(&program("", main), &files);
+        assert_eq!(found, Some(expected), "{main}");
+    }
+    // An import of a module is accepted beside it, also under another name.
+    for import in [
+        "import module two from \"./two.atto\";",
+        "import module two as double_it from \"./two.atto\";",
+        "import fnc base from \"./two.atto\";",
+    ] {
+        let source = program(import, "return two.twice(base());");
+        assert_eq!(run_package(&source, &files), Some(16000), "{import}");
+    }
+    let source = program(
+        "import module two as pair from \"./two.atto\";",
+        "return pair.twice(3);",
+    );
+    assert_eq!(run_package(&source, &files), Some(6));
+}
+
+#[test]
+fn what_a_module_of_another_file_keeps_to_itself() {
+    let module = "define module m as
+          pub fnc open(): int { return hidden(); }
+          fnc hidden(): int { return 3; }
+        end";
+    let open = program("", "return m.open();");
+    assert_eq!(beside(module, &open), Some(3));
+    let error = refused(&program("", "return m.hidden();"), &[("s.atto", module)]);
+    assert!(error.contains("private imported function"), "{error}");
+    // No other namespace sees the module, and `internal` hides it.
+    let internal = module.replacen("define", "internal define", 1);
+    let alone = format!("use file namespace;\n{module}");
+    for (file, text) in [
+        ("child/s.atto", module),
+        ("s.atto", &internal),
+        ("s.atto", &alone),
+    ] {
+        refused(&open, &[(file, text)]);
+    }
+    let both = format!("{internal}\nfnc other(): int {{ return m.open(); }}");
+    let source = program("", "return other();");
+    assert_eq!(beside(&both, &source), Some(3));
+    refused(
+        &program("", "return other() + m.open();"),
+        &[("s.atto", &both)],
+    );
+    // A module does not pass on the modules it sees.
+    let outer = "define module outer as pub fnc run(): int { return m.open(); } end";
+    let files = [("s.atto", module), ("o.atto", outer)];
+    let source = program("", "return outer.run();");
+    assert_eq!(run_package(&source, &files), Some(3));
+    refused(&program("", "return outer.m.open();"), &files);
+}
+
+#[test]
+fn a_module_name_is_unique_in_its_namespace() {
+    let module = "define module m as pub fnc one(): int { return 1; } end";
+    let source = program("", "return m.one();");
+    let error = refused(&source, &[("s.atto", module), ("t.atto", module)]);
+    assert!(error.contains("E_DUPLICATE_MODULE"), "{error}");
+    let class = "define class m as pub val int n; end";
+    let error = refused(&source, &[("s.atto", module), ("t.atto", class)]);
+    assert!(error.contains("E_DUPLICATE_NAME: m"), "{error}");
+    // The program's own module comes first and hides an `internal` one.
+    let own = format!(
+        "{}\n{source}",
+        module.replacen("define", "internal define", 1)
+    );
+    let other = "internal define module m as pub fnc one(): int { return 2; } end
+        fnc ten(): int { return m.one() * 10; }";
+    let own = own.replace("m.one();", "m.one() + ten();");
+    assert_eq!(beside(other, &own), Some(21));
+}

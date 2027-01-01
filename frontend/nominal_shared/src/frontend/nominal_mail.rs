@@ -43,6 +43,8 @@ pub struct MailActorContract {
 pub struct MailActorProgram {
     pub name: String,
     pub serial: bool,
+    /// Runs on a carrier of its own.
+    pub isolated: bool,
     pub messages: Vec<ActorValueLayout>,
     pub init: Vec<ActorValueLayout>,
     /// "customer:String,number:int" for an operator who chooses a rollout's
@@ -130,7 +132,7 @@ impl Parser {
     }
     /// `mtd (mut self: Owner) name(...)`, `(self: Owner)`, `(Owner self)` or
     /// `(Owner)`. The owner is a class or an actor of the same unit.
-    pub(super) fn outside_method(&mut self, public: bool) -> Result<OutsideMethod, String> {
+    pub(super) fn outside_method(&mut self, public: Visibility) -> Result<OutsideMethod, String> {
         self.need("(")?;
         let receiver_mut = self.eat("mut");
         let (owner, named) = if self.eat("self") {
@@ -150,7 +152,7 @@ impl Parser {
             (false, false) => ReceiverMode::Implicit,
         };
         self.need(")")?;
-        let name = self.name()?;
+        let name = (self.name()?, self.type_parameters()?);
         let (params, _) = self.parameters(false)?;
         let receiver = Receiver {
             mode,
@@ -162,9 +164,9 @@ impl Parser {
     pub(super) fn method_tail(
         &mut self,
         (owner, type_parameters): (String, Vec<generics::TypeParameter>),
-        public: bool,
+        public: Visibility,
         receiver: Receiver,
-        name: String,
+        (name, own_parameters): (String, Vec<generics::TypeParameter>),
         params: Vec<Parameter>,
     ) -> Result<OutsideMethod, String> {
         let targets = self.targets.len();
@@ -184,7 +186,7 @@ impl Parser {
         self.need("{")?;
         let body = self.statements(&["}"], 0)?;
         self.need("}")?;
-        if !type_parameters.is_empty() {
+        if !(type_parameters.is_empty() && own_parameters.is_empty()) {
             self.no_targets_since(targets)?;
         }
         Ok(OutsideMethod {
@@ -194,6 +196,7 @@ impl Parser {
             effects,
             function: RawFunction {
                 receiver,
+                type_parameters: own_parameters,
                 ..actor_function(name, false, params, result, body)
             },
         })
@@ -217,7 +220,7 @@ impl Parser {
         Ok(RawField {
             name,
             ty,
-            public: false,
+            public: Visibility::Private,
             mutable,
             writable_ref: false,
             init,
@@ -237,7 +240,7 @@ pub(super) fn actor_function(
         type_parameters: Vec::new(),
         copy: false,
         lifetimes: Vec::new(),
-        public: false,
+        public: Visibility::Private,
         receiver: Receiver::implicit(),
         routine: false,
         suspends,
@@ -266,7 +269,7 @@ pub(super) fn add_actor_field(fields: &mut Vec<RawField>, field: RawField) -> Re
 pub(super) struct OutsideMethod {
     pub(super) owner: String,
     type_parameters: Vec<generics::TypeParameter>,
-    public: bool,
+    public: Visibility,
     effects: Option<(bool, bool)>,
     function: RawFunction,
 }
@@ -311,6 +314,11 @@ pub(super) fn add_actor_member(
     member: RawFunction,
     effects: (bool, bool),
 ) -> Result<(), String> {
+    if !member.type_parameters.is_empty() {
+        return Err(error(
+            "E_GENERIC: generic functions in an actor are not supported yet",
+        ));
+    }
     if members
         .iter()
         .any(|(known, _)| known.name == member.name && known.params.len() == member.params.len())
@@ -1379,9 +1387,7 @@ impl Declarations {
                     **value == id && self.units[*unit].declares_type(name)
                 })
                 .min();
-            found.map_or_else(String::new, |((unit, name), _)| {
-                self.unit_name(*unit) + name
-            })
+            found.map_or_else(String::new, |(key, _)| self.contract_name(key))
         };
         match ty {
             Ty::Int => "int".into(),
@@ -1428,6 +1434,33 @@ impl Declarations {
             _ => "?".into(),
         }
     }
+    /// The name of a declared type. A copy of a generic one is spelled with its
+    /// type arguments. Its own name holds the places of files in the program,
+    /// which an import can move.
+    fn contract_name(&self, key: &(usize, String)) -> String {
+        let Some(((unit, name), arguments)) = self.templates.origins.get(key) else {
+            return self.unit_name(key.0) + &key.1;
+        };
+        let arguments: Vec<_> = arguments
+            .iter()
+            .map(|ty| self.contract_syntax(ty))
+            .collect();
+        format!("{}{name}<{}>", self.unit_name(*unit), arguments.join(", "))
+    }
+    fn contract_syntax(&self, ty: &TypeSyntax) -> String {
+        let name = match ty.name.as_slice() {
+            [marker, unit, name] if marker == generics::UNIT => {
+                let unit = unit.parse().expect("the unit of a resolved type");
+                return self.contract_name(&(unit, name.clone()));
+            }
+            name => name.join("."),
+        };
+        if ty.args.is_empty() {
+            return name;
+        }
+        let args: Vec<_> = ty.args.iter().map(|ty| self.contract_syntax(ty)).collect();
+        format!("{name}<{}>", args.join(", "))
+    }
     fn unit_name(&self, unit: usize) -> String {
         let unit = &self.units[unit];
         let mut name = String::new();
@@ -1451,6 +1484,7 @@ impl Declarations {
                 Some(MailActorProgram {
                     name: actor.name.clone(),
                     serial: actor.serial,
+                    isolated: actor.isolated,
                     messages: mail.message_layouts.clone(),
                     init: mail.init_layouts.clone(),
                     arguments: mail.arguments(),

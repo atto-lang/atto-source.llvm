@@ -10,8 +10,8 @@ impl Parser {
     pub(super) fn type_alias(
         &mut self,
         equals: &str,
-        public: bool,
-    ) -> Result<(String, TypeSyntax, bool), String> {
+        public: Visibility,
+    ) -> Result<(String, TypeSyntax, Visibility), String> {
         let name = self.name()?;
         if self.peek() == "<" {
             return Err(error(
@@ -155,10 +155,7 @@ fn place(
                 return Ok(());
             };
             let other = &units[*owner];
-            if other.provider.is_none()
-                && !other.publishes_type(name)
-                && !other.reach.shares(name, &units[unit].reach)
-            {
+            if other.provider.is_none() && !other.admits_type(name, &units[unit].reach) {
                 return Err(error(format!("private type {module}.{name}")));
             }
             (*owner, name)

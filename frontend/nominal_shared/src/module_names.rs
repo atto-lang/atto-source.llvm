@@ -69,6 +69,20 @@ fn declared_name(tokens: &[String], at: usize) -> Option<usize> {
     (tokens[at] == "module" && declares).then_some(at + 1)
 }
 
+/// The dotted modules a file offers to its namespace.
+pub(crate) fn shared_dotted(tokens: &[String]) -> Vec<String> {
+    let shared = |at: &usize| *at < 2 || tokens[at - 2] != "internal";
+    (0..tokens.len())
+        .filter_map(|at| {
+            // `define module` or `define pub module`.
+            let name = declared_name(tokens, at)?;
+            let define = tokens[..at].iter().rposition(|token| token == "define")? + 1;
+            let count = components(tokens, name);
+            (count > 1 && shared(&define)).then(|| path(tokens, name, count))
+        })
+        .collect()
+}
+
 /// Rewrites one file's tokens. `imported` holds the module names its import
 /// lines bind; those lines are gone from the token list. A file without a
 /// dotted name or a braced module keeps its exact tokens.

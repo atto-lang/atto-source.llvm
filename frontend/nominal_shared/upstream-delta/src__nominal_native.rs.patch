@@ -2,7 +2,7 @@
 +++ b/src/nominal_native.rs
 @@ -1,2 +1,2 @@
 -//! Independent native code generation for the synchronous nominal graph.
-+//! Nominal graph SSA planning pinned from atto-source.cranelift e72e29f2abc2.
++//! Nominal graph SSA planning pinned from atto-source.cranelift ad10ccaca6b5.
  //! Checked record/String ABI operations are shared with native runtimes; the
 @@ -4,15 +4,12 @@
  use crate::nominal_frontend::{
@@ -39,237 +39,61 @@
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -155,2 +150,9 @@
-     replace: T,
-+    rounds: Option<RoundImports<T>>,
-+}
-+/// Takes a mark before a loop, and frees back to it after each round.
-+#[derive(Clone, Copy)]
-+struct RoundImports<T> {
-+    mark: T,
-+    release: T,
- }
-@@ -197,2 +199,3 @@
-     end: T,
-+    rounds: Option<RoundImports<T>>,
-     new: T,
-@@ -223,5 +226,6 @@
+@@ -231,3 +226,3 @@
      fn declare(
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          program: &Program,
-         http_ops: Option<&BTreeSet<HttpOp>>,
-+        rounds: u8,
-     ) -> Result<Self, String> {
-@@ -336,2 +340,10 @@
-                 replace: import("ores_string_replace_literal", 3, I64)?,
-+                rounds: if rounds & array_lifetime::TEXT != 0 {
-+                    Some(RoundImports {
-+                        mark: import("ores_string_region_mark", 0, I64)?,
-+                        release: import("ores_string_region_release", 3, I32)?,
-+                    })
-+                } else {
-+                    None
-+                },
-             })
-@@ -411,2 +423,10 @@
-             end: import("ores_record_region_end", 0, I64)?,
-+            rounds: if rounds & array_lifetime::RECORDS != 0 {
-+                Some(RoundImports {
-+                    mark: import("ores_record_region_mark", 0, I64)?,
-+                    release: import("ores_record_region_release", 1, I32)?,
-+                })
-+            } else {
-+                None
-+            },
-             new: import("ores_record_new", 3, I64)?,
-@@ -437,3 +457,3 @@
+@@ -462,3 +457,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -467,2 +487,6 @@
-             end: reference(self.end),
-+            rounds: self.rounds.map(|rounds| RoundImports {
-+                mark: reference(rounds.mark),
-+                release: reference(rounds.release),
-+            }),
-             new: reference(self.new),
-@@ -514,2 +538,6 @@
-                 replace: reference(text.replace),
-+                rounds: text.rounds.map(|rounds| RoundImports {
-+                    mark: reference(rounds.mark),
-+                    release: reference(rounds.release),
-+                }),
-             }),
-@@ -559,2 +587,3 @@
-     lifetimes: &'a array_lifetime::ArrayLifetimes,
-+    handles: &'a array_lifetime::ArrayLifetimes,
-     ids: &'a [Option<FuncId>],
-@@ -576,3 +605,3 @@
+@@ -610,3 +605,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -593,3 +622,3 @@
+@@ -627,3 +622,3 @@
  fn serve_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -613,3 +642,3 @@
+@@ -647,3 +642,3 @@
  fn task_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -644,3 +673,3 @@
+@@ -678,3 +673,3 @@
  fn v2_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -676,2 +705,3 @@
-     lifetimes: &'a array_lifetime::ArrayLifetimes,
-+    handles: &'a array_lifetime::ArrayLifetimes,
-     function: usize,
-@@ -680,3 +710,17 @@
- }
-+/// What was in use before a loop, for each table that its rounds can empty again.
-+#[derive(Clone, Default)]
-+struct Round {
-+    arrays: Option<Value>,
-+    handles: [Option<Value>; 2],
-+    /// Variables from before the loop that keep their text.
-+    kept: Vec<usize>,
-+}
-+impl Round {
-+    fn frees(&self) -> bool {
-+        self.arrays.is_some() || self.handles.iter().any(Option::is_some)
-+    }
-+}
+@@ -729,2 +724,3 @@
  /// What a function does with `Instruction::Cover`.
 +#[allow(dead_code)] // this backend only refuses them
  #[derive(Clone, Copy)]
-@@ -709,3 +753,3 @@
+@@ -757,3 +753,3 @@
              let counter = row * 3 + event as u32;
 -            crate::linked_native::count_to(builder, base, counter, CALLS_MAX);
 +            unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter} {CALLS_MAX}");
          }
-@@ -1933,3 +1977,3 @@
-     }
--    /// Marks the arrays in use before a loop whose rounds can free their own.
-+    /// Marks what is in use before a loop whose rounds can free their own.
-     fn round_mark(
-@@ -1939,12 +1983,24 @@
-         body: &[Instruction],
--    ) -> Option<Value> {
--        let frame = self.array_frame?;
--        let context = self.array_context?;
--        frame
--            .lifetimes
--            .round_frees(frame.program, frame.function, condition, step, body)
--            .then(|| array_mark(self.builder, context))
--    }
--    fn end_round(&mut self, mark: Option<Value>) -> Result<(), String> {
--        if let Some(mark) = mark {
-+    ) -> Round {
-+        let Some(frame) = self.array_frame else {
-+            return Round::default();
-+        };
-+        let function = &frame.program.functions[frame.function];
-+        let frees = frame
-+            .handles
-+            .round_handles(frame.program, function, condition, step, body);
-+        let handles = self.handle_marks(frees.tables);
-+        let arrays = self.array_context.filter(|_| {
-+            frame
-+                .lifetimes
-+                .round_frees(frame.program, frame.function, condition, step, body)
-+        });
-+        Round {
-+            arrays: arrays.map(|context| array_mark(self.builder, context)),
-+            handles,
-+            kept: frees.kept,
-+        }
-+    }
-+    fn end_round(&mut self, round: Round) -> Result<(), String> {
-+        if let Some(mark) = round.arrays {
-             let context = self.array_context.ok_or("E_NOMINAL_ARRAY_CONTEXT")?;
-@@ -1952,2 +2008,46 @@
-             release_arrays_to(self.builder, arrays, context, mark);
-+        }
-+        self.release_handles(round.handles, &round.kept)
-+    }
-+    /// Marks the text and the objects of the region, for the tables in use.
-+    fn handle_marks(&mut self, tables: u8) -> [Option<Value>; 2] {
-+        let text = self.imports.text.as_ref().and_then(|text| text.rounds);
-+        let text = text.filter(|_| tables & array_lifetime::TEXT != 0);
-+        let records = self.imports.rounds;
-+        let records = records.filter(|_| tables & array_lifetime::RECORDS != 0);
-+        [text, records].map(|rounds| rounds.map(|rounds| call(self.builder, rounds.mark, &[])))
-+    }
-+    /// The results only say whether anything was there to free.
-+    fn release_handles(
-+        &mut self,
-+        [text, records]: [Option<Value>; 2],
-+        kept: &[usize],
-+    ) -> Result<(), String> {
-+        let rounds = self.imports.text.as_ref().and_then(|text| text.rounds);
-+        if let (Some(mark), Some(RoundImports { release, .. })) = (text, rounds) {
-+            let count = constant(self.builder, kept.len() as i64);
-+            if kept.is_empty() {
-+                call(self.builder, release, &[mark, count, count]);
-+            } else {
-+                let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-+                    StackSlotKind::ExplicitSlot,
-+                    kept.len() as u32 * 8,
-+                    3,
-+                ));
-+                for (at, local) in kept.iter().enumerate() {
-+                    let value = self.load_local(*local)?;
-+                    self.builder
-+                        .ins()
-+                        .stack_store(I64, value, slot, at as i32 * 8);
-+                }
-+                let values = self.builder.ins().stack_addr(I64, slot, 0);
-+                call(self.builder, release, &[mark, values, count]);
-+                for (at, local) in kept.iter().enumerate() {
-+                    let value = self.builder.ins().stack_load(I64, I64, slot, at as i32 * 8);
-+                    self.store_local(*local, value)?;
-+                }
-+            }
-+        }
-+        if let (Some(mark), Some(rounds)) = (records, self.imports.rounds) {
-+            call(self.builder, rounds.release, &[mark]);
-         }
-@@ -1964,3 +2064,3 @@
+@@ -2068,3 +2064,3 @@
                          let counter = order[*site as usize];
 -                        crate::linked_native::count_hit(self.builder, base, counter);
 +                        unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
                      }
-@@ -1977,3 +2077,3 @@
-                     } else {
--                        None
-+                        Round::default()
-                     };
-@@ -2070,3 +2170,3 @@
-                     let exit = self.builder.create_block();
--                    let round_end = mark.map(|_| self.builder.create_block());
-+                    let round_end = mark.frees().then(|| self.builder.create_block());
-                     self.builder.ins().jump(header, &[]);
-@@ -2459,3 +2559,3 @@
+@@ -2563,3 +2559,3 @@
  fn emit_function(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2558,2 +2658,3 @@
-             lifetimes: graph.lifetimes,
-+            handles: graph.handles,
-             function: index,
-@@ -2796,3 +2897,3 @@
+@@ -2901,3 +2897,3 @@
  fn emit_wrapper(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2893,73 +2994,11 @@
+@@ -2998,82 +2994,11 @@
  
 -fn object_module() -> Result<ObjectModule, String> {
 -    let mut flags = settings::builder();
@@ -334,9 +158,18 @@
 -
 -/// The same program with the hooks of a fuzzer (docs/FUZZ_OBJECT_V1.md).
 -#[allow(dead_code)] // used by the CLI, not the library build
--pub(crate) fn emit_fuzzed(program: &Program) -> Result<Vec<u8>, String> {
+-pub(crate) fn emit_hooked(
+-    program: &Program,
+-    coverage: bool,
+-    arrays: bool,
+-) -> Result<Vec<u8>, String> {
 -    emit_with(program, |module| {
--        module.cover()?;
+-        if coverage {
+-            module.cover()?;
+-        }
+-        if arrays {
+-            module.watch_arrays()?;
+-        }
 -        Ok(Counters::Refused)
 -    })
 -}
@@ -349,7 +182,7 @@
 +) -> Result<String, String> {
 +    emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
  }
-@@ -2968,5 +3007,6 @@
+@@ -3082,5 +3007,6 @@
      program: &Program,
 -    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 -) -> Result<Vec<u8>, String> {
@@ -359,23 +192,7 @@
 +) -> Result<String, String> {
 +    let mut module = IrModule::new();
      if module.target_config().pointer_type() != I64 {
-@@ -3089,3 +3129,5 @@
-         (hosted && !program.uses_cli).then(|| http_program::operations(program, &reachable));
--    let mut imports = Imports::declare(&mut module, program, operations.as_ref())?;
-+    let handles = array_lifetime::ArrayLifetimes::new(program, array_lifetime::Kind::Handles);
-+    let rounds = handles.tables(program);
-+    let mut imports = Imports::declare(&mut module, program, operations.as_ref(), rounds)?;
-     if let (Counters::Sites(..), Some(mail)) = (counters, &mut imports.mail) {
-@@ -3206,3 +3248,3 @@
-     let recursive = recursive_functions(&edges);
--    let lifetimes = array_lifetime::ArrayLifetimes::new(program);
-+    let lifetimes = array_lifetime::ArrayLifetimes::new(program, array_lifetime::Kind::Arrays);
-     let graph = FunctionGraph {
-@@ -3210,2 +3252,3 @@
-         lifetimes: &lifetimes,
-+        handles: &handles,
-         ids: &ids,
-@@ -3241,4 +3284,3 @@
+@@ -3358,4 +3284,3 @@
      }
 -    module.close()?;
 -    module.finish().emit().map_err(|e| e.to_string())

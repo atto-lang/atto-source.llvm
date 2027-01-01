@@ -526,6 +526,11 @@ impl Checker<'_> {
         Ok(reads)
     }
     fn names_enum(&self, owner: &Expr) -> Result<bool, String> {
+        // `Poll.Ready` of a generic enum, before its type arguments are known. An
+        // open call is never the owner of a member.
+        if inference::open_site(owner).is_some() {
+            return Ok(true);
+        }
         Ok(self.enum_of(&Scope::new(), owner)?.is_some())
     }
 }
