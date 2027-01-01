@@ -64,11 +64,14 @@ fi
 if [[ "$events_flag" == *=0 ]] && nm -g "$object" | awk '$NF ~ /^_?atto_source_mail_(site|fault)_v1$/ {found=1} END {exit !found}'; then
     printf 'this guest was compiled for debugging: build it with ATTO_ACTOR_EVENTS=1\n' >&2; exit 2
 fi
+# A program that uses std.fs has the operations under it. Any other has none of them.
+files_flag=-DATTO_SOURCE_FILES=0
+if nm -g "$object" | awk '$NF ~ /^_?atto_source_fs_/ {found=1} END {exit !found}'; then files_flag=-DATTO_SOURCE_FILES=1; fi
 # A caller that links many guests against one unchanged checkout can name a
 # directory for the runtime objects, so they compile once per set of flags.
 units="$output"
 if [[ -n "${ATTO_RUNTIME_OBJECTS:-}" ]]; then
-    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" | shasum -a 256 | cut -c1-16)"
+    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$files_flag" | shasum -a 256 | cut -c1-16)"
     mkdir -p "$units"
 fi
 unit() { # unit NAME COMMAND...: compile NAME.o unless this run already has it
@@ -89,8 +92,11 @@ if [[ "$schedule_flag" != *=0 ]]; then
     unit AttoScheduleControlV1 "$clang" "${flags[@]}" "$schedule_flag" -std=c11 -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/AttoScheduleControlV1.c"
 fi
 for name in NativeSourceRootV1 NativeSourceTransferV2 NativeSourceBytesV1 NativeSourceTcpV1; do
-    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
+    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$files_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -I "$root/native/include" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
 done
+if [[ "$files_flag" == *=1 ]]; then
+    unit host_fs_broker "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/native/include" -c "$root/native/src/host_fs_broker.c"
+fi
 images=()
 if [[ "$upgrade_flag" == *=1 ]]; then images=(AttoActorDeployV1 AttoDeployControlV1 AttoDeployStoreV1 AttoDeploySignatureV1)
 elif [[ "$events_flag" == *=1 ]]; then images=(AttoActorDeployV1); fi # the digest of a file

@@ -114,7 +114,7 @@ out may call it again. The numbers of the reasons are in
 guest that can catch a failure must not use this yet; the compilers refuse `try`
 and `trap!` in such a guest. Failures in `main` have no event.
 
-atto-source.cranelift makes both calls, and `atto-llvm` only the first.
+atto-source.cranelift and `atto-llvm` make both calls.
 
 atto-source.cranelift compiles such guests with `emit-debug-nominal-object-v1`,
 which also writes the list, and `atto-llvm` with `--emit-debug-nominal-object-v1`:

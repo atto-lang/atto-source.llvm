@@ -37,6 +37,7 @@ COPIES |= {
     "frontend/nominal_shared/src/frontend/quoted_source.rs": "src/quoted_source.rs",
     "frontend/nominal_shared/src/module_link.rs": "src/module_link.rs",
     "frontend/nominal_shared/src/module_names.rs": "src/module_names.rs",
+    "frontend/nominal_shared/src/shared_unit_table.rs": "src/shared_unit_table.rs",
     "frontend/nominal_shared/src/import_statement.rs": "src/import_statement.rs",
 }
 

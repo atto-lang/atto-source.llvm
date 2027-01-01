@@ -1,0 +1,56 @@
+// "hold" makes Front wait until it has handled an Add. "go" makes Back wait and
+// then send that Add. So Front waits for Back, and for its own mailbox.
+define enum Step { Hold, Add }
+define actor Front as
+  let int total = 0;
+  susp receive(ActorMail<Step> mail): void using state.read, state.write {
+    do match mail.value over
+      on Hold -> {
+        stdio.println("front1 holds");
+        loop {
+          val total = self.handle_state(critical-read |s| -> s.total);
+          if total > 0 do break; fi
+          await process.sleep_async(5);
+        }
+        stdio.println("front1 goes on");
+      }
+      on Add -> {
+        self.handle_state(critical-write |s| -> { set s.total <- s.total + 1; });
+        stdio.println("front1 adds");
+      }
+    end
+  }
+end
+define actor Back as
+  val ActorRef<Front> front;
+  init(ActorRef<Front> front): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.front <- front; });
+  }
+  susp receive(ActorMail<int> mail): void using state.read {
+    stdio.println("back1 waits");
+    await process.sleep_async(mail.value);
+    stdio.println("back1 wakes");
+    val front = self.handle_state(critical-read |s| -> s.front);
+    front.send(Step.Add);
+  }
+end
+pub susp fnc main(): int {
+  val front = await spawn Front();
+  val back = await spawn Back(front);
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    if text eq "hold" do front.send(Step.Hold);
+    else back.send(300); fi
+  }
+  stop! back;
+  await back.get_done();
+  stop! front;
+  await front.get_done();
+  return 0;
+}

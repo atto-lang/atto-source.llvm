@@ -21,6 +21,7 @@ const storeV2 = readFileSync(join(programs, 'store-v2.atto'), 'utf8');
 const desk = readFileSync(join(programs, 'desk-v1.atto'), 'utf8');
 const threads = readFileSync(join(programs, 'threads.atto'), 'utf8');
 const mesh = readFileSync(join(programs, 'mesh.atto'), 'utf8');
+const pair = readFileSync(join(programs, 'pair.atto'), 'utf8');
 
 // deploy_route in atto-common-source, checked against its shared vectors.
 const bucket = (salt, key) => {
@@ -166,6 +167,8 @@ const launch = {
   'cancelled receives under load': cancel(15),
   'cancelled receives under load, in a pool of its own': cancel(15),
   'late old mail is given up': cancel(200),
+  'two actors wait for each other and give way': cancel(1000),
+  'two actors wait for each other and one keeps its code': ['--actor-drain-ms', '1000'],
   'a drain that takes too long is given up': ['--actor-drain-ms', '200'],
   'old mail that takes too long keeps the old code': ['--actor-drain-ms', '200'],
   'a thread that nobody waits for keeps its code': ['--threads', '4'],
@@ -174,6 +177,7 @@ const launch = {
 };
 const threadRuns = new Set(['a thread that nobody waits for keeps its code', 'the tasks of a receive keep its code']);
 const meshRuns = new Set(['an enum in the state holds an ActorRef']);
+const pairRuns = new Set(['two actors wait for each other and give way', 'two actors wait for each other and one keeps its code']);
 const shelfRuns = new Set(['arrays stay with the actor', 'a suspended receive replaces an array']);
 // Workers run on several carriers, so the last one may answer before the others.
 async function hire(app, count) {
@@ -204,6 +208,17 @@ async function cancelUnderLoad(app, next) {
   assert.deepEqual([count(/^v1 closing$/), count(/^v1 closed$/)], [began, began]);
   const handled = count(/^v[12] none/);
   assert.equal(handled, adds + 2 * 24 - cancelled, `${adds} adds, ${cancelled} cancelled`);
+}
+async function pairUp(app, images) {
+  const id = await app.load(images.pair2);
+  app.send('hold'); await app.line('front1 holds');
+  app.send('go'); await app.line('back1 waits');
+  for (const type of ['Front', 'Back']) await app.done(`publish ${(await app.actor(type)).id} ${id} 1`, 'ok generation=2');
+  const back = await app.adopted('Back', 2);
+  assert.deepEqual([back.image, back.failed], [id, undefined]);
+  assert(app.lines.includes('back1 wakes'));
+  assert.equal((await app.actor('Front')).adopted, 1, 'Front did not wait');
+  return await app.adopted('Front', 2);
 }
 const scenarios = {
   // Idle upgrade, new code on kept state, rollback, unload.
@@ -273,6 +288,47 @@ const scenarios = {
     assert(!app.lines.includes('v1 wakes'), 'the message waited although nothing changes');
     assert.deepEqual([(await app.adopted('Counter', 3)).failed, await app.leases(id)], [undefined, 0]);
     await app.finish();
+  },
+  // Receives overlap while both versions are published again and again. Until one
+  // of them has ended, no receive of the other version may begin.
+  async 'same state under load, one version at a time'(app, images) {
+    const id = await app.load(images.v2), { id: counter } = await app.actor('Counter');
+    for (let round = 0; round < 12; ++round) {
+      for (const line of ['slow', 'add', 'slow']) app.send(line);
+      await new Promise((resolve) => setTimeout(resolve, round % 4 * 20));
+      await app.done(`publish ${counter} ${round % 2 ? 1 : id} ${round + 1}`, `ok generation=${round + 2}`);
+      if (round % 3) await app.adopted('Counter', round + 2);
+    }
+    await app.adopted('Counter', 13);
+    await app.finish();
+    const live = { v1: 0, v2: 0 };
+    for (const line of app.lines) {
+      const [, version, what] = /^(v\d) (waits|wakes)$/.exec(line) ?? [];
+      if (!version) continue;
+      live[version] += what === 'waits' ? 1 : -1;
+      assert(!live.v1 || !live.v2, app.lines.join('\n'));
+    }
+    assert.deepEqual(live, { v1: 0, v2: 0 });
+    assert.equal(app.lines.filter((line) => line.endsWith(' waits')).length, 24);
+  },
+  // Front waits for a message that Back sends at the end of its receive, and
+  // both are to change. Back can. The message then waits in the mailbox of
+  // Front, which starts nothing new, so only the time limit ends its wait.
+  async 'two actors wait for each other and one keeps its code'(app, images) {
+    const front = await pairUp(app, images);
+    assert.deepEqual([front.image, front.failed], [1, 2]);
+    await app.line('front1 adds'); await app.line('front1 goes on');
+    await app.finish();
+    assert.equal(app.errors, 'actor Front did not finish its receives in time and keeps its old code\n');
+  },
+  async 'two actors wait for each other and give way'(app, images) {
+    const front = await pairUp(app, images);
+    assert.deepEqual([front.image, front.failed], [2, undefined]);
+    await app.line('front2 adds');
+    app.send('hold'); await app.line('front2 goes on');
+    await app.finish();
+    assert(!app.lines.includes('front1 goes on'));
+    assert.equal(app.errors, 'actor Front changes its code late: receives cancelled=1 messages lost=0\n');
   },
   // A failure after the upgrade restarts on the current code and kept state.
   async 'restart and tear_down use the current code'(app, images) {
@@ -1011,7 +1067,7 @@ const scenarios = {
 try {
   const binary = await program('v1', v1); // also compiles the runtime that the others share
   const [carefulBinary, ownBinary] = await Promise.all([program('careful', careful), program('own', ownPool(careful))]);
-  const [fleetBinary, storeBinary, shelfBinary, deskBinary, threadBinary, meshBinary] = await Promise.all([program('fleet', fleet), program('store', storeV1), program('shelf', shelf), program('desk', desk), program('threads', threads), program('mesh', mesh)]);
+  const [fleetBinary, storeBinary, shelfBinary, deskBinary, threadBinary, meshBinary, pairBinary] = await Promise.all([program('fleet', fleet), program('store', storeV1), program('shelf', shelf), program('desk', desk), program('threads', threads), program('mesh', mesh), program('pair', pair)]);
   const images = {};
   await Promise.all(Object.entries({
     v2, ...refused, ...mailVersions, ...adapted, ...shelves, ...meshVersions, store1: storeV1, store2: storeV2, store2Own: ownPool(storeV2), storeGrows, storeTwice,
@@ -1019,6 +1075,7 @@ try {
     fleetOneWay: migrating('upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }'),
     fleetFails: migrating('upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(1, old.jobs - 1); }'),
     threads2: change(threads, ['v1', 'v2']),
+    pair2: change(pair, ['front1', 'front2'], ['back1', 'back2']),
     shelf2: change(shelf, ['v1', 'v2'], ['item.hit(1);', 'item.hit(10);']),
     fleetFailsBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(1, old.jobs - 1); }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'),
     fleetPanics: change(fleet, ['stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));',
@@ -1035,7 +1092,7 @@ try {
   const total = cases.length;
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let next; (next = cases.shift());) {
-      const [name, count] = next, app = new Running(name.endsWith('a pool of its own') ? ownBinary : carefuls.has(name) ? carefulBinary : fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : desks.has(name) ? deskBinary : threadRuns.has(name) ? threadBinary : meshRuns.has(name) ? meshBinary : binary,
+      const [name, count] = next, app = new Running(name.endsWith('a pool of its own') ? ownBinary : carefuls.has(name) ? carefulBinary : fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : desks.has(name) ? deskBinary : threadRuns.has(name) ? threadBinary : meshRuns.has(name) ? meshBinary : pairRuns.has(name) ? pairBinary : binary,
         count, launch[name]);
       try {
         await app.line('ready');

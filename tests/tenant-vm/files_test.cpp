@@ -191,6 +191,20 @@ void gets_what_every_ceiling_allows(Host& host, const std::string& base) {
         SAME(tenant.read("data/\xe2\x84\xaa.txt"), "permission_denied"); // a name that is "k.txt" to the file system
 #endif
     }
+    for (int narrow = 0; narrow < 6; ++narrow) { // several folders and files, one per line
+        OresVmCFileGrant less = grant(root, kAll);
+        less.ceilings[narrow] = {"data/a.txt\ndata/private\ntop.txt", "data2\ndata/sub", "data2\ndata/private", "none\ndata/sub/fixed.txt"};
+        Tenant tenant(host, less);
+        SAME(tenant.read("data/a.txt"), "ok one");
+        SAME(tenant.read("data/b.txt"), "permission_denied");
+        CHECK(tenant.read("top.txt").rfind("ok ", 0) == 0);
+        SAME(tenant.read("data/private/key.txt"), "permission_denied");
+        SAME(tenant.read("data/PRIVATE/key.txt"), "permission_denied");
+        SAME(tenant.read("data/a.txt\\ndata/private"), "invalid_path"); // the line break as JSON writes it
+        SAME(tenant.write("data/a.txt", "x"), "permission_denied");
+        SAME(tenant.write("data/sub/new.txt", "x"), "ok ");
+        SAME(tenant.write("data/sub/fixed.txt", "x"), "permission_denied");
+    }
     SAME(read_file(root + "/data/a.txt"), "one");
     SAME(read_file(root + "/data/sub/fixed.txt"), "fixed");
 }
@@ -308,7 +322,7 @@ void grants_are_checked(Host& host, const std::string& base) {
     SAME(refused(grant(none, kAll)), about + none + " is not valid: " + std::strerror(ENOENT));
     SAME(refused(grant(file, kAll)), about + file + " is not valid: " + std::strerror(ENOTDIR));
     CHECK(refused(grant(link, kAll)).find("is not valid") != std::string::npos);
-    for (const char* scope : {"..", "a/../b", "/data", "data/", "a//b"}) {
+    for (const char* scope : {"..", "a/../b", "/data", "data/", "a//b", "data\n", "\ndata", "data\n/top.txt", "*\n.."}) {
         for (int at = 0; at < 4; ++at) {
             OresVmCFileScopes wrong = {"*", "*", nullptr, nullptr};
             (at == 0 ? wrong.allow_read : at == 1 ? wrong.allow_write : at == 2 ? wrong.deny_read : wrong.deny_write) = scope;

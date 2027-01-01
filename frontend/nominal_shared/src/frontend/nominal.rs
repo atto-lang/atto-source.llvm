@@ -6906,7 +6906,13 @@ impl<'d> Checker<'d> {
             && (self.signature.copy
                 || matches!(
                     binding.ty,
-                    Ty::Int | Ty::Double | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_)
+                    Ty::Int
+                        | Ty::Double
+                        | Ty::Bool
+                        | Ty::Text
+                        | Ty::Enum(_)
+                        | Ty::Data(_)
+                        | Ty::ActorRef(_)
                 ))
         {
             if self

@@ -1,16 +1,17 @@
-//! `--emit-debug-nominal-object-v1`: spawns and sends tell the runtime which
-//! statement they are, and the map says where it is.
-//! In each fixture every spawn and send has a line of its own.
+//! `--emit-debug-nominal-object-v1`: spawns, sends and failures tell the runtime
+//! which statement they are, and the map says where it is.
+//! In each fixture every spawn and send has a line of its own, and so has every
+//! statement of `failures` that fails.
 #![cfg(all(unix, target_pointer_width = "64"))]
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
 const FIXTURES: [&str; 2] = ["places", "slots"];
-const SITE_CALL: &[u8] = b"atto_source_mail_site_v1";
+const CALLS: [&[u8]; 2] = [b"atto_source_mail_site_v1", b"atto_source_mail_fault_v1"];
 
 struct Dir(PathBuf);
 impl Drop for Dir {
@@ -71,6 +72,13 @@ fn kind(line: &str) -> Option<&'static str> {
         None
     }
 }
+/// The lines that spawn or send.
+fn mail_lines(source: &str) -> BTreeSet<usize> {
+    let code = source.lines().enumerate();
+    code.filter(|(_, line)| !line.starts_with("//") && kind(line).is_some())
+        .map(|(at, _)| at + 1)
+        .collect()
+}
 /// The object that users get without the option.
 fn plain(dir: &Dir) -> Vec<u8> {
     ok(compiler(
@@ -97,30 +105,18 @@ fn has(object: &[u8], symbol: &[u8]) -> bool {
 }
 
 #[test]
-fn the_map_has_exactly_the_statements_that_spawn_or_send() {
-    for name in FIXTURES {
+fn the_map_has_the_statements_of_the_program() {
+    for name in FIXTURES.iter().chain(&["failures"]) {
         let source = fixture(name);
         let dir = dir(name, &source);
         ok(debug(&dir));
-        assert!(
-            has(&fs::read(dir.0.join("debug.o")).unwrap(), SITE_CALL),
-            "{name}"
-        );
-        let code = source
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| !line.starts_with("//"));
-        let expected: BTreeSet<_> = code
-            .filter_map(|(at, line)| kind(line).map(|_| at + 1))
-            .collect();
-        let rows = rows(&dir);
-        assert_eq!(
-            rows.iter().copied().collect::<BTreeSet<_>>(),
-            expected,
-            "{name}"
-        );
-        assert_eq!(rows.len(), expected.len(), "{name}");
-        assert!(!has(&plain(&dir), SITE_CALL), "{name}");
+        let object = fs::read(dir.0.join("debug.o")).unwrap();
+        assert!(CALLS.iter().all(|call| has(&object, call)), "{name}");
+        let rows: BTreeSet<_> = rows(&dir).into_iter().collect();
+        assert!(rows.is_superset(&mail_lines(&source)), "{name}");
+        assert!(rows.is_superset(&failures(&source).into_keys().collect()));
+        let plain = plain(&dir);
+        assert!(!CALLS.iter().any(|call| has(&plain, call)), "{name}");
     }
 }
 
@@ -192,13 +188,61 @@ fn recorded_events_name_their_line() {
                 if let Ok(row) = fields[8].parse::<usize>() {
                     let line = lines[rows[row] - 1];
                     assert_eq!(kind(line), Some(fields[5]), "{name}: {event}");
-                    seen.insert(row);
+                    seen.insert(rows[row]);
                 } else {
                     assert!(!["spawn", "send"].contains(&fields[5]), "{name}: {event}");
                 }
             }
-            assert_eq!(seen.len(), rows.len(), "{name}: every statement ran");
+            assert_eq!(seen, mail_lines(&source), "{name}: every statement ran");
         }
+    }
+}
+
+/// The lines of a fixture that fail, and the reason of each.
+fn failures(source: &str) -> BTreeMap<usize, String> {
+    let code = source.lines().enumerate();
+    code.filter(|(_, line)| !line.starts_with("//"))
+        .filter_map(|(at, line)| Some((at + 1, line.split_once("//! ")?.1.into())))
+        .collect()
+}
+
+/// Every failure names the line that began it and its reason, also when it
+/// happened in a function or a member that the actor called.
+#[test]
+fn recorded_failures_name_their_line_and_reason() {
+    let source = fixture("failures");
+    let expected = failures(&source);
+    assert_eq!(expected.len(), 11);
+    let shared = dir("fail-runtime", "");
+    let dir = dir("fail", &source);
+    link(&dir, &shared.0);
+    let rows = rows(&dir);
+    for carriers in ["1", "4"] {
+        let run = |object: &str, args: &[&str]| {
+            let program = dir.0.join(object).join("native-cli");
+            let out = Command::new(program).args(args).output().unwrap();
+            let mut lines: Vec<_> = out.stdout.split(|&b| b == b'\n').collect();
+            lines.sort_unstable();
+            (out.status.code(), lines.concat())
+        };
+        let file = dir.0.join(format!("events-{carriers}"));
+        let file = file.to_str().unwrap();
+        let args = ["--carriers", carriers, "--actor-events", file, "--"];
+        let ordinary = run("plain", &["--carriers", carriers, "--"]);
+        assert_eq!(run("debug", &args), ordinary);
+        let events = fs::read_to_string(file).unwrap();
+        let mut seen = Vec::new();
+        for event in events.lines().filter(|line| line.starts_with("event\t")) {
+            let fields: Vec<_> = event.split('\t').collect();
+            if fields[5] == "panic_notice" {
+                let row: usize = fields[8].parse().unwrap();
+                seen.push((rows[row], fields[9].to_owned()));
+            } else {
+                assert_eq!(fields[9], "-", "{event}");
+            }
+        }
+        assert_eq!(seen.len(), expected.len());
+        assert_eq!(seen.into_iter().collect::<BTreeMap<_, _>>(), expected);
     }
 }
 
