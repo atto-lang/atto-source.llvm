@@ -1,9 +1,11 @@
 #pragma once
+#include "oreslang/runtime/AttoDeployControlV1.h"
 #include "oreslang/runtime/NativeSourceHttpSupervisorV1.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -44,9 +46,13 @@ class HttpActorUpgrades final {
     // Serves the operator at the other end of a stream socket. Takes the
     // socket, and runs on a thread of its own because loading code can block.
     void serve(int socket, std::vector<HttpActorSlot *> slots);
+    // Serves `atto-deploy` instead, at a socket that only this user can open.
+    // Either an absolute path, or the name of a service. Throws if it cannot.
+    void serve_deploys(const std::string &path, const std::string &service, std::vector<HttpActorSlot *> slots);
     void stop();
 
   private:
+    class Deploy; // what the control protocol acts on: the actors of one type
     struct Image {
         uint64_t id;
         std::string sha256;
@@ -60,10 +66,16 @@ class HttpActorUpgrades final {
     std::thread operator_;
     int socket_ = -1;
     std::array<int, 2> stop_{-1, -1};
+    AttoDeployControlV1 *control_ = nullptr;
+    std::vector<std::unique_ptr<Deploy>> deploys_; // outlive control_
+    std::atomic<bool> stopping_{false};
 
     std::string answer(const std::string &request);
-    int load(const std::string &sha256, const std::string &path, uint64_t &id);
+    int load(const std::string &sha256, const std::string &path, uint64_t &id, const std::string *type = nullptr);
     int rollout(const std::vector<std::string> &request, uint64_t &generation);
+    int rollout(HttpActorType &type, uint64_t stable, uint64_t candidate, uint64_t share, uint64_t salt);
+    // The code of a type in an image, or null, and whether its actors can run it.
+    const OresSourceHttpActorDescriptorV1 *code(const HttpActorType &type, uint64_t image, bool &fits) const noexcept;
     void run();
 };
 } // namespace oreslang::runtime

@@ -24,7 +24,7 @@ if [[ "${ATTO_ACTOR_UPGRADE:-0}" == 1 ]]; then
   nm -g "$object" | awk '$2 != "U" && $3 ~ /^_?atto_source_http_state_table_v1$/ {found=1} END {exit !found}' ||
     { printf 'ATTO_ACTOR_UPGRADE needs a compiler that writes the state of each HTTP actor\n' >&2; exit 2; }
   upgrade=(-DATTO_SOURCE_ACTOR_UPGRADE=1 "$root/src/main/cpp/oreslang/runtime/NativeHttpActorUpgradeV1.cpp")
-  extra=(AttoActorDeployV1)
+  extra=(AttoActorDeployV1 AttoDeployControlV1 AttoDeployStoreV1 AttoDeploySignatureV1)
   if [[ "$(uname -s)" != Darwin ]]; then link=(-rdynamic -ldl); fi
 fi
 runtime=()

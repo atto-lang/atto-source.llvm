@@ -1445,6 +1445,11 @@ public:
         for (auto& a : actors) slots.push_back(&a.slot);
         upgrades->serve(socket, std::move(slots));
     }
+    void serve_deploys(const std::string& path, const std::string& service) {
+        std::vector<oreslang::runtime::HttpActorSlot*> slots;
+        for (auto& a : actors) slots.push_back(&a.slot);
+        upgrades->serve_deploys(path, service, std::move(slots));
+    }
 #endif
     ~Server() {
 #if defined(ATTO_HTTP_ACTOR_UPGRADE)
@@ -3548,6 +3553,7 @@ int main(int argc, char** argv) {
         std::set<unsigned> listen_grants;
 #if defined(ATTO_HTTP_ACTOR_UPGRADE)
         int actor_control = -1;
+        std::string actor_control_socket, actor_control_service;
 #endif
         for (int i = 4; i < argc; ++i) {
             std::string_view arg(argv[i]);
@@ -3557,6 +3563,18 @@ int main(int argc, char** argv) {
                 if (actor_control < 3) throw std::invalid_argument("invalid actor control descriptor");
                 continue;
             }
+            // Written as `--name VALUE` or `--name=VALUE`.
+            bool taken = false;
+            for (auto [name, value] : {std::pair{std::string_view("--actor-control-socket"), &actor_control_socket},
+                                       std::pair{std::string_view("--actor-control-service"), &actor_control_service}}) {
+                if (arg == name && i + 1 < argc) *value = argv[++i];
+                else if (arg.size() > name.size() && arg.substr(0, name.size()) == name && arg[name.size()] == '=') *value = arg.substr(name.size() + 1);
+                else continue;
+                if (value->empty()) throw std::invalid_argument("empty actor control option");
+                taken = true;
+                break;
+            }
+            if (taken) continue;
 #endif
             constexpr std::string_view connect = "--allow-net-connect=", listen = "--allow-net-listen=", legacy = "--allow-net=";
             if (arg.substr(0, connect.size()) == connect) {
@@ -3570,10 +3588,16 @@ int main(int argc, char** argv) {
                 listen_grants.insert(number(std::string(endpoint.substr(loopback.size())).c_str(), 65535));
             } else throw std::invalid_argument("unknown network permission option");
         }
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+        if ((actor_control >= 0) + !actor_control_socket.empty() + !actor_control_service.empty() > 1)
+            throw std::invalid_argument("use one of --actor-control-fd, --actor-control-socket and --actor-control-service");
+#endif
         auto server = std::make_unique<Server>(port, actors, carrier_profile_from_environment(carriers),
             connect_grants, std::move(listen_grants));
 #if defined(ATTO_HTTP_ACTOR_UPGRADE)
         if (actor_control >= 0) server->serve_operator(actor_control);
+        if (!actor_control_socket.empty() || !actor_control_service.empty())
+            server->serve_deploys(actor_control_socket, actor_control_service);
 #endif
         return server->run(shutdown_signals);
     } catch (const std::exception& e) { std::cerr << e.what() << std::endl; return 1; }
