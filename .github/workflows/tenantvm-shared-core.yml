@@ -37,9 +37,9 @@ jobs:
           cmake -S tests/tenant-vm -B build/core -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DTENANT_VM_TYPED_COMPILER="$PWD/build/rs/nominal/wasm/target/release/atto-nominal-wasm"
           cmake --build build/core -j 4 --target tenant_vm_test tenant_vm_signal_chaining_test tenant_vm_async_calls_test tenant_vm_hostile_suite tenant_vm_host_speculation_test \
-            tenant_vm_host_speculation_mispredicted_test tenant_vm_host_speculation_unclamped_test tenant_vm_types_test tenant_vm_typed_suite tenant_vm_limits_test
+            tenant_vm_host_speculation_mispredicted_test tenant_vm_host_speculation_unclamped_test tenant_vm_types_test tenant_vm_typed_suite tenant_vm_services_test tenant_vm_limits_test
           ctest --test-dir build/core --no-tests=error -V \
-            -R '^tenant_vm_(test|signal_chaining_test|async_calls_test|hostile_suite|host_speculation(_mispredicted|_unclamped)?_test|types_test|typed_suite|limits_test)$'
+            -R '^tenant_vm_(test|signal_chaining_test|async_calls_test|hostile_suite|host_speculation(_mispredicted|_unclamped)?_test|types_test|typed_suite|services_test|limits_test)$'
   thread-sanitizer:
     strategy:
       fail-fast: false

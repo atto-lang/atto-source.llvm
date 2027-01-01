@@ -23,8 +23,8 @@ concurrency:
 
 jobs:
   ownership:
-    uses: atto-lang/atto-borrow-checker.rs/.github/workflows/shared-ownership-programs.yml@16d40dc5a67f1868da1fc665d9793f088efb23a9
+    uses: atto-lang/atto-borrow-checker.rs/.github/workflows/shared-ownership-programs.yml@fe2da1355a4d8bf6d5f1460c19c81b3b1fb22165
     with:
       compilers: '["llvm"]'
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      checker-ref: 16d40dc5a67f1868da1fc665d9793f088efb23a9
+      checker-ref: fe2da1355a4d8bf6d5f1460c19c81b3b1fb22165

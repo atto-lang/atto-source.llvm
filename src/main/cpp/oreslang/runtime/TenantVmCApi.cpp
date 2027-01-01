@@ -3,18 +3,21 @@
 #include "oreslang/runtime/TenantVmGuestLoader.hpp"
 #include "oreslang/runtime/TenantVmTypes.hpp"
 
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <list>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 using namespace oreslang::runtime::vm;
 
 struct OresVmCHost { TenantVmHost host; explicit OresVmCHost(HostLimits l) : host(l) {} };
 struct OresVmCVm { VmHandle handle; };
-struct OresVmCActor { VmActor actor; };
+struct OresVmCActor { VmActor actor; std::uint32_t kind = 0; };
+struct OresVmCServices { ServiceQueue queue; };
 struct OresVmCGuest { LoadedGuest guest; };
 struct OresVmCTypes { ActorTypes types; };
 
@@ -170,6 +173,27 @@ std::int32_t give(void* output, std::uint64_t capacity, std::uint64_t* length, F
     return ORES_VM_C_VALUE_REFUSED;
 }
 std::string text(const char* from, std::uint64_t length) { return length ? std::string(from, length) : std::string(); }
+
+template <class F>
+OresVmCActor* spawn(std::uint32_t kind, std::int32_t* status, F start) {
+    try {
+        auto out = std::make_unique<OresVmCActor>();
+        VmSpawnResult result = start();
+        report(status, result.status);
+        if (result.status != Status::Ok) return nullptr;
+        out->actor = std::move(result.actor);
+        out->kind = kind;
+        return out.release();
+    } catch (...) {
+        report(status, Status::HeapBudget);
+        return nullptr;
+    }
+}
+
+struct TakenMail {
+    ServiceMail mail;
+    OresVmCActor sender;
+};
 } // namespace
 
 // No C++ exception may cross into a caller in another language.
@@ -225,17 +249,7 @@ void ores_vm_c_vm_free(OresVmCVm* v) { delete v; }
 OresVmCActor* ores_vm_c_spawn(OresVmCHost* h, OresVmCVm* v, uint32_t kind, int32_t* status) {
     report(status, Status::InvalidArgument);
     if (!h || !v) return nullptr;
-    try {
-        auto out = std::make_unique<OresVmCActor>();
-        VmSpawnResult result = h->host.spawn_actor(v->handle, kind);
-        report(status, result.status);
-        if (result.status != Status::Ok) return nullptr;
-        out->actor = std::move(result.actor);
-        return out.release();
-    } catch (...) {
-        report(status, Status::HeapBudget);
-        return nullptr;
-    }
+    return spawn(kind, status, [&] { return h->host.spawn_actor(v->handle, kind); });
 }
 void ores_vm_c_actor_free(OresVmCActor* a) { delete a; }
 
@@ -439,4 +453,79 @@ int32_t ores_vm_c_from_frame(const OresVmCTypes* t, uint32_t kind, const uint8_t
     });
 }
 
+
+OresVmCServices* ores_vm_c_services_new(void) {
+    try { return new OresVmCServices; } catch (...) { return nullptr; }
+}
+void ores_vm_c_services_free(OresVmCServices* s) { delete s; }
+void ores_vm_c_services_close(OresVmCServices* s) { if (s) s->queue.close(); }
+
+OresVmCActor* ores_vm_c_spawn_service(OresVmCHost* h, OresVmCVm* v, uint32_t kind, OresVmCServices* s, uint64_t token, int32_t* status) {
+    report(status, Status::InvalidArgument);
+    if (!h || !v || !s) return nullptr;
+    return spawn(kind, status, [&] { return h->host.spawn_service(v->handle, kind, s->queue, token); });
+}
+
+int32_t ores_vm_c_services_take(OresVmCServices* s, OresVmCServiceMail* out) {
+    if (!s || !out) return 0;
+    *out = {};
+    std::unique_ptr<TakenMail> taken;
+    while (!taken) { // the message stays where it is until there is memory for it
+        try { taken = std::make_unique<TakenMail>(); } catch (...) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+    }
+    if (!s->queue.take(taken->mail)) return 0;
+    taken->sender = {taken->mail.sender, taken->mail.sender_kind};
+    out->token = taken->mail.token;
+    out->sender = &taken->sender;
+    out->sender_kind = taken->mail.sender_kind;
+    out->payload = taken->mail.payload.empty() ? nullptr : taken->mail.payload.data();
+    out->payload_length = static_cast<uint32_t>(taken->mail.payload.size());
+    out->owner = taken.release();
+    return 1;
+}
+int32_t ores_vm_c_service_answer(const OresVmCServiceMail* mail, const uint8_t* answer, uint32_t answer_length) {
+    if (!mail || !mail->owner || (!answer && answer_length)) return ORES_VM_C_INVALID_ARGUMENT;
+    try {
+        std::vector<std::uint8_t> payload;
+        if (answer_length) payload.assign(answer, answer + answer_length);
+        return code(static_cast<TakenMail*>(mail->owner)->mail.answer(std::move(payload)));
+    } catch (...) {
+        return ORES_VM_C_BUSY;
+    }
+}
+void ores_vm_c_service_mail_free(const OresVmCServiceMail* mail) {
+    if (mail) delete static_cast<TakenMail*>(mail->owner);
+}
+
+int32_t ores_vm_c_tell(OresVmCHost* h, OresVmCActor* a, const uint8_t* input, uint32_t input_length) {
+    if (!h || !a || (!input && input_length)) return ORES_VM_C_INVALID_ARGUMENT;
+    try {
+        std::vector<std::uint8_t> payload;
+        if (input_length) payload.assign(input, input + input_length);
+        std::unique_ptr<TurnListener> nobody;
+        return code(h->host.start(a->actor, std::move(payload), nobody));
+    } catch (...) {
+        return ORES_VM_C_BUSY;
+    }
+}
+
+int32_t ores_vm_c_to_frame_with(const OresVmCTypes* t, uint32_t kind, const char* type, const char* json, uint64_t json_length,
+                                OresVmCActor* const* actors, uint32_t actor_count, uint8_t* output, uint64_t capacity, uint64_t* length) {
+    return give(output, capacity, length, [&] {
+        if (!t || (!json && json_length) || (!actors && actor_count)) throw ValueRefused("an argument is NULL");
+        std::vector<ActorTypes::Target> targets;
+        for (std::uint32_t i = 0; i < actor_count; ++i) {
+            if (!actors[i]) throw ValueRefused("an actor is NULL");
+            targets.push_back({actors[i]->actor.guest_ref(), actors[i]->kind});
+        }
+        return t->types.to_frame(kind, type ? type : "", text(json, json_length), targets);
+    });
+}
+int32_t ores_vm_c_message_from_frame(const OresVmCTypes* t, uint32_t kind, const uint8_t* frame, uint64_t frame_length,
+                                     char* output, uint64_t capacity, uint64_t* length) {
+    return give(output, capacity, length, [&] {
+        if (!t || (!frame && frame_length)) throw ValueRefused("an argument is NULL");
+        return t->types.message_from_frame(kind, frame, static_cast<std::size_t>(frame_length));
+    });
+}
 } // extern "C"

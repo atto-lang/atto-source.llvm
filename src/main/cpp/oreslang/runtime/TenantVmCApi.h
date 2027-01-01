@@ -20,7 +20,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define ORES_VM_C_API_VERSION 4u
+#define ORES_VM_C_API_VERSION 5u
 /* Call this first and refuse to run if it is lower than the version you were written for. */
 ORES_VM_C_API uint32_t ores_vm_c_api_version(void);
 
@@ -198,6 +198,53 @@ ORES_VM_C_API int32_t ores_vm_c_to_frame(const OresVmCTypes*, uint32_t kind, con
 /* A reply of an actor of that kind, or of main. An actor that answers nothing has empty replies, which are no frames. */
 ORES_VM_C_API int32_t ores_vm_c_from_frame(const OresVmCTypes*, uint32_t kind, const uint8_t* frame, uint64_t frame_length,
                                            char* output, uint64_t output_capacity, uint64_t* output_length);
+
+/* ---- Added in version 5: services, which are actors whose work the host does ----
+ *
+ * A guest can do nothing outside its VM by itself. To let it, the host starts a service in that VM and tells a guest actor
+ * about it with ores_vm_c_to_frame_with. To its senders it is an actor of the kind it was started as, but none of its guest
+ * code runs. Threads of the host take its messages, decide, and answer. A guest that starts the same kind itself gets an
+ * ordinary actor, which can do no more than any other. */
+typedef struct OresVmCServices OresVmCServices; /* the messages of any number of services and tenants */
+typedef struct OresVmCServiceMail {
+    uint64_t token;          /* the one given to ores_vm_c_spawn_service */
+    OresVmCActor* sender;    /* belongs to this message. The core says who it is, not the guest. */
+    const uint8_t* payload;  /* NULL if it is empty */
+    uint32_t payload_length;
+    uint32_t sender_kind;
+    void* owner;
+} OresVmCServiceMail;
+
+ORES_VM_C_API OresVmCServices* ores_vm_c_services_new(void);
+/* No thread may be inside ores_vm_c_services_take. */
+ORES_VM_C_API void ores_vm_c_services_free(OresVmCServices*);
+/* Every take returns 0 from now on. Messages that nobody took stay with their tenant. So shutting that down waits forever,
+ * and it has to be killed. */
+ORES_VM_C_API void ores_vm_c_services_close(OresVmCServices*);
+/* The handle is for ores_vm_c_to_frame_with and ores_vm_c_stop_actor. Guests cannot stop a service. */
+ORES_VM_C_API OresVmCActor* ores_vm_c_spawn_service(OresVmCHost*, OresVmCVm*, uint32_t kind, OresVmCServices*, uint64_t token,
+                                                    int32_t* status);
+/* Blocks until there is a message and returns 1, or 0 once closed. Any number of threads may take. Tenants take turns. */
+ORES_VM_C_API int32_t ores_vm_c_services_take(OresVmCServices*, OresVmCServiceMail*);
+/* Sends the sender a message, as the one answer to this. It takes over the request's place, so a full mailbox cannot refuse
+ * it, nor can a tenant that is shutting down. What can, and then the request is still open: a sender that is gone, an answer
+ * that is too large for it, or one that is larger than the request while the tenant's mail is at its limit. */
+ORES_VM_C_API int32_t ores_vm_c_service_answer(const OresVmCServiceMail*, const uint8_t* answer, uint32_t answer_length);
+/* Once for each message, answered or not. Until one of the two, it counts against its tenant's limits, and a tenant that is
+ * shutting down waits for it. One that is killed does not. May be called after the host is gone. */
+ORES_VM_C_API void ores_vm_c_service_mail_free(const OresVmCServiceMail*);
+/* A message whose reply nobody wants. Never blocks. */
+ORES_VM_C_API int32_t ores_vm_c_tell(OresVmCHost*, OresVmCActor*, const uint8_t* input, uint32_t input_length);
+
+/* As ores_vm_c_to_frame, and {"ActorRef": n} in the JSON stands for actors[n], which has to be of the kind that the type
+ * asks for and in the VM that the message goes to. This gives the receiver the right to send to that actor. So never pass
+ * JSON that comes from someone else. */
+ORES_VM_C_API int32_t ores_vm_c_to_frame_with(const OresVmCTypes*, uint32_t kind, const char* type, const char* json,
+                                              uint64_t json_length, OresVmCActor* const* actors, uint32_t actor_count,
+                                              uint8_t* output, uint64_t output_capacity, uint64_t* output_length);
+/* A message that a service of that kind got, as {"type": its class or enum, or else its type, "value": the value}. */
+ORES_VM_C_API int32_t ores_vm_c_message_from_frame(const OresVmCTypes*, uint32_t kind, const uint8_t* frame, uint64_t frame_length,
+                                                   char* output, uint64_t output_capacity, uint64_t* output_length);
 #ifdef __cplusplus
 }
 #endif

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <set>
 #include <utility>
@@ -341,7 +342,7 @@ private:
         if (word("Result<")) return only(Type::Result, 2, '>', depth);
         if (word("ActorRef<")) {
             out.kind = Type::Ref;
-            name();
+            out.name = name();
             need('>');
         } else if (word("class ")) {
             out.kind = Type::Class;
@@ -408,6 +409,7 @@ void add_shape(std::string& out, const Type& type) {
 class FrameWriter {
 public:
     Bytes out;
+    std::function<std::int64_t(const std::string& actor, std::int64_t n)> target; // what {"ActorRef": n} stands for
     // The first byte of the number. From 0xCC on, 1, 2, 4 or 8 more bytes follow.
     static std::uint8_t first_byte(std::int64_t n) {
         if (n >= -32 && n < 128) return static_cast<std::uint8_t>(n);
@@ -582,7 +584,12 @@ void write(FrameWriter& out, const Type& type, const Json& value) {
     };
     switch (type.kind) {
     case Type::Int: need(Json::Int, "an integer"); return out.integer(value.number);
-    case Type::Ref: refuse("an ActorRef has no JSON, because it lets its holder send");
+    case Type::Ref: {
+        if (!out.target) refuse("an ActorRef has no JSON, because it lets its holder send");
+        const Json* const n = only("ActorRef");
+        if (!n || n->kind != Json::Int) refuse("needs {\"ActorRef\": number}");
+        return out.integer(out.target(type.name, n->number));
+    }
     case Type::Bool: need(Json::Bool, "true or false"); return out.boolean(value.number != 0);
     case Type::Text: need(Json::Text, "a string"); return out.text(value.text);
     case Type::Nothing: need(Json::Null, "null"); return out.nothing();
@@ -744,16 +751,57 @@ struct Actor {
     std::vector<Wire> receives, replies;
 };
 
-Bytes frame(const Wire& wire, const Json& value) {
-    FrameWriter out;
+Bytes frame(const Wire& wire, const Json& value, const FrameWriter& like) {
+    FrameWriter out = like;
     out.out = wire.prefix;
     write(out, wire.type, value);
     return std::move(out.out);
+}
+
+Bytes choose_frame(const Actor& actor, const std::string& type, const Json& value, const FrameWriter& like) {
+    if (type == "init") {
+        if (!actor.init) refuse(actor.name + " has no init");
+        return within("", "init", [&] { return frame(*actor.init, value, like); });
+    }
+    Bytes out;
+    const Wire* fits = nullptr;
+    std::string why;
+    for (const Wire& wire : actor.receives) {
+        if (!type.empty() && !wire.is_named(type)) continue;
+        Bytes one;
+        try {
+            one = within("", wire.short_name(), [&] { return frame(wire, value, like); });
+        } catch (const ValueRefused& refused) {
+            why += (why.empty() ? "" : "; ") + std::string(refused.what());
+            continue;
+        }
+        if (fits) refuse("it can be " + fits->short_name() + " or " + wire.short_name() + ", so name the type in full");
+        fits = &wire;
+        out = std::move(one);
+    }
+    if (!fits) refuse(why.empty() ? actor.name + " does not receive " + (type.empty() ? "messages" : type) : why);
+    return out;
+}
+
+// The type that the frame says it has, or null.
+const Wire* wire_of(const std::vector<Wire>& wires, const std::uint8_t* frame, std::size_t length) {
+    for (const Wire& wire : wires)
+        if (length >= wire.prefix.size() && std::memcmp(frame, wire.prefix.data(), wire.prefix.size()) == 0) return &wire;
+    return nullptr;
+}
+void read_frame(JsonWriter& out, const Wire& wire, const std::uint8_t* frame, std::size_t length) {
+    FrameReader in(frame + wire.prefix.size(), frame + length);
+    within("", wire.short_name(), [&] { read(out, wire.type, in); });
+    if (!in.done()) refuse("more bytes than the value has");
 }
 } // namespace
 
 struct ActorTypes::Data {
     std::vector<Actor> kinds; // main is the last one, if there is one
+    const Actor& at(std::uint32_t kind) const {
+        if (kind >= kinds.size()) refuse("there is no actor " + std::to_string(kind));
+        return kinds[kind];
+    }
 };
 
 ActorTypes::ActorTypes(const std::string& actors_json, const std::string& library_sha256) : data_(std::make_unique<Data>()) {
@@ -788,43 +836,40 @@ ActorTypes::ActorTypes(const std::string& actors_json, const std::string& librar
 ActorTypes::~ActorTypes() = default;
 
 Bytes ActorTypes::to_frame(std::uint32_t kind, const std::string& type, const std::string& json) const {
-    if (kind >= data_->kinds.size()) refuse("there is no actor " + std::to_string(kind));
-    const Actor& actor = data_->kinds[kind];
-    const Json value = JsonReader(json).read();
-    if (type == "init") {
-        if (!actor.init) refuse(actor.name + " has no init");
-        return within("", "init", [&] { return frame(*actor.init, value); });
-    }
-    Bytes out;
-    const Wire* fits = nullptr;
-    std::string why;
-    for (const Wire& wire : actor.receives) {
-        if (!type.empty() && !wire.is_named(type)) continue;
-        Bytes one;
-        try {
-            one = within("", wire.short_name(), [&] { return frame(wire, value); });
-        } catch (const ValueRefused& refused) {
-            why += (why.empty() ? "" : "; ") + std::string(refused.what());
-            continue;
-        }
-        if (fits) refuse("it can be " + fits->short_name() + " or " + wire.short_name() + ", so name the type in full");
-        fits = &wire;
-        out = std::move(one);
-    }
-    if (!fits) refuse(why.empty() ? actor.name + " does not receive " + (type.empty() ? "messages" : type) : why);
-    return out;
+    return choose_frame(data_->at(kind), type, JsonReader(json).read(), {});
+}
+
+Bytes ActorTypes::to_frame(std::uint32_t kind, const std::string& type, const std::string& json, const std::vector<Target>& targets) const {
+    FrameWriter like;
+    like.target = [&](const std::string& actor, std::int64_t n) {
+        if (n < 0 || static_cast<std::uint64_t>(n) >= targets.size()) refuse("there is no target " + std::to_string(n));
+        const Target& target = targets[static_cast<std::size_t>(n)];
+        const std::string& name = data_->at(target.kind).name;
+        if (name != actor) refuse("needs an actor " + actor + ", and target " + std::to_string(n) + " is a " + name);
+        return static_cast<std::int64_t>(target.ref);
+    };
+    return choose_frame(data_->at(kind), type, JsonReader(json).read(), like);
 }
 
 std::string ActorTypes::from_frame(std::uint32_t kind, const std::uint8_t* frame, std::size_t length) const {
-    if (kind >= data_->kinds.size()) refuse("there is no actor " + std::to_string(kind));
-    for (const Wire& wire : data_->kinds[kind].replies) {
-        if (length < wire.prefix.size() || std::memcmp(frame, wire.prefix.data(), wire.prefix.size()) != 0) continue;
-        FrameReader in(frame + wire.prefix.size(), frame + length);
-        JsonWriter out;
-        within("", wire.short_name(), [&] { read(out, wire.type, in); });
-        if (!in.done()) refuse("more bytes than the value has");
-        return std::move(out.out);
-    }
-    refuse("not a reply of " + data_->kinds[kind].name);
+    const Actor& actor = data_->at(kind);
+    const Wire* const wire = wire_of(actor.replies, frame, length);
+    if (!wire) refuse("not a reply of " + actor.name);
+    JsonWriter out;
+    read_frame(out, *wire, frame, length);
+    return std::move(out.out);
+}
+
+std::string ActorTypes::message_from_frame(std::uint32_t kind, const std::uint8_t* frame, std::size_t length) const {
+    const Actor& actor = data_->at(kind);
+    const Wire* const wire = wire_of(actor.receives, frame, length);
+    if (!wire) refuse("not a message for " + actor.name);
+    JsonWriter out;
+    out.raw("{\"type\":");
+    out.string(wire->short_name());
+    out.raw(",\"value\":");
+    read_frame(out, *wire, frame, length);
+    out.raw("}");
+    return std::move(out.out);
 }
 } // namespace oreslang::runtime::vm

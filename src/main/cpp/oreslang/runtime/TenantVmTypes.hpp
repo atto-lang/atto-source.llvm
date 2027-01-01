@@ -39,6 +39,19 @@ public:
     // A reply of that actor, or of main, whose kind comes after the actors.
     std::string from_frame(std::uint32_t kind, const std::uint8_t* frame, std::size_t length) const;
 
+    // An actor that a message may refer to.
+    struct Target {
+        std::uint64_t ref; // VmActor::guest_ref()
+        std::uint32_t kind;
+    };
+    // For hosts that decide who may send to whom. In this JSON an ActorRef is {"ActorRef": n}, which is targets[n] and has to
+    // be an actor of the right kind. So JSON from others must not come in here.
+    std::vector<std::uint8_t> to_frame(std::uint32_t kind, const std::string& type, const std::string& json,
+                                       const std::vector<Target>& targets) const;
+    // A message that an actor of this kind received, for a host that does its work. The JSON is {"type": T, "value": V}, where
+    // T is the name of the message's class or enum, or else its type.
+    std::string message_from_frame(std::uint32_t kind, const std::uint8_t* frame, std::size_t length) const;
+
 private:
     struct Data;
     std::unique_ptr<Data> data_;
