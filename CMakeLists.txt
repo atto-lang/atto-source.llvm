@@ -4156,6 +4156,14 @@ if(BUILD_TESTING)
     endif()
     # Executable Oreslang method fixtures, using Rust-only tooling.
     if(ORE_CLANG)
+        foreach(case IN ITEMS removed-rt-fail value-elif owned-factory-take)
+            string(REPLACE "-" "_" name "native_guest_${case}")
+            add_test(NAME "${name}"
+                COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" "${case}"
+                    "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties("${name}" PROPERTIES TIMEOUT 180)
+        endforeach()
         add_test(NAME native_inline_self_receiver_arity_aot
             COMMAND "${ORES_RUST_TEST_HARNESS_BIN}"
                 native-inline-self-arity
@@ -5528,6 +5536,23 @@ if(BUILD_TESTING)
             -- assertions)
     # The first run also compiles the tool.
     set_tests_properties(assert_scalar_contract_v1 PROPERTIES TIMEOUT 300)
+    add_test(NAME native_index_constant_branch_cfg
+        COMMAND "${ORES_CARGO_EXECUTABLE}" run --quiet --release --locked
+            --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/tools/conformance/Cargo.toml"
+            --target-dir "${CMAKE_CURRENT_BINARY_DIR}/conformance-target"
+            -- branches --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_CLANG}")
+    set_tests_properties(native_index_constant_branch_cfg PROPERTIES TIMEOUT 300)
+    if(UNIX)
+        # Host C and C++ code only; no Atto program.
+        add_test(NAME coverage_census_faults_host_only
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" coverage-census
+                "${CMAKE_C_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}")
+        add_test(NAME sql_metadata_decoder_host_only
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" sql-metadata
+                "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(coverage_census_faults_host_only sql_metadata_decoder_host_only
+            PROPERTIES TIMEOUT 180)
+    endif()
     # #355 recovery: the host-only closed Result<void,ArrayError> contract
     # is NOT a source-level generic Result/Ok/Err implementation. Fail
     # before any IR. Existing Result<int,Error> and pure-trap gates remain.

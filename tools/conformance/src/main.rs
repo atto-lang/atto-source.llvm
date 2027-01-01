@@ -5,6 +5,7 @@
 mod admission;
 mod args;
 mod assertions;
+mod branches;
 mod compare;
 mod library;
 mod metamorphic;
@@ -22,6 +23,7 @@ pub type Result<T> = std::result::Result<T, String>;
 const USAGE: &str = "usage: atto-conformance COMMAND [OPTIONS]
 
   assertions
+  branches       --compiler FILE --clang FILE
   admission      --validate | --backend llvm|graal --command ARGV [--timeout S] [--report FILE]
   semantics      --validate | --backend llvm|graal --command ARGV --revision SHA [--clang PATH]
                  [--run-command ARGV] [--timeout S] [--report FILE]
@@ -50,6 +52,7 @@ fn main() -> ExitCode {
     let semantics_root = contracts.join("semantics");
     let passed = match command.as_str() {
         "assertions" => assertions::main(&root.join("contracts/assert/v1"), &rest),
+        "branches" => branches::main(&rest),
         "admission" => admission::main(&contracts, &rest),
         "semantics" => semantics::main(&semantics_root, &rest),
         "compare" => compare::main(&semantics_root, &rest),

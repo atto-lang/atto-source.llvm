@@ -19,6 +19,7 @@ cargo run --locked --manifest-path tools/conformance/Cargo.toml -- COMMAND [OPTI
 | `smoke` | three small programs, with digests of every file used | yes |
 | `library` | the guest programs of the compiler's own library, in `tests/atto_libraries` or `tests/fixtures/alloc-collections-v1` | yes |
 | `assertions` | the scalar `std/assert` cases | no |
+| `branches` | the reported control-flow graph of a branch on a constant, and the guest | yes |
 
 Run it without a command to see the options. Exit status 0 means passed, 1 means a required case
 failed, and 2 means the run itself is broken.

@@ -637,6 +637,19 @@ int64_t ores_string_print_error(int64_t handle, int64_t newline) {
 int64_t ores_string_print_metadata(int64_t handle, int64_t newline) {
     return print_to(handle, newline, 1);
 }
+void ores_string_report_uncaught(int64_t handle) {
+    static const char prefix[] = "uncaught Error: ";
+    const String value = lookup(handle);
+    const struct { const char *data; size_t size; } parts[] = {
+        {prefix, sizeof prefix - 1}, {value.data, value.size}, {"\n", 1}};
+    for (size_t i = 0; i < sizeof parts / sizeof *parts; ++i) {
+        for (size_t done = 0; done < parts[i].size;) {
+            const ssize_t written = write(STDERR_FILENO, parts[i].data + done, parts[i].size - done);
+            if (written <= 0) { if (written < 0 && errno == EINTR) continue; return; }
+            done += (size_t)written;
+        }
+    }
+}
 /* Render a complete variadic display record before publishing any output.
  * All source operands have already been evaluated by the compiler. kinds holds
  * two bits per operand: 0 string handle, 1 int, 2 bool. The queue owns the

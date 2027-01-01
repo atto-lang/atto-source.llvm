@@ -4,7 +4,7 @@
   "modules": [
     "core/range",
     "core/cell",
-    "core/contracts",
+    "alloc/contracts",
     "core/num"
   ],
   "integer_width": 64,
