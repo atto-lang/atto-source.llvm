@@ -337,6 +337,9 @@ struct OresNativeActorScheduler {
     int32_t io_free;
     int32_t* io_next;
     int* io_fd;
+    /* Bit per descriptor with a live watch. Grows with the largest one. */
+    uint64_t* io_watched;
+    size_t io_watched_words;
     uint32_t* io_generation;
     uint32_t* io_events;          /* requested ORES_NATIVE_IO_* interest */
     uint32_t* io_owner_slot;      /* producer actor slot */
@@ -3329,11 +3332,27 @@ static void io_drain_wake(OresNativeActorScheduler* s) {
 #endif
 }
 
+static int io_is_watched_locked(const OresNativeActorScheduler* s, int fd) {
+    const size_t word = (size_t)fd / 64;
+    return word < s->io_watched_words && (s->io_watched[word] >> ((unsigned)fd % 64) & 1);
+}
+static int io_reserve_watched_locked(OresNativeActorScheduler* s, int fd) {
+    const size_t need = (size_t)fd / 64 + 1;
+    if (need <= s->io_watched_words) return 1;
+    const size_t words = need > 2 * s->io_watched_words ? need : 2 * s->io_watched_words;
+    uint64_t* grown = (uint64_t*)realloc(s->io_watched, words * sizeof *grown);
+    if (!grown) return 0;
+    memset(grown + s->io_watched_words, 0, (words - s->io_watched_words) * sizeof *grown);
+    s->io_watched = grown;
+    s->io_watched_words = words;
+    return 1;
+}
 /* Free a watch slot (deregistering it from the kernel). Lock held. */
 static void io_release_watch_locked(OresNativeActorScheduler* s, uint32_t watch1) {
     const uint32_t i = watch1 - 1;
     if (!s->io_enabled || watch1 == 0 || i >= s->io_capacity || s->io_fd[i] < 0) abort();
     io_deregister(s, s->io_fd[i], s->io_events[i]);
+    s->io_watched[(size_t)s->io_fd[i] / 64] &= ~(UINT64_C(1) << ((unsigned)s->io_fd[i] % 64));
     s->io_fd[i] = -1;
     if (++s->io_generation[i] == 0) s->io_generation[i] = 1;
     s->io_next[i] = s->io_free;
@@ -3484,13 +3503,13 @@ static int arm_io_request(OresNativeActorScheduler* s, OresNativeWakeTicket tick
     }
     /* One watch per descriptor: kqueue would silently merge a second filter
      * registration, so reject duplicates on every platform. */
-    for (uint32_t i = 0; ok && i < s->io_capacity; ++i)
-        if (s->io_fd[i] == fd) ok = 0;
+    if (ok && (io_is_watched_locked(s, fd) || !io_reserve_watched_locked(s, fd))) ok = 0;
     if (ok) {
         const uint32_t i = (uint32_t)s->io_free;
         if (io_register(s, fd, events, io_token(s, i))) {
             s->io_free = s->io_next[i];
             s->io_fd[i] = fd;
+            s->io_watched[(size_t)fd / 64] |= UINT64_C(1) << ((unsigned)fd % 64);
             s->io_events[i] = events;
             s->io_owner_slot[i] = (uint32_t)ticket.producer.actor_slot;
             s->io_owner_credit[i] = (uint32_t)ticket.slot;
@@ -3538,6 +3557,12 @@ int ores_native_actor_scheduler_arm_wake_io_timeout(
         OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events,
         uint64_t delay_ns) {
     return arm_io_request(s, ticket, fd, events, 0, 1, delay_ns);
+}
+
+int ores_native_actor_scheduler_arm_wake_io_observe_timeout(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events,
+        uint64_t delay_ns) {
+    return arm_io_request(s, ticket, fd, events, 1, 1, delay_ns);
 }
 
 int ores_native_actor_scheduler_cancel_wake_io(
@@ -4570,7 +4595,7 @@ int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* s) {
     if (s->io_enabled) {
         close(s->io_poll_fd);
         if (s->io_wake_fd >= 0) close(s->io_wake_fd);
-        free(s->io_next); free(s->io_fd); free(s->io_generation);
+        free(s->io_next); free(s->io_fd); free(s->io_watched); free(s->io_generation);
         free(s->io_events); free(s->io_owner_slot); free(s->io_owner_credit);
     }
     free(s->channel_storage);

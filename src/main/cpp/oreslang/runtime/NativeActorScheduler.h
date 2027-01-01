@@ -532,6 +532,11 @@ int ores_native_actor_scheduler_arm_wake_io_observe(
 int ores_native_actor_scheduler_arm_wake_io_timeout(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd,
     uint32_t events, uint64_t delay_ns);
+/* arm_wake_io_observe with a deadline, such as for a private readiness queue
+ * (epoll or kqueue) that an actor owns and only drains without waiting. */
+int ores_native_actor_scheduler_arm_wake_io_observe_timeout(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd,
+    uint32_t events, uint64_t delay_ns);
 int ores_native_actor_scheduler_cancel_wake_io(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 /* Authenticated current WAKE only. NONE outside that callback.
