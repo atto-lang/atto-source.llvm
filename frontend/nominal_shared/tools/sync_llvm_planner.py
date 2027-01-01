@@ -41,6 +41,9 @@ pub(crate) fn emit_with_address_sanitizer(program: &Program, sanitize_address: b
     native_end = text.index("\n}\n\n", native_start) + 3
     text = text[:native_start] + text[native_end:]
     text = replace_once(text, "let mut module = object_module()?;", "let mut module = IrModule::new();")
+    # Objects for debugging have their own file, which uses emit_with below.
+    mail = '#[path = "nominal_mail_native.rs"]\nmod mail;\n'
+    text = replace_once(text, mail, '#[path = "nominal_actor_sites.rs"]\npub(crate) mod actor_sites;\n' + mail)
     # Coverage and call counters of nominal programs exist on Cranelift only.
     counted = text.index("/// The object of a program from `parse_covered`.")
     text = text[:counted] + text[text.index("fn emit_with<'a>(", counted):]
@@ -48,7 +51,7 @@ pub(crate) fn emit_with_address_sanitizer(program: &Program, sanitize_address: b
                         "emit_with(program, sanitize_address, |_| Ok(Counters::Refused))")
     text = replace_once(text, "fn emit_with<'a>(\n    program: &Program,\n", "fn emit_with<'a>(\n    program: &Program,\n    sanitize_address: bool,\n")
     text = replace_once(text, "DataId>, String>,\n) -> Result<Vec<u8>, String> {", "DataId>, String>,\n) -> Result<String, String> {")
-    text = replace_once(text, "#[derive(Clone, Copy)]\nenum Counters<'a, T> {", "#[allow(dead_code)] // this backend only refuses them\n#[derive(Clone, Copy)]\nenum Counters<'a, T> {")
+    text = replace_once(text, "#[derive(Clone, Copy)]\nenum Counters<'a, T> {", "#[allow(dead_code)] // this backend refuses coverage and call counters\n#[derive(Clone, Copy)]\nenum Counters<'a, T> {")
     for counter in ("count_to(builder, base, counter, CALLS_MAX);", "count_hit(self.builder, base, counter);"):
         text = replace_once(text, "crate::linked_native::" + counter,
                             'unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}' + (' {CALLS_MAX}' if "MAX" in counter else '') + '");')

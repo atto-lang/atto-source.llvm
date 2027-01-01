@@ -1800,6 +1800,35 @@ fn cli() -> Result<(), String> {
         }
     }
 
+    // The same program for atto-debugger: spawns and sends name their statement.
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--emit-debug-nominal-object-v1") {
+        let [_, src, unit, map, flag, out] = args.as_slice() else {
+            return Err("E_ARGS: --emit-debug-nominal-object-v1 source.atto UNIT new-map.json -o output.o".into());
+        };
+        if flag != "-o" {
+            return Err("E_ARGS: --emit-debug-nominal-object-v1 source.atto UNIT new-map.json -o output.o".into());
+        }
+        let path = std::path::Path::new(src);
+        let source = nominal_frontend::read_single_file(path)?;
+        let (stage, file) = OutputStage::create(path, std::path::Path::new(out))?;
+        drop(file);
+        let text = nominal_native::actor_sites::compile(&source, unit, &stage.temp)?;
+        // Never overwrite: a map belongs to exactly one object.
+        std::fs::File::create_new(map)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .map_err(|e| format!("E_OUTPUT: {map}: {e}"))?;
+        return stage.publish();
+    }
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--instrument-capabilities") {
+        if args.len() != 1 {
+            return Err("E_ARGS: --instrument-capabilities".into());
+        }
+        print!("{}", nominal_native::actor_sites::capabilities());
+        return Ok(());
+    }
+
     #[cfg(not(atto_nominal_graph))]
     if args.first().is_some_and(|a| a == "--emit-nominal-llvm-v1" || a == "--check-nominal-source-v1") {
         return Err("E_NOMINAL_BUILD: build atto-llvm using nominal-compiler/Cargo.toml to enable native nominal source graphs".into());

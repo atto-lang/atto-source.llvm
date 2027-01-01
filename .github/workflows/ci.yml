@@ -43,7 +43,7 @@ jobs:
       - name: Build and test the nominal compiler
         run: |
           cargo +1.97.0 build --locked --manifest-path nominal-compiler/Cargo.toml --bins
-          cargo +1.97.0 test --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm --test nominal_inverted --test nominal_function_values --test nominal_held_calls --test nominal_arrow_borrows
+          cargo +1.97.0 test --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm --test nominal_inverted --test nominal_function_values --test nominal_held_calls --test nominal_arrow_borrows --test nominal_actor_sites
       - name: Run compiled HTTP guests against resetting and stalled clients
         run: python3 tests/native_http_client_faults.py nominal-compiler/target/debug/atto-llvm
   llvm-smoke:

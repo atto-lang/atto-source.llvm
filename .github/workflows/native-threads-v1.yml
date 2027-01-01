@@ -1,5 +1,5 @@
-# Compiles the programs in tests/fixtures/threads-v1 and runs them on real
-# operating system threads.
+# Compiles the programs in tests/fixtures/threads-v1 and tasks-v1 and runs
+# them on real operating system threads.
 name: Native threads v1
 on:
   pull_request:
@@ -9,7 +9,10 @@ on:
       - frontend/nominal_shared/**
       - scripts/build-native-source-cli.sh
       - scripts/test-native-threads.sh
+      - scripts/test-native-programs.sh
       - tests/fixtures/threads-v1/**
+      - tests/fixtures/tasks-v1/**
+      - tests/fixtures/actor-pools-v1/**
       - .github/workflows/native-threads-v1.yml
 permissions:
   contents: read
@@ -31,7 +34,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Run the thread programs
+      - name: Run the thread and task programs
         env:
           SANITIZE: ${{ matrix.sanitize }}
         run: |
@@ -40,3 +43,4 @@ jobs:
           sudo apt-get install -y -qq clang libsqlite3-dev
           cargo build --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           scripts/test-native-threads.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/threads"
+          scripts/test-native-programs.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/programs" tasks-v1 actor-pools-v1

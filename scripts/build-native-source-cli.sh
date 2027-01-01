@@ -30,10 +30,6 @@ case "$pipe_symbols" in
     2) pipe_flag=-DORES_SOURCE_HAS_PIPE_ACTORS=1 ;;
     *) printf 'incomplete source pipe actor descriptor inventory\n' >&2; exit 2 ;;
 esac
-network_flag=-DORES_SOURCE_HAS_NETWORK=0
-if nm -u "$object" | awk '$NF ~ /^_?ores_source_cli_net_(listen|accept|read|write|split)$/ {found=1} END {exit !found}'; then
-    network_flag=-DORES_SOURCE_HAS_NETWORK=1
-fi
 mail_symbols="$(nm -g "$object" | awk '$2 != "U" && $3 ~ /^_?oreslang_source_mail_actor_(count|table)_v1$/ {count++} END {print count+0}')"
 mail_flag=-DORES_SOURCE_HAS_MAIL_ACTORS=0
 case "$mail_symbols" in
@@ -72,7 +68,7 @@ fi
 # directory for the runtime objects, so they compile once per set of flags.
 units="$output"
 if [[ -n "${ATTO_RUNTIME_OBJECTS:-}" ]]; then
-    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$network_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" | shasum -a 256 | cut -c1-16)"
+    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" | shasum -a 256 | cut -c1-16)"
     mkdir -p "$units"
 fi
 unit() { # unit NAME COMMAND...: compile NAME.o unless this run already has it
@@ -93,7 +89,7 @@ if [[ "$schedule_flag" != *=0 ]]; then
     unit AttoScheduleControlV1 "$clang" "${flags[@]}" "$schedule_flag" -std=c11 -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/AttoScheduleControlV1.c"
 fi
 for name in NativeSourceRootV1 NativeSourceTransferV2 NativeSourceBytesV1 NativeSourceTcpV1; do
-    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$network_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
+    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
 done
 images=()
 if [[ "$upgrade_flag" == *=1 ]]; then images=(AttoActorDeployV1 AttoDeployControlV1 AttoDeployStoreV1)

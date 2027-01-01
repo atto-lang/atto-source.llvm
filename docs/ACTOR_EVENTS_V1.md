@@ -96,6 +96,20 @@ never gets the statement of another one. `build-native-source-cli.sh` refuses su
 a guest without `ATTO_ACTOR_EVENTS=1`.
 
 atto-source.cranelift compiles such guests with `emit-debug-nominal-object-v1`,
-which also writes the list. The LLVM compiler does not yet.
+which also writes the list, and `atto-llvm` with `--emit-debug-nominal-object-v1`:
 
-`tests/actor_events_v1.mjs` checks all of this on compiled guests.
+```sh
+atto-llvm --emit-debug-nominal-object-v1 source.atto UNIT new-map.json -o guest.o
+ATTO_ACTOR_EVENTS=1 scripts/build-native-source-cli.sh guest.o out
+out/native-cli --actor-events events.tsv --
+```
+
+`UNIT` is the name of the source in the map and in AttoIndex. The command writes
+the object itself, with `clang -O2`, because the map and `build-receipt.json` name
+the object and not its IR. It takes one source without imports, and refuses what
+nominal coverage refuses: tasks, channels, `try`, generic declarations and `match`
+inside an expression. `atto-debugger actor-capture` joins the recording, the
+receipt, the map and an AttoIndex.
+
+`tests/actor_events_v1.mjs` and `nominal-compiler/tests/nominal_actor_sites.rs`
+check all of this on compiled guests.

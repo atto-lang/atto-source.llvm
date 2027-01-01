@@ -72,12 +72,7 @@ namespace {
 constexpr size_t max_line = 65536;
 constexpr size_t max_output_record = 1024 * 1024;
 constexpr size_t max_local_actors = 128;
-constexpr size_t max_local_tasks = ORES_NATIVE_WAKE_CREDITS_PER_ACTOR - 1;
-#if defined(ORES_SOURCE_HAS_NETWORK) && ORES_SOURCE_HAS_NETWORK
-constexpr size_t profile_task_limit = 256;
-#else
-constexpr size_t profile_task_limit = max_local_tasks;
-#endif
+constexpr size_t max_tasks = 256; // of main and its tasks, at once
 #if defined(ORES_SOURCE_HAS_MAIL_ACTORS) && ORES_SOURCE_HAS_MAIL_ACTORS
 constexpr bool has_mail_actors = true;
 constexpr size_t max_actor_slots = 1024;
@@ -85,7 +80,7 @@ constexpr size_t max_actor_slots = 1024;
 constexpr bool has_mail_actors = false;
 constexpr size_t max_actor_slots = max_local_actors;
 #endif
-constexpr size_t max_channel_capacity = profile_task_limit > max_local_tasks ? 16384 : 256;
+constexpr size_t max_channel_capacity = 16384;
 constexpr size_t max_initial_bytes = 32 * 1024 * 1024;
 constexpr size_t max_handles = 256;
 constexpr size_t max_threads = 1024;
@@ -3474,16 +3469,16 @@ int run(OresSourceRootContextV1 &context) {
     context.scheduler = ores_native_vm_host_scheduler(context.vm, ORES_NATIVE_VM_MAIN);
     require(context.scheduler &&
             ores_native_actor_scheduler_configure_retained_cleanup(context.scheduler, retained_cleanup));
-    // The root and seven children may all be suspended. The claimed WAKE
+    // The root and all its tasks may be suspended. The claimed WAKE
     // retains its credit until callback retirement, so a running continuation
     // needs one extra reservation to park again without exhausting the pool.
     require(ores_native_actor_scheduler_configure_wake_credits(
-        context.scheduler, std::max<size_t>(profile_task_limit + 2, has_mail_actors ? mail_waits : 0)));
+        context.scheduler, std::max<size_t>(max_tasks + 2, has_mail_actors ? mail_waits : 0)));
     require(ores_native_actor_scheduler_configure_task_slots(
-        context.scheduler, std::max<size_t>(profile_task_limit, ORES_NATIVE_TASK_SLOTS_PER_ACTOR)));
+        context.scheduler, std::max<size_t>(max_tasks, ORES_NATIVE_TASK_SLOTS_PER_ACTOR)));
     require(ores_native_actor_scheduler_configure_timers(
-        context.scheduler, profile_task_limit + 1 + (has_mail_actors ? 16384 : 0)));
-    require(ores_native_actor_scheduler_configure_io(context.scheduler, profile_task_limit + 1));
+        context.scheduler, max_tasks + 1 + (has_mail_actors ? 16384 : 0)));
+    require(ores_native_actor_scheduler_configure_io(context.scheduler, max_tasks + 1));
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
     if (atto_schedule_active()) {
         ores_native_actor_scheduler_control_schedule(context.scheduler);
@@ -4639,7 +4634,7 @@ extern "C" int32_t ores_source_cli_task_spawn(OresSourceTaskInitV1 init, OresSou
     auto *context = request_caller(caller_id, pending, true);
     if (!context || caller_id < 0 || pending->kind != PendingKind::none || !init || !resume || !shape || !out_future ||
         (count && !captures) || count > 16 || (actor_mask & text_mask) || ((actor_mask | text_mask) >> count) ||
-        !valid_shape(*shape) || (!mail_frame() && context->tasks.size() >= profile_task_limit))
+        !valid_shape(*shape) || (!mail_frame() && context->tasks.size() >= max_tasks))
         return ORES_SOURCE_OP_DENIED;
     auto task = std::make_unique<OresSourceTaskContextV1>();
     task->owner = context;
@@ -4978,7 +4973,7 @@ extern "C" int32_t ores_source_cli_task_spawn_v3(OresSourceTaskPrepareV2 prepare
     }
     if (!context || caller_id < 0 || caller_pending->kind != PendingKind::none || !prepare || !init || !resume ||
         !layout || !out_future || (count && !captures) || count > 16 || (all_masks >> count) ||
-        !ores::source_transfer::valid_layout(*layout) || (!mail_frame() && context->tasks.size() >= profile_task_limit))
+        !ores::source_transfer::valid_layout(*layout) || (!mail_frame() && context->tasks.size() >= max_tasks))
         return ORES_SOURCE_OP_DENIED;
     auto task = std::make_unique<OresSourceTaskContextV1>();
     task->owner = context;

@@ -339,9 +339,7 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
         // borrow! at a call lends what the parameter declares: a write loan for a
         // mut parameter. The loan checks below still decide whether the caller may
         // lend the value for writing.
-        if ((!parameter.class_name.empty() || parameter.int_array) &&
-                parameter.mode == Mode::BorrowMut && argument.kind == Expression::Kind::Borrow)
-            argument.kind = Expression::Kind::BorrowMut;
+        if (lends_for_writing(argument, parameter)) argument.kind = Expression::Kind::BorrowMut;
         if (parameter.int_array) {
             const bool exclusive = parameter.mode == Mode::BorrowMut;
             if (parameter.mode == Mode::Value)

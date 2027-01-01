@@ -214,6 +214,8 @@ private:
                 argument->argument_names.clear();
                 continue;
             }
+            // Before temporaries are named, so that pass sees the write.
+            if (parameter && lends_for_writing(*argument, *parameter)) argument->kind = K::BorrowMut;
             if (!parameter || parameter->mode != Parameter::Mode::Borrow || parameter->class_name.empty() ||
                     argument->kind != K::Variable ||
                     class_of(*argument) != parameter->class_name) continue;

@@ -1,0 +1,8 @@
+// expect: uses task creation, which general actors do not support yet
+define actor Worker as
+  susp receive(ActorMail<int> mail): void {
+    val a = task<int> { return 1; };
+    val n = await a;
+  }
+end
+pub susp fnc main(): int { val w = await spawn Worker(); stop! w; await w.get_done(); return 42; }

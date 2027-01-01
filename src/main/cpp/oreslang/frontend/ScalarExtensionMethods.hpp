@@ -1,5 +1,5 @@
 #pragma once
-// Extension methods on int and bool (atto-spec S-64, draft):
+// Extension methods on int, bool, string and imported classes (atto-spec S-69, draft):
 //
 //     extension mtd (int self) is_even(): bool { ... }
 //     import extension is_odd from "./ints.atto";
@@ -15,6 +15,7 @@
 #include "oreslang/frontend/Parser.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -33,8 +34,22 @@ inline std::string function_name(const std::string& method) {
     return std::string(function_prefix) + method;
 }
 
+// Compiler-owned names (rule D6), and to_string, which every receiver has.
 inline bool reserved_method_name(std::string_view name) {
-    return name == "call" || name == "apply" || name == "init" || name == "receive";
+    return name == "call" || name == "apply" || name == "init" || name == "receive" ||
+        name == "to_string";
+}
+
+// Members of the receiver type, including string members this compiler cannot
+// lower yet: a program must not change meaning once they are supported.
+inline bool member_name(ScalarType receiver, std::string_view name) {
+    static constexpr std::string_view string_members[] = {
+        "trim", "starts_with", "ends_with", "contains_literal", "replace_literal",
+        "split_literal", "is_identifier", "is_route_segment", "size", "utf8_bytes",
+        "codepoints", "length"};
+    return name == "to_string" || (receiver == ScalarType::String &&
+        std::find(std::begin(string_members), std::end(string_members), name) !=
+            std::end(string_members));
 }
 
 inline bool generic_or_runtime_type(std::string_view name) {
@@ -52,10 +67,16 @@ struct Imports {
     struct Extension {
         std::string call_name;
         const Function* function = nullptr;
+        const ClassDecl* receiver = nullptr; // null for a scalar receiver
+        std::size_t offset = 0;              // of the declaration or import
     };
     std::map<std::string, std::vector<Extension>> extensions;
     std::map<std::string, std::vector<const Function*>> functions; // and "Class.method"
     std::map<std::string, const ClassDecl*> classes;
+    // The methods of every loaded class, and the class that a declaration in
+    // another file (a Function or ClassDecl) means by a name; null if unknown.
+    std::map<const ClassDecl*, std::vector<const Function*>> methods;
+    std::function<const ClassDecl*(const void*, const std::string&)> foreign_class;
     std::vector<NativeSumType> sums;
 };
 
@@ -68,6 +89,17 @@ inline const Function* declaration(const Program& program, const std::string& me
 
 inline const char* type_name(ScalarType type) {
     return type == ScalarType::I64 ? "int" : type == ScalarType::Bool ? "bool" : "string";
+}
+
+inline std::string shadowed_member(const std::string& receiver, const std::string& name) {
+    return "E_EXTENSION_SHADOWS_MEMBER: " + receiver + " already has a member named '" + name + "'";
+}
+
+// Rules D4, D6 and I4 for the built-in receivers, for a declared name or an import alias; "" if allowed.
+inline std::string shadowing_error(ScalarType receiver, const std::string& name) {
+    if (!reserved_method_name(name) && !member_name(receiver, name)) return {};
+    return member_name(receiver, name) ? shadowed_member(type_name(receiver), name)
+        : "E_EXTENSION_SHADOWS_MEMBER: '" + name + "' is a compiler-owned member name";
 }
 
 class CallLowering {
@@ -89,27 +121,51 @@ public:
             signatures_.emplace(std::make_pair(fn.name, fn.parameters.size()), Signature{&fn, false});
             function_names_.insert(fn.name);
         }
-        for (const auto& cls : program_.classes) classes_.emplace(cls.name, Nominal{&cls, false});
+        for (const auto& cls : program_.classes) {
+            classes_.emplace(cls.name, &cls);
+            own_classes_.insert(&cls);
+            for (const auto& fn : program_.functions)
+                if (fn.method_owner == cls.name) add_method(&cls, fn, false);
+        }
         for (const auto& [name, overloads] : imports_.functions) {
             function_names_.insert(name);
             for (const auto* fn : overloads)
                 signatures_.emplace(std::make_pair(name, fn->parameters.size()), Signature{fn, true});
         }
-        for (const auto& [name, cls] : imports_.classes) classes_.emplace(name, Nominal{cls, true});
+        for (const auto& [name, cls] : imports_.classes) classes_.emplace(name, cls);
+        for (const auto& [cls, methods] : imports_.methods)
+            if (!own_classes_.count(cls))
+                for (const auto* fn : methods) add_method(cls, *fn, true);
         // Two active extensions may share a name only for different receivers.
         extensions_ = imports_.extensions;
         for (const auto& [name, active] : extensions_)
-            for (const auto& [call_name, fn] : active)
-                signatures_.emplace(std::make_pair(call_name, fn->parameters.size()), Signature{fn, true});
+            for (std::size_t i = 0; i < active.size(); ++i) {
+                const auto* fn = active[i].function;
+                signatures_.emplace(std::make_pair(active[i].call_name, fn->parameters.size()), Signature{fn, true});
+                check_class_member(active[i], name);
+                for (std::size_t j = 0; j < i; ++j)
+                    if (same_receiver(active[i], active[j]))
+                        fail("E_DUPLICATE: extension method '" + name + "' on " +
+                             receiver_name(active[i]) + " is imported twice", active[i].offset);
+            }
         for (const auto& [name, entry] : declared) {
             const auto* own = declaration(program_, name);
+            const auto& self = own->parameters.front();
+            Imports::Extension extension{own->name, own, nullptr, entry.offset};
+            if (!self.class_name.empty()) {
+                const auto found = classes_.find(self.class_name);
+                if (found == classes_.end() || own_classes_.count(found->second))
+                    fail("E_EXTENSION_RECEIVER: '" + self.class_name +
+                         "' is not a class imported from another file", entry.offset);
+                extension.receiver = found->second;
+            }
+            check_class_member(extension, name);
             auto& active = extensions_[name];
             for (const auto& other : active)
-                if (receiver_type(other) == own->parameters.front().scalar_type)
+                if (same_receiver(extension, other))
                     fail("E_DUPLICATE: extension method '" + name + "' on " +
-                         type_name(receiver_type(other)) + " is both declared and imported",
-                         entry.offset);
-            active.push_back({own->name, own});
+                         receiver_name(other) + " is both declared and imported", entry.offset);
+            active.push_back(std::move(extension));
         }
 
         for (auto& cls : program_.classes) {
@@ -141,20 +197,58 @@ private:
         Kind kind = Kind::Unknown;
         ScalarType scalar = ScalarType::I64; // Scalar, or a scalar Array element
         std::string name;                    // Class, Sum, or a record Array element
+        const ClassDecl* cls = nullptr;      // the class `name` means, if known
     };
     using Scope = std::unordered_map<std::string, Type>;
     // `foreign` declarations name their class types from another file.
     struct Signature { const Function* function; bool foreign; };
-    struct Nominal { const ClassDecl* declaration; bool foreign; };
 
     static ScalarType receiver_type(const Imports::Extension& extension) {
         return extension.function->parameters.front().scalar_type;
     }
+    static bool same_receiver(const Imports::Extension& left, const Imports::Extension& right) {
+        return left.receiver == right.receiver &&
+            (left.receiver || receiver_type(left) == receiver_type(right));
+    }
+    static std::string receiver_name(const Imports::Extension& extension) {
+        return extension.receiver ? extension.receiver->name : type_name(receiver_type(extension));
+    }
 
-    static Type visible(Type type, bool foreign) {
+    void add_method(const ClassDecl* cls, const Function& fn, bool foreign) {
+        const auto dot = fn.name.rfind('.');
+        if (dot != std::string::npos)
+            methods_[cls].emplace(std::make_pair(fn.name.substr(dot + 1), fn.parameters.size()),
+                                  Signature{&fn, foreign});
+    }
+
+    // A private member counts only in the file that declares the class.
+    bool accessible_member(const ClassDecl& cls, const std::string& name) const {
+        const bool own = own_classes_.count(&cls) != 0;
+        const auto named = [&](const auto& member) {
+            return member.name == name && (own || member.public_member);
+        };
+        return std::any_of(cls.fields.begin(), cls.fields.end(), named) ||
+            std::any_of(cls.methods.begin(), cls.methods.end(), named);
+    }
+
+    void check_class_member(const Imports::Extension& extension, const std::string& name) const {
+        if (extension.receiver && accessible_member(*extension.receiver, name))
+            fail(shadowed_member(extension.receiver->name, name), extension.offset);
+    }
+
+    // Finds the class a type names. `foreign` is the declaration in another
+    // file that wrote the name, or null if this file did.
+    Type visible(Type type, const void* foreign) const {
         const bool names_class = type.kind == Type::Kind::Class ||
             (type.kind == Type::Kind::Array && !type.name.empty());
-        return foreign && names_class ? Type{} : type;
+        if (!names_class || type.cls) return type;
+        if (foreign) {
+            type.cls = imports_.foreign_class ? imports_.foreign_class(foreign, type.name) : nullptr;
+            return type.cls ? type : Type{};
+        }
+        const auto found = classes_.find(type.name);
+        if (found != classes_.end()) type.cls = found->second;
+        return type;
     }
 
     static Type scalar(ScalarType type) { return {Type::Kind::Scalar, type, {}}; }
@@ -162,7 +256,10 @@ private:
         return {kind, ScalarType::I64, name};
     }
     static Type element_type(const Type& array) {
-        return array.name.empty() ? scalar(array.scalar) : nominal(Type::Kind::Class, array.name);
+        if (array.name.empty()) return scalar(array.scalar);
+        Type element = nominal(Type::Kind::Class, array.name);
+        element.cls = array.cls;
+        return element;
     }
 
     // Shared by locals, class fields and actor fields.
@@ -170,6 +267,7 @@ private:
     static Type slot_type(const Slot& slot) {
         if (slot.int_array)
             return {Type::Kind::Array, slot.array_element_type, slot.array_record_class};
+        if (!slot.shared_class.empty()) return {};
         if (!slot.class_name.empty()) return nominal(Type::Kind::Class, slot.class_name);
         if (!slot.sum_type.empty()) return nominal(Type::Kind::Sum, slot.sum_type);
         return scalar(slot.scalar_type);
@@ -180,11 +278,12 @@ private:
         const Type declared = slot_type(binding);
         if (declared.kind == Type::Kind::Scalar && binding.inferred_scalar)
             return binding.initializer ? type_of(*binding.initializer, scope) : Type{};
-        return declared;
+        return visible(declared, nullptr);
     }
 
-    static Type result_type(const Signature& signature) {
-        return visible(result_type(*signature.function), signature.foreign);
+    Type result_type(const Signature& signature) const {
+        return visible(result_type(*signature.function),
+                       signature.foreign ? signature.function : nullptr);
     }
 
     static Type result_type(const Function& fn) {
@@ -194,12 +293,9 @@ private:
         return scalar(fn.return_type);
     }
 
-    static Type parameter_type(const Parameter& parameter) {
-        if (!parameter.generic_type.empty()) return {};
-        if (!parameter.class_name.empty())
-            return nominal(Type::Kind::Class, parameter.class_name);
-        if (!parameter.sum_type.empty()) return nominal(Type::Kind::Sum, parameter.sum_type);
-        return scalar(parameter.scalar_type);
+    Type parameter_type(const Parameter& parameter) const {
+        return parameter.generic_type.empty() && parameter.structural_contract.empty()
+            ? visible(slot_type(parameter), nullptr) : Type{};
     }
 
     // Unknown means "leave this call alone", never "assume int".
@@ -227,11 +323,13 @@ private:
                 return e.left ? type_of(*e.left, scope) : Type{};
             case K::Conditional:
                 return e.when_true ? type_of(*e.when_true, scope) : Type{};
-            case K::RecordConstruct: return nominal(Type::Kind::Class, e.name);
+            case K::RecordConstruct: return visible(nominal(Type::Kind::Class, e.name), nullptr);
             case K::Call: {
                 if (e.name == array_signatures::kCodepoints || e.name.rfind(array_signatures::kLiteral, 0) == 0)
                     return {Type::Kind::Array, ScalarType::I64, {}};
                 const auto found = signatures_.find({e.name, e.arguments.size()});
+                if (e.name == "to_string" && found == signatures_.end())
+                    return scalar(ScalarType::String);
                 return found == signatures_.end() ? Type{} : result_type(found->second);
             }
             case K::Field: {
@@ -239,23 +337,33 @@ private:
                 const Type owner = type_of(*e.left, scope);
                 if (owner.kind == Type::Kind::Array && e.name == "size")
                     return scalar(ScalarType::I64);
-                const auto cls = owner.kind == Type::Kind::Class
-                    ? classes_.find(owner.name) : classes_.end();
-                if (cls == classes_.end()) return {};
-                for (const auto& field : cls->second.declaration->fields)
+                if (owner.kind == Type::Kind::Scalar && owner.scalar == ScalarType::String &&
+                        e.name == "length")
+                    return scalar(ScalarType::I64);
+                if (owner.kind != Type::Kind::Class || !owner.cls) return {};
+                for (const auto& field : owner.cls->fields)
                     if (field.name == e.name)
-                        return visible(slot_type(field), cls->second.foreign);
+                        return visible(slot_type(field),
+                                       own_classes_.count(owner.cls) ? nullptr : owner.cls);
                 return {};
             }
             case K::ArrayCall: {
                 if (!e.left) return {};
                 const Type owner = type_of(*e.left, scope);
+                if (owner.kind == Type::Kind::Scalar) {
+                    if (e.name == "to_string") return scalar(ScalarType::String);
+                    if (owner.scalar != ScalarType::String) return {};
+                    if (e.name == "starts_with" || e.name == "contains_literal")
+                        return scalar(ScalarType::Bool);
+                    return e.name == "replace_literal" ? scalar(ScalarType::String) : Type{};
+                }
                 if (owner.kind == Type::Kind::Array)
                     return e.name == "get" ? element_type(owner) : Type{};
                 if (owner.kind == Type::Kind::Class) {
-                    const auto found = signatures_.find(
-                        {owner.name + "." + e.name, e.arguments.size() + 1});
-                    return found == signatures_.end() ? Type{} : result_type(found->second);
+                    const auto methods = methods_.find(owner.cls);
+                    if (methods == methods_.end()) return {};
+                    const auto found = methods->second.find({e.name, e.arguments.size() + 1});
+                    return found == methods->second.end() ? Type{} : result_type(found->second);
                 }
                 if (owner.kind != Type::Kind::Sum) return {};
                 if (e.name == "is_some" || e.name == "is_none" ||
@@ -267,7 +375,7 @@ private:
                             if (sum.name == owner.name)
                                 return sum.value_class.empty()
                                     ? scalar(sum.value_type)
-                                    : nominal(Type::Kind::Class, sum.value_class);
+                                    : visible(nominal(Type::Kind::Class, sum.value_class), nullptr);
                 return {};
             }
             default: return {};
@@ -293,17 +401,32 @@ private:
         const bool extension_only = pending_.count(e.member_offset) != 0;
         const bool declared = extensions_.count(e.name) != 0;
 
-        // Members win on every type that has them. int and bool have none here.
+        // Members win on every type that has them; the ordinary passes check them.
         const Type receiver = type_of(*e.left, scope);
+        if (receiver.kind == Type::Kind::Class && receiver.cls && declared &&
+                !accessible_member(*receiver.cls, e.name)) {
+            const auto& active = extensions_.at(e.name);
+            const auto match = std::find_if(active.begin(), active.end(),
+                [&](const auto& extension) { return extension.receiver == receiver.cls; });
+            if (match != active.end()) {
+                lower(slot, *match);
+                return;
+            }
+        }
+        if (receiver.kind == Type::Kind::Scalar && member_name(receiver.scalar, e.name)) {
+            if (!called && e.name != "length")
+                fail("E_UNSUPPORTED: '" + e.name + "' is a method; call it with ()", e.member_offset);
+            pending_.erase(e.member_offset);
+            return;
+        }
         if (receiver.kind != Type::Kind::Scalar ||
-                (receiver.scalar == ScalarType::String && !declared) ||
                 e.name == "contains_literal" || e.name == "split_literal") {
             if (extension_only && (receiver.kind == Type::Kind::Class || receiver.kind == Type::Kind::Array)) {
                 pending_.erase(e.member_offset); // an ordinary member; see InferredOwners.hpp
                 return;
             }
             if (extension_only)
-                fail("E_TYPE: '" + e.name + "' needs a receiver whose type is known to be int or bool here",
+                fail("E_TYPE: '" + e.name + "' needs a receiver whose type is known here",
                      e.member_offset);
             return;
         }
@@ -312,13 +435,26 @@ private:
                  e.member_offset);
         const auto& active = extensions_.at(e.name);
         const auto match = std::find_if(active.begin(), active.end(),
-            [&](const auto& extension) { return receiver_type(extension) == receiver.scalar; });
-        if (match == active.end())
-            fail("E_TYPE: extension method '" + e.name + "' is declared for " +
-                 (active.size() > 1 ? "int and bool" : type_name(receiver_type(active.front()))) +
+            [&](const auto& extension) {
+                return !extension.receiver && receiver_type(extension) == receiver.scalar;
+            });
+        if (match == active.end()) {
+            std::string declared_for;
+            for (const auto& extension : active)
+                declared_for += (declared_for.empty() ? "" : " and ") + receiver_name(extension);
+            fail("E_TYPE: extension method '" + e.name + "' is declared for " + declared_for +
                  ", not " + type_name(receiver.scalar), e.member_offset);
-        const Function& target = *match->function;
-        if (!called)
+        }
+        lower(slot, *match);
+    }
+
+    // `receiver.name(args)` becomes `name(receiver, args)`. A `mut self`
+    // receiver is lent like `mut receiver`; the ownership pass requires it to
+    // be writable and lends a readonly class receiver itself.
+    void lower(std::unique_ptr<Expression>& slot, const Imports::Extension& extension) {
+        Expression& e = *slot;
+        const Function& target = *extension.function;
+        if (e.kind != Expression::Kind::ArrayCall)
             fail("E_UNSUPPORTED: '" + e.name + "' is an extension method; call it with ()",
                  e.member_offset);
         if (target.parameters.size() != e.arguments.size() + 1)
@@ -330,7 +466,14 @@ private:
         auto call = std::make_unique<Expression>();
         call->kind = Expression::Kind::Call;
         call->offset = e.offset;
-        call->name = match->call_name;
+        call->name = extension.call_name;
+        if (target.parameters.front().mode == Parameter::Mode::BorrowMut) {
+            auto loan = std::make_unique<Expression>();
+            loan->kind = Expression::Kind::BorrowMut;
+            loan->offset = e.left->offset;
+            loan->left = std::move(e.left);
+            e.left = std::move(loan);
+        }
         call->arguments.push_back(std::move(e.left));
         call->argument_names = std::move(e.argument_names);
         call->argument_names.resize(e.arguments.size());
@@ -397,7 +540,9 @@ private:
     std::map<std::string, std::vector<Imports::Extension>> extensions_; // active, by name
     std::map<std::pair<std::string, std::size_t>, Signature> signatures_;
     std::unordered_set<std::string> function_names_;
-    std::unordered_map<std::string, Nominal> classes_;
+    std::unordered_map<std::string, const ClassDecl*> classes_; // by this file's spelling
+    std::set<const ClassDecl*> own_classes_;
+    std::map<const ClassDecl*, std::map<std::pair<std::string, std::size_t>, Signature>> methods_;
 };
 
 } // namespace oreslang::scalar_extensions

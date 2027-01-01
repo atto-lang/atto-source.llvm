@@ -1348,6 +1348,26 @@ bool namespace_checked_scalar_main(const Program& program) {
         && !program.functions.front().caught_throw_value;
 }
 
+// An entry file with a `use namespace` header. Its header adds no identity to
+// link, so it may hold plain functions when it declares an extension method or
+// imports files. Other multi-function namespaced programs stay rejected until
+// verified package linking exists.
+bool namespace_function_entry(const Program& program, bool has_extensions) {
+    return (has_extensions || !program.imports.empty() || program.linked_units > 1) &&
+        program.module.empty() && program.namespace_imports.empty() &&
+        program.exports.empty() && program.actors.empty() &&
+        (program.classes.empty() || program.linked_units > 1) &&
+        program.contracts.empty() && program.conforms.empty() &&
+        program.type_only_declarations.empty() && program.type_constraint_descriptors.empty() &&
+        program.inverted_structs.empty() && !program.inverted_main &&
+        !program.pointer_int_plan && program.cooperative_loops.empty() &&
+        program.generators.empty() &&
+        std::any_of(program.functions.begin(), program.functions.end(), [](const Function& fn) {
+            return fn.name == "main" && fn.exported && fn.parameters.empty() &&
+                fn.generic_parameters.empty() && !fn.async_source_i64;
+        });
+}
+
 // Calls `visit(source, offset)` for each `${...}` of a template token. Stops at
 // a malformed one, which the parser reports.
 template <class Visit>
@@ -3266,6 +3286,10 @@ public:
             // ordinary execution still rejects their distinct AST records below.
             if (token_.text == "contract")
                 fail("native contract imports require a validated cross-unit linker");
+            if (namespace_list_ahead()) {
+                named_import_declaration(program);
+                continue;
+            }
             if (accept("namespace")) {
                 // Parse namespace syntax into a separate AST family. A source
                 // spelling must never be interpreted as an existing module
@@ -3309,15 +3333,24 @@ public:
                 }
                 if (token_.kind != Kind::String)
                     fail("native namespace import requires a quoted package selector");
+                if (!verified_namespace_metadata_only_ && relative_source_path(token_.text)) {
+                    ModuleImport imported;
+                    imported.namespace_file = true;
+                    imported.offset = selected.offset;
+                    imported.selected_module = selected.namespace_name;
+                    imported.local_name = selected.local_name;
+                    imported.path = source_path();
+                    require(";");
+                    require_namespace_binding(imported.local_name);
+                    program.imports.push_back(std::move(imported));
+                    continue;
+                }
                 selected.package_selector = std::string(token_.text);
                 if (selected.package_selector.empty())
                     fail("native namespace package selector is empty");
                 if (selected.package_selector.size() > 128)
                     fail("native namespace package selector exceeds 128 bytes");
                 const auto& selector = selected.package_selector;
-                if (selector.rfind("./", 0) == 0 || selector.rfind("../", 0) == 0)
-                    fail("E_UNSUPPORTED: a source file is not a namespace selector here; "
-                         "invalid native namespace package alias");
                 if (selector != "+/") {
                     if (!((selector.front() >= 'A' && selector.front() <= 'Z')
                             || (selector.front() >= 'a' && selector.front() <= 'z')))
@@ -3336,12 +3369,11 @@ public:
                     fail("native namespace import limit exceeded (32)");
                 continue;
             }
-            if (token_.text == "fnc" || at_import_kind("extension")) {
+            if (token_.text == "fnc" || token_.text == "(" || token_.text == "[" ||
+                    at_import_kind("extension")) {
                 named_import_declaration(program);
                 continue;
             }
-            if (token_.text == "(" || token_.text == "[")
-                fail("E_UNSUPPORTED: delimited mixed import lists are not supported yet");
             ModuleImport imported;
             imported.offset = token_.offset;
             imported.selected_class = accept("class");
@@ -3352,6 +3384,7 @@ public:
                 fail("E_PRELUDE_SPOOF: module import alias cannot replace compiler-owned core identity");
             if (!module_names_.insert(imported.local_name).second)
                 fail("duplicate imported module binding '" + imported.local_name + "'");
+            if (imported.selected_class) class_import_names_.insert(imported.local_name);
             require("from");
             if (accept("pkg")) {
                 if (imported.selected_class)
@@ -3914,7 +3947,10 @@ public:
             // Only the existing explicit relative-file function linker may
             // consume a function-only file with a namespace header. The header
             // grants no `import namespace` identity here. The standalone
-            // parser and final resolver retain their existing gates.
+            // parser and final resolver retain their existing gates, except
+            // for namespace_function_entry.
+            const bool linked_entry = !relative_import_unit_ &&
+                namespace_function_entry(program, !scalar_extensions_.empty());
             const bool linked_functions = relative_import_unit_ &&
                 program.module.empty() &&
                 program.namespace_imports.empty() && program.exports.empty() &&
@@ -3934,7 +3970,7 @@ public:
                 program.type_only_declarations.empty() && program.type_constraint_descriptors.empty() &&
                 program.inverted_structs.empty() && !program.inverted_main && !program.pointer_int_plan &&
                 program.cooperative_loops.empty() && program.generators.empty();
-            if (!checked_scalar_main && !linked_functions && !checked_package_module)
+            if (!checked_scalar_main && !linked_entry && !linked_functions && !checked_package_module)
                 fail("NAMESPACE_RUNTIME_BACKEND_UNSUPPORTED: only standalone checked scalar main and verified scalar package modules are native-lowered");
         }
         if (!provisional_kinds.empty())
@@ -7228,20 +7264,56 @@ private:
             (next.kind == Kind::Identifier && next.text != "from" && next.text != "as");
     }
 
+    // `namespace a [as b],`: one file's namespace beside other kinds.
+    bool namespace_list_ahead() const {
+        if (!at_import_kind("namespace")) return false;
+        Lexer look = lexer_;
+        (void)look.next();
+        Token next = look.next();
+        if (next.text == "as") { (void)look.next(); next = look.next(); }
+        return next.text == ",";
+    }
+
+    static bool relative_source_path(std::string_view path) {
+        return path.rfind("./", 0) == 0 || path.rfind("../", 0) == 0;
+    }
+
+    std::string source_path() {
+        if (token_.kind != Kind::String) fail("native function import requires a quoted source path");
+        const std::string path(token_.text);
+        if (path.empty() || path.size() > 4096) fail("native import path must contain 1..4096 bytes");
+        for (unsigned char ch : path)
+            if (ch < 32 || ch == 127 || ch == '\\')
+                fail("native import path escapes/control characters unsupported");
+        advance();
+        return path;
+    }
+
+    void require_namespace_binding(const std::string& name) {
+        if (types::protected_core_identity(name))
+            fail("E_PRELUDE_SPOOF: namespace import cannot replace compiler-owned core identity");
+        if (function_import_names_.count(name))
+            fail("duplicate imported namespace binding '" + name + "'");
+    }
+
     // import fnc a, b from "p";             import extension a, b as c from "p";
     // import fnc a as b, extension [c, d as e] from "p";
+    // import (extension [a, b], namespace n as m) from "./p.atto";
     // One record per name. The module loader binds each to the target file.
     void named_import_declaration(Program& program) {
         std::vector<ModuleImport> selected;
         const std::size_t offset = token_.offset;
-        bool aliased = false, extension = false, inherited_kind = false;
+        bool aliased = false, extension = false, file_namespace = false, inherited_kind = false;
         std::size_t kinds = 0;
+        const std::string_view outer = token_.text == "(" ? ")" : token_.text == "[" ? "]" : "";
+        if (!outer.empty()) advance();
         const auto select = [&] {
             ModuleImport imported;
-            imported.offset = extension ? token_.offset : offset;
-            imported.selected_function = !extension;
+            imported.offset = extension || file_namespace ? token_.offset : offset;
+            imported.selected_function = !extension && !file_namespace;
             imported.selected_extension = extension;
-            const auto name = [&] { return extension ? identifier() : callable_identifier(); };
+            imported.namespace_file = file_namespace;
+            const auto name = [&] { return extension || file_namespace ? identifier() : callable_identifier(); };
             imported.selected_module = name();
             imported.local_name = imported.selected_module;
             if (accept("as")) {
@@ -7250,20 +7322,22 @@ private:
             }
             if (extension && scalar_extensions::reserved_method_name(imported.local_name))
                 fail("E_EXTENSION_SHADOWS_MEMBER: '" + imported.local_name +
-                     "' is a compiler-owned member name");
+                     "' is reserved on every receiver");
             selected.push_back(std::move(imported));
         };
         do {
-            for (const auto* kind : {"class", "module", "namespace", "ns", "const", "actor",
+            for (const auto* kind : {"class", "module", "ns", "const", "actor",
                                      "enum", "type", "trait", "interface"})
                 if (at_import_kind(kind))
                     fail(std::string("E_UNSUPPORTED: 'import ") + kind +
                          "' cannot be combined with other import kinds yet");
-            if (token_.text == "fnc" || at_import_kind("extension")) {
+            if (token_.text == "fnc" || at_import_kind("extension") || at_import_kind("namespace")) {
                 extension = token_.text == "extension";
+                file_namespace = token_.text == "namespace";
                 advance();
                 ++kinds;
             } else {
+                if (kinds == 0) fail("E_UNSUPPORTED: a mixed import list must name its import kinds");
                 inherited_kind = true;
             }
             if (extension && (token_.text == "(" || token_.text == "[")) {
@@ -7281,18 +7355,20 @@ private:
             [](const ModuleImport& item) { return item.selected_function; });
         if (functions_only && aliased && selected.size() != 1)
             fail("named import aliases require exactly one selected name");
+        if (!outer.empty()) require(outer);
         require("from");
         if (!functions_only && token_.kind != Kind::String)
             fail("E_UNSUPPORTED: 'import extension' supports only quoted source file paths");
-        if (token_.kind != Kind::String) fail("native function import requires a quoted source path");
-        const std::string path(token_.text);
-        if (path.empty() || path.size() > 4096) fail("native import path must contain 1..4096 bytes");
-        for (unsigned char ch : path)
-            if (ch < 32 || ch == 127 || ch == '\\')
-                fail("native import path escapes/control characters unsupported");
-        advance();
+        const std::string path = source_path();
         require(";");
         for (auto& imported : selected) {
+            if (imported.namespace_file) {
+                if (!relative_source_path(path))
+                    fail("E_UNSUPPORTED: a mixed import list can name a namespace only from a relative source file");
+                require_namespace_binding(imported.local_name);
+                if (!module_names_.insert(imported.local_name).second)
+                    fail("duplicate imported namespace binding '" + imported.local_name + "'");
+            }
             // Extension names stay out of the value and function namespace.
             if (imported.selected_function &&
                     (module_names_.count(imported.local_name) ||
@@ -7326,7 +7402,8 @@ private:
     }
 
     // extension mtd (T self) name(...), (self: T) or (mut self: T), where T is
-    // int, bool or a transparent alias of one. See ScalarExtensionMethods.hpp.
+    // int, bool or a transparent alias of one, string, or a class that this
+    // file imports by name. See ScalarExtensionMethods.hpp.
     Function scalar_extension_method() {
         const auto header = "E_SYNTAX: expected 'extension mtd (T self) name(...)', "
                             "'(self: T)' or '(mut self: T)'";
@@ -7349,10 +7426,12 @@ private:
             self.scalar_type = ScalarType::I64;
         } else if (accept("bool")) {
             self.scalar_type = ScalarType::Bool;
+        } else if (accept("string") || accept("String")) {
+            self.scalar_type = ScalarType::String;
         } else {
             if (token_.kind != Kind::Identifier)
                 fail("E_EXTENSION_RECEIVER: extension receiver must be a named, non-generic type");
-            const std::string kind = declared_nominal_kind(type);
+            const std::string kind = class_import_names_.count(type) ? "" : declared_nominal_kind(type);
             if (scalar_extensions::generic_or_runtime_type(type) || peek_next().text == "<" ||
                     kind == "actor" || kind == "interface" || kind == "trait")
                 fail("E_EXTENSION_RECEIVER: '" + type + "' cannot be an extension receiver");
@@ -7360,21 +7439,33 @@ private:
                 fail("E_EXTENSION_OWNED: " + kind + " '" + type +
                      "' is declared in this file; declare an ordinary 'mtd (" + type +
                      " self)' method");
-            if (!accept_pending_scalar_alias(self.pending_type_alias))
-                fail("E_UNSUPPORTED: extension methods currently support only int and bool "
-                     "receivers, not '" + type + "'");
+            if (class_import_names_.count(type)) {
+                advance();
+                self.class_name = type;
+                self.mode = Parameter::Mode::Borrow;
+            } else if (!accept_pending_scalar_alias(self.pending_type_alias)) {
+                fail("E_UNSUPPORTED: extension methods currently support only int, bool, string and "
+                     "'import class' receivers, not '" + type + "'");
+            }
         }
         if (!self_first) {
             mutable_receiver = accept("mut");
             expect("self");
         }
         expect(")");
-        if (mutable_receiver)
-            fail("E_EXTENSION_RECEIVER: scalar receiver '" + type + "' cannot be 'mut'");
+        if (mutable_receiver) {
+            if (self.class_name.empty())
+                fail("E_EXTENSION_RECEIVER: scalar receiver '" + type + "' cannot be 'mut'");
+            // Like a method's `mut self`, it never receives ownership.
+            self.mode = Parameter::Mode::BorrowMut;
+            self.writes_referent = true;
+        }
 
         const std::string name(token_.text);
-        if (scalar_extensions::reserved_method_name(name))
-            fail("E_EXTENSION_SHADOWS_MEMBER: '" + name + "' is a compiler-owned member name");
+        const auto shadowing = scalar_extensions::shadowing_error(self.scalar_type, name);
+        if (!self.class_name.empty() && scalar_extensions::reserved_method_name(name))
+            fail("E_EXTENSION_SHADOWS_MEMBER: '" + name + "' is reserved on every receiver");
+        if (self.class_name.empty() && !shadowing.empty()) fail(shadowing);
         const std::string method = identifier();
         if (token_.text == "<")
             fail("E_UNSUPPORTED: generic extension methods are not supported yet");
@@ -10795,6 +10886,30 @@ private:
 
         bool return_guards_started = false;
         std::size_t branch_count = 0;
+        // Rewrite `if c { return v; }` guards into the ordered conditionals that
+        // `if c then return v; fi` already produces, so more can follow them.
+        auto order_return_guards = [&]() {
+            for (const auto& g : value.early_returns)
+                if (!g.condition || !g.result || g.return_on_false || g.lhs || g.rhs)
+                    fail("native mixed conditional requires ordinary true-arm return guards");
+            if (value.early_returns.size() > 128 - branch_count)
+                fail("native conditional CFG limit exceeded (128)");
+            for (auto& g : value.early_returns) {
+                Statement conditional;
+                conditional.kind = Statement::Kind::Conditional;
+                conditional.offset = g.offset;
+                conditional.condition = std::move(g.condition);
+                Statement terminal;
+                terminal.kind = Statement::Kind::Return;
+                terminal.offset = g.return_offset;
+                terminal.expression = std::move(g.result);
+                conditional.then_statements.push_back(std::move(terminal));
+                value.statements.push_back(std::move(conditional));
+                ++branch_count;
+            }
+            value.early_returns.clear();
+            return_guards_started = false;
+        };
         // Legacy guards are emitted after the statement list. When the next
         // conditional needs structured CFG, move the preceding guards into
         // that list in source order instead of allowing it to leapfrog them.
@@ -10826,26 +10941,7 @@ private:
                                  p.scalar_type == ScalarType::Bool);
                         }))
                 fail("native conditional statements cannot follow return guards in this context");
-            for (const auto& g : value.early_returns)
-                if (!g.condition || !g.result || g.return_on_false || g.lhs || g.rhs)
-                    fail("native mixed conditional requires ordinary true-arm return guards");
-            if (value.early_returns.size() > 128 - branch_count)
-                fail("native conditional CFG limit exceeded (128)");
-            for (auto& g : value.early_returns) {
-                Statement conditional;
-                conditional.kind = Statement::Kind::Conditional;
-                conditional.offset = g.offset;
-                conditional.condition = std::move(g.condition);
-                Statement terminal;
-                terminal.kind = Statement::Kind::Return;
-                terminal.offset = g.return_offset;
-                terminal.expression = std::move(g.result);
-                conditional.then_statements.push_back(std::move(terminal));
-                value.statements.push_back(std::move(conditional));
-                ++branch_count;
-            }
-            value.early_returns.clear();
-            return_guards_started = false;
+            order_return_guards();
         };
         while ((token_.text != "return" && token_.text != "^") || sum_match_ahead(token_.text == "return")) {
             if (const bool returning = token_.text == "return"; sum_match_ahead(returning)) {
@@ -11314,8 +11410,11 @@ private:
                 }
                 continue;
             }
-            if (return_guards_started)
-                fail("native statements cannot follow guarded returns");
+            if (return_guards_started) {
+                if (terminal_try_finally || !value.return_class.empty())
+                    fail("native statements cannot follow guarded returns");
+                order_return_guards();
+            }
             if (token_.text == "using" && peek_next().kind == Kind::Identifier) {
                 if (terminal_try_finally)
                     fail("native telemetry scope inside protected try requires unified unwind proof");
@@ -18684,8 +18783,7 @@ private:
                     return true;
                 return argument.left && ((argument.kind == Expression::Kind::Borrow && mode == Parameter::Mode::Borrow) ||
                     (argument.kind == Expression::Kind::BorrowMut && mode == Parameter::Mode::BorrowMut) ||
-                    (argument.kind == Expression::Kind::Borrow && mode == Parameter::Mode::BorrowMut &&
-                     (!formal.class_name.empty() || formal.int_array)));
+                    lends_for_writing(argument, formal));
             };
             std::function<void(const Expression&, std::size_t)> check_inferred_scalar_shape;
             check_inferred_scalar_shape = [&](const Expression& expr, std::size_t depth) {
@@ -19532,6 +19630,7 @@ private:
     std::size_t unsafe_base_offset_ = 0;
     std::size_t last_token_end_ = 0;
     std::unordered_set<std::string> module_names_;
+    std::unordered_set<std::string> class_import_names_;
     InlineModules* inline_modules_ = nullptr;
     std::unordered_map<std::string, MacroKind> macros_;
     std::size_t macro_expansions_ = 0;
@@ -20018,14 +20117,16 @@ void resolve_and_validate_program(Program& program) {
     // A host-only, parsed namespace AST is not a codegen authorization.
     // Prevent callers of the general validator from taking a parsed v2
     // namespace source around the default frontend's executable gate.
-    // The single admitted exception is the namespace checked-scalar main
-    // slice, re-proved here from the AST rather than trusted from a flag.
+    // The admitted exceptions are the namespace checked-scalar main slice and
+    // namespace_function_entry, re-proved here from the AST rather than trusted
+    // from a flag.
     if (!program.namespace_imports.empty() ||
             (!program.namespace_name.empty() &&
                 (!program.functions.empty() || !program.classes.empty() ||
                  !program.actors.empty() || !program.contracts.empty() ||
                  !program.cooperative_loops.empty() || !program.generators.empty()) &&
-                !namespace_checked_scalar_main(program)))
+                !namespace_checked_scalar_main(program) &&
+                !namespace_function_entry(program, !program.scalar_extensions.declared.empty())))
         throw std::runtime_error(
             "NAMESPACE_RUNTIME_BACKEND_UNSUPPORTED: verified namespace AST requires typed cross-unit lowering");
     if (!program.imports.empty())
