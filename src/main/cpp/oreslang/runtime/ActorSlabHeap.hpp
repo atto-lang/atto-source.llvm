@@ -798,9 +798,14 @@ public:
             PageHeader* h = page(first);
             const std::uint32_t pages = run_pages(h);
             link = h->next;
-            if (pages > 2) // keep the first and last page, which describe the run
-                ::madvise(base_ + page_offset(first + 1), std::size_t{pages - 2} * kPageBytes,
-                          MADV_DONTNEED);
+            if (pages <= 2) continue;
+            // Keep the first and last page, which describe the run. The OS clears
+            // whole pages of its own, which can be larger than ours, so only those
+            // that lie inside the run: the next one may hold live blocks.
+            const std::size_t begin = (page_offset(first + 1) + commit_alignment_ - 1)
+                                      / commit_alignment_ * commit_alignment_;
+            const std::size_t end = page_offset(first + pages - 1) / commit_alignment_ * commit_alignment_;
+            if (begin < end) ::madvise(base_ + begin, end - begin, MADV_DONTNEED);
         }
 #endif
     }
