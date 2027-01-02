@@ -24,7 +24,23 @@ std::vector<Token> lex(const string& s) {
     for (size_t i = 0; i < s.size();) {
         size_t start = i;
         char c = s[i++];
-        if (string(" \n\r\t").find(c) != string::npos) continue;
+        if (string(" \n\r\t\v\f").find(c) != string::npos) continue;
+        if (c == '/' && s[i] == '*') {
+            ++i;
+            unsigned nesting = 1;
+            while (nesting) {
+                if (i == s.size()) throw std::runtime_error("E_LIST_UNTERMINATED_COMMENT");
+                char next = s[i++];
+                if (next == '/' && s[i] == '*') {
+                    if (++nesting > 128) throw std::runtime_error("E_LIST_COMMENT_DEPTH");
+                    ++i;
+                } else if (next == '*' && s[i] == '/') {
+                    --nesting;
+                    ++i;
+                }
+            }
+            continue;
+        }
         if (c == '/' && s[i] == '/') {
             while (i < s.size() && s[i] != '\n' && s[i] != '\r') ++i;
             continue;
@@ -32,7 +48,13 @@ std::vector<Token> lex(const string& s) {
         if (letter(c)) {
             while (letter(s[i]) || digit(s[i])) ++i;
         } else if (digit(c)) {
-            while (digit(s[i])) ++i;
+            const char mark = s[i];
+            const bool prefixed = c == '0' && string("bBoOxX").find(mark) != string::npos;
+            if (prefixed) ++i;
+            while (digit(s[i]) || s[i] == '_' || (prefixed && letter(s[i]))) ++i;
+        } else if (c == '!' && s.compare(i, 2, "eq") == 0
+                   && !letter(s[i+2]) && !digit(s[i+2])) {
+            i += 2;
         } else if ((c == '-' && s[i] == '>') || ((c == '<' || c == '>') && s[i] == '=')) {
             ++i;
         } else if (c == '"') {
@@ -42,7 +64,17 @@ std::vector<Token> lex(const string& s) {
         } else if (string("()[]{},:;!.=<>+-*").find(c) == string::npos) {
             throw std::runtime_error("E_LIST_TOKEN at byte " + to_string(start));
         }
+        // A contextual list head accepts separating trivia. Ownership operators
+        // require actual whitespace immediately after the contiguous bang.
+        if (c == '!' && i == start + 1 && !result.empty()) {
+            const auto& previous = result.back();
+            if ((previous.text == "take" || previous.text == "borrow")
+                    && previous.offset + previous.text.size() == start
+                    && string(" \n\r\t\v\f").find(s[i]) == string::npos)
+                throw std::runtime_error("E_BANG_KEYWORD_WHITESPACE at byte " + to_string(i));
+        }
         string word = s.substr(start, i-start);
+        if (word == "!eq") word = "neq";
         word = oreslang::frontend::canonical_primitive_after(result.empty() ? "" : result.back().text, word);
         result.push_back({word, start});
         if (result.size() > 16384) throw std::runtime_error("E_LIST_TOKENS");
@@ -63,6 +95,7 @@ class Compiler {
     size_t pos = 0;
     int serial = 0, depth = 0, sites = 0;
     I slots = 0, work = 0;
+    bool returnPredicate = false;
     std::map<string, Value> scope;
     string entry, code;
 
@@ -85,17 +118,29 @@ class Compiler {
             " export extends false fi finally fnc for from generator gpu guard if ifnot impl "
             " implements import interface is isoactor let loop match matches module mut "
             " namespace nb neq new nlex null obj of over panic private pub quantum raise "
-            " readch recover return routine rt select self shared spawn static std stop struct "
+            " readch recover return routine rt select self shared spawn static stop struct "
             " super susp suspends switch then throw trait trap true try type typeof types "
-            " unless unsafe untrusted val void when while writech yield ";
+            " unless unsafe untrusted val void while writech yield ";
         require(reserved.find(" " + n + " ") == string::npos, "E_LIST_NAME");
         ++pos;
         return n;
     }
     I number() {
-        const auto& s = peek();
+        string s = peek();
+        int base = 10;
+        if (s.size() >= 2 && s[0] == '0') {
+            switch (s[1]) {
+                case 'b': case 'B': base = 2; break;
+                case 'o': case 'O': base = 8; break;
+                case 'x': case 'X': base = 16; break;
+            }
+            if (base != 10) s.erase(0, 2);
+        }
+        require(!s.empty() && s.front() != '_' && s.back() != '_'
+                && s.find("__") == string::npos, "E_LIST_INTEGER");
+        s.erase(std::remove(s.begin(), s.end(), '_'), s.end());
         I n = 0;
-        auto [end, error] = std::from_chars(s.data(), s.data()+s.size(), n);
+        auto [end, error] = std::from_chars(s.data(), s.data()+s.size(), n, base);
         require(error == std::errc{} && end == s.data()+s.size() && n <= INT32_MAX, "E_LIST_RANGE");
         ++pos;
         return n;
@@ -133,7 +178,10 @@ class Compiler {
         return 0;
     }
     Value binary(const Value& a, const string& t, const Value& b) {
-        if (t == "eq" && (a.kind == List || a.kind == BoolList) && a.kind == b.kind) {
+        // Retain the integer-literal equality context, including empty lists.
+        // A direct generator source has no such comparison context.
+        auto kind = [](Kind k) { return k == EmptyLiteral ? List : k; };
+        if (t == "eq" && (kind(a.kind) == List || a.kind == BoolList) && kind(a.kind) == kind(b.kind)) {
             auto n = length(a);
             auto same = op("icmp eq i64 " + n + ", " + length(b));
             auto bytes = op("mul i64 " + n + ", 8");
@@ -166,6 +214,7 @@ class Compiler {
         if (take("true")) return {Bool,"true"};
         if (take("false")) return {Bool,"false"};
         if (take("[")) {
+            require(!returnPredicate, "E_IF_EFFECT");
             // Reject projection-first syntax before resolving its otherwise
             // unbound variable. Commas inside calls and nested lists belong
             // to the nested expression, never the surrounding list.
@@ -201,7 +250,11 @@ class Compiler {
             reserve(a);
             return a;
         }
-        if (peek() == "std") return comprehension(activations, false);
+        if (peek() == "std" && tokens.at(pos+1).text == ".") {
+            require(!returnPredicate, "E_IF_EFFECT");
+            require(!scope.count("std"), "E_LIST_STD_SHADOW");
+            return comprehension(activations, false);
+        }
         auto id = name();
         require(scope.count(id) != 0, "E_LIST_SCOPE");
         require(scope.at(id).kind != Moved, "E_LIST_USE_AFTER_MOVE");
@@ -219,13 +272,24 @@ class Compiler {
         return out;
     }
     Value generatorSource(I activations, bool once) {
-        if ((peek() != "take" && peek() != "borrow") || tokens.at(pos+1).text != "!")
+        // Grouping around a named owner or its whole ownership operation is
+        // transparent. Do not admit arbitrary operands or more than one owner.
+        size_t head = pos;
+        while (tokens.at(head).text == "(") ++head;
+        if ((tokens.at(head).text != "take" && tokens.at(head).text != "borrow")
+                || tokens.at(head+1).text != "!")
             return expr(activations);
+        size_t groups = head - pos;
+        pos = head;
         bool move = peek() == "take";
         require(tokens.at(pos).offset + peek().size() == tokens.at(pos+1).offset, "E_COMP_BOUNDARY");
         pos += 2;
-        require(letter(peek()[0]) && tokens.at(pos+1).text == ",", "E_LIST_OWNER");
+        while (take("(")) ++groups;
+        require(groups <= 64, "E_LIST_DEPTH");
+        require(letter(peek()[0]), "E_LIST_OWNER");
         auto id = name();
+        for (size_t i = 0; i < groups; ++i) need(")");
+        require(peek() == ",", "E_LIST_OWNER");
         require(scope.count(id) != 0, "E_LIST_SCOPE");
         auto src = scope.at(id);
         require(src.kind != Moved, "E_LIST_USE_AFTER_MOVE");
@@ -341,7 +405,7 @@ public:
             if (!inferred && !flags) need("int");
             if (list) need(">");
             string n = name();
-            require(!scope.count(n), "E_LIST_BINDING");
+            require(n != "std" && !scope.count(n), "E_LIST_BINDING");
             need("=");
             bool comp = peek() == "std" || (peek() == "list" && tokens.at(pos+1).text == "!");
             if (inferred) require(comp, "E_LIST_DESTINATION");
@@ -355,7 +419,11 @@ public:
         }
         need("return");
         if (take("if")) {
+            // The Java scalar conditional profile requires list allocation
+            // outside the return predicate. Compare previously bound values.
+            returnPredicate = true;
             auto test = expr(1);
+            returnPredicate = false;
             require(test.kind == Bool, "E_LIST_CONDITION");
             need("then");
             auto yes = exitCode();
