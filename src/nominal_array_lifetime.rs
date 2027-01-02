@@ -351,6 +351,24 @@ fn scalar(ty: Ty) -> bool {
     )
 }
 
+/// The longest literal that compiled code compares itself, in bytes.
+const LONGEST_COMPARED: usize = 64;
+/// The other text and the literal, when `value` compares a text with a short literal.
+/// Such a comparison makes no text of the literal.
+pub(super) fn compares_literal(value: &Guest) -> Option<(&Guest, &str)> {
+    let Guest::Binary(Binary::TextEq | Binary::TextNe, left, right) = value else {
+        return None;
+    };
+    match (&**left, &**right) {
+        (text, Guest::Text(literal)) | (Guest::Text(literal), text)
+            if literal.len() <= LONGEST_COMPARED =>
+        {
+            Some((text, literal))
+        }
+        _ => None,
+    }
+}
+
 /// The code whose arrays are in question: a whole function, or one loop round.
 struct Region<'a> {
     program: &'a Program,
@@ -644,12 +662,21 @@ impl<'a> Region<'a> {
     /// A maker that this misses only costs memory until the invocation ends.
     fn makes(&self) -> u8 {
         let called = |function: usize| self.lifetimes.makes[function];
-        self.nodes.iter().fold(0, |made, node| {
+        let count = |test: fn(&Guest) -> bool| {
+            let values = self.nodes.iter().filter(|node| match node {
+                Node::Value(value) => test(value),
+                Node::Code(_) => false,
+            });
+            values.count()
+        };
+        let compared = count(|value| compares_literal(value).is_some());
+        let literals = count(|value| matches!(value, Guest::Text(_)));
+        let made = if literals > compared { TEXT } else { 0 };
+        self.nodes.iter().fold(made, |made, node| {
             made | match node {
                 Node::Code(_) => 0,
                 Node::Value(value) => match value {
-                    Guest::Text(_)
-                    | Guest::ToText(..)
+                    Guest::ToText(..)
                     | Guest::Replace(..)
                     | Guest::Print(..)
                     | Guest::TextSplit(..)

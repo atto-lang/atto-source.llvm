@@ -644,7 +644,9 @@ pub(super) fn resolve(
                 Value::Await(ty, awaited) => {
                     let direct = !matches!(**awaited, Value::Cli(..));
                     let future = match &mut **awaited {
-                        Value::SuspCall(..) | Value::HeldAwait(..) => return Ok(()),
+                        Value::SuspCall(..) | Value::HeldAwait(..) | Value::StreamSink(..) => {
+                            return Ok(());
+                        }
                         Value::Http(..) => {
                             needs.awaits_runtime = true;
                             return Ok(());

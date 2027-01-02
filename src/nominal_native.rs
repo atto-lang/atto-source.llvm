@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift b7999e953d44.
+//! Nominal graph SSA planning pinned from atto-source.cranelift 0c9251a900f3.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -172,6 +172,7 @@ struct TextImports<T> {
     contains: T,
     scalar_length: T,
     replace: T,
+    view: T,
     rounds: Option<RoundImports<T>>,
 }
 /// Takes a mark before a loop, and frees back to it after each round.
@@ -447,6 +448,7 @@ impl Imports<FuncId> {
                 contains: import("ores_string_contains_literal", 2, I64)?,
                 scalar_length: import("ores_string_scalar_length", 1, I64)?,
                 replace: import("ores_string_replace_literal", 3, I64)?,
+                view: import("ores_string_region_view", 3, I32)?,
                 rounds: if rounds & array_lifetime::TEXT != 0 {
                     Some(RoundImports {
                         mark: import("ores_string_region_mark", 0, I64)?,
@@ -689,6 +691,7 @@ impl Imports<FuncId> {
                 contains: reference(text.contains),
                 scalar_length: reference(text.scalar_length),
                 replace: reference(text.replace),
+                view: reference(text.view),
                 rounds: text.rounds.map(|rounds| RoundImports {
                     mark: reference(rounds.mark),
                     release: reference(rounds.release),
@@ -1016,6 +1019,72 @@ impl Lower<'_, '_> {
         let good = call(self.builder, text.healthy, &[]);
         one_guard(self.builder, good, self.fail);
         Ok(())
+    }
+    /// Whether the text has exactly the bytes of `literal`, or whether not. This makes
+    /// no text of the literal, so a loop round that only compares has nothing to free.
+    fn text_is(&mut self, text: &Guest, literal: &str, not: bool) -> Result<Value, String> {
+        let text = self.expression(text)?;
+        let view = self.imports.text.as_ref().ok_or("E_NOMINAL_TEXT_ABI")?.view;
+        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            16,
+            3,
+        ));
+        let bytes = self.builder.ins().stack_addr(I64, slot, 0);
+        let length = self.builder.ins().iadd_imm_s(bytes, 8);
+        let known = call(self.builder, view, &[text, bytes, length]);
+        one_guard(self.builder, known, self.fail);
+        let flags = MemFlagsData::new();
+        let length = self.builder.ins().load(I64, flags, length, 0);
+        let same_length = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, length, literal.len() as i64);
+        let (compare, join) = (self.builder.create_block(), self.builder.create_block());
+        self.builder.append_block_param(join, I64);
+        let answer = |same: bool| i64::from(same != not);
+        let other = constant(self.builder, answer(false));
+        self.builder
+            .ins()
+            .brif(same_length, compare, &[], join, &[BlockArg::Value(other)]);
+        self.builder.switch_to_block(compare);
+        self.builder.seal_block(compare);
+        let bytes = self.builder.ins().load(I64, flags, bytes, 0);
+        // All bits that differ, eight bytes at a time and then in smaller parts.
+        let (mut rest, mut at, mut differ) = (literal.as_bytes(), 0, None);
+        while !rest.is_empty() {
+            let (size, ty) = match rest.len() {
+                8.. => (8, I64),
+                4.. => (4, I32),
+                2.. => (2, types::I16),
+                _ => (1, types::I8),
+            };
+            let mut expected = [0; 8];
+            expected[..size].copy_from_slice(&rest[..size]);
+            let mut part = self.builder.ins().load(ty, flags, bytes, at);
+            if ty != I64 {
+                part = self.builder.ins().uextend(I64, part);
+            }
+            let expected = constant(self.builder, i64::from_le_bytes(expected));
+            let part = self.builder.ins().bxor(part, expected);
+            differ = Some(match differ {
+                Some(before) => self.builder.ins().bor(before, part),
+                None => part,
+            });
+            (rest, at) = (&rest[size..], at + size as i32);
+        }
+        let result = match differ {
+            Some(differ) => {
+                let code = if not { IntCC::NotEqual } else { IntCC::Equal };
+                let test = self.builder.ins().icmp_imm_s(code, differ, 0);
+                self.builder.ins().uextend(I64, test)
+            }
+            None => constant(self.builder, answer(true)),
+        };
+        self.builder.ins().jump(join, &[BlockArg::Value(result)]);
+        self.builder.switch_to_block(join);
+        self.builder.seal_block(join);
+        Ok(self.builder.block_params(join)[0])
     }
     fn array_handle(&mut self, array: Value) -> Result<(Value, Value), String> {
         let context = self.array_context.ok_or("E_NOMINAL_ARRAY_CONTEXT")?;
@@ -1616,6 +1685,11 @@ impl Lower<'_, '_> {
             Guest::Binary(Binary::Or, lhs, rhs) => {
                 let condition = self.expression(lhs)?;
                 self.choose(condition, None, Some(rhs), 1, 0)?
+            }
+            Guest::Binary(op, ..) if array_lifetime::compares_literal(expr).is_some() => {
+                let (text, literal) =
+                    array_lifetime::compares_literal(expr).ok_or("E_NOMINAL_TEXT_LITERAL")?;
+                self.text_is(text, literal, *op == Binary::TextNe)?
             }
             Guest::Binary(op, lhs, rhs) => {
                 let lhs = self.expression(lhs)?;

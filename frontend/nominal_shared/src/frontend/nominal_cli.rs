@@ -17,7 +17,7 @@ pub(super) enum Provider {
 impl Provider {
     /// Whether its unit is a file of the library, and the compiler only adds to it.
     pub(super) fn has_source(self) -> bool {
-        matches!(self, Self::Fs | Self::HttpClient)
+        matches!(self, Self::Fs | Self::HttpClient | Self::Stream)
     }
     pub(super) fn ty(self, name: &str) -> Option<Ty> {
         match (self, name) {
