@@ -82,6 +82,9 @@ standard library tracked in `vendor/atto-stdlib/lock.json`.
 | `stdlib/alloc/string.atto` | `8f7b0088fcce2ac05b0a3405db1eb48c67dcf2cf` |
 | `stdlib/std/json_text_object.atto` | `e6c3ef61da8899b919d364d494e9bb70a10d84b2` |
 
+`src/frontend/nominal_messages.rs` and its test are newer than the pin. They are those of
+`ee39c6ff` and `eb5f55a5`, with public visibility and another path to one fixture.
+
 The allocation String source matches atto-common-source `3b237f16d97e8b1c50db8bc9112689a3b8f62c6f`, SHA-256 `dc3b21bf5d1e6feb30ef3a8c44f8d121f95d31889b2f75ff05da7e06b4856cf5`.
 
 The JSON text object source matches atto-common-source `3b237f16d97e8b1c50db8bc9112689a3b8f62c6f`, SHA-256 `516179782750b1966d66ec48f2fb07441a6537eb859a6c86dc24a3d060b3a731`.
