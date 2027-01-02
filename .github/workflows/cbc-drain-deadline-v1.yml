@@ -16,7 +16,7 @@ on:
       - 'verification/tree-linearization-v1.cpp'
       - 'formal/CbcTreeMachineBoundsV1.smt2'
       - 'formal/CbcWholeTreeTransferV1.smt2'
-      - 'verification/replay-whole-tree-v1.py'
+      - 'verification/replay_whole_tree_v1.rs'
       - 'src/main/cpp/oreslang/runtime/CbcTreeLedgerV1.hpp'
       - 'formal/CbcTreePathAccountingV1.smt2'
       - 'src/main/cpp/oreslang/runtime/CbcHierarchicalAllocationV1.hpp'
