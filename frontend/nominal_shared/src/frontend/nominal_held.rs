@@ -278,8 +278,11 @@ fn keep_value_in_record(value: &mut Value, place: &dyn Fn(usize) -> Option<(usiz
 #[derive(Clone, Default, PartialEq)]
 struct Origin {
     held: BTreeSet<usize>,
-    /// A task that the program started.
+    /// A task that the program started, or an operation on a channel. Both belong
+    /// to a scope, and a function that returns one hands it to its caller.
     task: bool,
+    /// An operation that `nb` started. Nothing can cancel it.
+    channel: bool,
     /// A response or another operation of the runtime.
     runtime: bool,
     /// Read from a place this pass does not follow, such as a field.
@@ -290,6 +293,7 @@ impl Origin {
         let before = self.clone();
         self.held.extend(&other.held);
         self.task |= other.task;
+        self.channel |= other.channel;
         self.runtime |= other.runtime;
         self.unknown |= other.unknown;
         *self != before
@@ -342,6 +346,11 @@ impl Origins {
             Value::Block(_, value) | Value::StateGuard(_, value) | Value::ActorInline(_, value) => {
                 self.of(body, value)
             }
+            value if started::starts(value) => Origin {
+                task: true,
+                channel: true,
+                ..Origin::default()
+            },
             Value::Http(..) | Value::Cli(..) => Origin {
                 runtime: true,
                 ..Origin::default()
@@ -472,10 +481,11 @@ pub(super) fn resolve(
             let discards = matches!(value, Value::Http(HttpOp::FutureDiscard, _));
             needs.discards_response |= discards;
             responses |= matches!(value, Value::Http(..)) && !discards;
-            spawns |= matches!(
-                value,
-                Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..)
-            );
+            spawns |= started::starts(value)
+                || matches!(
+                    value,
+                    Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..)
+                );
             cancels |= matches!(value, Value::Cli(CliOp::TaskCancel, _));
             Ok(())
         })?;
@@ -554,7 +564,12 @@ pub(super) fn resolve(
                 }
                 Value::Cli(CliOp::TaskCancel, all) => {
                     let origin = from(&all[0]);
-                    if origin.runtime || origin.unknown || !origin.held.is_empty() || !spawns {
+                    if origin.channel
+                        || origin.runtime
+                        || origin.unknown
+                        || !origin.held.is_empty()
+                        || !spawns
+                    {
                         return Err(error(
                             "E_TASK_CANCEL_TARGET: only a Future that is known to come from a \
                              task can be cancelled",
@@ -641,16 +656,6 @@ pub(super) fn resolve(
     }
     Ok(needs)
 }
-/// A call of a `susp fnc` value becomes a call of the function behind its type.
-fn call_suspending(value: &mut Value) {
-    if let Value::InterfaceCall(targets, receiver, all) = value
-        && let Some(function) = targets.suspending()
-    {
-        let receiver = std::mem::replace(&mut **receiver, Value::Int(0));
-        let all = std::iter::once(receiver).chain(all.drain(..)).collect();
-        *value = Value::SuspCall(function, all);
-    }
-}
 fn either(what: &str) -> String {
     error(format!(
         "E_HELD_CALL: {what} either a call that has not started or a running task; \
@@ -662,6 +667,16 @@ fn stored() -> String {
         "E_TASK_OWNER: a task cannot be a part of another value yet; \
          await it, return it, or pass it to a call that is awaited at once",
     )
+}
+/// A call of a `susp fnc` value becomes a call of the function behind its type.
+fn call_suspending(value: &mut Value) {
+    if let Value::InterfaceCall(targets, receiver, all) = value
+        && let Some(function) = targets.suspending()
+    {
+        let receiver = std::mem::replace(&mut **receiver, Value::Int(0));
+        let all = std::iter::once(receiver).chain(all.drain(..)).collect();
+        *value = Value::SuspCall(function, all);
+    }
 }
 /// A call that has not started belongs to the code that will await it.
 fn started(mut origins: impl Iterator<Item = Origin>) -> Result<(), String> {

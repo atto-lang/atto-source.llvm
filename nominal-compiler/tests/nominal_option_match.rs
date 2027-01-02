@@ -257,6 +257,34 @@ fn a_borrowed_owned_payload_is_lent_to_the_arm() {
 }
 
 #[test]
+fn a_named_result_is_lent_and_take_gives_it_to_the_arm() {
+    let source = format!(
+        "{BOX}
+        fnc made(int count): Result<Packet, String> {{
+          if count == 0 do return Err(\"empty\"); fi
+          return Ok(new Packet(filled(count)));
+        }}
+        fnc risky(int n): int {{ if n == 0 do throw! new Error(\"zero\"); fi return n; }}
+        fnc passed_on(int n): int {{
+          val attempt = trap! risky(n);
+          match take! attempt over on Ok(v) -> {{ return v; }} on Err(e) -> {{ throw! e; }} end
+        }}
+        fnc size(rebind Packet packet): int {{ return packet.data.size; }}
+        pub fnc main(): int {{
+          val Result<Packet, String> held = made(3);
+          let int sum = 0;
+          do match held over on Ok(p) -> {{ set sum <- sum + p.data.size; }} on Err(e) -> {{ }} end
+          do match held over on Ok(p) -> {{ set sum <- sum + p.data.size; }} on Err(e) -> {{ }} end
+          set sum <- sum + match held over on Ok(p) -> p.data.size, on Err(e) -> 100 end;
+          do match take! held over on Ok(p) -> {{ set sum <- sum + size(take! p); }} on Err(e) -> {{ }} end
+          try {{ set sum <- sum + passed_on(0); }} catch (e) {{ set sum <- sum + 30; }}
+          return sum;
+        }}"
+    );
+    assert_eq!(run(&source), 42);
+}
+
+#[test]
 fn a_lent_payload_cannot_outlive_or_change_its_owner() {
     for (parts, message) in [
         (
@@ -310,6 +338,28 @@ fn a_lent_payload_cannot_outlive_or_change_its_owner() {
               end
             }",
             "E_BORROW",
+        ),
+        (
+            "fnc f(): Array<int> {
+              val Result<Array<int>, String> made = Ok(filled(2));
+              match made over on Ok(a) -> { return take! a; } on Err(e) -> { return filled(1); } end
+            }",
+            "E_BORROW",
+        ),
+        (
+            "fnc f(): int {
+              val Result<Array<int>, String> made = Ok(filled(2));
+              match made over on Ok(a) -> { let Array<int> own = take! a; return own.size; } on Err(e) -> { return 1; } end
+            }",
+            "E_BORROW",
+        ),
+        (
+            "fnc f(): int {
+              val Result<Array<int>, String> made = Ok(filled(2));
+              do match take! made over on Ok(a) -> { } on Err(e) -> { } end
+              return made.is_ok() ? 1 : 0;
+            }",
+            "E_",
         ),
         (
             "fnc f(Result<Array<int>, String> made): Array<int> {
