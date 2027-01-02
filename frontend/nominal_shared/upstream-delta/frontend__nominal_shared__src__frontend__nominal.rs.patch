@@ -73,12 +73,19 @@
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -3925,3 +3930,3 @@
+@@ -1419,3 +1424,5 @@
+             Expr::Type(self.ty(0)?)
+-        } else if self.eat("task") {
++        } else if self.peek() == "task" && self.tokens.get(self.at + 1).is_none_or(|v| v != ".") {
++            // `task.can_admit(...)` reads what `import task from std.task;` binds.
++            self.at += 1;
+             let result = if self.eat("<") {
+@@ -3925,3 +3932,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -4050,7 +4055,7 @@
+@@ -4050,7 +4057,7 @@
  /// The schemas of `Result` types start here, those of `Option` types below.
 -pub(crate) const RESULT_SCHEMAS: i64 = 1 << 21;
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
@@ -89,22 +96,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -4132,3 +4137,3 @@
+@@ -4132,3 +4139,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -4140,3 +4145,3 @@
+@@ -4140,3 +4147,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -4169,3 +4174,3 @@
+@@ -4169,3 +4176,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -4175,9 +4180,9 @@
+@@ -4175,9 +4182,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -119,7 +126,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -4261,10 +4266,10 @@
+@@ -4261,10 +4268,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -136,17 +143,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -4274,3 +4279,3 @@
+@@ -4274,3 +4281,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -4307,3 +4312,3 @@
+@@ -4307,3 +4314,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -4317,23 +4322,23 @@
+@@ -4317,23 +4324,23 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -186,32 +193,32 @@
 +    pub handed: u64,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -4342,3 +4347,3 @@
+@@ -4342,3 +4349,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -4350,3 +4355,3 @@
+@@ -4350,3 +4357,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -4364,3 +4369,3 @@
+@@ -4364,3 +4371,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -4369,3 +4374,3 @@
+@@ -4369,3 +4376,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -4376,3 +4381,3 @@
+@@ -4376,3 +4383,3 @@
  }
 -pub(crate) struct Program {
 +pub struct Program {
      /// The types of the locals, by statement. Empty in an ordinary build.
-@@ -4382,48 +4387,48 @@
+@@ -4382,48 +4389,48 @@
      other_constants: HashSet<String>,
 -    pub(crate) functions: Vec<Function>,
 -    pub(crate) array_free: ArrayFreeTypes,
@@ -296,12 +303,12 @@
 -    pub(crate) widths_with_errors: Widths,
 +    pub widths_with_errors: Widths,
      /// For each function and then each task that suspends, how each local is laid
-@@ -4431,3 +4436,3 @@
+@@ -4431,3 +4438,3 @@
      #[allow(dead_code)]
 -    pub(crate) local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
 +    pub local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
      /// For each error class the fields that follow the message, in the same way. The
-@@ -4436,5 +4441,5 @@
+@@ -4436,5 +4443,5 @@
      #[allow(dead_code)]
 -    pub(crate) error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
 +    pub error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
@@ -309,7 +316,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4651,22 +4656,22 @@
+@@ -4651,22 +4658,22 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -350,24 +357,24 @@
 +    pub fields: Vec<ActorStateField>,
 +    pub init: Option<usize>,
      /// Whether `init` runs each time the actor starts, as a lone `on_start`
-@@ -4674,4 +4679,4 @@
+@@ -4674,4 +4681,4 @@
      #[allow(dead_code)]
 -    pub(crate) starts_again: bool,
 -    pub(crate) retire: Option<usize>,
 +    pub starts_again: bool,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -12930,3 +12935,3 @@
+@@ -12930,3 +12937,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -12937,3 +12942,3 @@
+@@ -12937,3 +12944,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -12952,3 +12957,3 @@
+@@ -12952,3 +12959,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(

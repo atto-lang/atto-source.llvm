@@ -25,17 +25,48 @@
 +        "std/json_text_object" => Some(include_str!("../../../stdlib/std/json_text_object.atto")),
 +        "alloc/string" => Some(include_str!("../../../stdlib/alloc/string.atto")),
          _ => None,
-@@ -277,3 +277,3 @@
+@@ -94,5 +94,16 @@
+     let selector = specifier.strip_prefix("atto.").unwrap_or(specifier);
+-    let selector = selector.strip_suffix(".atto").unwrap_or(selector);
++    let selector = match selector.strip_suffix(".atto").unwrap_or(selector) {
++        // The specification and the other compilers call this file std.task.
++        "std/task" => "alloc/task",
++        selector => selector,
++    };
+     let found = SHARED_UNITS.binary_search_by_key(&selector, |(name, _)| name);
+     found.ok().map(|index| SHARED_UNITS[index])
++}
++
++/// The one module of a library file that has no module `name`.
++fn only_module(source: &str, name: &str) -> Result<Option<String>, String> {
++    let modules = declared_names(source)?.1;
++    let other = modules.len() == 1 && !modules.contains(name);
++    Ok(other.then(|| modules.into_iter().next()).flatten())
+ }
+@@ -277,3 +288,3 @@
      {
 -        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());
 +        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed sum constructors are reserved import identifiers".into());
      }
-@@ -1401,3 +1401,3 @@
+@@ -337,2 +348,7 @@
+     };
++    // `import task from std.task;` names the file. Its module has another name.
++    let only_module = match shared_unit {
++        Some((_, source)) if namespace => only_module(source, exported_name)?,
++        _ => None,
++    };
+     if !package
+@@ -351,3 +367,3 @@
+         kind,
+-        exported_name: exported_name.to_owned(),
++        exported_name: only_module.unwrap_or_else(|| exported_name.to_owned()),
+         local_name: local_name.to_owned(),
+@@ -1401,3 +1417,3 @@
      };
 -    crate::nominal_frontend::published_names(&body).ok()
 +    crate::frontend::nominal::published_names(&body).ok()
  }
-@@ -1553,20 +1553,3 @@
+@@ -1553,20 +1569,3 @@
  
 -/// Link explicitly named public scalar helpers and modules in a manifest-backed
 -/// single-package source graph. The resulting validated graph is lowered
@@ -57,22 +88,22 @@
 -
 +/// Resolve the named nominal source graph.
  pub(crate) fn load_nominal_linked_units(
-@@ -1859,3 +1842,3 @@
+@@ -1859,3 +1858,3 @@
          if let Some(reads) = &mut self.reads {
 -            let hash = source.map(|text| orescranelift::sha256::hex_digest(text.as_bytes()));
 +            let hash = source.map(|text| crate::sha256::hex_digest(text.as_bytes()));
              reads.insert(path.to_path_buf(), hash);
-@@ -1956,3 +1939,3 @@
+@@ -1956,3 +1955,3 @@
                  // A file that does not parse is loaded, which reports why.
 -                let names = crate::nominal_frontend::shared_names(&body);
 +                let names = crate::frontend::nominal::shared_names(&body);
                  if names.is_ok_and(|names| !names.iter().any(|name| used.contains(name))) {
-@@ -2040,3 +2023,3 @@
+@@ -2040,3 +2039,3 @@
                  compiler_owned: true,
 -                source: include_str!("../stdlib/std/host_env.atto").into(),
 +                source: include_str!("../../../stdlib/std/host_env.atto").into(),
                  imports: Vec::new(),
-@@ -2225,2 +2208,3 @@
+@@ -2225,2 +2224,3 @@
              let source = source?;
 +            crate::frontend::reject_source_unicode_controls(&source)?;
              let source = match offered(&source) {
