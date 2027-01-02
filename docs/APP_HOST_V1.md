@@ -9,7 +9,7 @@ actors.
 ATTO_APP_HOST=1 scripts/build-native-source-cli.sh guest.o out   # makes out/libatto-app.a
 ```
 
-The app links that library with SQLite and the C++ library.
+The app links that library with the C++ library, and with SQLite if the guest uses it.
 
 - **Messages.** The guest reads lines with `readch stdio.in` and answers with
   `stdio.println`. Those are private channels to the app, not its standard streams. The
@@ -25,7 +25,7 @@ The app links that library with SQLite and the C++ library.
 - **No door for an operator.** An app can't be combined with actor hot upgrade, saved
   actors or chosen schedules.
 
-Limits: macOS and Linux so far. A native thread of the guest must end by itself before
+Limits: macOS, Linux, iOS and Android (from version 7, 64-bit). Not Windows. A native thread of the guest must end by itself before
 the process can. On macOS, the system keeps some memory of an ended process for reuse:
 about 90 MB in a small test, which did not grow over 1,000 starts.
 

@@ -994,7 +994,7 @@ static int observe_carrier_affinity(const OresNativeActorScheduler* s,
     const uint32_t want = s->cpus[index % s->cpu_count];
     cpu_set_t actual;
     CPU_ZERO(&actual);
-    if (pthread_getaffinity_np(pthread_self(), sizeof(actual), &actual) != 0)
+    if (sched_getaffinity(0, sizeof(actual), &actual) != 0) /* 0: this thread. Android has no pthread form */
         return 0;
     return CPU_COUNT(&actual) == 1 && CPU_ISSET(want, &actual)
         && sched_getcpu() == (int)want;
@@ -1661,7 +1661,9 @@ static int create_carrier(pthread_t* tid, void* context) {
     int rc = pthread_attr_init(&attr);
     if (rc != 0) return rc;
     if (s->explicit_carrier_policy) {
+#if !defined(__ANDROID__) || __ANDROID_API__ >= 28 /* older ones always take the attributes */
         rc = pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
+#endif
         if (rc == 0) rc = pthread_attr_setschedpolicy(&attr, s->carrier_policy);
         if (rc == 0) {
             struct sched_param param = {0};

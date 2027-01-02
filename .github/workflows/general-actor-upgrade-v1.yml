@@ -82,7 +82,7 @@ jobs:
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Run a program inside an app
         run: |
-          node tests/app_host_v1.mjs \
+          node tests/app_host_v1.mjs --android "$ANDROID_NDK_LATEST_HOME" \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Keep what a receive creates in its actor's heap
         run: |

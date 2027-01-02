@@ -66,7 +66,12 @@ extern char **environ;
 #include <pthread.h>
 #include <set>
 #include <shared_mutex>
+#ifndef ATTO_SOURCE_SQLITE // 0 for a program inside an app that does not use it
+#define ATTO_SOURCE_SQLITE 1
+#endif
+#if ATTO_SOURCE_SQLITE
 #include <sqlite3.h>
+#endif
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -363,6 +368,7 @@ struct Plan {
     size_t cursor = 0;
     int64_t owner_task = 0;
 };
+#if ATTO_SOURCE_SQLITE
 struct Database {
     sqlite3 *connection = nullptr;
     uint64_t deadline = 0;
@@ -381,6 +387,7 @@ struct Statement {
             sqlite3_finalize(statement);
     }
 };
+#endif
 enum class PendingKind {
     none,
     read,
@@ -763,8 +770,10 @@ struct LocalActor {
     OresSourceValueAccessV2 access{};
     void *storage = nullptr;
     uint64_t storage_size = 0, storage_alignment = 0;
+#if ATTO_SOURCE_SQLITE
     std::map<int64_t, std::unique_ptr<Database>> connections;
     std::map<int64_t, std::unique_ptr<Statement>> statements;
+#endif
 };
 struct PipeEdge {
     size_t capacity = 0;
@@ -847,8 +856,10 @@ struct OresSourceTaskContextV1 {
     std::optional<OresSourceValueLayoutV2> result_layout;
     std::optional<ores::source_transfer::FrozenValue> result_v2;
     OresSourceValueAccessV2 access{};
+#if ATTO_SOURCE_SQLITE
     std::map<int64_t, std::unique_ptr<Database>> connections;
     std::map<int64_t, std::unique_ptr<Statement>> statements;
+#endif
     OresNativeWakeTicket ticket{}, waiter{}, children_waiter{};
 };
 enum class ThreadState { created, running, finished, ended };
@@ -912,8 +923,10 @@ struct OresSourceRootContextV1 {
     std::map<int64_t, Stream> streams;
     std::map<int64_t, StreamLease> stream_leases;
     std::map<int64_t, Plan> plans;
+#if ATTO_SOURCE_SQLITE
     std::map<int64_t, std::unique_ptr<Database>> connections;
     std::map<int64_t, std::unique_ptr<Statement>> statements;
+#endif
     Pending pending;
     std::mutex mailbox_mutex;
     std::vector<OresSourceGenericActorDescriptorV1> descriptors;
@@ -2067,8 +2080,10 @@ bool actor_drop(OresSourceGenericActorContextV1 &invocation) {
         success = retire(&invocation, actor.initialized ? 1 : 0) == ORES_SOURCE_ROOT_COMPLETED;
     }
     actor.bytes.clear();
+#if ATTO_SOURCE_SQLITE
     actor.statements.clear();
     actor.connections.clear();
+#endif
     require(ores_record_region_root_detach(actor.records));
     require(ores_record_region_root_drop(actor.records));
     actor.records = nullptr;
@@ -2979,8 +2994,10 @@ void task_finish(OresSourceTaskContextV1 &task, bool success, int64_t result) {
         } else
             ++i;
     }
+#if ATTO_SOURCE_SQLITE
     task.statements.clear();
     task.connections.clear();
+#endif
     if (task.pending.kind == PendingKind::write) {
         std::lock_guard<std::recursive_mutex> output_guard(context.output_mutex);
         const auto owner = context.output_owners.find(task.pending.fd);
@@ -3372,8 +3389,10 @@ void retire(OresSourceRootContextV1 &context, bool success) {
         else
             ++i;
     }
+#if ATTO_SOURCE_SQLITE
     context.statements.clear();
     context.connections.clear();
+#endif
     require(ores_record_region_root_detach(context.records));
     require(ores_record_region_root_drop(context.records));
     context.records = nullptr;
@@ -4438,6 +4457,7 @@ extern "C" int32_t ores_source_cli_write_result(OresSourceErrorV1 *error) {
     return result;
 }
 
+#if ATTO_SOURCE_SQLITE
 namespace {
 Failure db_failure(sqlite3 *db, int code, std::string_view operation) {
     const char *message = db ? sqlite3_errmsg(db) : sqlite3_errstr(code);
@@ -4677,6 +4697,7 @@ extern "C" int32_t ores_source_cli_sqlite_connection_close(int64_t connection, O
     ctx->connections->erase(found);
     return ORES_SOURCE_OP_OK;
 }
+#endif
 #if defined(ATTO_SOURCE_ENV) && ATTO_SOURCE_ENV
 #include "AttoSourceEnvV1.inc"
 #endif
