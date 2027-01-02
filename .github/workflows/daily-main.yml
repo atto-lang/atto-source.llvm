@@ -1,11 +1,16 @@
 name: Daily checks of main
 # The workflows in daily-main-workflows.txt run on pull requests, not on each
-# push to main. This starts each of them once a day on the newest main, so a
-# break that only shows after two merges is found within a day.
+# push to main. Once a day this starts those whose files changed on main since
+# the last successful daily run, so a break that only shows after two merges is
+# found within a day. The file filters are read from the workflows themselves.
 on:
   schedule:
-    - cron: '37 5 * * *'
+    - cron: '17 13 * * *'
   workflow_dispatch:
+    inputs:
+      since:
+        description: Start what changed after this commit (default is the last successful daily run)
+        default: ''
 permissions:
   actions: write
   contents: read
@@ -20,23 +25,43 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
-      - name: Start every listed workflow on main
+      - name: Choose the workflows whose files changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SINCE: ${{ inputs.since }}
+        run: |
+          set -euo pipefail
+          base="$SINCE"
+          if [ -z "$base" ]; then
+            base="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-main.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')"
+          fi
+          : > "$RUNNER_TEMP/start.txt"
+          while read -r workflow; do
+            # Without an earlier run or without file filters, start it.
+            paths=()
+            while IFS= read -r path; do
+              case "$path" in
+                '') ;;
+                '!'*) paths+=(":(exclude,glob)${path#!}") ;;
+                *) paths+=(":(glob)$path") ;;
+              esac
+            done < <(yq '.on.pull_request.paths // [] | .[]' ".github/workflows/$workflow")
+            if [ -z "$base" ] || [ "${#paths[@]}" -eq 0 ] || ! git diff --quiet "$base" HEAD -- "${paths[@]}"; then
+              echo "$workflow" >> "$RUNNER_TEMP/start.txt"
+            fi
+          done < .github/daily-main-workflows.txt
+          echo "since=${base:-none} start=$(wc -l < "$RUNNER_TEMP/start.txt") of $(wc -l < .github/daily-main-workflows.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Start them on main
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          started=0
           failed=0
           while read -r workflow; do
-            if gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref main; then
-              started=$((started + 1))
-            else
-              echo "::error::could not start $workflow"
-              failed=$((failed + 1))
-            fi
+            gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref main || { echo "::error::could not start $workflow"; failed=1; }
             sleep 2
-          done < .github/daily-main-workflows.txt
-          echo "started=$started failed=$failed" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$started" -gt 0
-          test "$failed" -eq 0
+          done < "$RUNNER_TEMP/start.txt"
+          exit "$failed"
