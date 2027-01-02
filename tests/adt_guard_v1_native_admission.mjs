@@ -33,6 +33,9 @@ const inputs=[
   ["pass/adt-result-ok-guard.atto", "ee40cd523d2def9352ad43b8661949334756a9b3"],
   ["pass/adt-whole-value-guard-binding.atto", "4bffdd8d9b828acb907988495e4ef303aa384d2e"]
 ];
+// Valid types that a backend may refuse or support (atto-platform-conformance,
+// docs/adt-guard-parity.md). When the compiler accepts one, its guest must run.
+const optionalTypes=new Set(['fail/adt-option-bool-unsupported.atto','fail/adt-result-int-error-unsupported.atto']);
 const gitBlob=bytes=>createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sourceHead='e2d18c418c9d46dde3e7bf4b1936d39139ffefee';
@@ -88,9 +91,10 @@ try {
     console.log('LLVM_ADT_GUARD_CASE='+name+' state='+state+' compiler_exit='+cr.status);
     continue;
   }
-  if(!positive)throw Error('Invalid ADT guest compiled without semantic rejection: '+name);
+  const supportedHere=optionalTypes.has(name);
+  if(!positive&&!supportedHere)throw Error('Invalid ADT guest compiled without semantic rejection: '+name);
   assert.match(cr.stdout,/define\s+/,'compiler admitted '+name+' without emitted LLVM function');
-  const exitMatch=source.match(/^\/\/ expect-exit:\s*(-?\d+)/m);
+  const exitMatch=supportedHere?[null,'0']:source.match(/^\/\/ expect-exit:\s*(-?\d+)/m);
   assert.ok(exitMatch,'positive has no expected guest exit: '+name);
   const expected=Number(exitMatch[1]);
   assert.ok(Number.isSafeInteger(expected),'invalid fixture expected return');
@@ -109,7 +113,7 @@ try {
    assert.equal(guest.stdout.trim(),expectedOutput,'real native stdout mismatch: '+name+' O'+opt);
    executions.push({opt,sha256:sha256(bytes),exit:guest.status,stdout:guest.stdout.trim()});
   }
-  results.push({id:name,kind:'positive',blob,state:'NATIVE_GUEST_O0_O2_EXECUTED',
+  results.push({id:name,kind:positive?'positive':'optional-type',blob,state:'NATIVE_GUEST_O0_O2_EXECUTED',
    guest_executed:true,executions});
   console.log('LLVM_ADT_GUARD_CASE='+name+' state=NATIVE_GUEST_O0_O2_EXECUTED');
  }

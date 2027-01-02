@@ -103,7 +103,10 @@ jobs:
           printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected-tree-machine"
           z3 formal/CbcTreeMachineBoundsV1.smt2 > "$RUNNER_TEMP/actual-tree-machine"
           diff -u "$RUNNER_TEMP/expected-tree-machine" "$RUNNER_TEMP/actual-tree-machine"
-          python3 verification/replay-whole-tree-v1.py
+          rustc --edition=2021 -D warnings --test verification/replay_whole_tree_v1.rs -o "$RUNNER_TEMP/whole-tree-test"
+          "$RUNNER_TEMP/whole-tree-test"
+          rustc --edition=2021 -D warnings -O verification/replay_whole_tree_v1.rs -o "$RUNNER_TEMP/whole-tree"
+          "$RUNNER_TEMP/whole-tree"
       - name: Execute native asynchronous reservation settlement
         run: |
           set -euo pipefail
