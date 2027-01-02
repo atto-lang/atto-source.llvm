@@ -1,0 +1,55 @@
+// Moves money between two accounts and reads both of them at the same time. The sum never changes.
+import class Account, BankAccount from "./bank_account.atto";
+import enum AccountCommand from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+fnc account(String name): BankAccount { return BankAccount.ref_for(name); }
+
+susp fnc sum(): int {
+  const both = await transaction.read([account("ada").state(), account("bob").state()]);
+  return match both over
+    on Read { states } -> states.get(0).balance + states.get(1).balance,
+    on Fault { reason } -> -1,
+    on Unavailable { reason } -> -2
+  end;
+}
+
+pub susp fnc main(): int {
+  const none = await transaction.read([account("bob").state(), account("ada").state(), account("bob").state()]);
+  do match none over
+    on Read { states } -> {
+      stdio.println(to_string(states.size) + " " + states.get(1).owner + " " + to_string(states.get(1).closed));
+    }
+    on Fault { reason } -> { stdio.println("fault " + reason); }
+    on Unavailable { reason } -> { stdio.println("unavailable " + reason); }
+  end
+  await transaction.submit("open", account("ada").command(AccountCommand.Open({ owner: "Zoë 7:x" })));
+  await transaction.submit("first", account("ada").command(AccountCommand.Deposit({ amount: 100 })));
+  task scope {
+    val moves = task<int> {
+      for (let int i = 0; i < 50; set i <- i + 1) {
+        await transaction.commit("transfer-" + to_string(i), [
+          account("ada").command(AccountCommand.Withdraw({ amount: 1 })),
+          account("bob").command(AccountCommand.Deposit({ amount: 1 })),
+        ]);
+      }
+      return 0;
+    };
+    val reads = task<int> {
+      for (let int i = 0; i < 50; set i <- i + 1) {
+        const now = await sum();
+        if now != 100 do stdio.println("wrong: " + to_string(now)); fi
+      }
+      return 0;
+    };
+  }
+  const last = await transaction.read([account("ada").state(), account("bob").state()]);
+  do match last over
+    on Read { states } -> {
+      stdio.println(states.get(0).owner + " " + to_string(states.get(0).balance) + " " + to_string(states.get(1).balance));
+    }
+    on Fault { reason } -> { stdio.println("fault " + reason); }
+    on Unavailable { reason } -> { stdio.println("unavailable " + reason); }
+  end
+  return 0;
+}

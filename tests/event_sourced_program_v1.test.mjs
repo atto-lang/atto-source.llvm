@@ -53,8 +53,9 @@ const program = (file, change) => queue = queue.catch(() => {}).then(async () =>
     {env: {ATTO_RUNTIME_OBJECTS: join(dir, 'runtime'), ...process.env, SANITIZE}, maxBuffer: 1 << 26});
   return join(out, 'native-cli');
 });
-const transfers = program('transfers.atto'), answers = program('answers.atto'), many = program('many.atto'), waits = program('waits.atto');
-for (const one of [transfers, answers, many, waits]) one.catch(() => {});
+const transfers = program('transfers.atto'), answers = program('answers.atto'), many = program('many.atto'), waits = program('waits.atto'),
+  reads = program('reads.atto'), looks = program('looks.atto');
+for (const one of [transfers, answers, many, waits, reads, looks]) one.catch(() => {});
 
 /// Runs a program to its end, or kills it `after` milliseconds after it has printed `lines` lines.
 async function start(path, args, kill) {
@@ -95,18 +96,24 @@ function stored(file) {
 }
 const sum = numbers => numbers.reduce((a, b) => a + b, 0);
 
-/// What transfers.atto prints, computed without it.
+/// What transfers.atto prints, computed without it, and the balances after each step.
 const expected = (() => {
-  const lines = [], balance = [100, 100, 100, 100];
-  for (let i = 0; i < 4; ++i) lines.push(`open ${i} committed`, `first ${i} committed`);
+  const lines = [], balance = [0, 0, 0, 0], steps = ['has 0 0 0 0'];
+  const step = () => steps.push(['has', ...balance].join(' '));
+  for (let i = 0; i < 4; ++i) {
+    lines.push(`open ${i} committed`, `first ${i} committed`);
+    balance[i] = 100;
+    step();
+  }
   for (let i = 0; i < 40; ++i) {
     const from = i % 4, to = (from + 1 + i % 3) % 4, amount = i * 37 % 90 + 1;
     if (amount > balance[from]) { lines.push(`transfer ${i} refused 0 insufficient funds`); continue; }
     balance[from] -= amount;
     balance[to] += amount;
     lines.push(`transfer ${i} committed`);
+    step();
   }
-  return {lines, balances: balance.sort((a, b) => a - b)};
+  return {lines, steps, balances: balance.sort((a, b) => a - b)};
 })();
 
 describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 600_000}, () => {
@@ -263,6 +270,50 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
     assert.deepEqual(files.map(stored).flatMap(one => one.balances).sort((a, b) => a - b), [0, ...expected.balances].sort((a, b) => a - b));
   });
 
+  test('accounts that are read together are from one moment', async () => {
+    for (const journals of [1, 3]) {
+      const args = Array.from({length: journals}, () => ['--journal', fresh('.db')]).flat();
+      for (let round = 0; round < 2; ++round)
+        assert.deepEqual(await start(await reads, args), {code: 0, lines: [round ? '3 Zoë 7:x false' : '3  false', 'Zoë 7:x 50 50'], errors: ''});
+    }
+  });
+
+  test('another program never sees half of a transfer, also if the first one is killed', async () => {
+    const [path, reader] = [await transfers, await looks];
+    await start(reader, ['--journal', fresh('.db')]); // macOS checks a new program at its first start
+    for (const journals of [1, 3]) {
+      // On a busy computer, one of them can be done before the other one has begun. Then begin again.
+      for (let tries = 0, both = false; !both; ++tries) {
+        assert(tries < 20, 'they never ran at the same time');
+        const args = Array.from({length: journals}, () => ['--journal', fresh('.db')]).flat();
+        let ended = false, kills = 0, at = 0;
+        const writer = (async () => {
+          for (let code = ''; code !== 0;) {
+            ({code} = await start(path, args, kills < 15 ? {lines: kills * 2, after: Math.random() * 20} : undefined));
+            if (code === 'SIGKILL') ++kills;
+            else assert.equal(code, 0);
+          }
+        })().finally(() => { ended = true; });
+        const seen = new Set();
+        do {
+          const {code, lines, errors} = await start(reader, args);
+          assert.deepEqual([code, lines.length, errors], [0, 100, '']);
+          for (const line of lines) {
+            // The accounts as they were after one of the steps, and never after an earlier one than before.
+            const now = expected.steps.indexOf(line, at);
+            assert(now >= 0, `after step ${at}: ${line}`);
+            at = now;
+            seen.add(line);
+          }
+        } while (!ended);
+        await writer;
+        both = kills >= 5 && seen.size > 2;
+        assert.deepEqual((await start(reader, args)).lines, Array(100).fill(expected.steps.at(-1)));
+        assert.deepEqual(await start(path, args), {code: 0, lines: expected.lines, errors: ''});
+      }
+    }
+  });
+
   test('a program without its journal does not start', async () => {
     const path = await answers;
     const none = await start(path, []);
@@ -295,9 +346,11 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
       assert(bank.includes(from));
       assert.match(await refusal({'bank_account.atto': bank.replace(from, to)}), message);
     }
+    // The state of a public actor is private unless the file says something else.
+    assert.match(await refusal({'bank_account.atto': bank.replace('define pub record', 'define record')}, 'reads.atto'), /class Account/);
     const again = {'copy.atto': bank, 'main.atto': `import class BankAccount as One from "./bank_account.atto";
 import class BankAccount as Two from "./copy.atto";
 pub fnc main(): int { return 0; }`};
-    assert.match(await refusal(again, 'main.atto'), /E_DUPLICATE_NAME: BankAccount is declared in two files of one namespace/);
+    assert.match(await refusal(again, 'main.atto'), /E_DUPLICATE_NAME: (Bank)?Account is declared in two files of one namespace/);
   });
 });

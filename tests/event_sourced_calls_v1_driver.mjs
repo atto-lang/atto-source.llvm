@@ -45,6 +45,20 @@ define durable actor Counter implements EventSourced<int, int, int> as
   pure apply_event(int total, int event): int { return total + event; }
 end`;
 
+const door = `
+use namespace demo.door;
+define enum Door { Shut, Open { by: string, times: int } }
+define durable actor Gate implements EventSourced<Door, int, int> as
+  state { let Door door = Door.Shut; }
+  pure decide(Door door, int change): Result<Array<int>, string> { return Ok([change]); }
+  pure apply_event(Door door, int event): Door {
+    return match door over
+      on Door.Shut -> Door.Open({ by: "é:", times: event });
+      on Door.Open { by, times } -> Door.Open({ by: by, times: event });
+    end;
+  }
+end`;
+
 const host = (async () => {
   const out = fresh('.host');
   await run(cxx, ['-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pedantic', ...({c: ['-DC_HOST'], calls: ['-DC_CALLS']}[process.env.ES_HOST] ?? []), ...sanitize, `-I${join(root, 'src/main/cpp/oreslang/runtime')}`, `-I${join(root, 'tests')}`,
@@ -52,7 +66,7 @@ const host = (async () => {
   return out;
 })();
 host.catch(() => {});
-const libraries = Promise.all([bank, mixed, number].map(async source => {
+const libraries = Promise.all([bank, mixed, number, door].map(async source => {
   const [atto, ir, out] = [fresh('.atto'), fresh('.ll'), fresh('.so')];
   writeFileSync(atto, source);
   await run(compiler, ['--event-sourced-actor-v1', atto, '-o', ir]);
@@ -65,6 +79,8 @@ export const item = text => `${[...String(text)].length}:${text}`;
 export const list = (...texts) => texts.map(item).join('');
 export const account = (key, ...command) => list('demo.bank', 'BankAccount.account', key, ...command);
 export const open = owner => [1, owner], deposit = amount => [2, amount], withdraw = amount => [3, amount], close = [4];
+
+export const named = key => list('demo.bank', 'BankAccount.account', key);
 
 /// `db` can be several files, separated by commas.
 export async function start(db = fresh('.db'), most = 1024) {
@@ -83,6 +99,7 @@ export async function start(db = fresh('.db'), most = 1024) {
     db, raw,
     submit: (operation, command) => raw(list('submit', operation, command)),
     commit: (operation, ...commands) => raw(list('commit', operation, ...commands)),
+    read: (...actors) => raw(list('read', ...actors)),
     fail: (times = 3, skip = 0) => child.stdin.write(`fail ${times} ${skip}\n`),
     busy: step => child.stdin.write(`busy ${step}\n`),
     lose: step => child.stdin.write(`lose ${step}\n`),

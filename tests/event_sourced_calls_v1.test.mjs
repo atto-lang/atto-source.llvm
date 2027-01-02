@@ -2,7 +2,7 @@
 //   ATTO_LLVM=path/to/atto-llvm node --test tests/event_sourced_calls_v1.test.mjs
 import {after, describe, test} from 'node:test';
 import assert from 'node:assert/strict';
-import {account, clean, close, count, deposit, done, item, list, open, sql, start, withdraw} from './event_sourced_calls_v1_driver.mjs';
+import {account, clean, close, count, deposit, done, fresh, item, list, named, open, sql, start, withdraw} from './event_sourced_calls_v1_driver.mjs';
 
 describe('requests to event-sourced actors', {concurrency: 4, timeout: 120_000}, () => {
   after(clean);
@@ -49,6 +49,92 @@ describe('requests to event-sourced actors', {concurrency: 4, timeout: 120_000},
     assert.equal(await owner.commit('no2', account('x', ...withdraw(1)), silent), list('refused', '', 0, 'insufficient funds', 1, ''));
     assert.equal(await owner.submit('much', add('9223372036854775807')), list('fault', 'ArithmeticOverflowError'));
     assert.equal(await owner.close(), 0);
+  });
+
+  describe('reading actors', {concurrency: 4}, () => {
+    const states = (...all) => list('read', '', ...all);
+    const person = (balance, closed, owner) => list(balance, closed, owner); // in stored order
+    const several = () => [1, 2, 3].map(() => fresh('.db')).join(',');
+
+    test('every kind of state, in the order of the questions', async () => {
+      for (const db of [fresh('.db'), several()]) {
+        const owner = await start(db);
+        const mixed = list('demo.mixed', 'Mixed.seen', 'x'), total = list('demo.count', 'Counter.total', 'x'), gate = list('demo.door', 'Gate.door', 'x');
+        assert.equal(await owner.read(named('new'), gate, total, mixed), states(person(0, 'false', ''), list(1), list(0), list(0, '', 'false')));
+        await owner.commit('all', mixed + [1, '-9223372036854775808', '3:é\n', 'true'].map(item).join(''), total + item(7), gate + item(9),
+          account('ada', ...open('Zoë')));
+        assert.equal(await owner.read(mixed, mixed, gate, named('ada'), total),
+          states(list('-9223372036854775808', '3:é\n', 'true'), list('-9223372036854775808', '3:é\n', 'true'), list(2, 'é:', 9), person(0, 'false', 'Zoë'), list(7)));
+        assert.equal(await owner.close(), 0);
+      }
+    });
+
+    test('a wrong question', async () => {
+      const bank = await start();
+      for (const request of [list('read', 'ada'), list('read', ''), list('read', account('ada', 4)), list('read', named('ada'), 'x')])
+        assert.equal(await bank.raw(request), list('fault', 'INVALID_REQUEST'), request);
+      assert.equal(await bank.read(list('demo.bank', 'Other.account', 'a')), list('fault', 'UNKNOWN_ACTOR_TYPE'));
+      assert.match(await bank.read(named('')), /^5:fault/);
+      assert.equal(await bank.read(), list('fault', 'INVALID_READ'));
+      assert.equal(await bank.read(...Array.from({length: 65}, (_, i) => named(`k${i}`))), list('fault', 'INVALID_READ'));
+      assert.equal(await bank.read(...Array.from({length: 64}, (_, i) => named(`k${i}`))), states(...Array(64).fill(person(0, 'false', ''))));
+      assert.equal(count(bank.db, 'operations'), 0);
+      assert.equal(await bank.close(), 0);
+    });
+
+    // The first program still has an old state of these actors in its memory.
+    test('it never gives a state that another program has changed', async () => {
+      for (const db of [fresh('.db'), several()]) {
+        const [one, two] = [await start(db), await start(db)];
+        const keys = ['ada', 'bob', 'cy', 'dan'], balances = [0, 0, 0, 0];
+        for (let i = 0; i < 12; ++i) {
+          // Sometimes all of them, and sometimes only some. Then the others are still open in `one`.
+          const [from, to] = [i % 4, (i + 1 + i % 3) % 4];
+          balances[from] += 5;
+          balances[to] += 7;
+          let answer;
+          do answer = await two.commit(`t${i}`, account(keys[from], ...deposit(5)), account(keys[to], ...deposit(7)));
+          while (answer === list('unavailable', 'STALE_EPOCH'));
+          assert.equal(answer, done);
+          const some = i % 2 ? [0, 1, 2, 3] : [from];
+          const ask = () => one.read(...some.map(at => named(keys[at])));
+          let seen = await ask();
+          if (seen === list('unavailable', 'STALE_EPOCH')) seen = await ask();
+          assert.equal(seen, states(...some.map(at => person(balances[at], 'false', ''))));
+        }
+        assert.equal(await one.close(), 0);
+        assert.equal(await two.close(), 0);
+      }
+    });
+
+    test('a transfer that is half done is finished or cancelled first', async () => {
+      const results = new Set();
+      for (const when of ['before-prepare', 'after-prepare', 'before-decision', 'after-decision', 'after-follow']) {
+        const db = several(), keys = ['ada', 'bob', 'cy', 'dan', 'eve'];
+        const bank = await start(db);
+        for (const key of keys) await bank.submit('first', account(key, ...deposit(10)));
+        bank.stop(when);
+        assert.equal(await bank.commit('t', account('ada', ...withdraw(4)), ...keys.slice(1).map(key => account(key, ...deposit(1)))), undefined);
+        const next = await start(db);
+        const seen = await next.read(...keys.map(named));
+        const [before, after] = [[10, 10, 10, 10, 10], [6, 11, 11, 11, 11]].map(all => states(...all.map(one => person(one, 'false', ''))));
+        assert([before, after].includes(seen), `${when}: ${seen}`);
+        assert.equal(seen === after, ['after-decision', 'after-follow'].includes(when), when);
+        results.add(seen);
+        assert.equal(await next.read(...keys.map(named)), seen);
+        assert.equal(await next.close(), 0);
+      }
+      assert.equal(results.size, 2);
+    });
+
+    test('questions and commands in one call are done in their order', async () => {
+      const bank = await start(several());
+      const pay = i => list('commit', `t${i}`, account('ada', ...deposit(1)), account('bob', ...deposit(1)));
+      const ask = list('read', named('ada'), named('bob'));
+      const both = amount => states(person(amount, 'false', ''), person(amount, 'false', ''));
+      assert.deepEqual(await bank.together([ask, pay(1), ask, ask, pay(2), pay(3), ask]), [both(0), done, both(1), both(1), done, done, both(3)]);
+      assert.equal(await bank.close(), 0);
+    });
   });
 
   test('a wrong request changes nothing', async () => {

@@ -182,7 +182,7 @@ ATTO_EVENT_SOURCED_API void atto_event_sourced_transaction_reply_v1(
     const atto_event_sourced_transaction_v1 *, atto_event_sourced_transaction_reply_v1_t *);
 
 /*
- * The commands of an Atto program to its event-sourced actors, and the answers, as the text
+ * What an Atto program asks of its event-sourced actors, and the answers, as the text
  * that std.distributed.transaction uses. EventSourcedCallsV1.hpp describes it. This opens the
  * actors by itself, so a compiler needs nothing else from here.
  *
