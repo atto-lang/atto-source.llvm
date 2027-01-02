@@ -61,27 +61,72 @@
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
  
-@@ -376,2 +378,3 @@
+@@ -116,2 +118,14 @@
+ fn lex_at(source: &str) -> Result<(Vec<String>, Vec<usize>), String> {
++    lex_spaced(source, &mut Vec::new())
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum Gap {
++    Attached,
++    Space,
++    Line(usize),
++    Comment,
++}
++
++fn lex_spaced(source: &str, gaps: &mut Vec<Gap>) -> Result<(Vec<String>, Vec<usize>), String> {
+     use crate::frontend::{
+@@ -127,2 +141,3 @@
+     let mut at = 0;
++    let mut end = 0;
+     while at < bytes.len() {
+@@ -150,2 +165,13 @@
+         }
++        // Preserve trivia boundaries before spelling normalization discards widths.
++        gaps.push(if at == end {
++            Gap::Attached
++        } else if bytes[end..at].iter().all(|b| matches!(b, b' ' | b'\t')) {
++            Gap::Space
++        } else if (end..at).any(|i| line_break_width(bytes, i) != 0) {
++            let indent = bytes[end..at].iter().rev().take_while(|b| matches!(b, b' ' | b'\t')).count();
++            Gap::Line(indent)
++        } else {
++            Gap::Comment
++        });
+         let begin = at;
+@@ -226,2 +252,3 @@
+         starts.push(begin);
++        end = at;
+         if word == "else"
+@@ -230,2 +257,3 @@
+             at += marker;
++            end = at;
+             tokens.push("else do".into());
+@@ -236,2 +264,3 @@
+     }
++    gaps.push(Gap::Line(0));
+     tokens.push("<eof>".into());
+@@ -376,2 +405,3 @@
  struct RawActor {
 +    mailbox_capacity: Option<u32>,
      name: String,
-@@ -421,3 +424,4 @@
+@@ -421,3 +451,4 @@
      PipeBuffer(TypeSyntax, Box<Expr>),
 -    Task(TypeSyntax, Vec<Stmt>),
 +    /// Without a type, the result comes from where the task is used.
 +    Task(Option<TypeSyntax>, Vec<Stmt>),
      List(Vec<Expr>),
-@@ -449,3 +453,3 @@
+@@ -449,3 +480,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -523,2 +527,4 @@
+@@ -523,2 +554,4 @@
      suspends: bool,
 +    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
 +    finally: bool,
  }
-@@ -533,2 +539,30 @@
+@@ -533,2 +566,30 @@
      }
 +}
 +const TASK_OWNER: &str = "E_TASK_OWNER: a task stays with the function that started it, so it cannot become this Future; await it there";
@@ -112,7 +157,153 @@
 +        _ => false,
 +    })
  }
-@@ -1025,2 +1059,15 @@
+@@ -658,2 +719,5 @@
+ struct Parser {
++    gaps: Vec<Gap>,
++    named_line_end: Option<usize>,
++    has_puns: bool,
+     words: HashSet<String>,
+@@ -700,2 +764,46 @@
+ }
++// Fill missing scalar slots after Pair keys are known, before the ordinary
++// type and loan checker. Literal defaults have no user-visible effects.
++fn expand_literal_defaults(
++    unit: &mut RawUnit,
++    defaults: &HashMap<String, Vec<(String, Expr)>>,
++) -> Result<(), String> {
++    use generics::{Node, walk_unit};
++    let mut signatures = HashMap::new();
++    for function in &unit.functions {
++        if defaults.contains_key(&function.name) {
++            let params = function.params.iter().map(|p|p.name.clone()).collect::<Vec<_>>();
++            if signatures.insert(function.name.clone(), params).is_some() {
++                return Err(error("ambiguous overload with literal defaults"));
++            }
++        }
++    }
++    let mut scopes = vec![HashSet::new()];
++    walk_unit(unit, &mut |node| {
++        match node {
++            Node::Open => scopes.push(HashSet::new()),
++            Node::Close => { scopes.pop(); }
++            Node::Bind(name) => { scopes.last_mut().unwrap().insert(name.to_owned()); }
++            Node::Expr(Expr::Call(target, args)) => {
++                let Expr::Name(name) = target.as_ref() else { return Ok(()); };
++                let Some(params) = signatures.get(name) else { return Ok(()); };
++                if args.len() >= params.len() || scopes.iter().rev().any(|s|s.contains(name)) {
++                    return Ok(());
++                }
++                for (label, value) in &defaults[name] {
++                    let supplied = args.iter().enumerate().any(|(i, a)| match a {
++                        Expr::NamedArg(key, _) => key == label,
++                        _ => params.get(i) == Some(label),
++                    });
++                    if !supplied {
++                        args.push(Expr::NamedArg(label.clone(), Box::new(value.clone())));
++                    }
++                }
++            }
++            _ => {}
++        }
++        Ok(())
++    })
++}
++
+ impl Parser {
+@@ -725,3 +833,4 @@
+         let modules = modules.iter().map(String::as_str);
+-        let tokens = lex(source)?;
++        let mut gaps = Vec::new();
++        let (tokens, _) = lex_spaced(source, &mut gaps)?;
+         // Only a namespace import asks which of its names the file uses.
+@@ -735,5 +844,19 @@
+         };
++        let tokens = crate::module_names::normalize(tokens, modules).map_err(error)?;
++        if tokens.len() != gaps.len() {
++            // Each collapsed module path replaces one token per component and dot.
++            let mut original = 0;
++            for (i, token) in tokens.iter().enumerate() {
++                gaps[i] = gaps[original];
++                original += 1;
++                if crate::module_names::valid(token) {
++                    original += 2 * token.matches('.').count();
++                }
++            }
++            gaps.truncate(tokens.len());
++        }
+         let mut parser = Self {
+             words,
+-            tokens: crate::module_names::normalize(tokens, modules).map_err(error)?,
++            tokens,
++            gaps,
+             ..Self::empty()
+@@ -745,2 +868,5 @@
+         Self {
++            gaps: Vec::new(),
++            named_line_end: None,
++            has_puns: false,
+             words: HashSet::new(),
+@@ -961,2 +1087,34 @@
+     fn parameters(&mut self, method: bool) -> Result<(Vec<Parameter>, Receiver), String> {
++        self.parameters_with_defaults(method, None)
++    }
++
++    fn literal_default(&mut self, ty: &TypeSyntax) -> Result<Expr, String> {
++        let raw = self.peek();
++        let literal = match ty.name.first().map(String::as_str) {
++            Some("bool") if matches!(raw, "true" | "false") => Expr::Bool(raw == "true"),
++            Some("string") if raw.starts_with(['"', '\'']) => {
++                Expr::Text(crate::frontend::quoted_source::decode_ordinary(raw)?)
++            }
++            Some("int") => {
++                let neg = self.eat("-");
++                let raw = self.peek();
++                if raw.is_empty() || !raw.bytes().all(|c| c.is_ascii_digit()) {
++                    return Err(error("E_DEFAULT_LITERAL: expected integer default"));
++                }
++                let value = format!("{}{raw}", if neg { "-" } else { "" })
++                    .parse::<i64>()
++                    .map_err(|_| error("E_DEFAULT_LITERAL: integer default outside int range"))?;
++                Expr::Int(value)
++            }
++            _ => return Err(error("E_DEFAULT_LITERAL: expected matching int, bool or string literal")),
++        };
++        self.at += 1;
++        Ok(literal)
++    }
++
++    fn parameters_with_defaults(
++        &mut self,
++        method: bool,
++        mut defaults: Option<&mut Vec<(String, Expr)>>,
++    ) -> Result<(Vec<Parameter>, Receiver), String> {
+         self.need("(")?;
+@@ -1007,3 +1165,23 @@
+                 };
+-                let (ty, name) = self.typed_name()?;
++                // The marker belongs to the name in both declaration orders.
++                // `x: int?` is a required Option, never an omittable integer.
++                let (ty, name, omittable) = if token(self, 1) == Some("?") && token(self, 2) == Some(":") {
++                    let name = self.name()?;
++                    self.need("?")?;
++                    self.need(":")?;
++                    (self.ty(0)?, name, true)
++                } else {
++                    let name_first = token(self, 1) == Some(":");
++                    let (ty, name) = self.typed_name()?;
++                    (ty, name, !name_first && self.eat("?"))
++                };
++                if omittable {
++                    let out = defaults.as_deref_mut().ok_or_else(|| error("optional parameter outside ordinary free function"))?;
++                    if ty.name.len() != 1 || !ty.args.is_empty() || loan != Loan::Default || rebind {
++                        return Err(error("E_DEFAULT_LITERAL: defaults require a plain scalar parameter"));
++                    }
++                    self.need("=")?;
++                    let value = self.literal_default(&ty)?;
++                    out.push((name.clone(), value));
++                }
+                 params.push(Parameter {
+@@ -1025,2 +1203,15 @@
      }
 +    /// The capacity of a new channel, after any spelling of its type.
 +    fn channel_of(
@@ -128,7 +319,226 @@
 +        }
 +    }
      fn arguments(&mut self, depth: usize) -> Result<Vec<Expr>, String> {
-@@ -1250,7 +1297,25 @@
+@@ -1030,27 +1221,3 @@
+             loop {
+-                if self
+-                    .tokens
+-                    .get(self.at + 1)
+-                    .is_some_and(|token| token == ":" || token == "=")
+-                {
+-                    let name = self.name()?;
+-                    if !self.eat(":") {
+-                        self.need("=")?;
+-                    }
+-                    args.push(Expr::NamedArg(name, Box::new(self.expr(0, depth + 1)?)));
+-                } else {
+-                    args.push(self.expr(0, depth + 1)?);
+-                }
+-                let actual = match args.last().expect("parsed argument") {
+-                    Expr::NamedArg(_, value) => value.as_ref(),
+-                    other => other,
+-                };
+-                if matches!(actual, Expr::Prefix(op, _) if op == "mut") {
+-                    return Err(error(
+-                        "E_CALLSITE_MUT_REQUIRES_BORROW: use borrow! for a mutable formal",
+-                    ));
+-                }
+-                if args.len() > MAX_ARGUMENTS {
+-                    return Err(error("argument limit"));
+-                }
++                self.push_argument(&mut args, depth)?;
+                 if !self.eat(",") {
+@@ -1063,2 +1230,184 @@
+     }
++
++    fn push_argument(&mut self, args: &mut Vec<Expr>, depth: usize) -> Result<(), String> {
++        if args.len() >= MAX_ARGUMENTS {
++            return Err(error("argument limit"));
++        }
++        let arg = if self.eat(":") {
++            let name = self.name()?;
++            self.has_puns = true;
++            // Keep the colon until lexical Pair keys have been resolved.
++            Expr::NamedArg(format!(":{name}"), Box::new(Expr::Name(name)))
++        } else if crate::module_names::valid(self.peek()) && self
++            .tokens
++            .get(self.at + 1)
++            .is_some_and(|t| t == ":" || t == "=")
++        {
++            let name = self.name()?;
++            self.at += 1;
++            Expr::NamedArg(name, Box::new(self.expr(0, depth + 1)?))
++        } else {
++            self.expr(0, depth + 1)?
++        };
++        let actual = match &arg {
++            Expr::NamedArg(_, value) => value.as_ref(),
++            other => other,
++        };
++        if matches!(actual, Expr::Prefix(op, _) if op == "mut") {
++            return Err(error(
++                "E_CALLSITE_MUT_REQUIRES_BORROW: use borrow! for a mutable formal",
++            ));
++        }
++        args.push(arg);
++        Ok(())
++    }
++
++    fn line_item(&self, i: usize, gap: Gap) -> bool {
++        if self.gaps.get(i) != Some(&gap) {
++            return false;
++        }
++        let word = |n| self.tokens.get(n).map_or("", String::as_str);
++        let attached = self.gaps.get(i + 1) == Some(&Gap::Attached);
++        if word(i) == ":" {
++            return attached && crate::module_names::valid(word(i + 1));
++        }
++        crate::module_names::valid(word(i))
++            && (word(i + 1) == "=" || (word(i + 1) == ":" && attached))
++    }
++
++    // At the root, require an unambiguous argument start and a label at
++    // the same nesting level. The expression parser owns the actual boundary,
++    // including calls, arithmetic, indexing and conditional expressions.
++    fn positional_before_label(&self, first: usize) -> bool {
++        if self.gaps.get(first) != Some(&Gap::Space) {
++            return false;
++        }
++        let word = self.tokens[first].as_str();
++        if binary_rank(word).is_some()
++            || !(crate::module_names::valid(word)
++                || word.starts_with(['"', '\''])
++                || word.as_bytes().first().is_some_and(u8::is_ascii_digit))
++        {
++            return false;
++        }
++        let mut nesting = 0;
++        for i in first + 1..self.tokens.len() {
++            if matches!(self.gaps[i], Gap::Line(_)) {
++                return false;
++            }
++            match self.tokens[i].as_str() {
++                "(" | "[" | "{" => nesting += 1,
++                ")" | "]" | "}" if nesting == 0 => break,
++                ")" | "]" | "}" => nesting -= 1,
++                ";" | "," if nesting == 0 => break,
++                _ if nesting == 0 && self.line_item(i, Gap::Space) => return true,
++                _ => {}
++            }
++        }
++        false
++    }
++
++    // Only statement roots and explicit grouping own a whitespace-separated list.
++    fn root_expr(&mut self, depth: usize, grouped: bool) -> Result<Expr, String> {
++        let root = self.at;
++        let prefix_new = self.peek() == "new"
++            && self.tokens.get(root + 1).is_some_and(|t| crate::module_names::valid(t));
++        let qualified_new = self.tokens.get(root + 1..root + 4)
++            .is_some_and(|tokens| tokens == [":",":","new"])
++            && self.gaps.get(root + 2) == Some(&Gap::Attached);
++        let dotted = self.tokens.get(root+1).is_some_and(|t|t==".")
++            && self.tokens.get(root+2).is_some_and(|t|crate::module_names::valid(t));
++        let first = root + if prefix_new {2} else if qualified_new {4} else if dotted {3} else {1};
++        let gap = match self.gaps.get(first) {
++            Some(Gap::Line(indent)) if *indent > 0 => {
++                let base = self.gaps[..=root].iter().rev().find_map(|g| match g {
++                    Gap::Line(n) => Some(*n), _ => None,
++                }).unwrap_or(0);
++                if *indent <= base {return self.expr(0,depth);}
++                Gap::Line(*indent)
++            }
++            _ => Gap::Space,
++        };
++        let labelled = self.line_item(first, gap);
++        let positional = !labelled && gap == Gap::Space && self.positional_before_label(first);
++        if !(positional || labelled)
++            || (!prefix_new && (!crate::module_names::valid(self.peek()) || self.peek()=="new"))
++            || matches!(
++                self.peek(),
++                "if" | "await" | "match" | "mut" | "throw"
++            )
++        {
++            return self.expr(0, depth);
++        }
++        if depth > MAX_DEPTH {
++            return Err(error("expression nesting limit"));
++        }
++        let construction = if prefix_new || qualified_new {
++            if prefix_new { self.need("new")?; }
++            let ty = self.ty(0)?;
++            if qualified_new { self.at += 3; }
++            Some(ty)
++        } else { None };
++        let target = if construction.is_none() {
++            let owner = self.name()?;
++            Some(if dotted {
++                self.need(".")?;
++                let member = self.name()?;
++                (Expr::Member(Box::new(Expr::Name(owner)),member.clone()),member)
++            } else {(Expr::Name(owner.clone()),owner)})
++        } else { None };
++        let mut args = Vec::new();
++        if positional {
++            // Parse directly so the detached colon in `f a :b` starts a pun.
++            let value = self.expr(0, depth + 1)?;
++            if !self.line_item(self.at, gap) {
++                return Err(error("E_NAMED_LINE: expected label after positional argument"));
++            }
++            if matches!(&value, Expr::Prefix(op, _) if op == "mut") {
++                return Err(error("E_CALLSITE_MUT_REQUIRES_BORROW: use borrow! for a mutable formal"));
++            }
++            args.push(value);
++        }
++        while self.line_item(self.at, gap) {
++            let start=self.at;
++            self.push_argument(&mut args, depth)?;
++            if self.gaps[start+1..self.at].iter().any(|g|matches!(g,Gap::Line(_))) {
++                return Err(error("named argument must stay on one line"));
++            }
++        }
++        if self.peek() == "," {
++            return Err(error(format!(
++                "E_NAMED_ORDER: expected named argument or end of line before comma at argument {}",
++                args.len() + 1
++            )));
++        }
++        if grouped {
++            if self.peek() != ")" {
++                return Err(error("expected ')' after grouped named call"));
++            }
++        } else if self.peek() != ";" {
++            if !matches!(self.gaps.get(self.at),Some(Gap::Line(_))) {
++                return Err(error("expected named argument or end of line"));
++            }
++            self.named_line_end = Some(self.at);
++        }
++        self.root = root;
++        if let Some(ty) = construction {
++            let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
++            self.cover_call(root, written, args.len());
++            return Ok(Expr::New(ty, args));
++        }
++        let (callee, name) = target.ok_or_else(|| error("missing named call target"))?;
++        self.cover_call(root, format!("{name}/{}", args.len()), args.len());
++        Ok(Expr::Call(Box::new(callee), args))
++    }
++
++    fn finish_root(&mut self) -> Result<(), String> {
++        if self.named_line_end.take() == Some(self.at) {
++            Ok(())
++        } else {
++            self.need(";")
++        }
++    }
++
+     fn at_tokens(&self, expected: &[&str]) -> bool {
+@@ -1228,3 +1577,3 @@
+         } else if self.eat("(") {
+-            let first = self.expr(0, depth + 1)?;
++            let first = self.root_expr(depth + 1, true)?;
+             if self.peek() == "," {
+@@ -1250,7 +1599,25 @@
              self.need("bounded")?;
 -            let mut args = self.arguments(depth + 1)?;
 -            if args.len() != 1 {
@@ -159,7 +569,7 @@
 +            };
 +            self.channel_of(channel, "Channel.new", depth)?
          } else if self.target_type_name() || self.store_type_name() {
-@@ -1258,5 +1323,9 @@
+@@ -1258,5 +1625,9 @@
          } else if self.eat("task") {
 -            self.need("<")?;
 -            let result = self.ty(0)?;
@@ -172,7 +582,7 @@
 +                None
 +            };
              self.need("{")?;
-@@ -1382,6 +1451,10 @@
+@@ -1382,6 +1753,10 @@
              let ty = self.ty(0)?;
 -            let args = self.arguments(depth + 1)?;
 -            let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
@@ -187,19 +597,66 @@
 +                Expr::New(ty, args)
 +            }
          } else if self.peek() == "-"
-@@ -2015,2 +2088,3 @@
+@@ -1806,3 +2181,3 @@
+         self.need("=")?;
+-        let value = self.expr(0, 0)?;
++        let value = self.root_expr(0, false)?;
+         Ok(Stmt::Let(name, ty, value, flavor))
+@@ -1880,3 +2255,3 @@
+                 let stmt = self.binding_decl()?;
+-                self.need(";")?;
++                self.finish_root()?;
+                 stmt
+@@ -2015,2 +2390,3 @@
                              suspends: true,
 +                            finally: true,
                          },
-@@ -2113,2 +2187,3 @@
+@@ -2036,6 +2412,7 @@
+                 } else {
+-                    Some(self.expr(0, 0)?)
++                    Some(self.root_expr(0, false)?)
+                 };
+                 // `return match ... end` is closed by its own `end`.
+-                if !self.eat(";")
++                if self.named_line_end.take() != Some(self.at)
++                    && !self.eat(";")
+                     && !matches!(value, Some(Expr::Match(..)))
+@@ -2051,5 +2428,5 @@
+             } else {
+-                let expr = self.expr(0, 0)?;
++                let expr = self.root_expr(0, false)?;
+                 self.cover_expression(head);
+-                self.need(";")?;
++                self.finish_root()?;
+                 Stmt::Eval(expr)
+@@ -2113,2 +2490,3 @@
                  suspends,
 +                finally: false,
              });
-@@ -2135,2 +2210,3 @@
+@@ -2135,2 +2513,3 @@
              suspends,
 +            finally: false,
          })
-@@ -2681,4 +2757,39 @@
+@@ -2285,2 +2664,13 @@
+     ) -> Result<RawFunction, String> {
++        self.function_with_defaults(name, public, method, routine, None)
++    }
++
++    fn function_with_defaults(
++        &mut self,
++        name: String,
++        public: Visibility,
++        method: bool,
++        routine: bool,
++        defaults: Option<&mut Vec<(String, Expr)>>,
++    ) -> Result<RawFunction, String> {
+         let name_at = self.at - 1;
+@@ -2337,3 +2727,3 @@
+         self.named_signature = !lifetimes.is_empty();
+-        let (params, receiver) = self.parameters(method)?;
++        let (params, receiver) = self.parameters_with_defaults(method, defaults)?;
+         let entry = self.cover_entry(&name, params.len(), name_at);
+@@ -2681,4 +3071,39 @@
          let mut has_state = false;
 +        let mut mailbox_capacity = None;
          let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
@@ -239,16 +696,41 @@
 +                continue;
 +            }
              if self.at_migration() {
-@@ -2785,2 +2896,3 @@
+@@ -2785,2 +3210,3 @@
          Ok(RawActor {
 +            mailbox_capacity,
              name,
-@@ -3512,3 +3624,3 @@
+@@ -2903,2 +3329,3 @@
+     fn unit_body(&mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
++        let mut defaults = HashMap::new();
+         let namespace_header = if self.eat("use") {
+@@ -3068,3 +3495,10 @@
+                 };
+-                let mut function = self.function(name, public, false, routine)?;
++                let mut literals = Vec::new();
++                let mut function = self.function_with_defaults(name, public, false, routine, Some(&mut literals))?;
++                if !literals.is_empty() {
++                    if routine || suspends || !function.type_parameters.is_empty() {
++                        return Err(error("literal defaults require an ordinary synchronous function"));
++                    }
++                    defaults.insert(function.name.clone(), literals);
++                }
+                 function.suspends = suspends;
+@@ -3171,2 +3605,8 @@
+         };
++        if self.has_puns {
++            pair::resolve_puns(&mut unit)?;
++        }
++        if !defaults.is_empty() {
++            expand_literal_defaults(&mut unit, &defaults)?;
++        }
+         unit.apply(&exports)?;
+@@ -3512,3 +3952,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3632,6 +3744,8 @@
+@@ -3632,6 +4072,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +/// The schemas of `Result` types start here, those of `Option` types below.
@@ -259,22 +741,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3712,3 +3826,3 @@
+@@ -3712,3 +4154,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3720,3 +3834,3 @@
+@@ -3720,3 +4162,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3749,3 +3863,3 @@
+@@ -3749,3 +4191,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3755,9 +3869,9 @@
+@@ -3755,9 +4197,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -289,7 +771,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3841,10 +3955,10 @@
+@@ -3841,10 +4283,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -306,29 +788,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3854,3 +3968,3 @@
+@@ -3854,3 +4296,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3879,4 +3993,4 @@
+@@ -3879,4 +4321,4 @@
      /// Statements, then the locals that keep the pending exit and its value
 -    /// while the cleanup runs, then the cleanup.
 -    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
 +    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
 +    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
      Return(Option<Value>),
-@@ -3887,3 +4001,3 @@
+@@ -3887,3 +4329,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3893,3 +4007,3 @@
+@@ -3893,3 +4335,3 @@
          }
 -        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
 +        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
          _ => false,
-@@ -3897,17 +4011,17 @@
+@@ -3897,17 +4339,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -360,27 +842,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3916,3 +4030,3 @@
+@@ -3916,3 +4358,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3924,3 +4038,3 @@
+@@ -3924,3 +4366,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3936,3 +4050,3 @@
+@@ -3936,3 +4378,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3941,3 +4055,3 @@
+@@ -3941,3 +4383,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3948,35 +4062,35 @@
+@@ -3948,35 +4390,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -445,13 +927,13 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4042,2 +4156,5 @@
+@@ -4042,2 +4484,5 @@
                  return Err(error(double::NO_INT));
 +            }
 +            if task_as_future(self.ty, expected) {
 +                return Err(error(TASK_OWNER));
              }
-@@ -4180,21 +4297,21 @@
+@@ -4180,21 +4625,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -491,27 +973,60 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4393,3 +4510,3 @@
+@@ -4393,3 +4838,3 @@
              Ty::Option(index) => Some((1 << 20) + index as i64),
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -6204,2 +6321,4 @@
+@@ -6204,2 +6649,4 @@
      lender_gone: bool,
 +    /// A task that was declared as a `Future`, so it has no task controls.
 +    task_as_future: bool,
      returned_read_loan: bool,
-@@ -6490,2 +6609,5 @@
+@@ -6490,2 +6937,5 @@
          }
 +        if task_as_future(value.ty, expected) {
 +            return Err(error(TASK_OWNER));
 +        }
          if matches!(value.ty, Ty::Row(_)) {
-@@ -6813,2 +6935,3 @@
+@@ -6713,15 +7163,27 @@
+                         .position(|formal| formal.name == *label)
+-                        .ok_or_else(|| error(format!("unknown named argument {label}")))?;
++                        .ok_or_else(|| error(format!(
++                            "E_NAMED_UNKNOWN: unknown named argument {label} at argument {}",
++                            position + 1
++                        )))?;
+                     (slot, value.as_ref())
+                 }
+-                _ if named => return Err(error("positional argument follows named argument")),
++                _ if named => return Err(error(format!(
++                    "E_NAMED_ORDER: positional argument follows named argument at argument {}",
++                    position + 1
++                ))),
+                 _ => (position, arg),
+             };
+-            if slot >= formals.len() || !seen.insert(slot) {
++            if slot >= formals.len() {
+                 return Err(error("duplicate or excessive call argument"));
+             }
++            if !seen.insert(slot) {
++                return Err(error(format!(
++                    "E_NAMED_DUPLICATE: duplicate or excessive call argument for {} at argument {}",
++                    formals[slot].name, position + 1
++                )));
++            }
+             plan.push((slot, value));
+         }
+-        if seen.len() != formals.len() {
+-            return Err(error("missing call argument"));
++        if let Some((_, formal)) = formals.iter().enumerate().find(|(i, _)| !seen.contains(i)) {
++            return Err(error(format!("E_NAMED_MISSING: missing call argument {}", formal.name)));
+         }
+@@ -6813,2 +7275,3 @@
                  lender_gone: false,
 +                task_as_future: false,
                  returned_read_loan: false,
-@@ -7065,5 +7188,5 @@
+@@ -7065,5 +7528,5 @@
          let before = on_exit.clone();
 -        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
 +        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
@@ -519,7 +1034,7 @@
 -            cleanup.push(Instruction::Eval(Value::Cli(
 +            code.push(Instruction::Eval(Value::Cli(
                  CliOp::TaskScopeClose,
-@@ -7108,3 +7231,9 @@
+@@ -7108,3 +7571,9 @@
          self.record_exceptional_ownership(scope);
 -        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
 +        result.push(Instruction::Protect(
@@ -530,11 +1045,11 @@
 +            cleanup.finally,
 +        ));
          Ok(body_returns || cleanup_ends)
-@@ -7142,2 +7271,3 @@
+@@ -7142,2 +7611,3 @@
              suspends: true,
 +            finally: false,
          };
-@@ -7437,2 +7567,8 @@
+@@ -7437,2 +7907,8 @@
          }
 +        if let (Expr::Task(None, body), Some(Ty::Future(at) | Ty::TaskFuture(at))) =
 +            (expr, expected)
@@ -543,7 +1058,23 @@
 +            return self.generic_task(scope, result, body);
 +        }
          if matches!(expr, Expr::Name(name) if name == "None") {
-@@ -8125,3 +8261,14 @@
+@@ -7881,2 +8357,15 @@
+         let Some(dispatch) = self.declarations.generic_borrows.get(&key) else {
++            // Exact arity resolution still owns dispatch. A sole visible
++            // declaration at a different arity can explain a failed binding,
++            // but must never turn a rejected call into a successful one.
++            if args.iter().any(|arg| matches!(arg, Expr::NamedArg(..))) {
++                let mut candidates = self.declarations.function_names.iter()
++                    .filter(|((owner, candidate, _), _)| *owner == unit && candidate == name);
++                if let Some((_, &index)) = candidates.next()
++                    && candidates.next().is_none()
++                {
++                    let params = &self.declarations.functions[index].params;
++                    Self::named_argument_plan(args, params)?;
++                }
++            }
+             return Ok(None);
+@@ -8125,3 +8614,14 @@
              }
 -            Expr::Task(ty, body) => return self.generic_task(scope, ty, body),
 +            Expr::Task(Some(ty), body) => {
@@ -559,13 +1090,33 @@
 +                return self.generic_task(scope, Ty::Void, body);
 +            }
              Expr::ChannelNew(ty, capacity) => return self.cli_channel_new(scope, ty, capacity),
-@@ -9482,2 +9629,5 @@
+@@ -8482,11 +8982,11 @@
+                     }
+-                    let values = self.call_arguments(
+-                        scope,
+-                        arguments,
+-                        &signature.params,
+-                        false,
+-                        None,
+-                        true,
++                    // Constructors use the same checked source order and ABI
++                    // permutation as synchronous functions and methods.
++                    let plan = Self::named_argument_plan(arguments, &signature.params)?;
++                    let slots = arguments.iter().any(|a| matches!(a, Expr::NamedArg(..)))
++                        .then(|| plan.iter().map(|(slot, _)| *slot).collect());
++                    let values = self.call_argument_plan(
++                        scope, &plan, &signature.params, false, None, true,
+                     )?;
+-                    let value = self.row_call(constructor, values, None)?;
++                    let value = self.row_call(constructor, values, slots)?;
+                     return Ok(TypedValue::owned(ty, value));
+@@ -9482,2 +9982,5 @@
                                  self.uses_text = true;
 +                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
                              }
-@@ -10513,4 +10663,8 @@
+@@ -10513,4 +11016,8 @@
                      let value = self.expression_expected(scope, expression, annotation)?;
 +                    // The name keeps the task, and with it every rule about where
 +                    // a task may go. It only loses the controls.
@@ -574,11 +1125,11 @@
                          (Ty::Row(row), Some(Ty::Class(class))) if row == class => value.ty,
 +                        _ if as_future => value.ty,
                          (found, annotation) => annotation.unwrap_or(found),
-@@ -10594,2 +10748,3 @@
+@@ -10594,2 +11101,3 @@
                      scope.get_mut(name).expect("checked binding").named_loan = root.is_some();
 +                    scope.get_mut(name).expect("checked binding").task_as_future = as_future;
                      if returned_read_loan {
-@@ -11055,8 +11210,18 @@
+@@ -11055,8 +11563,18 @@
                  }
 +                // Outside an actor's own turn, a sleep of zero does the same: it ends
 +                // the turn and lets the other tasks run.
@@ -601,22 +1152,22 @@
 -                    {
 +                    if !self.can_suspend() || self.state_guard.is_some() {
                          return Err(error("rt cooperate requires a suspendable actor frame"));
-@@ -11443,3 +11608,3 @@
+@@ -11443,3 +11961,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11450,3 +11615,3 @@
+@@ -11450,3 +11968,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11465,3 +11630,3 @@
+@@ -11465,3 +11983,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -11997,2 +12162,33 @@
+@@ -11997,2 +12515,33 @@
      #[test]
 +    fn actor_ask_keeps_reply_ownership_and_type_checks() {
 +        let source = r#"
@@ -650,7 +1201,64 @@
 +
 +    #[test]
      fn actor_requests_cannot_be_abandoned() {
-@@ -12644,2 +12840,48 @@
+@@ -12421,2 +12970,56 @@
+             );
++        }
++    }
++
++    #[test]
++    fn single_line_named_calls() {
++        let check = |body: &str| {
++            parse(
++                &format!(
++                    r#"
++                fnc connect(string host, int port): int {{ return port; }}
++                fnc f(int a, int b): int {{ return a * 10 + b; }}
++                pub fnc main(): int {{
++                    val host = "api.com"; val port = 443; val a = 4; val b = 2;
++                    {body}
++                }}"#
++                ),
++                &[],
++            )
++        };
++        for body in [
++            r#"return connect host: "api.com" port: 443"#,
++            r#"return connect host="api.com" port=443"#,
++            "return connect :host port=443",
++            "return connect :host :port",
++            "return connect(:host, :port);",
++            "return f b = 2 a: 4;",
++            "const y = a := 4; const x = b := 2; return f :y :x",
++            "const y = a := 4; return f(:y, b: 2);",
++            "val n = f :b :a\nreturn n;",
++            "return (f a: f(0, 1) + 3 :b) + 1;",
++            "return f a=4 :b // trailing comment",
++        ] {
++            if let Err(e) = check(body) {
++                panic!("{body}: {e}");
++            }
++        }
++        for body in [
++            "return f :a 4 :b",
++            "return f :a b:",
++            "return f :a a=2 :b",
++            "return f :a :b c=1",
++            "return f :a :missing",
++            "return f a: 4 2",
++            "return f a: 4:b",
++            "return f :a :",
++            "return f :a, :b",
++            "return f a: 4 a=2 :b",
++            "return f :a b=",
++            "return f :a b==2",
++            "return f a:\n4 b: 2",
++            "return f a: 4\nb: 2",
++            "return f :a :b }",
++        ] {
++            assert!(check(body).is_err(), "{body}");
+         }
+@@ -12644,2 +13247,48 @@
          assert!(failure.contains("E_LIFETIME"), "{failure}");
 +    }
 +

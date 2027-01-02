@@ -1,6 +1,25 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_generics.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_generics.rs
-@@ -618,3 +618,5 @@
+@@ -302,2 +302,4 @@
+     Bind(&'a str),
++    /// Initializer of the preceding non-rebindable local.
++    Fixed(&'a Expr),
+     Close,
+@@ -434,3 +436,3 @@
+     match statement {
+-        Stmt::Let(name, ty, value, _) => {
++        Stmt::Let(name, ty, value, flavor) => {
+             if let Some(ty) = ty {
+@@ -439,3 +441,7 @@
+             walk_expr(value, visit)?;
+-            visit(Node::Bind(name))
++            visit(Node::Bind(name))?;
++            if !flavor.rebinds() {
++                visit(Node::Fixed(value))?;
++            }
++            Ok(())
+         }
+@@ -618,3 +624,5 @@
          Expr::Task(ty, body) => {
 -            visit(Node::Type(ty))?;
 +            if let Some(ty) = ty {
