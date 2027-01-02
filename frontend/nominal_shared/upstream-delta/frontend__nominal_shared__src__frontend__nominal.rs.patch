@@ -379,3 +379,56 @@
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
+@@ -13662,3 +13669,3 @@
+     #[test]
+-    fn actor_ask_keeps_reply_ownership_and_type_checks() {
++    fn actor_send_keeps_reply_ownership_and_type_checks() {
+         let source = r#"
+@@ -13670,3 +13677,3 @@
+                 val target = await spawn Calc();
+-                val answer = await target.ask(new Add(41));
++                val answer = await target.send(new Add(41));
+                 stop! target;
+@@ -13682,3 +13689,4 @@
+             timed.replace("timeout_ms: 5000", "timeout_ms: false"),
+-            timed.replace("target.ask", "target.request"),
++            timed.replace("target.send", "target.ask"),
++            source.replace("target.send", "target.request"),
+             source.replace("mail.value.n + 1", "false"),
+@@ -13687,3 +13695,3 @@
+             source
+-                .replace("val answer = await target.ask", "target.ask")
++                .replace("val answer = await target.send", "target.send")
+                 .replace("return answer.unwrap()", "return 0"),
+@@ -13714,4 +13722,4 @@
+         for body in [
+-            "val reply = await child.request(new Ask(1));",
+-            "val pending = child.request(new Ask(1)); val reply = await pending;",
++            "val reply = await child.send(new Ask(1));",
++            "val pending = child.send(new Ask(1)); val reply = await pending;",
+         ] {
+@@ -13720,7 +13728,7 @@
+         for body in [
+-            "child.request(new Ask(1));",
+-            "val pending = child.request(new Ask(1));",
+-            "val pending = child.request(new Ask(1)); if process.unix_ms() > 0 do val reply = await pending; fi",
+-            "for (let int i = 0; i < 300; set i <- i + 1) { child.request(new Ask(i)); }",
+-            "for (let int i = 0; i < 300; set i <- i + 1) { val pending = child.request(new Ask(i)); if i > 1 do break; fi val reply = await pending; }",
++            "child.send(new Ask(1));",
++            "val pending = child.send(new Ask(1));",
++            "val pending = child.send(new Ask(1)); if process.unix_ms() > 0 do val reply = await pending; fi",
++            "for (let int i = 0; i < 300; set i <- i + 1) { child.send(new Ask(i)); }",
++            "for (let int i = 0; i < 300; set i <- i + 1) { val pending = child.send(new Ask(i)); if i > 1 do break; fi val reply = await pending; }",
+         ] {
+@@ -13728,3 +13736,3 @@
+             assert!(
+-                failure.contains("unawaited actor request"),
++                failure.contains("the answer of an actor must be awaited"),
+                 "{body}: {failure}"
+@@ -14820,4 +14828,4 @@
+   val reader = await spawn Reader();
+-  val first = await reader.request(new Ping(42));
+-  val second = await reader.request(new Probe(true));
++  val first = await reader.send(new Ping(42));
++  val second = await reader.send(new Probe(true));
+   stop! reader;

@@ -54,13 +54,13 @@ end
 pub async routine main(): void {
     const worker = spawn Multiply();
     await worker.get_ready();
-    const int result = await worker.request(7);  // Future<int> -> 35
+    const int result = await worker.send(7);  // Future<int> -> 35
     worker.stop();
     await worker.get_done();
 }
 ```
 
-The earlier Java guest implementation used `run(T): R`, which **remains accepted** under the unified v1 contract. A `run(ActorMail<T>): R` handler is an optional explicit envelope spelling for actor-message metadata: both map to `ActorRef<TActor>.request(T): Future<R>`. The runtime creates and authenticates any envelope; callers cannot forge reply slots, sender identity, correlation IDs or generations. Do not overload `run(T)` and `run(ActorMail<T>)` in the same effective actor protocol; exactly one effective signature is allowed.
+The earlier Java guest implementation used `run(T): R`, which **remains accepted** under the unified v1 contract. A `run(ActorMail<T>): R` handler is an optional explicit envelope spelling for actor-message metadata: both map to `ActorRef<TActor>.send(T): Future<R>`. The runtime creates and authenticates any envelope; callers cannot forge reply slots, sender identity, correlation IDs or generations. Do not overload `run(T)` and `run(ActorMail<T>)` in the same effective actor protocol; exactly one effective signature is allowed.
 
 `run` must be non-public, instance-only, concrete and non-generic, one input, non-`void` result. Inputs and outputs must be owned/sendable; live Future, Channel, borrowed view, socket, response writer or actor state loan is not a serializable result. Every successful invocation completes **one** runtime-owned reply slot. `throw` may reject just that invocation, unrecovered `raise` escalates, `panic` terminates the actor and fails affected requests. A handler must not invoke/capture/override the VM dispatcher or be called directly via `self.run`, `ref.run`, `super.run` or reflection.
 

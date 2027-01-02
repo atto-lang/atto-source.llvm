@@ -1,0 +1,26 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_protocol.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_protocol.rs
+@@ -483,3 +483,3 @@
+                    val $actor = $from . $actor ;
+-                   val $result = await $actor . request ( take! $message ) ;
++                   val $result = await $actor . send ( take! $message ) ;
+                    if $result . is_err ( ) do stop! $actor ; fi
+@@ -664,3 +664,3 @@
+     }
+-    /// `h.call(M(...))`, `h.complete_protocol()` and `h.abort_protocol()` as
++    /// `h.send(M(...))`, `h.complete_protocol()` and `h.abort_protocol()` as
+     /// calls of the generated functions.
+@@ -692,6 +692,6 @@
+         match (method.as_str(), args) {
+-            ("call", [message]) => {
++            ("send", [message]) => {
+                 let Some(class) = self.message_class(scope, message) else {
+                     return Err(error(
+-                        "E_TYPE: `call` takes a new message or a local one that it may move",
++                        "E_TYPE: `send` takes a new message or a local one that it may move",
+                     ));
+@@ -730,3 +730,3 @@
+             _ => Err(error(
+-                "E_TYPE: a protocol handle has call(message), complete_protocol() and abort_protocol()",
++                "E_TYPE: a protocol handle has send(message), complete_protocol() and abort_protocol()",
+             )),
