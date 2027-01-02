@@ -14,6 +14,7 @@ const expected = {
   doubles: ['mean 37499.75 last 74999.5 x 149999.0', 'letters 1177780'],
   control: ['thrown 100000 h99999', 'climbed 210000', 'caught 75000 last even 149998'],
   codepoints: ['calls 1340000 rounds 1440000', 'field 65 local 66 later 201'],
+  fields: ['freed true kept true n150'],
 };
 let passed = 0;
 await Promise.all(Object.entries(expected).map(async ([name, lines]) => {

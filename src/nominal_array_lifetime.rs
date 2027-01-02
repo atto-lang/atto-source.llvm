@@ -511,6 +511,9 @@ impl<'a> Region<'a> {
             Guest::Local(local) if self.whole && *local < self.function.parameters => {
                 stores.parameters.insert(*local);
             }
+            // An object owns what its fields and elements hold, and what several
+            // owners share never changes. So nothing else can reach the target.
+            Guest::Field(_, _, owner) | Guest::ArrayGet(owner, _) => self.store_into(owner, stores),
             _ => stores.anywhere = true,
         }
     }

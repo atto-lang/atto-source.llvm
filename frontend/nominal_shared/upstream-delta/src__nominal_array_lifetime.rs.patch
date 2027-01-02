@@ -117,7 +117,13 @@
              | Guest::TextLength(_)
 -            | Guest::TextCodepoints(_)
              | Guest::TextFromCodepoints(..)
-@@ -503,3 +593,5 @@
+@@ -423,2 +513,5 @@
+             }
++            // An object owns what its fields and elements hold, and what several
++            // owners share never changes. So nothing else can reach the target.
++            Guest::Field(_, _, owner) | Guest::ArrayGet(owner, _) => self.store_into(owner, stores),
+             _ => stores.anywhere = true,
+@@ -503,3 +596,5 @@
              Node::Code(_) => false,
 -            Node::Value(Guest::ArrayNew(_) | Guest::TextSplit(..)) => true,
 +            Node::Value(Guest::ArrayNew(_) | Guest::TextSplit(..) | Guest::TextCodepoints(_)) => {
