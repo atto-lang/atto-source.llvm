@@ -19,7 +19,7 @@
 -    MailSpawn(usize, SupervisorSelection, Option<u32>),
 +    MailSpawn(usize, SupervisorSelection, Option<u32>, Option<u32>),
      /// The actor, the position of the message in its mail type, and the schema.
-@@ -713,3 +713,3 @@
+@@ -715,3 +715,3 @@
          }
 -        Instruction::Protect(body, _, _, cleanup) => {
 +        Instruction::Protect(body, _, _, cleanup, _) => {

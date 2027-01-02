@@ -100,7 +100,7 @@
 +            | CliOp::ActorStop
 +            | CliOp::ActorAwaitDone
              | CliOp::MailRestarted
-@@ -315,3 +403,3 @@
+@@ -316,3 +404,3 @@
                  // How the body ended, and the value it returned or threw.
 -                Node::Code(Instruction::Protect(_, kind, value, _)) => {
 +                Node::Code(Instruction::Protect(_, kind, value, _, _)) => {

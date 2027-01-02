@@ -1,5 +1,6 @@
 #include "../runtime/theatre_dispatch.hpp"
 #include <cassert>
+#include <atomic>
 #include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -12,6 +13,37 @@ extern "C" void atto_actor_finish();
 static std::mutex mu;
 static std::vector<I> seen;
 static bool interrupt_handler;
+static std::atomic<bool> hold_handler{false};
+static int notify_fd = -1, resume_fd = -1;
+
+#ifdef ATTO_CAPTURE_RECEIPT
+// Observe the real ticket without exposing the private physical actor ref.
+static int32_t captured_ref;
+static uint64_t captured_ticket;
+static atto_host_receipt_route_v1 captured_route;
+extern "C" int32_t __real_atto_host_actor_send_ticket(
+    int32_t, int64_t, const atto_host_receipt_route_v1 *, uint64_t *);
+extern "C" int32_t __wrap_atto_host_actor_send_ticket(
+    int32_t ref, int64_t value, const atto_host_receipt_route_v1 *route, uint64_t *ticket) {
+    const int result = __real_atto_host_actor_send_ticket(ref,value,route,ticket);
+    if (!result) {
+        captured_ref = ref;
+        captured_ticket = *ticket;
+        captured_route = *route;
+    }
+    return result;
+}
+static void check_pin(bool live) {
+    atto_host_ticket_state_v1 state{};
+    assert(captured_ticket != 0);
+    int rc = atto_host_actor_ticket_snapshot(captured_ref,captured_ticket,&captured_route,&state);
+    assert(rc == (live ? 0 : -1));
+    if (live) assert(state != ATTO_TICKET_PROCESSED);
+}
+#else
+static void check_pin(bool) {}
+#endif
+
 [[noreturn]] static void crash() {
     kill(getpid(), SIGKILL);
     _exit(99);
@@ -19,6 +51,12 @@ static bool interrupt_handler;
 extern "C" void atto_actor_init(int32_t type) { assert(type == 3 || type == 4); }
 extern "C" void atto_actor_receive(int32_t type, int64_t value, int64_t) {
     assert(type == 3);
+    while (hold_handler.load()) std::this_thread::sleep_for(1ms);
+    if (value == 4101 && notify_fd >= 0) {
+        char signal = 0;
+        assert(write(notify_fd, "!", 1) == 1);
+        assert(read(resume_fd, &signal, 1) == 1 && signal == '!');
+    }
     if (interrupt_handler) { assert(value == -41); crash(); }
     std::lock_guard<std::mutex> guard(mu);
     seen.push_back(value);
@@ -151,10 +189,78 @@ static void race(const char *path) {
     assert(observer.observed_epoch() == 6);
 }
 
+static void late(const char *path) {
+    // Fork before opening the database or starting native runtime threads.
+    int started[2], transferred[2];
+    assert(pipe(started) == 0 && pipe(transferred) == 0);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (!pid) {
+        close(started[1]);
+        close(transferred[0]);
+        char signal = 0;
+        assert(read(started[0], &signal, 1) == 1 && signal == '!');
+        Inbox successor(path,7,5);
+        successor.takeover(7);
+        for (I actor : {400,500}) assert(successor.inspect(actor)->phase == "uncertain");
+        assert(write(transferred[1], "!", 1) == 1);
+        _exit(0);
+    }
+    close(started[0]);
+    close(transferred[1]);
+    notify_fd = started[1];
+    resume_fd = transferred[0];
+    Inbox old(path,7,5);
+    old.takeover(6);
+    old.register_actor(400,3);
+    old.register_actor(500,3);
+    old.admit(old.bind("time.expired",400),4000,4001);
+    old.admit(old.bind("owner.expired",500),4100,4101);
+
+    Dispatch slow(old,400);
+    hold_handler = true;
+    rejects([&]{ slow.one(5ms); }, "worker timeout");
+    check_pin(true);
+    assert(!slow.reap());
+    rejects([&]{ slow.one(5ms); }, "prior handler still running");
+    hold_handler = false;
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!slow.reap()) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(1ms);
+    }
+    check_pin(false);
+    assert(slow.reap() && old.inspect(400)->phase == "started");
+
+    Dispatch moving(old,500);
+    rejects([&]{ moving.one(10s); }, "stale controller");
+    check_pin(false);
+    assert(moving.reap());
+    int status;
+    assert(waitpid(pid,&status,0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    close(notify_fd);
+    close(resume_fd);
+    atto_actor_finish();
+    assert(seen == std::vector<I>({4001,4101}));
+
+    Inbox verifier(path,7,5);
+    verifier.takeover(8);
+    for (I actor : {400,500}) {
+        auto h = verifier.inspect(actor).value();
+        assert(h.phase == "uncertain");
+        rejects([&]{ verifier.start(actor); }, "blocked by unsettled head");
+        // The test has independently observed both actual handler effects.
+        verifier.reconcile(actor,h,true);
+        assert(!verifier.inspect(actor));
+    }
+    std::cout << "PASS timeout pin, physical retirement, concurrent epoch loss and reconciliation\n";
+}
+
 int main(int argc, char **argv) {
     assert(argc == 3);
     std::string mode = argv[1];
     const char *path = argv[2];
+    if (mode == "late") { late(path); return 0; }
     if (mode == "recover") { recover(path); return 0; }
     if (mode == "verify") { verify(path); race(path); return 0; }
     assert(mode == "seed" || mode == "rollback" || mode == "interrupt");

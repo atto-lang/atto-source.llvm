@@ -329,6 +329,7 @@ fn copies_its_values(op: CliOp) -> bool {
             | CliOp::ActorStop
             | CliOp::ActorAwaitDone
             | CliOp::MailRestarted
+            | CliOp::MailOutput(_)
             | CliOp::MailStateGet(_)
             | CliOp::MailStateSet(_)
             | CliOp::MailStateArray(..)
