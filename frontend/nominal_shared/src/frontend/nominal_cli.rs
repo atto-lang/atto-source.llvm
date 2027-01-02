@@ -38,6 +38,10 @@ pub enum CliOp {
     ByteOptionTake(i64),
     ByteOptionSet(i64),
     Nio(NioOp),
+    /// Whether an environment variable is set, as a number.
+    EnvState,
+    /// Its value, and the empty string if there is none.
+    EnvText,
     /// The entry function, and which options are given: 1 name, 2 stack size.
     ThreadCreate(usize, i64),
     ThreadRun,
@@ -88,6 +92,9 @@ pub enum CliOp {
     ChannelTryWrite(i64),
     ChannelTryRead(i64),
     ChannelTryReadResult(i64, i64),
+    /// `nb readch` and `nb writech`. Each gives the handle that `TaskAwait` takes.
+    ChannelStartRead,
+    ChannelStartWrite,
     ChannelDepth,
     ChannelClose,
     StreamSubscribe,

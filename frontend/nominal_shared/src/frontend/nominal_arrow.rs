@@ -308,14 +308,12 @@ impl Checker<'_> {
         }
         if matches!(ty, Ty::Array(_)) && old.access == Access::Own && !old.moved {
             // The right side may still read the old array.
-            let new = self.bind(
-                &mut Scope::new(),
-                "$new".into(),
-                ty,
-                Access::Own,
-                BindingFlavor::Read,
-                None,
-            )?;
+            let new = self.locals;
+            if new >= MAX_LOCALS {
+                return Err(error("excessive local"));
+            }
+            self.locals += 1;
+            self.local_types.push(ty);
             code.push(Instruction::Let(new, value));
             code.push(Instruction::DropArray(Value::Local(index)));
             value = Value::Local(new);

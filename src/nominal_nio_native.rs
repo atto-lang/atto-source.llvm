@@ -29,6 +29,11 @@ nio_imports! {
     call_result: "atto_source_actors_call_result", 2;
 }
 nio_imports! {
+    EnvImports;
+    state: "atto_source_env_state", 2;
+    text: "atto_source_env_text", 2;
+}
+nio_imports! {
     NioImports;
     empty: "ores_source_bytes_empty", 1;
     from_string: "ores_source_bytes_from_string", 2;
