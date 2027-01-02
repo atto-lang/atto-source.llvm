@@ -459,6 +459,8 @@ const scenarios = {
     await app.done(`unload ${id}`, 'error 4 BUSY');
     assert.deepEqual(await app.ask('rollouts'), [`rollout stable=1 candidate=${id} share=0 salt=7 generation=3 Worker`, 'ok']);
     await app.done('rollout 1 1 0 7 3 Worker', 'ok generation=4');
+    // Workers that began with the image let go of their kept state in their next turn.
+    while (await app.leases(id)) await new Promise((next) => setTimeout(next, 5));
     await app.done(`unload ${id}`, 'ok');
     // Promote another copy: it becomes the stable code for everyone.
     const last = await app.load(images.fleet2);
@@ -578,7 +580,7 @@ const scenarios = {
     await app.done(`publish ${store} ${old} 1`, 'ok generation=2');
     await app.adopted('Store', 2);
     await app.done(`rollout ${old} ${id} 10000 7 0 Store`, 'ok generation=1');
-    const stays = { id: store, image: old, generation: 3, adopted: 3, previous: 0, queued: 0, failed: 3 };
+    const stays = { id: store, image: old, generation: 3, adopted: 3, previous: 0, queued: 0, failed: 3, kept: 1, changes: 0 };
     assert.deepEqual(await app.adopted('Store', 3), stays);
     await app.done('progress Store', 'ok generation=1 moved=0 waiting=0 failed=1 other=0');
     app.send('show'); await app.line('v1 none 13 shut added13');
@@ -1116,7 +1118,9 @@ try {
   const carriers = option('carriers', '1,2,8').split(','), rounds = Number(option('rounds', '2'));
   const only = option('only', '');
   const cases = carriers.flatMap((count) => Array.from({ length: rounds }, () => Object.keys(scenarios).filter((name) => name.includes(only)).map((name) => [name, count])).flat());
-  const total = cases.length;
+  const [part, parts] = option('part', '1/1').split('/').map(Number); // --part 2/3: every third run, from the second
+  cases.splice(0, Infinity, ...cases.filter((_, at) => at % parts === part - 1));
+  const total = cases.length, failures = [];
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let next; (next = cases.shift());) {
       const [name, count] = next, app = new Running(name.endsWith('a pool of its own') ? ownBinary : carefuls.has(name) ? carefulBinary : fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : desks.has(name) ? deskBinary : threadRuns.has(name) ? threadBinary : meshRuns.has(name) ? meshBinary : pairRuns.has(name) ? pairBinary : binary,
@@ -1126,10 +1130,11 @@ try {
         await scenarios[name](app, images);
       } catch (error) {
         app.child.kill('SIGKILL');
-        throw new Error(`${name} on ${count} carriers: ${error.message}\n${app.lines.slice(-20).join('\n')}\n${app.errors}`);
+        failures.push(`${name} on ${count} carriers: ${error.message}\n${app.lines.slice(-20).join('\n')}\n${app.errors}`);
       }
     }
   }));
+  if (failures.length) throw new Error(`${failures.length} of ${total} runs failed\n\n${failures.join('\n\n')}`);
   console.log(`ATTO_GENERAL_ACTOR_UPGRADE_PASS runs=${total} scenarios=${Object.keys(scenarios).length} carriers=${carriers} sanitized=${sanitize}`);
 } catch (error) {
   console.error(error.stderr?.toString() || error.stack);

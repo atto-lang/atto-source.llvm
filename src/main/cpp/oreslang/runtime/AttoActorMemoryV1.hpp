@@ -19,6 +19,8 @@
 #include <new>
 #include <optional>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace atto::runtime {
 
@@ -40,7 +42,7 @@ class ActorMemory {
     using Cell = uint64_t;
 
     Heap heap_;
-    size_t fields_ = 0;
+    size_t fields_ = 0, untrimmed_ = 0;
     // Two rows: what the running turn sees, then the last committed values.
     Cell *live_ = nullptr, *committed_ = nullptr;
 
@@ -119,6 +121,8 @@ class ActorMemory {
         return true;
     }
     static size_t total_bytes() { return total_ ? total_->used() : 0; }
+    // Less than an eighth of the process's limit is left.
+    static bool scarce() { return total_ && total_->used() > total_->limit() - total_->limit() / 8; }
 
     // Null when the process is out of memory or address space, or at its limit.
     static std::unique_ptr<ActorMemory> create(size_t fields) {
@@ -168,24 +172,131 @@ class ActorMemory {
     std::string_view kept_text(int64_t kept) const { return view(static_cast<Cell>(kept)); }
     void free_text(int64_t kept) { release_text(static_cast<Cell>(kept)); }
 
-    template <class IsText> void commit(IsText is_text) { settle(committed_, live_, is_text); }
+    // Whether the turn changed any field.
+    template <class IsText> bool commit(IsText is_text) { return settle(committed_, live_, is_text); }
     template <class IsText> void rollback(IsText is_text) { settle(live_, committed_, is_text); }
 
-    // Before `restart` of an actor whose memory ends with it. Otherwise one that
-    // filled the limit of the process could never start again.
-    void yield_to_next() { heap_.yield_shared_budget(); }
+    // What counts against the limit of the process between two heaps.
+    class Charge {
+        size_t bytes_ = 0;
 
-    // The next incarnation's memory: this one's committed values. This memory
-    // does not change.
-    template <class IsText> std::unique_ptr<ActorMemory> restart(IsText is_text) const {
-        auto next = create(fields_);
-        if (!next)
-            return nullptr;
+      public:
+        Charge() = default;
+        explicit Charge(size_t bytes) : bytes_(bytes) {}
+        Charge(Charge &&other) noexcept : bytes_(std::exchange(other.bytes_, 0)) {}
+        Charge &operator=(Charge &&other) noexcept {
+            std::swap(bytes_, other.bytes_);
+            return *this;
+        }
+        ~Charge() { keep(0); }
+        size_t bytes() const { return bytes_; }
+        // Gives the rest back.
+        void keep(size_t bytes) {
+            if (bytes >= bytes_)
+                return;
+            total_->refund(bytes_ - bytes);
+            bytes_ = bytes;
+        }
+        void give(size_t bytes) { keep(bytes_ - (bytes < bytes_ ? bytes : bytes_)); }
+        // False, with nothing added, at the limit.
+        bool add(size_t bytes) {
+            if (!total_)
+                return true;
+            if (!total_->charge(bytes))
+                return false;
+            bytes_ += bytes;
+            return true;
+        }
+    };
+
+    // Committed values outside any heap: of an incarnation that failed, or those
+    // that an actor had before an upgrade.
+    class Saved {
+        friend class ActorMemory;
+        struct Value {
+            Cell cell = 0; // a number, or zero
+            size_t bytes = 0;
+            std::unique_ptr<char[]> text;
+        };
+        std::vector<Value> values_;
+        size_t bytes_ = 0;
+
+      public:
+        Charge charge;
+        size_t bytes() const { return bytes_; }
+    };
+
+    // Moves the committed values out. This memory stores nothing more, and its
+    // charge goes with them. Each text leaves the heap before the next one is
+    // copied, so only one of them exists twice at any time. False when the
+    // process is out of memory.
+    template <class IsText> bool take(IsText is_text, Saved &saved) {
+        rollback(is_text);
+        saved.charge = Charge(heap_.take_shared_charge());
+        heap_.trim();
+        saved.values_.resize(fields_);
         for (size_t i = 0; i < fields_; ++i) {
-            if (!is_text(i))
-                next->live_[i] = committed_[i];
-            else if (!next->store(view(committed_[i]), next->live_[i]))
-                return nullptr;
+            auto &value = saved.values_[i];
+            if (!is_text(i)) {
+                value.cell = committed_[i];
+                continue;
+            }
+            const auto text = view(committed_[i]);
+            if (text.empty())
+                continue;
+            value.text.reset(new (std::nothrow) char[text.size()]);
+            if (!value.text)
+                return false;
+            std::memcpy(value.text.get(), text.data(), text.size());
+            saved.bytes_ += value.bytes = text.size();
+            release_text(committed_[i]);
+            live_[i] = committed_[i] = 0;
+            freed(value.bytes);
+        }
+        return true;
+    }
+    // Copies the committed values. False when the process is out of memory or at
+    // its limit, which the copies count against too.
+    template <class IsText> bool copy(IsText is_text, Saved &saved) const {
+        saved.values_.resize(fields_);
+        for (size_t i = 0; i < fields_; ++i) {
+            auto &value = saved.values_[i];
+            if (!is_text(i)) {
+                value.cell = committed_[i];
+                continue;
+            }
+            const auto text = view(committed_[i]);
+            if (text.empty())
+                continue;
+            value.text.reset(new (std::nothrow) char[text.size()]);
+            if (!value.text || !saved.charge.add(text.size()))
+                return false;
+            std::memcpy(value.text.get(), text.data(), text.size());
+            saved.bytes_ += value.bytes = text.size();
+        }
+        return true;
+    }
+    // After a block of this size was released: gives pages back to the system
+    // from time to time.
+    void freed(size_t bytes) {
+        if ((untrimmed_ += bytes) < size_t{256} << 10)
+            return;
+        untrimmed_ = 0;
+        heap_.trim();
+    }
+
+    // The next incarnation's memory. The old one has to be gone.
+    static std::unique_ptr<ActorMemory> create(Saved &saved) {
+        auto next = create(saved.values_.size());
+        for (size_t i = 0; next && i < saved.values_.size(); ++i) {
+            auto &value = saved.values_[i];
+            next->live_[i] = value.cell;
+            if (value.text) {
+                saved.charge.give(value.bytes); // the copy counts from here on
+                if (!next->store({value.text.get(), value.bytes}, next->live_[i]))
+                    return nullptr;
+                value.text.reset();
+            }
             next->committed_[i] = next->live_[i];
         }
         return next;
@@ -218,12 +329,17 @@ class ActorMemory {
     const AttoRegionMemoryV1 *regions() const { return &regions_; }
 
   private:
-    template <class IsText> void settle(Cell *to, const Cell *from, IsText is_text) {
+    template <class IsText> bool settle(Cell *to, const Cell *from, IsText is_text) {
+        bool changed = false;
         for (size_t i = 0; i < fields_; ++i) {
-            if (to[i] != from[i] && is_text(i))
+            if (to[i] == from[i])
+                continue;
+            changed = true;
+            if (is_text(i))
                 release_text(to[i]);
             to[i] = from[i];
         }
+        return changed;
     }
 };
 
