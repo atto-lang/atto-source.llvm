@@ -79,7 +79,9 @@ fn an_edit_changes_every_type_that_can_reach_it_and_no_other() {
         ),
         ("log.send(1)", "log.send(\"1\")"),
     ];
-    let cases: &[(&str, &[(&str, &str)], &str)] = &[
+    /// What is edited, the replacements, and the types whose digest changes.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: &[Case] = &[
         ("nothing", &[], ""),
         (
             "a comment",
