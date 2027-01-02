@@ -244,7 +244,7 @@ fn a_receiver_is_lent_like_that_of_a_method() {
         "extension mtd (Point self) kept(): Point { return self; }",
         "extension mtd (mut self: Point) kept(): Point { return self; }",
         "extension mtd (Point self) peek(): int { return self.hidden; }",
-        "extension mtd (int self) add(): void { self = 1; }",
+        "extension mtd (int self) add(): void { set self <- 1; }",
     ] {
         let import = "import class Point from \"./shapes.atto\";";
         let source = main_with(&format!("{import}\n{extension}"), "return 1;");

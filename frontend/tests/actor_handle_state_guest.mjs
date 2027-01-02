@@ -55,7 +55,7 @@ const cases = {
   'locals, branches and loops inside a guard': [counter('',
     `self.handle_state(critical-write |s| -> {
        let int left = mail.value;
-       while left > 0 do s.total = s.total + 1; s.odd = !s.odd; left = left - 1; if s.total > 6 then break; fi done
+       while left > 0 do s.total = s.total + 1; s.odd = !s.odd; set left <- left - 1; if s.total > 6 then break; fi done
      });
      stdio.println(self.handle_state(critical-read |s| -> s.total));
      stdio.println(self.handle_state(critical-read |s| -> s.odd));`), '5 true 7 true 6 false'],
