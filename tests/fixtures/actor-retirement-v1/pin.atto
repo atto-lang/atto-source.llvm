@@ -1,0 +1,5 @@
+// Does a receive of a general actor compile with the statement PIN?
+define actor Worker receives int as
+  susp receive(ActorMail<int> mail): void { PIN return; }
+end
+pub fnc main(): int { val worker = spawn Worker(); worker.send(1); return 0; }

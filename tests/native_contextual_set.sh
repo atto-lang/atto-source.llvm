@@ -44,7 +44,8 @@ reject chain 'pub fnc main(): int { let int q = 1; let int r = 2; set q = r = 3;
 reject branchimmutable 'pub fnc main(): int { const q = 1; if true do set q = 2; fi return 42; }'
 reject branchunknown 'pub fnc main(): int { if true do set q = 2; fi return 42; }'
 run_positive literal 'pub fnc main(): int { let int q = 1; set q <- 42; return q; }'
-reject move 'pub fnc main(): int { let int q = 1; let int r = 2; set q <- r; return 42; }'
-test "$positive" = 12
-test "$negative" = 7
+# An int is copied, so `r` keeps its value.
+run_positive transfer 'pub fnc main(): int { let int q = 1; let int r = 21; set q <- r; return q + r; }'
+test "$positive" = 14
+test "$negative" = 6
 echo "NATIVE_CONTEXTUAL_SET_PASS native=$positive no_ir_negatives=$negative"

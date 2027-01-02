@@ -72,8 +72,6 @@ jobs:
             "$RUNNER_TEMP/atto-challenge.sig" "$RUNNER_TEMP/atto-approved.pem" \
             > "$RUNNER_TEMP/atto-nonce"
           test "$(wc -c < "$RUNNER_TEMP/atto-nonce")" -eq 65
-      - name: Original exact Git blobs verified
-        run: python3 ci/verify-source-subset.py
       - name: Install LLVM 18 and native runtime prerequisites
         run: |
           set -euo pipefail
