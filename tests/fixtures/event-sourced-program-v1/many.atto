@@ -34,7 +34,7 @@ pub susp fnc main(): int {
   task scope {
     for (let int i = 0; i < 32; set i <- i + 1) {
       const int number = i;
-      const one = task<int> { await move_money(number); return 0; };
+      val one = task<int> { await move_money(number); return 0; };
     }
   }
   stdio.println("ended");

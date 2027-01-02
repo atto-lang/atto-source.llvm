@@ -17,6 +17,9 @@ source Unicode control admission. Compiler-owned library source bytes are
 verified against the pinned frontend and embedded from the canonical root
 standard library tracked in `vendor/atto-stdlib/lock.json`.
 
+`src/event_sourced_calls.rs` is newer: it is the file of Cranelift `7f991280a8b36eb53076ae81b23dcfe5359beee3`, and
+`upstream-delta` records the difference until the next full copy.
+
 | Upstream path | Git blob |
 | --- | --- |
 | `src/frontend/nominal.rs` | `31b1c5d6872fecfc67e361d7ec7862a9ec544bb3` |

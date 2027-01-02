@@ -1,0 +1,25 @@
+// Reads the four accounts of transfers.atto at one moment, 100 times, and prints the balances.
+import class Account, BankAccount from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+fnc account(int number): BankAccount {
+  return BankAccount.ref_for("account-" + to_string(number));
+}
+
+pub susp fnc main(): int {
+  for (let int i = 0; i < 100; set i <- i + 1) {
+    const all = await transaction.read([account(0).state(), account(1).state(), account(2).state(), account(3).state()]);
+    do match all over
+      on Read { states } -> {
+        let String line = "has";
+        for (let int j = 0; j < states.size; set j <- j + 1) {
+          set line <- line + " " + to_string(states.get(j).balance);
+        }
+        stdio.println(line);
+      }
+      on Fault { reason } -> { stdio.println("fault " + reason); }
+      on Unavailable { reason } -> { stdio.println("unavailable " + reason); }
+    end
+  }
+  return 0;
+}

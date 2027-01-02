@@ -1,11 +1,15 @@
 #pragma once
-// Commands that a program sends to its event-sourced actors, and the answers, as text. This
+// What a program asks of its event-sourced actors, and the answers, as text. This
 // is the other side of std.distributed.transaction in the shared library.
 //
 // A text is a list of items: a length in code points, a colon and the item. A request is
 // "submit" or "commit", the operation ID, and one item for each command. That item is a list
 // too: the namespace, the actor type, the key, the number of the case if the command is an
 // enum, and the fields in stored order.
+//
+// "read" has no operation ID, and each of its items is only the namespace, the actor type and
+// the key. The answer is "read", an empty item, and one item for each actor: the number of the
+// case if the state is an enum, and the fields in stored order.
 #include "EventSourcedJournalsV1.hpp"
 
 #include <charconv>
@@ -38,7 +42,7 @@ public:
     Calls(const Calls&) = delete;
     Calls& operator=(const Calls&) = delete;
 
-    /// "committed", "refused", "conflict", "fault", "unavailable" or "unknown", then a
+    /// For a command: "committed", "refused", "conflict", "fault", "unavailable" or "unknown", then a
     /// reason or an empty item, and then two items for each refusal: the number of the
     /// command, from 0, and its reason.
     std::string call(std::string_view request) { return std::move(call(std::vector<std::string_view>{request})[0]); }
@@ -96,9 +100,9 @@ private:
     /// The namespace, the actor type and the key.
     using Name = std::tuple<std::string, std::string, std::string>;
     struct Known {
-        explicit Known(const Program& program) : program(program), command(program.command_type) {}
+        explicit Known(const Program& program) : program(program), command(program.command_type), state(program.state_type) {}
         const Program& program;
-        Type command;
+        Type command, state;
     };
     struct Open {
         std::unique_ptr<Actor> actor;
@@ -112,6 +116,7 @@ private:
     struct Started {
         std::size_t place = 0;
         bool one = false;  // "submit"
+        bool reads = false;
         std::string operation;
         std::vector<Name> names;
         std::vector<Bytes> commands;
@@ -161,11 +166,8 @@ private:
         const auto parts = items(text);
         if (parts.size() < 4) invalid();
         Command out;
-        out.name = {std::string(parts[0]), std::string(parts[1]), std::string(parts[2])};
-        const auto known = types_.find({std::get<0>(out.name), std::get<1>(out.name)});
-        if (known == types_.end()) fail("UNKNOWN_ACTOR_TYPE");
-        (void)Stream{journals_.at(place(out.name)).tenant(), std::get<0>(out.name), std::get<1>(out.name), std::get<2>(out.name)}.id();
-        const Type& type = known->second.command;
+        out.name = name(parts);
+        const Type& type = known(out.name).command;
         std::size_t at = 3;
         std::vector<Cell> cells(type.width(), Cell{0, nullptr});
         cells[0].number = 1;
@@ -185,6 +187,14 @@ private:
             }
         }
         out.encoded = type.encode(cells.data());
+        return out;
+    }
+
+    /// The first three items.
+    Name name(const std::vector<std::string_view>& parts) const {
+        Name out{std::string(parts[0]), std::string(parts[1]), std::string(parts[2])};
+        if (!types_.count({std::get<0>(out), std::get<1>(out)})) fail("UNKNOWN_ACTOR_TYPE");
+        (void)Stream{journals_.at(place(out)).tenant(), std::get<0>(out), std::get<1>(out), std::get<2>(out)}.id();
         return out;
     }
 
@@ -212,7 +222,8 @@ private:
                 }
         return reasons;
     }
-    const Program& program(const Name& name) const { return types_.at({std::get<0>(name), std::get<1>(name)}).program; }
+    const Known& known(const Name& name) const { return types_.at({std::get<0>(name), std::get<1>(name)}); }
+    const Program& program(const Name& name) const { return known(name).program; }
     /// Another actor waits for a decision of this one, and has to own it for a moment.
     void let_go(const Bytes& stream) {
         for (const auto& [name, one] : open_)
@@ -263,6 +274,16 @@ private:
 
     void read(std::string_view request, Started& out) const {
         const auto parts = items(request);
+        if (!parts.empty() && parts[0] == "read") {
+            out.reads = true;
+            for (std::size_t i = 1; i < parts.size(); ++i) {
+                const auto one = items(parts[i]);
+                if (one.size() != 3) invalid();
+                out.names.push_back(name(one));
+            }
+            if (out.names.empty() || out.names.size() > MAX_STREAMS) fail("INVALID_READ");
+            return;
+        }
         if (parts.size() < 2 || (parts[0] != "submit" && parts[0] != "commit")) invalid();
         out.one = parts[0] == "submit";
         if (out.one && parts.size() != 3) invalid();
@@ -292,6 +313,7 @@ private:
             for (const Name& other : one.names) close(other);
             return status("unavailable", reason);
         }
+        if (one.reads) return states(one);
         if (one.journals.size() > 1) {
             std::vector<Transaction::Command> commands;
             for (std::size_t i = 0; i < one.names.size(); ++i) commands.push_back({open_.at(one.names[i]).actor.get(), std::move(one.commands[i])});
@@ -308,6 +330,49 @@ private:
             one.job = std::move(std::get<Job>(step));
         }
         return std::nullopt;
+    }
+
+    /// The actors waited for no transaction when they were opened. So if this program still
+    /// owns all of them now, nobody has changed any of them since the last one was opened, and
+    /// these are their states at one moment.
+    std::string states(const Started& one) {
+        std::map<std::size_t, std::vector<Part>> owned;
+        for (const Name& name : std::set<Name>(one.names.begin(), one.names.end())) {
+            const Machine& machine = open_.at(name).actor->machine();
+            owned[place(name)].push_back({machine.stream(), machine.epoch(), {}});
+        }
+        try {
+            for (auto& [journal, parts] : owned) {
+                // Storage has no question for the owner alone, and answers this one only to the
+                // owner. No command has this ID.
+                const std::string nothing = "read " + hex(digest("atto-read-v1", parts[0].stream, parts[0].epoch));
+                for (Part& part : parts) part.append.operation = nothing;
+                Storage& store = journals_.at(journal);
+                if (parts.size() == 1) (void)store.find_operation(parts[0].stream, parts[0].epoch, nothing, {});
+                else (void)store.find_operation_all(parts);
+            }
+        } catch (const Error& error) {
+            for (const Name& name : one.names) close(name);
+            return status("unavailable", error.what());
+        }
+        std::string out = status("read", "");
+        for (const Name& name : one.names) put(out, shown(known(name).state, open_.at(name).actor->machine().state()));
+        return out;
+    }
+    static std::string shown(const Type& type, const Bytes& state) {
+        const Value value = type.decode(state);
+        std::string out;
+        if (type.is_enum()) put(out, std::to_string(value.cells[0].number));
+        const auto& fields = *type.fields_of(value.cells[0].number);
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const Cell& cell = value.cells[i + 1];
+            switch (fields[i].second) {
+                case Type::Kind::Int: put(out, std::to_string(cell.number)); break;
+                case Type::Kind::Bool: put(out, cell.number ? "true" : "false"); break;
+                case Type::Kind::Text: put(out, {cell.number ? cell.text : "", static_cast<std::size_t>(cell.number)});
+            }
+        }
+        return out;
     }
 
     /// Different actors, so none of these depends on what another one stores.

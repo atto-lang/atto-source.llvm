@@ -53,6 +53,28 @@ out/native-cli --journal bank.db
 - The journal can also be on [several computers](#a-journal-on-several-computers).
 - `tests/fixtures/event-sourced-program-v1` has two complete programs.
 
+### Reading accounts
+
+`transaction.read` gives the states of several actors of one type at one moment:
+
+```atto
+const now = await transaction.read([alice.state(), bob.state()]);
+do match now over
+  on Read { states } -> { stdio.println(to_string(states.get(0).balance + states.get(1).balance)); }
+  on Fault { reason } -> { stdio.println("fault " + reason); }
+  on Unavailable { reason } -> { stdio.println("unavailable " + reason); }
+end
+```
+
+- A transfer is in both accounts or in none, also if they are in different journals. A transfer
+  that a dead program left open is finished or cancelled first.
+- The actor's file must say `define pub record Account`, or `pub enum`. Without that, the actor
+  has no method `state`. The program sees a record as a class whose fields it cannot change.
+- An actor that nobody has used yet has its first state.
+- One question is for 1 to 64 actors. The same actor can be in it twice.
+- The program becomes the owner of the actors, as with a command. If programs take the same
+  actors from each other all the time, all of them get slower.
+
 ### A journal on several computers
 
 The same program can keep its actors on the five nodes of
@@ -208,7 +230,7 @@ split in the same way. Use none of the actors until the reply is there. An actor
 before stops all of them, because nobody knows then what is stored.
 `tests/event_sourced_transaction_v1_c_host.hpp` shows it.
 
-A compiler whose Atto programs call `transaction.commit` uses `atto_event_sourced_calls_run_v1`.
+A compiler whose Atto programs call `transaction.commit` and `transaction.read` uses `atto_event_sourced_calls_run_v1`.
 It takes the requests of the library as text, opens the actors, and answers in text. All of it
 blocks, so call it from the thread that waits for the disk. If `atto_event_sourced_calls_answer_v1`
 returns 1, another program has an actor. Send the same request again after a short, random pause.
@@ -272,14 +294,15 @@ only frozen and wakes up. Its next command gets `Stale`.
 - `EventSourcedStorageV2.hpp` has the encoding and the journal in SQLite.
 - `EventSourcedActorV1.hpp` has recovery and the commit of one command.
 - `EventSourcedTransactionV1.hpp` has the commit of one command for each of several actors.
-- `frontend/nominal_shared/src/event_sourced_calls.rs` writes the class with `ref_for` and
-  `command` that an importing program sees.
+- `frontend/nominal_shared/src/event_sourced_calls.rs` writes the class with `ref_for`,
+  `command` and `state` that an importing program sees.
 - `EventSourcedCallsV1.hpp` reads the commands of such a program and opens the actors. It runs on
   the thread that also reads and writes files for `std.fs`.
 
 ## Limits
 
-- Atto code cannot read the state of these actors yet. It gets only the answer to a command.
+- `transaction.read` is for actors of one type. C++ and C hosts have no such call for actors
+  that they open themselves.
 - A command from Atto code is an enum, `int`, `bool` or `string`, not a record. An actor that
   sends messages needs a C++ host.
 - Each command, or each transaction, from a C++ host is its own disk write.
