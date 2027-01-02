@@ -18,6 +18,78 @@ void wipe(ores::source_transfer::FrozenValue &value) {
         wipe(child);
 }
 #include "AttoSourceMailTypesV1.inc"
+bool mail_is_array(uint64_t kind) {
+    return kind == ORES_SOURCE_MAIL_STATE_ARRAY || kind == ORES_SOURCE_MAIL_STATE_TEXT_ARRAY;
+}
+// Of the arrays among these cells, in order: does it hold text?
+std::vector<bool> mail_array_kinds(const uint64_t *kinds, size_t count) {
+    std::vector<bool> text;
+    for (size_t i = 0; i < count; ++i)
+        if (mail_is_array(kinds[i]))
+            text.push_back(kinds[i] == ORES_SOURCE_MAIL_STATE_TEXT_ARRAY);
+    return text;
+}
+// The text in the arrays of one incarnation. Each element has its own copy in
+// the actor's heap. Until the turn ends, both the text that it wrote and the
+// committed text that it replaced are there.
+class MailTexts {
+    atto::runtime::ActorMemory &memory_;
+    std::unordered_set<int64_t> made_; // by this turn, and still in an array
+    std::vector<int64_t> lost_;        // committed text that is in no array any more
+    bool full_ = false;
+    AttoIntArrayTextV1 access_{this, &MailTexts::keep, &MailTexts::show, &MailTexts::lose};
+
+    static int keep(void *self, int64_t text, int64_t *out) {
+        auto &texts = *static_cast<MailTexts *>(self);
+        const char *data = nullptr;
+        size_t bytes = 0;
+        int64_t cell = 0;
+        if (!ores_string_region_view(text, &data, &bytes) || !texts.memory_.keep_text({data, bytes}, cell)) {
+            texts.full_ = true;
+            return 0;
+        }
+        if (cell)
+            texts.made_.insert(cell);
+        *out = cell;
+        return 1;
+    }
+    static int64_t show(void *self, int64_t cell) {
+        auto &texts = *static_cast<MailTexts *>(self);
+        const auto text = publish_string(texts.memory_.kept_text(cell));
+        texts.full_ = texts.full_ || !text;
+        return text;
+    }
+    static void lose(void *self, int64_t cell) {
+        auto &texts = *static_cast<MailTexts *>(self);
+        if (texts.made_.erase(cell))
+            texts.memory_.free_text(cell);
+        else if (cell)
+            texts.lost_.push_back(cell);
+    }
+
+  public:
+    explicit MailTexts(atto::runtime::ActorMemory &memory) : memory_(memory) {}
+    MailTexts(const MailTexts &) = delete;
+    MailTexts &operator=(const MailTexts &) = delete;
+    const AttoIntArrayTextV1 *access() const { return &access_; }
+    // False once the heap or the turn had no room for a text. The turn must fail then.
+    bool fits() const { return !full_; }
+    std::string_view view(int64_t cell) const { return memory_.kept_text(cell); }
+    bool take(std::string_view text, int64_t &cell) { return memory_.keep_text(text, cell); }
+    void commit() {
+        for (const auto cell : lost_)
+            memory_.free_text(cell);
+        lost_.clear();
+        made_.clear();
+    }
+    void rollback() {
+        for (const auto cell : made_)
+            memory_.free_text(cell);
+        lost_.clear();
+        made_.clear();
+        full_ = false;
+    }
+};
 // Arrays of one incarnation. `live` is what the source reads and writes.
 // `saved` holds the committed elements of the arrays that this turn changed.
 // Both are in the actor's own heap, like the arrays of its turns, so elements
@@ -70,10 +142,21 @@ class MailArrays {
                    ORES_NATIVE_ARRAY_OK;
         }
     };
+    // The elements outside any heap.
+    struct Kept {
+        struct Text {
+            std::unique_ptr<char[]> data; // none when it is empty
+            size_t bytes = 0;
+        };
+        Copy elements;                        // of an array of text only how many there are
+        std::vector<bool> text;               // which arrays hold text
+        std::vector<std::vector<Text>> texts; // of those, and empty for the others
+    };
 
   private:
+    MailTexts texts_; // the arrays use it, so it goes after them
     Copy live_, saved_;
-    std::vector<bool> changed_;
+    std::vector<bool> changed_, text_;
 
     // Runs `keep`, and once more without the storage of earlier turns.
     template <typename Keep> bool save(size_t at, Keep keep) {
@@ -91,11 +174,17 @@ class MailArrays {
     }
 
   public:
-    static std::unique_ptr<MailArrays> open(size_t count, const AttoRegionMemoryV1 *memory) {
-        auto arrays = std::make_unique<MailArrays>();
-        arrays->changed_.assign(count, false);
-        if (!arrays->live_.open(count, memory) || !arrays->saved_.open(count, memory))
+    explicit MailArrays(atto::runtime::ActorMemory &memory) : texts_(memory) {}
+    // One array for each element of `text`, which tells whether it holds text.
+    static std::unique_ptr<MailArrays> open(const std::vector<bool> &text, atto::runtime::ActorMemory &memory) {
+        auto arrays = std::make_unique<MailArrays>(memory);
+        arrays->changed_.assign(text.size(), false);
+        arrays->text_ = text;
+        if (!arrays->live_.open(text.size(), memory.regions()) || !arrays->saved_.open(text.size(), memory.regions()))
             return nullptr;
+        for (size_t i = 0; i < text.size(); ++i)
+            if (text[i])
+                atto_int_array_hold_text(arrays->live_.region(), arrays->live_.tokens()[i], arrays->texts_.access());
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL >= 2
         for (const auto token : arrays->live_.tokens())
             arrays->seen_.emplace_back().view = atto_int_array_view(arrays->live_.region(), token);
@@ -103,6 +192,7 @@ class MailArrays {
         return arrays;
     }
     size_t size() const { return changed_.size(); }
+    bool fits() const { return texts_.fits(); }
     void attach(int64_t *region, int64_t *tokens) const {
         *region = static_cast<int64_t>(reinterpret_cast<uintptr_t>(live_.region()));
         for (size_t i = 0; i < size(); ++i)
@@ -111,12 +201,24 @@ class MailArrays {
     bool touch(size_t at) {
         return save(at, [&] { return saved_.copy(at, live_); });
     }
+    // A hook's array names text of its turn, so each element is written anew.
+    bool assign_text(size_t at, OresNativeIntArrayRegion *region, OresNativeIntArrayHandle token) {
+        if (!touch(at) || oreslang_int_array_try_clear(live_.region(), live_.tokens()[at]) != ORES_NATIVE_ARRAY_OK)
+            return false;
+        const size_t length = oreslang_int_array_length(region, token);
+        for (size_t i = 0; i < length; ++i)
+            if (oreslang_int_array_try_add(live_.region(), live_.tokens()[at], oreslang_int_array_get(region, token, i)) !=
+                ORES_NATIVE_ARRAY_OK)
+                return false;
+        return true;
+    }
     // The old elements move to `saved`, or back to the hook that ends soon.
     bool assign(size_t at, OresNativeIntArrayRegion *region, OresNativeIntArrayHandle token) {
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL >= 2
         seen_[at].replace();
 #endif
-        const bool done = region != live_.region() &&
+        const bool done = region != live_.region() && text_[at] ? assign_text(at, region, token) :
+                          region != live_.region() &&
                           save(at, [&] { return saved_.exchange(at, live_.region(), live_.tokens()[at]); }) &&
                           live_.exchange(at, region, token);
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL >= 2
@@ -130,11 +232,20 @@ class MailArrays {
     int64_t digest(size_t at, bool committed) const {
         const Copy &copy = committed && changed_[at] ? saved_ : live_;
         const auto &view = *atto_int_array_view(copy.region(), copy.tokens()[at]); // not seen as a read of the turn
+        if (text_[at]) { // where a text is differs between runs
+            std::vector<uint64_t> texts;
+            for (size_t i = 0; i < view.length; ++i) {
+                const auto text = texts_.view(view.values[i]);
+                texts.push_back(atto_schedule_digest(text.data(), text.size()));
+            }
+            return texts.empty() ? 0 : static_cast<int64_t>(atto_schedule_digest(texts.data(), texts.size() * sizeof(uint64_t)));
+        }
         return view.length ? static_cast<int64_t>(atto_schedule_digest(view.values, view.length * sizeof(int64_t))) : 0;
     }
 #endif
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL >= 2
   private:
+    bool same(size_t at, int64_t a, int64_t b) const { return a == b || (text_[at] && texts_.view(a) == texts_.view(b)); }
     // What this turn did to one array so far.
     struct Seen {
         const AttoIntArrayView *view = nullptr; // stays valid, unlike the elements
@@ -186,7 +297,7 @@ class MailArrays {
             before = oreslang_int_array_length(saved_.region(), saved_.tokens()[at]);
             for (size_t i = 0; i < std::max(before, length); ++i)
                 if (i >= before || i >= length ||
-                    oreslang_int_array_get(saved_.region(), saved_.tokens()[at], i) != seen.view->values[i])
+                    !same(at, oreslang_int_array_get(saved_.region(), saved_.tokens()[at], i), seen.view->values[i]))
                     seen.mark(i, 2 | 4);
             seen.length_written = seen.length_written || before != length;
         }
@@ -212,7 +323,10 @@ class MailArrays {
         seen.length_read = seen.length_written = seen.asked = false;
     }
 #endif
-    void commit() { changed_.assign(size(), false); }
+    void commit() {
+        texts_.commit();
+        changed_.assign(size(), false);
+    }
     std::vector<int64_t> elements(size_t at) const {
         std::vector<int64_t> found(oreslang_int_array_length(live_.region(), live_.tokens()[at]));
         for (size_t i = 0; i < found.size(); ++i)
@@ -231,19 +345,44 @@ class MailArrays {
         for (size_t i = 0; i < size(); ++i)
             if (changed_[i])
                 require(live_.exchange(i, saved_.region(), saved_.tokens()[i]));
+        texts_.rollback();
         commit();
+    }
+    // Copies the texts of one array, and with `memory` takes each out of that heap
+    // before the next one is copied. `bytes` is what they take.
+    bool keep_texts(size_t at, Kept &kept, size_t &bytes, atto::runtime::ActorMemory *memory) const {
+        const auto &view = *atto_int_array_view(live_.region(), live_.tokens()[at]);
+        auto &texts = kept.texts[at];
+        texts.resize(view.length);
+        for (size_t i = 0; i < view.length; ++i) {
+            const auto text = texts_.view(view.values[i]);
+            if (text.empty())
+                continue;
+            texts[i].data.reset(new (std::nothrow) char[text.size()]);
+            if (!texts[i].data)
+                return false;
+            std::memcpy(texts[i].data.get(), text.data(), text.size());
+            bytes += texts[i].bytes = text.size();
+            if (memory) {
+                memory->free_text(std::exchange(view.values[i], 0));
+                memory->freed(texts[i].bytes);
+            }
+        }
+        return true;
     }
     // Moves the committed elements out of a heap that is about to end, one array
     // after the other. `bytes` is what they take. False when there is no memory.
-    bool take(atto::runtime::ActorMemory &memory, Copy &kept, size_t &bytes) {
+    bool take(atto::runtime::ActorMemory &memory, Kept &kept, size_t &bytes) {
         rollback();
         for (size_t i = 0; i < size(); ++i)
             saved_.clear(i);
-        if (!kept.open(size(), nullptr))
+        if (!kept.elements.open(size(), nullptr))
             return false;
+        kept.text = text_;
+        kept.texts.resize(size());
         for (size_t i = 0; i < size(); ++i) {
             const auto moved = live_.bytes(i);
-            if (!kept.copy(i, live_))
+            if ((text_[i] && !keep_texts(i, kept, bytes, &memory)) || !kept.elements.copy(i, live_))
                 return false;
             live_.clear(i);
             memory.freed(moved);
@@ -252,13 +391,21 @@ class MailArrays {
         return true;
     }
     // The next incarnation's arrays, in its heap. Null when there is no room.
-    static std::unique_ptr<MailArrays> open(Copy &kept, const AttoRegionMemoryV1 *memory, atto::runtime::ActorMemory::Charge &charge) {
-        auto next = open(kept.tokens().size(), memory);
+    static std::unique_ptr<MailArrays> open(Kept &kept, atto::runtime::ActorMemory &memory, atto::runtime::ActorMemory::Charge &charge) {
+        auto next = open(kept.text, memory);
         for (size_t i = 0; next && i < next->size(); ++i) {
-            charge.give(kept.bytes(i));
-            if (!next->live_.copy(i, kept))
+            charge.give(kept.elements.bytes(i));
+            if (!next->live_.copy(i, kept.elements))
                 return nullptr;
-            kept.clear(i);
+            kept.elements.clear(i);
+            const auto &copied = *atto_int_array_view(next->live_.region(), next->live_.tokens()[i]);
+            for (size_t j = 0; j < kept.texts[i].size(); ++j) {
+                auto &text = kept.texts[i][j];
+                charge.give(text.bytes);
+                if (!next->texts_.take({text.data.get(), text.bytes}, copied.values[j]))
+                    return nullptr;
+                text.data.reset();
+            }
         }
         return next;
     }
@@ -668,6 +815,7 @@ void mail_discard(OresSourceRootContextV1 &context, LocalActor &sender) {
 // State is written to a private copy, and sends wait in the outbox. An
 // explicit suspension or a completed receive commits both; a failed turn
 // restores the last committed values and its messages are never delivered.
+bool mail_fits(const MailActor &mail) { return !mail.arrays || mail.arrays->fits(); }
 void mail_commit(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     if (!actor.outbox.empty())
@@ -811,7 +959,7 @@ size_t mail_abandon_all(OresSourceRootContextV1 &context, MailActor &mail) {
 void mail_trace_arrays(const MailActor &mail, int64_t frame) {
     const auto &descriptor = *mail.code.descriptor;
     for (size_t i = 0, at = 0; mail.arrays && i < descriptor.state_count; ++i) {
-        if (descriptor.state_kinds[i] != ORES_SOURCE_MAIL_STATE_ARRAY)
+        if (!mail_is_array(descriptor.state_kinds[i]))
             continue;
 #if ATTO_SCHEDULE_CONTROL >= 2
         mail.arrays->tell(at, [&](char tag, long long first, long long last) {
@@ -885,7 +1033,7 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     mail_discard(context, actor);
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
     for (size_t i = 0, arrays = 0; mail.memory && i < mail.memory->fields(); ++i) {
-        if (mail.code.descriptor->state_kinds[i] == ORES_SOURCE_MAIL_STATE_ARRAY) {
+        if (mail_is_array(mail.code.descriptor->state_kinds[i])) {
             if (mail.arrays)
                 ATTO_SCHEDULE_RECORD("Z %lld %zu %lld", (long long)actor.id, i, (long long)mail.arrays->digest(arrays++, true));
             continue;
@@ -946,7 +1094,7 @@ void mail_started(OresSourceRootContextV1 &context, LocalActor &actor) {
 // when there is no room.
 bool mail_renew(MailActor &mail) {
     atto::runtime::ActorMemory::Saved state;
-    MailArrays::Copy elements;
+    MailArrays::Kept elements;
     size_t bytes = 0;
     const bool arrays = mail.arrays != nullptr;
     const bool kept = mail.memory->take(mail_is_text(mail), state) && (!arrays || mail.arrays->take(*mail.memory, elements, bytes));
@@ -957,11 +1105,13 @@ bool mail_renew(MailActor &mail) {
     state.charge.keep(state.bytes() + bytes);
     mail.memory = atto::runtime::ActorMemory::create(state);
     if (mail.memory && arrays)
-        mail.arrays = MailArrays::open(elements, mail.memory->regions(), state.charge);
+        mail.arrays = MailArrays::open(elements, *mail.memory, state.charge);
     return mail.memory && (!arrays || mail.arrays);
 }
-// The failed message and the remaining suspended receives have ended or
-// are abandoned before the previous incarnation's memory is reclaimed.
+// The failed message and remaining suspended receives have ended or are
+// abandoned before reclaiming this incarnation's memory; `failed` counts
+// those with no frame left. Unstarted messages wait for the next incarnation,
+// which takes over the last committed state and runs its start hook again.
 void mail_restart(OresSourceRootContextV1 &context, LocalActor &actor, size_t failed) {
     auto &mail = *actor.mail;
     if (mail.lane)
@@ -1059,7 +1209,7 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
         atto_schedule_on_access(nullptr, nullptr);
 #endif
         parked = status == ORES_SOURCE_ROOT_SUSPENDED && task.pending.kind != PendingKind::none && !task.pending.completed &&
-            ores_string_region_own_spans(); // no room left in the actor heap: the turn fails
+            ores_string_region_own_spans() && mail_fits(mail); // no room left in the actor heap: the turn fails
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
         if (role != MailRole::migrate)
             mail_trace_arrays(mail, id);
@@ -1069,7 +1219,8 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
                                  schedule_object(task.pending));
             task_detach(task);
         } else {
-            if (task.pending.kind != PendingKind::none || (status == ORES_SOURCE_ROOT_COMPLETED && !task.scope_stack.empty()))
+            if (task.pending.kind != PendingKind::none || (status == ORES_SOURCE_ROOT_COMPLETED && !task.scope_stack.empty()) ||
+                !mail_fits(mail))
                 status = ORES_SOURCE_ROOT_FAILED;
             if (role == MailRole::task)
                 mail_keep_result(task, status, value);
@@ -1532,7 +1683,7 @@ bool mail_admit_table(OresSourceRootContextV1 &context, MailImage &image, const 
             if (!ores::source_transfer::valid_layout(descriptor.init_shapes[j]))
                 return false;
         for (uint64_t j = 0; j < descriptor.state_count; ++j)
-            if (descriptor.state_kinds[j] < ORES_SOURCE_MAIL_STATE_INT || descriptor.state_kinds[j] > ORES_SOURCE_MAIL_STATE_ARRAY)
+            if (descriptor.state_kinds[j] < ORES_SOURCE_MAIL_STATE_INT || descriptor.state_kinds[j] > ORES_SOURCE_MAIL_STATE_TEXT_ARRAY)
                 return false;
         // Two modules may each have an actor of this name; they stay apart.
         std::string name(descriptor.name_utf8, descriptor.name_bytes);

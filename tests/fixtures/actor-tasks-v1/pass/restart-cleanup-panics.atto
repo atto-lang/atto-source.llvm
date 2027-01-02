@@ -8,7 +8,7 @@
 // A panic in the cleanup of a receive ends all cleanup of the actor, and what
 // that receive wrote after its last wait is undone.
 define actor Worker as
-  let int kept = 0;
+  state { let int kept = 0; }
   susp receive(ActorMail<int> mail): void using state.read, state.write {
     if mail.value == 3 do throw! new Error("asked"); fi
     if mail.value == 4 do

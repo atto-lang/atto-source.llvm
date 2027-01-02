@@ -71,6 +71,7 @@ extern char **environ;
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -6162,12 +6163,12 @@ static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, ui
     mail_start_code_locked(context, entry);
 #endif
     const auto &state = *entry.mail->code.descriptor;
-    const auto arrays = std::count(state.state_kinds, state.state_kinds + state.state_count, uint64_t{ORES_SOURCE_MAIL_STATE_ARRAY});
+    const auto arrays = mail_array_kinds(state.state_kinds, state.state_count);
     entry.mail->memory = atto::runtime::ActorMemory::create(state.state_count);
     // Not in the heap of the actor whose turn this is.
-    if (arrays && entry.mail->memory)
-        entry.mail->arrays = MailArrays::open(static_cast<size_t>(arrays), entry.mail->memory->regions());
-    if (!entry.mail->memory || (arrays && !entry.mail->arrays)) {
+    if (!arrays.empty() && entry.mail->memory)
+        entry.mail->arrays = MailArrays::open(arrays, *entry.mail->memory);
+    if (!entry.mail->memory || (!arrays.empty() && !entry.mail->arrays)) {
         (caller ? active_task->operation_failure : context.terminal_failure) =
             io_failure(ENOMEM, "E_SPAWN_QUOTA: no memory for another actor heap");
         return ORES_SOURCE_OP_DENIED;
@@ -6482,6 +6483,8 @@ extern "C" int32_t ores_source_mail_restarted(int64_t *out) {
 extern "C" int32_t ores_source_mail_commit(int64_t status) {
     // A parked wait commits as it parks, and a denied one ends the receive.
     if (status != ORES_SOURCE_AWAIT_PARKED && status != ORES_SOURCE_AWAIT_DENIED && current_mail()) {
+        if (!mail_fits(*current_mail()))
+            return ORES_SOURCE_AWAIT_DENIED;
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
         mail_trace_arrays(*current_mail(), active_task->id); // the commit forgets what changed
 #endif
@@ -6501,7 +6504,7 @@ extern "C" int32_t ores_source_mail_state_get(uint64_t field, int64_t *out) {
         field = move->plan.read[field];
     }
     const auto &memory = move ? *move->old : *mail->memory;
-    if (field >= memory.fields() || mail->code.descriptor->state_kinds[field] == ORES_SOURCE_MAIL_STATE_ARRAY)
+    if (field >= memory.fields() || mail_is_array(mail->code.descriptor->state_kinds[field]))
         return ORES_SOURCE_OP_DENIED;
     const bool text = mail->code.descriptor->state_kinds[field] == ORES_SOURCE_MAIL_STATE_TEXT;
     if (!move)
@@ -6550,7 +6553,7 @@ extern "C" int32_t ores_source_mail_state_set(uint64_t field, int64_t value) {
     if (field >= mail->memory->fields())
         return ORES_SOURCE_OP_DENIED;
     const auto kind = (mail->move ? mail->move->to : mail->code).descriptor->state_kinds[field];
-    if (kind == ORES_SOURCE_MAIL_STATE_ARRAY)
+    if (mail_is_array(kind))
         return ORES_SOURCE_OP_DENIED;
     if (kind != ORES_SOURCE_MAIL_STATE_TEXT) {
         if (kind == ORES_SOURCE_MAIL_STATE_BOOL && value != 0 && value != 1)
