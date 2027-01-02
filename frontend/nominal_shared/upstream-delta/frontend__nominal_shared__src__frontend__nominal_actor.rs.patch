@@ -112,10 +112,8 @@
 -                    "cancel_task" => {
 +                    "cancel" | "cancel_task" => {
                          // Cancellation is part of the recursive value runtime,
-@@ -610,3 +618,19 @@
-                     _ => Err(error("unknown task control method")),
-+                }
-+            }
+@@ -612,2 +620,18 @@
+             }
 +            // Where the Future comes from is known once every body is checked.
 +            Ty::Future(_) => {
 +                let owner = scope
@@ -125,13 +123,14 @@
 +                    .ok_or_else(|| error("task control requires owned handle"))?;
 +                if name != "cancel" {
 +                    return Err(no_control(name, owner));
-                 }
++                }
 +                if !args.is_empty() {
 +                    return Err(error("task control arity"));
 +                }
 +                self.uses_arrays = true;
 +                Ok(self.cli_value(Ty::Void, CliOp::TaskCancel, vec![receiver.value]))
-             }
++            }
+             Ty::ActorRef(actor) if self.declarations.is_mail_actor(actor) => {
 @@ -713,2 +737,44 @@
      }
 +    /// Task record handles are local to a task's arena. Submit only scalar
@@ -177,10 +176,10 @@
 +        }
 +    }
      pub(super) fn generic_task(
-@@ -716,9 +782,13 @@
+@@ -716,11 +782,13 @@
          scope: &mut Scope,
 -        ty: &TypeSyntax,
-+        result: Ty,
++        requested: Option<Ty>,
          body: &[Stmt],
      ) -> Result<TypedValue, String> {
 -        if !self.can_suspend() || self.state_guard.is_some() {
@@ -193,8 +192,15 @@
              return Err(error("task admission requires suspendable owner scope"));
          }
 -        let result = self.declarations.resolve_type(self.signature.unit, ty)?;
-         let shape = self.declarations.actor_value_shape(result).ok();
-@@ -745,14 +815,15 @@
+-        let shape = self.declarations.actor_value_shape(result).ok();
+-        let layout = self.declarations.actor_value_layout(result)?;
+         let signature = Signature {
+@@ -738,3 +806,3 @@
+             params: vec![],
+-            result,
++            result: requested.unwrap_or(Ty::Void),
+             named_lifetime: None,
+@@ -745,14 +813,15 @@
              .filter(|(_, binding)| {
 -                !binding.moved
 -                    && (matches!(
@@ -222,17 +228,28 @@
 +                            && binding.access == Access::Own
 +                            && binding.loan_root.is_none()))
              })
-@@ -792,3 +863,3 @@
+@@ -792,3 +861,4 @@
              capture_limit: Some(self.locals),
 -            external_reads: HashSet::new(),
++            return_type: requested,
 +            external_reads: Vec::new(),
              uses_pop: false,
-@@ -819,2 +890,4 @@
+@@ -819,2 +889,4 @@
              loan_control_depth: 0,
 +            task_blocks: 0,
 +            moves_controls: false,
              temporary_loans: HashSet::new(),
-@@ -840,9 +913,3 @@
+@@ -831,5 +903,8 @@
+         let (mut instructions, returned) = inner.statements(&mut task_scope, body)?;
++        let result = inner.return_type.unwrap_or(Ty::Void);
++        let shape = self.declarations.actor_value_shape(result).ok();
++        let layout = self.declarations.actor_value_layout(result)?;
+         if !returned {
+             if result != Ty::Void {
+-                return Err(error("task has no return on all paths"));
++                return Err(error("E_TASK_RETURN_TYPE: task has no return on all paths"));
+             }
+@@ -840,9 +915,3 @@
          }
 -        let mut indexes = std::mem::take(&mut inner.external_reads)
 -            .into_iter()
@@ -243,7 +260,7 @@
 -        }
 +        let indexes = std::mem::take(&mut inner.external_reads);
          if let Some(audit) = &mut self.audit
-@@ -854,6 +921,33 @@
+@@ -854,6 +923,33 @@
          }
 -        let captures = indexes
 -            .iter()
@@ -281,28 +298,28 @@
 +        }
 +        entry.append(&mut instructions);
          let mut actor_mask = 0u64;
-@@ -885,5 +979,3 @@
+@@ -885,5 +981,3 @@
              }
 -            if self.capture_limit.is_some_and(|limit| *index < limit) {
 -                self.external_reads.insert(*index);
 -            }
 +            self.note_capture(*index);
          }
-@@ -899,2 +991,3 @@
+@@ -899,2 +993,3 @@
              spawns_tasks,
 +            gives_task: false,
              actor: None,
-@@ -904,3 +997,3 @@
+@@ -904,3 +999,3 @@
              local_types: inner.local_types,
 -            body: instructions,
 +            body: entry,
          };
-@@ -934,3 +1027,3 @@
+@@ -934,3 +1029,3 @@
                      nio_masks,
 -                    indexes.into_iter().map(Value::Local).collect(),
 +                    arguments,
                  )
-@@ -943,12 +1036,6 @@
+@@ -943,12 +1038,6 @@
                      channel_mask,
 -                    indexes.into_iter().map(Value::Local).collect(),
 +                    arguments,
