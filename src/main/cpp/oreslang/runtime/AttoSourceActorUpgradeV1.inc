@@ -396,6 +396,10 @@ int upgrade_unload(OresSourceRootContextV1 &context, uint64_t id) {
                                     [id](const auto &image) { return image->id == id; });
     if (found == context.mail_images.end() || !(*found)->library)
         return ATTO_UPGRADE_INVALID_ARGUMENT;
+    {
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        release_ended_images_locked(context);
+    }
     // Leases are copied only from an actor or by this thread, so none can
     // appear once the count is zero.
     if ((*found)->leases.load(std::memory_order_acquire))

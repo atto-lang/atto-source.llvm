@@ -100,6 +100,10 @@ jobs:
         run: |
           ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_trial_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Upgrade an actor that asks request actors
+        run: |
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/request_actor_upgrade_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Compare waiting actors with the shared rules
         run: |
           ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_rules_v1.mjs \

@@ -3407,6 +3407,31 @@ void detach(OresSourceRootContextV1 &context) {
     context.strings = ores_string_region_detach(string_bytes, string_handles);
     require(context.strings != nullptr);
 }
+// Takes back the slot of an ended actor: 1 if it is free now, -1 if its last turn is
+// just returning, 0 if something else still needs it.
+int reclaim_slot_locked(OresSourceRootContextV1 &context, OresNativeActorRef ref) {
+    const int reclaimed = ores_native_actor_scheduler_reclaim_ended_leaf_v1(context.scheduler, ref);
+    if (reclaimed > 0) {
+        // No reference is left that could be taken for the slot's next actor.
+        const auto slot = ref.actor_slot;
+        auto &slots = slot < context.mail_slots.size() && context.mail_slots[slot] ? context.mail_slots : context.request_slots;
+        auto &ended = *std::exchange(slots[slot], nullptr);
+        ended.ref = {};
+        ended.lease = nullptr;
+        context.free_slots.push_back(slot);
+    }
+    return reclaimed;
+}
+// Ended request actors give up the actor images that their code is in.
+[[maybe_unused]] void release_ended_images_locked(OresSourceRootContextV1 &context) {
+    for (auto left = context.ended_slots.size(); left; --left) {
+        const auto ref = context.ended_slots.front();
+        context.ended_slots.pop_front();
+        const auto *actor = ref.actor_slot < context.request_slots.size() ? context.request_slots[ref.actor_slot] : nullptr;
+        if (!actor || !actor->lease || reclaim_slot_locked(context, ref) <= 0)
+            context.ended_slots.push_back(ref);
+    }
+}
 #include "NativeSourceMailActorsV1.inc"
 #include "AttoSourceActorPoolTurnsV1.inc"
 #if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
@@ -4884,16 +4909,8 @@ static bool free_slot_locked(OresSourceRootContextV1 &context) {
     for (auto left = context.ended_slots.size(); left && context.free_slots.empty(); --left) {
         const auto ref = context.ended_slots.front();
         context.ended_slots.pop_front();
-        const int reclaimed = ores_native_actor_scheduler_reclaim_ended_leaf_v1(context.scheduler, ref);
-        if (reclaimed > 0) {
-            // No reference is left that could be taken for the slot's next actor.
-            const auto slot = ref.actor_slot;
-            auto &slots = slot < context.mail_slots.size() && context.mail_slots[slot] ? context.mail_slots : context.request_slots;
-            auto &ended = *std::exchange(slots[slot], nullptr);
-            ended.ref = {};
-            ended.lease = nullptr;
-            context.free_slots.push_back(slot);
-        } else {
+        const int reclaimed = reclaim_slot_locked(context, ref);
+        if (reclaimed <= 0) {
             returning = returning || reclaimed < 0;
             context.ended_slots.push_back(ref); // it may still have requests to refuse
         }
