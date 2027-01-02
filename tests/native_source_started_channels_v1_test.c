@@ -2,6 +2,8 @@
 // frames that wait, what they give when the channel closes, and who they outlive.
 #include "oreslang/runtime/NativeRecordRegion.h"
 #include "oreslang/runtime/NativeSourceMixedSelectV2.h"
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -157,6 +159,8 @@ static int64_t no_resume(OresSourceTaskContextV1 *task, int64_t pc, int64_t *out
     (void)task, (void)pc, (void)out;
     abort();
 }
+// The tasks whose read is in the line. Another carrier may run main meanwhile.
+static atomic_int in_line;
 // Says that it is about to wait for a value, and waits.
 static int64_t waits_init(OresSourceTaskContextV1 *task, int64_t *out) {
     (void)out;
@@ -165,6 +169,7 @@ static int64_t waits_init(OresSourceTaskContextV1 *task, int64_t *out) {
     require(ores_source_cli_task_capture(task, 1, &ready) == ORES_SOURCE_OP_OK);
     write_now(ready, 1);
     require(ores_source_cli_channel_read_v2(values, 2) == ORES_SOURCE_AWAIT_PARKED);
+    atomic_fetch_add(&in_line, 1);
     return ORES_SOURCE_ROOT_SUSPENDED;
 }
 static int64_t waits_resume(OresSourceTaskContextV1 *task, int64_t pc, int64_t *out) {
@@ -210,6 +215,8 @@ static int64_t resume(OresSourceRootContextV1 *root, int64_t pc) {
         return go_on(root, ores_source_cli_channel_read_v2(s->ready, 3), 3);
     case 3: // two frames wait, and a read is started behind them; then the first frame gives up
         require(ores_source_cli_channel_read_result_v2(NULL, &value) == ORES_SOURCE_OP_OK && value == 1);
+        while (atomic_load(&in_line) != 2)
+            sched_yield();
         s->started = start_read(s->values);
         write_now(s->values, 31);
         require(ores_source_cli_task_cancel(s->cancelled) == ORES_SOURCE_OP_OK);
