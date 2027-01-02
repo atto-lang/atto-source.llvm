@@ -614,6 +614,8 @@ struct MailActor {
     std::map<int64_t, LocalActor *, std::greater<>> children; // newest first
     bool has_behavior = false;
     int64_t behavior_tag = 0;
+    int strategy = 0; // one_for_one, one_for_all, rest_for_one
+    bool sibling_restart = false; // under mailbox_mutex, consumed on the target lane
     bool temporary = false;
     bool configured = false;
     bool failure_observed = false;
@@ -1335,6 +1337,23 @@ void mail_count_failure(OresSourceRootContextV1 &context, MailActor &mail) {
     mail.restart_admitted = history.size() < mail.restart_limit;
     if (mail.restart_admitted) {
         history.push_back(now);
+        // Children are registered serially with increasing actor IDs. Visit the
+        // affected suffix in reverse without touching another lane's frames.
+        if (mail.configured && mail.strategy) {
+            for (auto it = context.actors.rbegin(); it != context.actors.rend(); ++it) {
+                auto &peer = it->second;
+                if (peer.mail.get() == &mail) {
+                    if (mail.strategy == 2) break;
+                    continue;
+                }
+                if (!peer.mail || !peer.mail->configured || peer.mail->ended || peer.mail->stopping) continue;
+                if (peer.mail->temporary) mail_stop_locked(context, peer);
+                else {
+                    peer.mail->sibling_restart = true;
+                    mail_kick_locked(context, peer);
+                }
+            }
+        }
     } else if (mail.configured) {
         // Close admission before another lane can request a restart.
         context.supervisor_failed = true;
@@ -1777,7 +1796,7 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
     const bool move = !unwinds && mail_adopt_locked(context, mail);
     const auto maximum = mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives;
     const bool idle = !mail.exclusive && !mail.holder;
-    if (unwinds ? mail_can_unwind(context, mail) : move || mail.accepted || (!mail.holder && !mail.held.empty()) || (idle && !mail.started) ||
+    if (unwinds ? mail_can_unwind(context, mail) : (mail.sibling_restart && mail.started && !mail.exclusive) || move || mail.accepted || (!mail.holder && !mail.held.empty()) || (idle && !mail.started) ||
         mail_gives_way_locked(mail) || (idle && mail_takes_mail(mail) && !mail.inbox.empty() && mail.receives < maximum) ||
         (idle && mail.stopping && !mail.outstanding))
         mail_kick_locked(context, actor);
@@ -1785,6 +1804,7 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
 void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     MailMessage message;
+    bool arm_sibling_limit = false;
     bool forced = false, unwinds = false, move = false, give_way = false, receive = false, finish = false, convert = false;
     size_t dropped = 0;
     std::unique_ptr<MailTrial> over; // gone after the lock
@@ -1798,6 +1818,16 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
         if (mail.ended || (!mail.spawned && !mail.forced))
             return;
         forced = mail.forced;
+        if (mail.sibling_restart && mail.started && !mail.exclusive) {
+            mail.sibling_restart = false;
+            if (!forced && !mail.stopping && !context.supervisor_failed && mail.after == MailAfter::nothing) {
+                mail.restart_admitted = true;
+                mail.after = MailAfter::restart;
+                mail.unwinding = false;
+                if (!std::exchange(mail.start_counted, true)) ++context.mail_outstanding;
+                arm_sibling_limit = true;
+            }
+        }
         unwinds = forced || mail.after != MailAfter::nothing;
         if (mail.lane && !unwinds) {
             if (mail.lane->failed)
@@ -1833,6 +1863,7 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
         } else
             finish = idle && mail.stopping && !mail.outstanding;
     }
+    if (arm_sibling_limit) mail_arm_limit(context, actor);
     if (unwinds)
         mail_unwind(context, actor, forced);
     else if (move)
