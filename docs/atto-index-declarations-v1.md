@@ -1,5 +1,10 @@
 # AttoIndex LLVM declaration projection (pilot)
 
+> This page is about the older C++ command `oreslang-llvmc --index-facts-v1`.
+> To index a project, use `atto-llvm --check SOURCE --index NEW_FILE --index-unit UNIT`,
+> which exports facts with positions for whole function bodies:
+> see [LLVM_GRAPH.md](../frontend/nominal_shared/LLVM_GRAPH.md).
+
 `oreslang-llvmc --index-facts-v1 SOURCE LOGICAL.atto` emits canonical
 `atto-index-facts-v1` JSONL to stdout after native parser validation and verified
 LLVM IR emission. It is not the normal `--index OUT` refresh protocol yet.
