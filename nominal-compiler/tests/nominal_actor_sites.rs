@@ -1,4 +1,4 @@
-//! `--emit-debug-nominal-object-v1`: spawns, sends and failures tell the runtime
+//! `--emit-debug-nominal-object-v1`: spawns, sends, failures and waits tell the runtime
 //! which statement they are, and the map says where it is.
 //! In each fixture every spawn and send has a line of its own, and so has every
 //! statement of `failures` that fails.
@@ -57,10 +57,21 @@ fn debug(dir: &Dir) -> Output {
 }
 /// The line of each row of the map.
 fn rows(dir: &Dir) -> Vec<usize> {
-    let map = fs::read_to_string(dir.0.join("m")).unwrap();
-    let lines = map.split("\"line\":").skip(1);
-    lines
-        .map(|rest| rest[..rest.find(',').unwrap()].parse().unwrap())
+    sites(dir, "m").into_iter().map(|(_, line)| line).collect()
+}
+/// The kind and the line of each site of a map.
+fn sites(dir: &Dir, map: &str) -> Vec<(String, usize)> {
+    let map = fs::read_to_string(dir.0.join(map)).unwrap();
+    let field = |site: &str, name: &str| {
+        let value = site.split(name).nth(1).unwrap();
+        value[..value.find([',', '"', '}']).unwrap()].to_owned()
+    };
+    let sites = map.split("{\"semantic_id\":").skip(1);
+    sites
+        .map(|site| {
+            let line = field(site, "\"line\":").parse().unwrap();
+            (field(site, "\"kind\":\""), line)
+        })
         .collect()
 }
 /// What the source does on a line, as the runtime names it.
@@ -134,6 +145,43 @@ fn programs_without_actors_are_refused_and_nothing_is_written() {
         1,
         "only the source is left"
     );
+}
+
+/// Only a program that can go on from a failure tells the runtime that it did.
+#[test]
+fn a_program_that_catches_failures_says_so() {
+    let call = b"atto_source_mail_caught_v1";
+    for (name, body, catches) in [
+        ("try", "try { return more(a + 1); } catch (e) { return 1; }", true),
+        ("trap", "val r = trap! more(a + 1); return 1;", true),
+        ("finally", "try { return a; } finally { }", false),
+        ("defer", "defer { }; return a;", false),
+    ] {
+        // `main` calls it, or LLVM would remove it.
+        let places = fixture("places").replace("  return 0;\n", "  return more(0);\n");
+        let source = format!("{places}\nfnc more(int a): int {{ {body} }}\n");
+        let dir = dir(name, &source);
+        ok(debug(&dir));
+        let object = fs::read(dir.0.join("debug.o")).unwrap();
+        assert_eq!(has(&object, call), catches, "{name}");
+        // A `catch` is no statement, so the list does not have it.
+        let listed = sites(&dir, "m");
+        assert!(!listed.is_empty() && listed.iter().all(|(kind, _)| kind != "cleanup"));
+        assert!(!has(&plain(&dir), call), "{name}");
+    }
+}
+
+/// Only a program that can wait needs a runtime that knows where.
+#[test]
+fn a_program_that_waits_says_so() {
+    let call = b"atto_source_mail_wait_v1";
+    let dir = dir("waits", &fixture("waits"));
+    ok(debug(&dir));
+    assert!(has(&fs::read(dir.0.join("debug.o")).unwrap(), call));
+    assert!(!has(&plain(&dir), call));
+    let dir = self::dir("no-waits", &fixture("places"));
+    ok(debug(&dir));
+    assert!(!has(&fs::read(dir.0.join("debug.o")).unwrap(), call));
 }
 
 /// The ordinary program and the one for debugging, linked with `runtime`.
@@ -237,6 +285,7 @@ fn recorded_failures_name_their_line_and_reason() {
             let mut seen = Vec::new();
             for event in events.lines().filter(|line| line.starts_with("event\t")) {
                 let fields: Vec<_> = event.split('\t').collect();
+                assert_ne!(fields[5], "catch", "{event}");
                 if fields[5] == "panic_notice" {
                     let row: usize = fields[8].parse().unwrap();
                     seen.push((rows[row], fields[9].to_owned()));
@@ -274,12 +323,116 @@ fn the_map_names_the_object_and_is_never_overwritten() {
 }
 
 #[test]
-fn the_manifest_claims_the_debugger_and_nothing_else() {
+fn the_manifest_claims_every_tool_but_the_tracer() {
     let dir = dir("caps", "");
     let text = String::from_utf8(ok(compiler(&dir, &["--instrument-capabilities"]))).unwrap();
     assert!(text.contains(r#""debugger": {"modes": ["aot_dormant"], "level": "L1"}"#));
-    assert_eq!(text.matches("\"level\": \"L0\"").count(), 4);
+    assert_eq!(text.matches(r#"{"modes": ["aot"], "level": "L1"}"#).count(), 3);
+    assert_eq!(text.matches("\"level\": \"L0\"").count(), 1);
     assert!(!compiler(&dir, &["--instrument-capabilities", "x"])
         .status
         .success());
+}
+
+/// A failure that the program went on from is a `catch` with both statements,
+/// and no failure of the turn.
+#[test]
+fn caught_failures_name_where_they_began_and_ended() {
+    let source = fixture("catches");
+    // The line and the words behind each mark.
+    let marked = |mark: &str| -> Vec<(usize, Vec<&str>)> {
+        let lines = source.lines().enumerate();
+        let lines = lines.filter(|(_, line)| !line.starts_with("//"));
+        lines
+            .filter_map(|(at, line)| Some((at + 1, line.split_once(mark)?.1.split(' ').collect())))
+            .collect()
+    };
+    let began = marked("//# ");
+    let mut expected: Vec<_> = marked("//@ ")
+        .into_iter()
+        .map(|(line, name)| {
+            let (origin, words) = began.iter().find(|(_, words)| words[0] == name[0]).unwrap();
+            (line, words[1].to_owned(), *origin)
+        })
+        .collect();
+    expected.sort_unstable();
+    assert_eq!((expected.len(), began.len()), (9, 9));
+    let dir = dir("run-catches", &source);
+    let shared = self::dir("catch-runtime", "");
+    link(&dir, &shared.0);
+    let rows = rows(&dir);
+    for carriers in ["1", "4"] {
+        let run = |object: &str, args: &[&str]| {
+            let program = dir.0.join(object).join("native-cli");
+            let out = Command::new(program).args(args).output().unwrap();
+            (out.status.code(), out.stdout)
+        };
+        let file = dir.0.join(format!("events-{carriers}"));
+        let file = file.to_str().unwrap();
+        let args = ["--carriers", carriers, "--actor-events", file, "--"];
+        assert_eq!(
+            run("debug", &args),
+            run("plain", &["--carriers", carriers, "--"])
+        );
+        let events = fs::read_to_string(file).unwrap();
+        let (mut caught, mut failed) = (Vec::new(), Vec::new());
+        for event in events.lines().filter(|line| line.starts_with("event\t")) {
+            let fields: Vec<_> = event.split('\t').collect();
+            let line = |field: &str| rows[field.parse::<usize>().unwrap()];
+            match fields[5] {
+                "catch" => caught.push((line(fields[8]), fields[9].into(), line(fields[10]))),
+                "panic_notice" => failed.push((line(fields[8]), vec![fields[9]])),
+                _ => assert_eq!(fields[9..], ["-", "-"], "{event}"),
+            }
+        }
+        caught.sort_unstable();
+        assert_eq!(caught, expected);
+        assert_eq!(failed, marked("//! "));
+    }
+}
+
+/// Every wait names the line of its `await`, also where it is over. Output is no wait.
+#[test]
+fn waits_name_their_line() {
+    let source = fixture("waits");
+    let lines = source.lines().enumerate().skip(1);
+    let expected: BTreeMap<usize, usize> = lines
+        .filter_map(|(at, line)| Some((at + 1, line.split_once("//~ ")?.1.parse().unwrap())))
+        .collect();
+    assert_eq!(expected.len(), 9);
+    let dir = dir("run-waits", &source);
+    let shared = self::dir("wait-runtime", "");
+    link(&dir, &shared.0);
+    let rows = rows(&dir);
+    for carriers in ["1", "4"] {
+        let run = |object: &str, args: &[&str]| {
+            let program = dir.0.join(object).join("native-cli");
+            let out = Command::new(program).args(args).output().unwrap();
+            (out.status.code(), out.stdout)
+        };
+        let file = dir.0.join(format!("events-{carriers}"));
+        let file = file.to_str().unwrap();
+        let args = ["--carriers", carriers, "--actor-events", file, "--"];
+        assert_eq!(
+            run("debug", &args),
+            run("plain", &["--carriers", carriers, "--"])
+        );
+        let events = fs::read_to_string(file).unwrap();
+        let (mut waits, mut open) = (BTreeMap::new(), BTreeMap::new());
+        for event in events.lines().filter(|line| line.starts_with("event\t")) {
+            let fields: Vec<_> = event.split('\t').collect();
+            // The actor and the message of its receive.
+            let waiting = (fields[2], fields[7]);
+            match fields[5] {
+                "suspend" => {
+                    let line = rows[fields[8].parse::<usize>().unwrap()];
+                    *waits.entry(line).or_insert(0) += 1;
+                    assert_eq!(open.insert(waiting, fields[8]), None, "{event}");
+                }
+                "resume" => assert_eq!(open.remove(&waiting), Some(fields[8]), "{event}"),
+                _ => {}
+            }
+        }
+        assert_eq!((waits, open.len()), (expected.clone(), 0));
+    }
 }

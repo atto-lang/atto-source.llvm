@@ -24,7 +24,14 @@ typedef struct {
  * that does not know a bit refuses the program. */
 /* HOSTED: the actor is durable or calls `self.send`, so only a host may start it,
  * as a saved actor. */
-enum { ORES_SOURCE_MAIL_ACTOR_SERIAL = 1, ORES_SOURCE_MAIL_ACTOR_ISOLATED = 2, ATTO_SOURCE_MAIL_ACTOR_HOSTED = 4 };
+/* CONVERSES: the actor implements a protocol. Only whoever started it talks to
+ * it, so it stops when that task or turn ends. */
+enum {
+    ORES_SOURCE_MAIL_ACTOR_SERIAL = 1,
+    ORES_SOURCE_MAIL_ACTOR_ISOLATED = 2,
+    ATTO_SOURCE_MAIL_ACTOR_HOSTED = 4,
+    ATTO_SOURCE_MAIL_ACTOR_CONVERSES = 8
+};
 typedef struct {
     uint32_t abi_version, struct_size;
     const char *name_utf8;
@@ -47,6 +54,16 @@ int32_t ores_source_mail_spawn(uint64_t descriptor, const int64_t *args, uint64_
                                const OresSourceValueAccessV2 *access, uint64_t under_workers, int64_t *out_actor);
 /* OK writes the accepted sequence. ERROR reports FULL, CLOSED or TERMINATED;
  * nothing was admitted. */
+/* A message that waits for its answer. OK writes a future for
+ * ores_source_cli_actor_await_request and ores_source_cli_actor_request_result_v2,
+ * also when the actor refuses the message. `reply` describes the answer. With
+ * `limited` the caller waits at most `timeout_ms`. */
+int32_t atto_source_mail_request_v1(int64_t actor, uint64_t message, int64_t payload, const OresSourceValueAccessV2 *access,
+                                    const OresSourceValueLayoutV2 *reply, uint64_t limited, int64_t timeout_ms, int64_t *out_future);
+/* The answer of the running receive. Its caller gets it when the receive ends
+ * without a failure. ERROR when it has one already. */
+int32_t atto_source_mail_reply_v1(int64_t value, const OresSourceValueLayoutV2 *layout, const OresSourceValueAccessV2 *access,
+                                  OresSourceErrorV1 *error);
 int32_t ores_source_mail_send(int64_t actor, uint64_t message, int64_t payload, const OresSourceValueAccessV2 *access,
                               int64_t *out_sequence, OresSourceErrorV1 *error);
 /* 1 while a start hook runs for an incarnation after the first, which sees

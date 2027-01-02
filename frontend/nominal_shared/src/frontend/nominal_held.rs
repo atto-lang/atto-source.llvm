@@ -51,7 +51,7 @@ pub(super) fn not_awaited() -> String {
 }
 
 /// The code inside `value`, which runs first, and its direct operands.
-fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) {
+pub(super) fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) {
     let operands: Vec<&mut Value> = match value {
         Value::Int(_) | Value::Text(_) | Value::Local(_) | Value::Viewed(_) | Value::Process(_) => {
             vec![]
@@ -75,7 +75,6 @@ fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) 
         | Value::ToText(_, a)
         | Value::ChannelNew(_, a)
         | Value::Await(_, a)
-        | Value::HeldAwait(a, _, _)
         | Value::TrapAwait(_, a)
         | Value::TrapCall(_, _, a)
         | Value::TrapFlat(_, a) => vec![&mut **a],
@@ -88,8 +87,7 @@ fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) 
         | Value::ArrayGetCopy(_, a, b)
         | Value::ArrayAdd(a, b, _)
         | Value::FlatArrayAdd(_, a, b)
-        | Value::Row(a, b)
-        | Value::SumUnwrapOr(_, a, b) => vec![&mut **a, &mut **b],
+        | Value::Row(a, b) => vec![&mut **a, &mut **b],
         Value::Choose(a, b, c)
         | Value::Replace(a, b, c)
         | Value::ArraySet(a, b, c, _)
@@ -109,6 +107,9 @@ fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) 
         Value::InterfaceCall(_, receiver, all) => {
             std::iter::once(&mut **receiver).chain(all).collect()
         }
+        Value::HeldAwait(from, _, calls) => std::iter::once(&mut **from)
+            .chain(calls.iter_mut().flat_map(|(_, _, all)| all))
+            .collect(),
         Value::Sum(_, _, payload) => payload.iter_mut().map(|a| &mut **a).collect(),
         Value::CliStaticSelect(_, _, all, arms) => all
             .iter_mut()
@@ -129,7 +130,7 @@ fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) 
     (None, operands)
 }
 #[derive(Clone, Copy)]
-enum Place {
+pub(super) enum Place {
     Local(usize),
     /// The elements of the value go to the local, one after another.
     Elements(usize),
@@ -138,9 +139,9 @@ enum Place {
     Field,
     Elsewhere,
 }
-type Visit<'a> = dyn FnMut(Place, &mut Value) -> Result<(), String> + 'a;
+pub(super) type Visit<'a> = dyn FnMut(Place, &mut Value) -> Result<(), String> + 'a;
 /// Visits every value after its operands, with the place it goes to.
-fn walk(code: &mut [Instruction], visit: &mut Visit) -> Result<(), String> {
+pub(super) fn walk(code: &mut [Instruction], visit: &mut Visit) -> Result<(), String> {
     for instruction in code {
         match instruction {
             Instruction::Let(local, value) | Instruction::Set(local, value) => {
@@ -199,12 +200,92 @@ fn walk_value(place: Place, value: &mut Value, visit: &mut Visit) -> Result<(), 
     visit(place, value)
 }
 
+/// Reads what a function value keeps in `field` of its record.
+pub(super) fn record_field(record: usize, field: usize, ty: Ty) -> Value {
+    let receiver = Box::new(Value::Local(RECEIVER));
+    match ty {
+        Ty::Text => Value::TextField(record, field, receiver),
+        _ => Value::Field(record, field, receiver),
+    }
+}
+/// The values that are directly in `instruction`, and the code inside it.
+pub(super) fn contents(
+    instruction: &mut Instruction,
+) -> (Vec<&mut Value>, Vec<&mut Vec<Instruction>>) {
+    match instruction {
+        Instruction::Let(_, value)
+        | Instruction::Set(_, value)
+        | Instruction::Eval(value)
+        | Instruction::DropArray(value)
+        | Instruction::Panic(value)
+        | Instruction::Throw(value)
+        | Instruction::Raise(value)
+        | Instruction::Return(Some(value)) => (vec![value], vec![]),
+        Instruction::SetField(_, _, _, receiver, value, _) => (vec![receiver, value], vec![]),
+        Instruction::For(init, condition, step, body, _) => {
+            (vec![condition], vec![init, step, body])
+        }
+        Instruction::ForEach(_, _, _, array, body) => (vec![array], vec![body]),
+        Instruction::Loop(body, _) => (vec![], vec![body]),
+        Instruction::Try(body, _, other) | Instruction::Protect(body, _, _, other, _) => {
+            (vec![], vec![body, other])
+        }
+        Instruction::If(condition, yes, no) => (vec![condition], vec![yes, no]),
+        Instruction::Break
+        | Instruction::Continue
+        | Instruction::Cover(_)
+        | Instruction::Return(None) => (vec![], vec![]),
+    }
+}
+/// Makes `code`, the body of a function value, read and set some of its locals in
+/// the record instead: those for which `place` gives the record, field and type.
+/// Each use goes there, so a call that starts during another one sees its changes.
+pub(super) fn keep_in_record(
+    code: &mut [Instruction],
+    place: &dyn Fn(usize) -> Option<(usize, usize, Ty)>,
+) {
+    for instruction in code {
+        let (values, blocks) = contents(instruction);
+        for value in values {
+            keep_value_in_record(value, place);
+        }
+        for block in blocks {
+            keep_in_record(block, place);
+        }
+        if let Instruction::Set(local, value) = instruction
+            && let Some((record, field, ty)) = place(*local)
+        {
+            let value = std::mem::replace(value, Value::Int(0));
+            let receiver = Value::Local(RECEIVER);
+            *instruction = Instruction::SetField(record, field, ty, receiver, value, false);
+        }
+    }
+}
+fn keep_value_in_record(value: &mut Value, place: &dyn Fn(usize) -> Option<(usize, usize, Ty)>) {
+    if let Value::Local(local) = value
+        && let Some((record, field, ty)) = place(*local)
+    {
+        *value = record_field(record, field, ty);
+        return;
+    }
+    let (code, operands) = parts(value);
+    if let Some(code) = code {
+        keep_in_record(code, place);
+    }
+    for operand in operands {
+        keep_value_in_record(operand, place);
+    }
+}
+
 /// Where a `Future` can come from.
 #[derive(Clone, Default, PartialEq)]
 struct Origin {
     held: BTreeSet<usize>,
-    /// A task that the program started.
+    /// A task that the program started, or an operation on a channel. Both belong
+    /// to a scope, and a function that returns one hands it to its caller.
     task: bool,
+    /// An operation that `nb` started. Nothing can cancel it.
+    channel: bool,
     /// A response or another operation of the runtime.
     runtime: bool,
     /// Read from a place this pass does not follow, such as a field.
@@ -215,6 +296,7 @@ impl Origin {
         let before = self.clone();
         self.held.extend(&other.held);
         self.task |= other.task;
+        self.channel |= other.channel;
         self.runtime |= other.runtime;
         self.unknown |= other.unknown;
         *self != before
@@ -225,6 +307,8 @@ impl Origin {
 struct Origins {
     locals: Vec<Vec<Origin>>,
     results: Vec<Origin>,
+    /// What the program stores in fields, lists and other values.
+    stored: Origin,
 }
 impl Origins {
     fn of(&self, body: usize, value: &Value) -> Origin {
@@ -267,6 +351,12 @@ impl Origins {
             Value::Block(_, value) | Value::StateGuard(_, value) | Value::ActorInline(_, value) => {
                 self.of(body, value)
             }
+            value if started::starts(value) => Origin {
+                task: true,
+                channel: true,
+                ..Origin::default()
+            },
+            Value::Cli(CliOp::TaskKeep, task) => self.of(body, &task[0]),
             Value::Http(..) | Value::Cli(..) => Origin {
                 runtime: true,
                 ..Origin::default()
@@ -295,6 +385,16 @@ impl Origins {
         }
         changed
     }
+    /// The same for a use of `value`, which may come from any place that stores one.
+    fn used(&self, body: usize, value: &Value) -> Origin {
+        let mut origin = self.of(body, value);
+        if origin.unknown {
+            origin.task |= self.stored.task;
+            origin.channel |= self.stored.channel;
+            origin.runtime |= self.stored.runtime;
+        }
+        origin
+    }
     /// One step: what `value`, which goes to `place` in `body`, adds.
     fn flow(&mut self, body: usize, place: Place, value: &Value) -> bool {
         let mut changed = false;
@@ -306,10 +406,15 @@ impl Origins {
         let goes_to = match place {
             Place::Local(local) => self.locals[body].get_mut(local),
             Place::Result => self.results.get_mut(body),
-            Place::Elements(_) | Place::Field | Place::Elsewhere => None,
+            Place::Field => Some(&mut self.stored),
+            Place::Elements(_) | Place::Elsewhere => None,
         };
         if let Some(known) = goes_to {
             changed |= known.add(&origin);
+        }
+        for part in stores(value) {
+            let origin = self.of(body, part);
+            changed |= self.stored.add(&origin);
         }
         match value {
             Value::Call(function, all) | Value::SuspCall(function, all) => {
@@ -319,6 +424,12 @@ impl Origins {
             Value::CallOrdered(function, all, slots) => {
                 let all = slots.iter().copied().zip(all).collect::<Vec<_>>();
                 changed |= self.pass(body, *function, &all);
+            }
+            Value::HeldAwait(_, _, calls) => {
+                for (_, function, all) in calls {
+                    let all = all.iter().enumerate().collect::<Vec<_>>();
+                    changed |= self.pass(body, *function, &all);
+                }
             }
             Value::InterfaceCall(targets, receiver, all) => {
                 let all = std::iter::once(&**receiver)
@@ -340,6 +451,33 @@ impl Origins {
         changed
     }
 }
+/// Completes the layouts that hold functions, once every function value is known.
+pub(super) fn settle_layouts(
+    declarations: &Declarations,
+    functions: &mut [Function],
+    tasks: &mut [TaskSignature],
+) -> Result<(), String> {
+    if !declarations.has_workers() && declarations.errors.is_empty() {
+        return Ok(());
+    }
+    for task in tasks.iter_mut() {
+        if let Some(layout) = &mut task.layout {
+            declarations.settle_functions(layout)?;
+        }
+    }
+    let bodies = functions
+        .iter_mut()
+        .chain(tasks.iter_mut().map(|task| &mut task.function));
+    for body in bodies {
+        walk(&mut body.body, &mut |_, value| match value {
+            Value::ChannelNew(layout, _)
+            | Value::TaskSpawnV2(_, layout, _, _, _, _)
+            | Value::TaskSpawnV3(_, layout, _, _, _, _, _) => declarations.settle_functions(layout),
+            _ => Ok(()),
+        })?;
+    }
+    Ok(())
+}
 /// What the program has to support because of the calls it keeps.
 #[derive(Default)]
 pub(super) struct Needs {
@@ -351,14 +489,35 @@ pub(super) struct Needs {
     pub(super) dispatch: bool,
     /// A task is awaited through a `Future`.
     pub(super) awaits_task: bool,
+    /// A task becomes a part of another value.
+    pub(super) keeps_task: bool,
     /// A task that a call returned is not used.
     pub(super) discards_task: bool,
     pub(super) discards_response: bool,
+    /// The functions whose calls are kept.
+    pub(super) held: BTreeSet<usize>,
+}
+/// What an awaited `Future` can name, for whoever has to keep one.
+pub(super) fn record(function: usize, callee: &Function, of: Ty) -> Record {
+    Record {
+        of,
+        class: schema(function) as usize - 1,
+        fields: callee.local_types[..callee.parameters].to_vec(),
+    }
 }
 pub(super) fn resolve(
     functions: &mut [Function],
     tasks: &mut [TaskSignature],
 ) -> Result<Needs, String> {
+    for body in functions
+        .iter_mut()
+        .chain(tasks.iter_mut().map(|task| &mut task.function))
+    {
+        walk(&mut body.body, &mut |_, value| {
+            call_suspending(value);
+            Ok(())
+        })?;
+    }
     let parameters = functions
         .iter()
         .map(|function| function.local_types[..function.parameters].to_vec())
@@ -382,11 +541,12 @@ pub(super) fn resolve(
             let discards = matches!(value, Value::Http(HttpOp::FutureDiscard, _));
             needs.discards_response |= discards;
             responses |= matches!(value, Value::Http(..)) && !discards;
-            spawns |= matches!(
-                value,
-                Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..)
-            );
-            cancels |= matches!(value, Value::Cli(CliOp::TaskCancel, _));
+            spawns |= started::starts(value)
+                || matches!(
+                    value,
+                    Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..)
+                );
+            cancels |= matches!(value, Value::Cli(CliOp::TaskCancel(_), _));
             Ok(())
         })?;
     }
@@ -395,6 +555,7 @@ pub(super) fn resolve(
         return Ok(needs);
     }
     needs.discards_response = false;
+    needs.held.clone_from(&held);
     let mut origins = Origins {
         locals: bodies
             .iter()
@@ -411,6 +572,7 @@ pub(super) fn resolve(
             })
             .collect(),
         results: vec![Origin::default(); declared],
+        stored: Origin::default(),
     };
     let mut changed = true;
     while changed {
@@ -433,26 +595,22 @@ pub(super) fn resolve(
         let spare = function.locals;
         let mut used = None;
         walk(&mut function.body, &mut |place, value| {
-            let from = |value: &Value| origins.of(index, value);
-            if matches!(place, Place::Field) && from(value).task {
-                return Err(stored());
+            let from = |value: &Value| origins.used(index, value);
+            for part in stores_mut(value) {
+                if origins.of(index, part).task {
+                    keep(part);
+                    needs.keeps_task = true;
+                }
             }
-            let kept: &[Value] = match value {
-                Value::New(_, _, all) | Value::ArrayNew(all) | Value::Product(_, all) => all,
-                Value::ArrayAdd(_, element, _)
-                | Value::FlatArrayAdd(_, _, element)
-                | Value::ArraySet(_, _, element, _)
-                | Value::FlatArraySet(_, _, _, element)
-                | Value::Sum(_, _, Some(element)) => std::slice::from_ref(&**element),
-                _ => &[],
-            };
-            if kept.iter().any(|value| from(value).task) {
-                return Err(stored());
+            if matches!(place, Place::Field) && origins.of(index, value).task {
+                keep(value);
+                needs.keeps_task = true;
+                return Ok(());
             }
             match value {
                 Value::Http(HttpOp::FutureDiscard, all) => {
                     let origin = from(&all[0]);
-                    if !origin.held.is_empty() || origin.unknown && !runtime {
+                    if !origin.held.is_empty() || origin.unknown && !runtime && !origin.task {
                         return Err(discarded());
                     }
                     if origin.task && !origin.runtime || spawns && !responses {
@@ -462,9 +620,13 @@ pub(super) fn resolve(
                         needs.discards_response = true;
                     }
                 }
-                Value::Cli(CliOp::TaskCancel, all) => {
+                Value::Cli(CliOp::TaskCancel(known), all) => {
                     let origin = from(&all[0]);
-                    if origin.runtime || origin.unknown || !origin.held.is_empty() || !spawns {
+                    let other = origin.channel
+                        || origin.runtime
+                        || origin.unknown && !origin.task
+                        || !origin.held.is_empty();
+                    if other && !*known || !spawns {
                         return Err(error(
                             "E_TASK_CANCEL_TARGET: only a Future that is known to come from a \
                              task can be cancelled",
@@ -482,7 +644,9 @@ pub(super) fn resolve(
                 Value::Await(ty, awaited) => {
                     let direct = !matches!(**awaited, Value::Cli(..));
                     let future = match &mut **awaited {
-                        Value::SuspCall(..) | Value::HeldAwait(..) => return Ok(()),
+                        Value::SuspCall(..) | Value::HeldAwait(..) | Value::StreamSink(..) => {
+                            return Ok(());
+                        }
                         Value::Http(..) => {
                             needs.awaits_runtime = true;
                             return Ok(());
@@ -557,11 +721,43 @@ fn either(what: &str) -> String {
          await each of them on its own",
     ))
 }
-fn stored() -> String {
-    error(
-        "E_TASK_OWNER: a task cannot be a part of another value yet; \
-         await it, return it, or pass it to a call that is awaited at once",
-    )
+/// The parts of a new or changed value that come from elsewhere.
+fn stores(value: &Value) -> &[Value] {
+    match value {
+        Value::New(_, _, all) | Value::ArrayNew(all) | Value::Product(_, all) => all,
+        Value::ArrayAdd(_, element, _)
+        | Value::FlatArrayAdd(_, _, element)
+        | Value::ArraySet(_, _, element, _)
+        | Value::FlatArraySet(_, _, _, element)
+        | Value::Sum(_, _, Some(element)) => std::slice::from_ref(&**element),
+        _ => &[],
+    }
+}
+fn stores_mut(value: &mut Value) -> &mut [Value] {
+    match value {
+        Value::New(_, _, all) | Value::ArrayNew(all) | Value::Product(_, all) => all,
+        Value::ArrayAdd(_, element, _)
+        | Value::FlatArrayAdd(_, _, element)
+        | Value::ArraySet(_, _, element, _)
+        | Value::FlatArraySet(_, _, _, element)
+        | Value::Sum(_, _, Some(element)) => std::slice::from_mut(&mut **element),
+        _ => &mut [],
+    }
+}
+/// A stored task no longer ends with the function that stored it.
+fn keep(task: &mut Value) {
+    let value = std::mem::replace(task, Value::Int(0));
+    *task = Value::Cli(CliOp::TaskKeep, vec![value]);
+}
+/// A call of a `susp fnc` value becomes a call of the function behind its type.
+fn call_suspending(value: &mut Value) {
+    if let Value::InterfaceCall(targets, receiver, all) = value
+        && let Some(function) = targets.suspending()
+    {
+        let receiver = std::mem::replace(&mut **receiver, Value::Int(0));
+        let all = std::iter::once(receiver).chain(all.drain(..)).collect();
+        *value = Value::SuspCall(function, all);
+    }
 }
 /// A call that has not started belongs to the code that will await it.
 fn started(mut origins: impl Iterator<Item = Origin>) -> Result<(), String> {

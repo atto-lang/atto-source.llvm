@@ -165,6 +165,12 @@ function with_rules(stored, rules) {
   return out;
 }
 
+// For transactions between journals. The Rust journal also adds them to every file, and the vectors are older.
+const promises = [
+  "CREATE TRIGGER prepared_streams_wait BEFORE UPDATE OF head ON streams WHEN NEW.head<>OLD.head AND EXISTS(SELECT 1 FROM prepared WHERE stream=NEW.id) BEGIN SELECT RAISE(ABORT,'the stream waits for a transaction'); END",
+  'CREATE TABLE prepared( stream BLOB PRIMARY KEY REFERENCES streams(id), operation TEXT NOT NULL, request BLOB NOT NULL, expected INTEGER NOT NULL, home BLOB NOT NULL, change BLOB NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID',
+];
+
 describe('event-sourced actors', {concurrency: 4}, () => {
   test('the C interface refuses a wrong order of calls, and threads can share a store', {skip: host !== 'c'}, async () => {
     const [ir, [, library]] = [await compile(bank_source), await host_objects], nodes = fresh('.o');
@@ -246,7 +252,9 @@ describe('event-sourced actors', {concurrency: 4}, () => {
     await owner.close();
     const found = rows(db);
     assert.deepEqual(found, with_rules(stream.rows, found.snapshots[0].state.blob.slice(0, 64)));
-    assert.deepEqual(open(db, file => file.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type DESC,name").all().map(r => r.sql)), journal.schema);
+    const schema = open(db, file => file.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type DESC,name").all().map(r => r.sql));
+    assert.deepEqual(schema.filter(one => !one.includes(' prepared')), journal.schema);
+    assert.deepEqual(schema.filter(one => one.includes(' prepared')), promises);
   });
 
   test('takes over a file of the Rust journal', async () => {
@@ -517,5 +525,10 @@ describe('event-sourced actors', {concurrency: 4}, () => {
       open(db, file => file.exec(sql));
       assert.equal((await start(bank_source, db)).first, 'failed NOT_A_JOURNAL', sql);
     }
+    // The actor may live in another one of them.
+    const db = fresh('.db');
+    copyFileSync(good, db);
+    open(db, file => file.exec('PRAGMA user_version=16'));
+    assert.equal((await start(bank_source, db)).first, 'failed ONE_OF_SEVERAL_JOURNALS');
   });
 });

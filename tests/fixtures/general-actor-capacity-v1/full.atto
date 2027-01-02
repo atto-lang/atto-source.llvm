@@ -1,0 +1,9 @@
+// The limit of 1,024 living actors still holds.
+define actor Cell receives int as
+  receive(ActorMail<int> mail): void { return; }
+end
+pub fnc main(): int {
+  for (let int i = 0; i < 1100; set i <- i + 1) { val cell = spawn Cell(); cell.send(1); }
+  stdio.println("too many");
+  return 0;
+}

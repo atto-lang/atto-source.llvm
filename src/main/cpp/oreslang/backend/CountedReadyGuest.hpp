@@ -165,7 +165,7 @@ public:
             auto start=i++;
             if(alpha(c)){while(i<source.size()&&(alpha(source[i])||digit(source[i])))++i;}
             else if(digit(c)){while(i<source.size()&&(digit(source[i])||source[i]=='_'))++i;}
-            else if(i<source.size()&&((c=='-'&&source[i]=='>')||((c=='='||c=='!'||c=='<'||c=='>')&&source[i]=='=')||(c=='&'&&source[i]=='&')||(c=='|'&&source[i]=='|')))++i;
+            else if(i<source.size()&&((c=='-'&&source[i]=='>')||(c=='<'&&source[i]=='-'&&tokens.size()>1&&tokens[tokens.size()-2]=="set")||((c=='='||c=='!'||c=='<'||c=='>')&&source[i]=='=')||(c=='&'&&source[i]=='&')||(c=='|'&&source[i]=='|')))++i;
             else if(std::string_view("(){}[]:;,+-*<>=.").find(c)==std::string_view::npos)bad("unsupported token");
             if(i-start>128||tokens.size()>=8192)bad("token limit");
             auto raw=source.substr(start,i-start);
@@ -190,7 +190,9 @@ public:
             if(eat("val")||eat("const"))body+=bind(false);else if(eat("let"))body+=bind(true);
             else if(eat("writech")){if(!pending.empty())bad("await batch first");auto& s=get(name(),"channel");need(",");auto v=check(expr(),"int");need(";");body+="write("+s.code+","+std::to_string(s.cap)+","+v+");\n";}
             else if(eat("if")){if(!pending.empty())bad("await batch first");pure=true;auto condition=check(expr(),"bool");pure=false;auto before=slots;need("then");need("return");auto v=check(expr(),"int");need(";");need("fi");slots=std::move(before);body+="if("+condition+")return "+v+";\n";}
-            else if(pos+1<tokens.size()&&tokens[pos+1]=="="){auto& s=get(name(),"int");if(!s.mut)bad("immutable binding");need("=");auto v=check(expr(),"int");need(";");body+=s.code+"="+v+";\n";}
+            else if(pos+2<tokens.size()&&peek()=="set"&&tokens[pos+2]=="<-"){need("set");auto& s=get(name(),"int");if(!s.mut)bad("immutable binding");need("<-");auto v=check(expr(),"int");need(";");body+=s.code+"="+v+";\n";}
+            else if(pos+1<tokens.size()&&tokens[pos+1]=="=")bad("E_ASSIGN_NEEDS_ARROW: write `set "+tokens[pos]+" <- value` to give a variable a new value");
+            else if(pos+2<tokens.size()&&peek()=="set"&&tokens[pos+2]=="=")bad("E_ASSIGN_NEEDS_ARROW: write `set "+tokens[pos+1]+" <- value` to give a variable a new value");
             else bad("unsupported statement");
         }
         need("return");body+="return "+check(expr(),"int")+";\n";need(";");need("}");if(peek()!="<eof>"||!sites||!pending.empty())bad("one closed-world counted main with no escaped batch required");return body;

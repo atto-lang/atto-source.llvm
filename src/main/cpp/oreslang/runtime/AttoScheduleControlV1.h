@@ -12,7 +12,8 @@
  *
  * What the runner can choose at each step is limited to what a real run could
  * do: which of the actors that have work goes next, or that time passes until
- * the next timer while they are all still waiting for a carrier. Within one
+ * the next timer while they are all still waiting for a carrier. The time limit
+ * of a cleanup is no such timer: it passes only when nothing can run. Within one
  * actor the runtime's own order is kept. Tasks of main may also be interleaved
  * at every channel operation, which the language allows.
  *
@@ -53,7 +54,8 @@
  *   B FRAME ACTOR ROLE SEQ ORD  a receive (1), start (0) or tear_down (2) began
  *   K FRAME KIND OBJECT         it is waiting; for a sleep OBJECT is the deadline
  *   H FRAME KIND OBJECT         that wait is over
- *   E FRAME OK                  it ended
+ *   E FRAME HOW                 it ended: 1 well, 0 failed, 2 cut short, because
+ *                               its actor restarts or the program ends
  *   T FRAME TASK                a task was started
  *   J TASK                      a task ended
  *   L KIND OBJECT               an actor is ready (0) or ended (1)

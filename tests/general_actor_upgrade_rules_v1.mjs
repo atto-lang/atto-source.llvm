@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Compares what live general actors do while they wait to change their code with
 // the shared rules, atto-common-source stdlib/core/deploy_upgrade.atto:
-// upgrade_wait and upgrade_send (atto-spec chapter 27, rules 10 to 13 and 19).
+// upgrade_wait, upgrade_send and upgrade_cleanup (atto-spec chapter 27, rules 10
+// to 13 and 19).
 // The rules are compiled by the same compiler. A difference means that the
 // runtime or the rules changed without the other.
 //
@@ -24,6 +25,13 @@ const source = (name) => readFileSync(join(programs, `${name}.atto`), 'utf8');
 const counter = change(source('v1'), ['ms: 300', `ms: ${LONG}`]);
 const desk = change(source('desk-v1'), ['ms: 1500', `ms: ${LONG}`], ['ms: 400, text: "slow"', `ms: ${LONG}, text: "slow"`]);
 const store = change(source('store-v1'), ['ms: 3000', `ms: ${LONG}`]);
+// The cleanup of its slow receive takes 700 milliseconds.
+const carefulDesk = change(desk, ['        stdio.println("desk1 waits");', `        susp defer {
+          stdio.println("desk1 closing");
+          await process.sleep_async(700);
+          stdio.println("desk1 closed");
+        };
+        stdio.println("desk1 waits");`]);
 const nextDesk = change(desk, ['desk1', 'desk2'], ['till1', 'till2']);
 
 const pause = (ms) => new Promise((next) => setTimeout(next, ms));
@@ -39,14 +47,16 @@ async function decision(app, type, next, ended) {
   const actor = await app.adopted(type, generation + 1), took = performance.now() - from;
   // Output and answers come through two pipes.
   await pause(50);
-  const late = new RegExp(`^actor ${type} changes its code late: receives cancelled=(\\d+) messages lost=(\\d+)$`, 'm').exec(app.errors);
+  // One line when it cancels receives, and one when it has lost messages.
+  const reports = [...app.errors.matchAll(new RegExp(`^actor ${type} changes its code late: receives cancelled=(\\d+) messages lost=(\\d+)$`, 'gm'))];
+  const late = reports.length > 0, sum = (at) => reports.reduce((all, report) => all + Number(report[at]), 0);
   if (actor.failed !== undefined) {
     assert.equal(actor.failed, generation + 1);
     assert(!ended() && !late, 'the actor stayed for another reason');
     return { answer: STAY, took };
   }
   assert.equal(actor.image, next);
-  if (late) return { answer: CANCEL, took, cancelled: Number(late[1]), lost: Number(late[2]) };
+  if (late) return { answer: CANCEL, took, cancelled: sum(1), lost: sum(2) };
   return { answer: ended() ? WAIT : SWITCH, took };
 }
 
@@ -75,6 +85,31 @@ async function compare({ old, running, type, next, lines, waits, ends, queued: w
   if (late) assert(seen.took >= LIMIT, `decided after ${seen.took} ms, before the limit`);
   if (seen.answer === CANCEL) assert.deepEqual([seen.cancelled, seen.lost], [running, old]);
   await app.finish();
+}
+
+// After a cancel, with one old message waiting. The limit is long enough for the
+// cleanup or much too short.
+async function clean(tooLong, rule, app, images) {
+  const id = await app.load(images.deskNoOld), { id: desk } = await app.actor('Desk');
+  app.send('long'); await app.line('desk1 waits');
+  app.send('gone'); await queued(app, 'Desk', 1);
+  await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
+  await app.line('desk1 closing');
+  if (!tooLong) {
+    const { adopted, queued: waiting } = await app.actor('Desk');
+    assert(!app.lines.includes('desk1 closed'), 'the cleanup ended too early to test this');
+    assert.equal(rule.cleanup(1, false), WAIT);
+    assert.deepEqual([adopted, waiting], [1, 1], 'the desk did not wait for the cleanup with its mail');
+  }
+  const { failed } = await app.adopted('Desk', 2);
+  assert.equal(failed === undefined ? SWITCH : STAY, rule.cleanup(tooLong ? 1 : 0, tooLong));
+  app.send('quiet');
+  const handled = tooLong ? ['desk1 old gone', 'desk1 quiet'] : ['desk2 quiet'];
+  await app.line(handled.at(-1));
+  assert.deepEqual(app.lines.filter((line) => line.startsWith('desk')), ['desk1 waits', 'desk1 closing', 'desk1 closed', ...handled]);
+  await app.finish();
+  assert.equal(app.errors, 'actor Desk changes its code late: receives cancelled=1 messages lost=0\n' +
+    (tooLong ? 'actor Desk did not finish its receives in time and keeps its old code\n' : 'actor Desk changes its code late: receives cancelled=0 messages lost=1\n'));
 }
 
 // A message that is sent while the actor waits. The sender's code decides which
@@ -135,8 +170,8 @@ async function turns(app, images, { type, next, line, message, expected }) {
 
 try {
   const shared = readFileSync(join(common, 'stdlib/core/deploy_upgrade.atto'), 'utf8');
-  const published = readFileSync(join(common, 'contracts/v1/hot-deploy/upgrade-wait-vectors-v1.txt'), 'utf8')
-    .split('\n').filter((line) => line && !line.startsWith('#'));
+  const published = ['wait', 'cleanup'].flatMap((name) => readFileSync(join(common, `contracts/v1/hot-deploy/upgrade-${name}-vectors-v1.txt`), 'utf8')
+    .split('\n').filter((line) => line && !line.startsWith('#')));
   const rulesBinary = await program('rules', `${shared}\n${source('wait-rules')}`); // also compiles the runtime that the others share
   const { stdout } = await run(rulesBinary, ['--']);
   const rows = stdout.trimEnd().split('\n');
@@ -145,10 +180,11 @@ try {
   const ask = (row) => table.get(row) ?? assert.fail(`no answer for: ${row}`);
   const rule = {
     wait: (old, running, late, cancel) => ask(`wait ${old} ${running} ${late ? 5 : 0} 5 ${Number(cancel)}`),
+    cleanup: (running, late) => ask(`cleanup ${running} ${late ? 5 : 1} 5`),
     send: (oldReads, newReads) => ask(`send ${Number(oldReads)} ${Number(newReads)}`),
   };
 
-  const binaries = Object.fromEntries(await Promise.all(Object.entries({ counter, desk, store }).map(async ([name, text]) => [name, await program(name, text)])));
+  const binaries = Object.fromEntries(await Promise.all(Object.entries({ counter, desk, store, carefulDesk }).map(async ([name, text]) => [name, await program(name, text)])));
   const images = Object.fromEntries(await Promise.all(Object.entries({
     counter2: source('v2'), store2: source('store-v2'), desk2: nextDesk,
     deskNoOld: change(nextDesk, ['Old { text: String }, ', ''], ['      on Old { text } -> { stdio.println("desk2 old " + text); }\n', ''],
@@ -165,6 +201,8 @@ try {
         tests.push([`${name}, ${late ? 'late' : 'in time'}, ${cancel ? 'cancel' : 'roll back'}`, situation.program, drain(late ? LIMIT : 30000, cancel),
           (app) => compare(situation, late, cancel, rule, app, images)]);
   for (const [name, body] of Object.entries(sends)) tests.push([name, 'desk', [], (app) => body(app, images, rule)]);
+  tests.push(['a cleanup in time', 'carefulDesk', drain(1500, true), (app) => clean(false, rule, app, images)]);
+  tests.push(['a cleanup that takes too long', 'carefulDesk', drain(LIMIT, true), (app) => clean(true, rule, app, images)]);
   tests.push(['the new code waits for the old', 'counter', [], (app) => turns(app, images,
     { type: 'Counter', next: 'counter2', line: 'slow', message: 'slow', expected: ['v1 waits', 'v1 wakes', 'v2 waits'] })]);
   tests.push(['the new code waits for the old, serial actor', 'desk', [], (app) => turns(app, images,

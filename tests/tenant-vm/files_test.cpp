@@ -290,7 +290,7 @@ void copies_files(const std::string& guest, const std::string& base) {
     };
     tell("init", "[{\"ActorRef\": 0}]");
     const auto copy = [&](const std::string& from) {
-        tell("Copy", "{\"from\": \"" + from + "\", \"to\": \"copy.txt\"}");
+        tell("Copy", "{\"source\": \"" + from + "\", \"to\": \"copy.txt\"}");
         return read_file(root + "/copy.txt");
     };
     SAME(copy("top.txt"), "top");

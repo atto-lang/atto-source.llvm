@@ -1,7 +1,8 @@
 // An actor with arrays in its state. "add" adds an item and hits them all,
 // "slow" fills its own store across a wait and then puts it into the state,
-// "fail" changes both arrays and panics; "end" stops the shelf and returns.
-define enum Step { Add, Slow { ms: int }, Fail }
+// "touch" writes one element, "grow" adds 4000 numbers, "fail" changes both
+// arrays and panics; "end" stops the shelf and returns.
+define enum Step { Add, Slow { ms: int }, Touch, Grow, Fail }
 define enum Colour { Red, Blue }
 define inverted class Item as
   pub let int n;
@@ -44,6 +45,14 @@ define actor Shelf as
         for (borrow! mut item of own) { item.hit(1); }
         self.handle_state(critical-write |s| -> { set s.items <- take! own; });
       }
+      on Touch -> {
+        self.handle_state(critical-write |s| -> { s.items[0].colour = Colour.Blue; });
+      }
+      on Grow -> {
+        self.handle_state(critical-write |s| -> {
+          for (let int i = 0; i < 4000; i++) { s.log.add(i); }
+        });
+      }
       on Fail -> {
         self.handle_state(critical-write |s| -> {
           s.log.add(1000);
@@ -82,6 +91,8 @@ pub susp fnc main(): int {
     if text eq "end" do break; fi
     if text eq "add" do shelf.send(Step.Add);
     elif text eq "slow" do shelf.send(Step.Slow { ms: 300 });
+    elif text eq "touch" do shelf.send(Step.Touch);
+    elif text eq "grow" do shelf.send(Step.Grow);
     else shelf.send(Step.Fail); fi
   }
   stop! shelf;
