@@ -34,7 +34,7 @@ probe(consume "${decl}
 pub fnc main(): int {
     val c = new Cell();
     return add(right: take! c, left: c);
-}" E_OWNERSHIP)
+}" E_BORROW)
 probe(escalation "define class Cell as pub let int n = 21; end
 fnc read(mut Cell c): int { return c.n; }
 fnc forward(Cell c): int { return read(borrow! mut c); }

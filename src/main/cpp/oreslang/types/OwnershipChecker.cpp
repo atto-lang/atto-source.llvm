@@ -436,7 +436,8 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
             }
             if (!parameter.class_name.empty() && argument.kind == Expression::Kind::Take) {
                 if (!parameter.receives_owner)
-                    reject(argument, "E_OWNERSHIP: parameter '" + parameter.name +
+                    reject(argument, std::string(parameter.mode == Mode::Borrow
+                        ? "E_BORROW: parameter '" : "E_OWNERSHIP: parameter '") + parameter.name +
                         "' only reads its value; declare it rebind or mut to receive ownership");
                 if (!argument.left || argument.left->kind != Expression::Kind::Variable)
                     reject(argument, "ownership violation: take! argument requires a named class owner");
