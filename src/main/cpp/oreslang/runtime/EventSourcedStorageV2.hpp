@@ -25,6 +25,8 @@ using Digest = std::array<std::uint8_t, 32>;
 inline constexpr std::size_t MAX_BYTES = 1u << 20, MAX_ITEM = 64u << 10;
 /// Events, or effects, in one append.
 inline constexpr std::size_t MAX_EVENTS = 256;
+/// Streams that one commit can change.
+inline constexpr std::size_t MAX_STREAMS = 64;
 /// One read returns no more than this, and the event that reaches the limit.
 inline constexpr std::size_t MAX_PAGE_EVENTS = 1024, MAX_PAGE_BYTES = 8u << 20;
 /// The form of a saved state.
@@ -35,6 +37,11 @@ struct Error : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 [[noreturn]] inline void fail(const std::string& code) { throw Error(code); }
+/// An error of one part of a commit that changes several streams.
+struct PartError : Error {
+    std::size_t part;
+    PartError(std::size_t which, const std::string& code) : Error(code), part(which) {}
+};
 
 inline void put32(Bytes& out, std::uint64_t n) {
     if (n > UINT32_MAX) fail("TOO_LARGE");
@@ -332,6 +339,15 @@ template <class... Part> Digest digest(std::string_view name, const Part&... par
     (put(parts), ...);
     return sha256(out);
 }
+inline Digest digest_all(std::string_view name, const std::vector<Bytes>& parts) {
+    Bytes out(name.begin(), name.end());
+    out.push_back(0);
+    for (const Bytes& part : parts) {
+        put64(out, part.size());
+        out.insert(out.end(), part.begin(), part.end());
+    }
+    return sha256(out);
+}
 
 struct Event {
     /// 0 declares a type. Otherwise the enum case, counted from 1.
@@ -367,6 +383,26 @@ struct Append {
         return small && total <= MAX_BYTES;
     }
 };
+/// What one commit does to one of its streams.
+struct Part {
+    Bytes stream;
+    std::int64_t epoch = 0;
+    Append append;
+};
+/// The limits of one append hold for all parts together.
+inline bool fit_together(const std::vector<Part>& parts) {
+    std::size_t events = 0, effects = 0, bytes = parts.empty() ? 0 : parts[0].append.request.size();
+    for (const Part& part : parts) {
+        const Append& a = part.append;
+        if (!a.fits()) return false;
+        events += a.events.size();
+        effects += a.outbox.size();
+        bytes += a.reply.size();
+        for (const Event& event : a.events) bytes += event.payload.size();
+        for (const Bytes& item : a.outbox) bytes += item.size();
+    }
+    return events <= MAX_EVENTS && effects <= MAX_EVENTS && bytes <= MAX_BYTES;
+}
 struct Snapshot {
     std::int64_t version;
     std::uint32_t schema;
@@ -436,6 +472,13 @@ public:
     /// means that this command is not stored, also not by an earlier attempt. The saved
     /// state can be left out, because a start also works without it.
     virtual Receipt append(const Bytes& stream, std::int64_t epoch, const Append& append) = 0;
+    /// Stores one command that changes several streams, or nothing at all. The parts have
+    /// different streams, and the same operation and request. The result has one receipt for
+    /// each part, in their order. The errors are those of append(), and a PartError says
+    /// which part has the problem.
+    virtual std::vector<Receipt> append_all(const std::vector<Part>&) { fail("NOT_SUPPORTED"); }
+    /// The stored answers to append_all(), or nothing if the operation is new.
+    virtual std::optional<std::vector<Receipt>> find_operation_all(const std::vector<Part>&) { fail("NOT_SUPPORTED"); }
     /// Saves the state at the newest version, so that the next owner reads fewer events.
     virtual void save_snapshot(const Bytes& stream, std::int64_t epoch, std::int64_t version, const Bytes& state) = 0;
     /// Effects that are not confirmed, oldest first, after an entry and up to a limit.
@@ -529,7 +572,7 @@ public:
     std::optional<Receipt> find_operation(const Bytes& stream, std::int64_t epoch, const std::string& operation, const Bytes& request) override {
         return write([&] {
             owned(stream, epoch);
-            return lookup(stream, operation, request);
+            return lookup(stream, operation, request_digest(request));
         });
     }
 
@@ -537,23 +580,32 @@ public:
         if (!a.fits()) fail("TOO_LARGE");
         return write([&] {
             const Head now = owned(stream, epoch);
-            if (auto old = lookup(stream, a.operation, a.request)) return std::move(*old);
+            const Digest request = request_digest(a.request);
+            if (auto old = lookup(stream, a.operation, request)) return std::move(*old);
             if (now.head != a.expected) fail("VERSION_CONFLICT");
-            std::int64_t version = now.head;
-            Digest chain = now.digest;
-            for (const Event& event : a.events) {
-                chain = event_digest(chain, ++version, epoch, a.operation, event);
-                changed(Query(db_, "INSERT INTO events VALUES(?,?,?,?,?,?,?,?)").bind(stream).bind(version).bind(epoch).bind(a.operation)
-                            .bind(event.kind).bind(event.schema).bind(event.payload).bind(chain));
-            }
-            changed(Query(db_, "INSERT INTO operations VALUES(?,?,?,?,?,?)").bind(stream).bind(a.operation).bind(request_digest(a.request))
-                        .bind(version).bind(static_cast<std::int64_t>(a.events.size())).bind(a.reply));
-            std::int64_t position = 0;
-            for (const Bytes& item : a.outbox)
-                changed(Query(db_, "INSERT INTO outbox(stream,operation,position,payload) VALUES(?,?,?,?)").bind(stream).bind(a.operation).bind(position++).bind(item));
-            changed(Query(db_, "UPDATE streams SET head=?,digest=? WHERE id=?").bind(version).bind(chain).bind(stream));
-            if (a.snapshot) save(stream, epoch, version, chain, *a.snapshot);
-            return Receipt{version, a.reply, false};
+            return insert(stream, a, now, request);
+        });
+    }
+
+    std::vector<Receipt> append_all(const std::vector<Part>& parts) override {
+        if (!fit_together(parts)) fail("TOO_LARGE");
+        const Digest request = request_to_all(parts);
+        return write([&] {
+            const std::vector<Head> now = owned_all(parts);
+            if (auto old = lookup_all(parts, request)) return std::move(*old);
+            for (std::size_t i = 0; i < parts.size(); ++i)
+                if (now[i].head != parts[i].append.expected) throw PartError(i, "VERSION_CONFLICT");
+            std::vector<Receipt> out;
+            for (std::size_t i = 0; i < parts.size(); ++i) out.push_back(insert(parts[i].stream, parts[i].append, now[i], request));
+            return out;
+        });
+    }
+
+    std::optional<std::vector<Receipt>> find_operation_all(const std::vector<Part>& parts) override {
+        const Digest request = request_to_all(parts);
+        return write([&] {
+            owned_all(parts);
+            return lookup_all(parts, request);
         });
     }
 
@@ -696,11 +748,55 @@ private:
         if (!q.bind(stream).bind(version).row()) return std::nullopt;
         return q.digest(0);
     }
-    std::optional<Receipt> lookup(const Bytes& stream, const std::string& operation, const Bytes& request) {
+    std::optional<Receipt> lookup(const Bytes& stream, const std::string& operation, const Digest& request) {
         Query q(db_, "SELECT request,head,reply FROM operations WHERE stream=? AND operation=?");
         if (!q.bind(stream).bind(operation).row()) return std::nullopt;
-        if (q.digest(0) != request_digest(request)) fail("OPERATION_CONFLICT");
+        if (q.digest(0) != request) fail("OPERATION_CONFLICT");
         return Receipt{q.number(1), q.blob(2), true};
+    }
+
+    /// Writes all rows of one command.
+    Receipt insert(const Bytes& stream, const Append& a, const Head& now, const Digest& request) {
+        std::int64_t version = now.head;
+        Digest chain = now.digest;
+        for (const Event& event : a.events) {
+            chain = event_digest(chain, ++version, now.epoch, a.operation, event);
+            changed(Query(db_, "INSERT INTO events VALUES(?,?,?,?,?,?,?,?)").bind(stream).bind(version).bind(now.epoch).bind(a.operation)
+                        .bind(event.kind).bind(event.schema).bind(event.payload).bind(chain));
+        }
+        changed(Query(db_, "INSERT INTO operations VALUES(?,?,?,?,?,?)").bind(stream).bind(a.operation).bind(request)
+                    .bind(version).bind(static_cast<std::int64_t>(a.events.size())).bind(a.reply));
+        std::int64_t position = 0;
+        for (const Bytes& item : a.outbox)
+            changed(Query(db_, "INSERT INTO outbox(stream,operation,position,payload) VALUES(?,?,?,?)").bind(stream).bind(a.operation).bind(position++).bind(item));
+        changed(Query(db_, "UPDATE streams SET head=?,digest=? WHERE id=?").bind(version).bind(chain).bind(stream));
+        if (a.snapshot) save(stream, now.epoch, version, chain, *a.snapshot);
+        return Receipt{version, a.reply, false};
+    }
+    template <class Work> static auto in_part(std::size_t part, Work work) -> decltype(work()) {
+        try {
+            return work();
+        } catch (const Error& error) { throw PartError(part, error.what()); }
+    }
+    std::vector<Head> owned_all(const std::vector<Part>& parts) {
+        std::vector<Head> out;
+        for (std::size_t i = 0; i < parts.size(); ++i) out.push_back(in_part(i, [&] { return owned(parts[i].stream, parts[i].epoch); }));
+        return out;
+    }
+    /// All receipts, or nothing if there is none.
+    std::optional<std::vector<Receipt>> lookup_all(const std::vector<Part>& parts, const Digest& request) {
+        std::vector<Receipt> out;
+        std::size_t missing = parts.size();
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            auto found = in_part(i, [&] { return lookup(parts[i].stream, parts[i].append.operation, request); });
+            if (found) out.push_back(std::move(*found));
+            else if (missing == parts.size()) missing = i;
+        }
+        if (out.empty()) return std::nullopt;
+        // They were stored together, and the digest names all streams. So one that is
+        // missing was lost.
+        if (out.size() != parts.size()) throw PartError(missing, "CORRUPT_JOURNAL");
+        return out;
     }
 
     /// Nothing if there is none, or if it does not belong to the event that it names.
@@ -720,6 +816,21 @@ private:
 
     static Digest genesis(const Bytes& stream) { return digest("atto-journal-genesis-v1", stream); }
     static Digest request_digest(const Bytes& request) { return digest("atto-journal-request-v1", request); }
+    /// A digest of the request that covers all streams, in any order.
+    static Digest request_to_all(const std::vector<Part>& parts) {
+        if (parts.empty() || parts.size() > MAX_STREAMS) fail("INVALID_PARTS");
+        const Append& first = parts[0].append;
+        std::vector<Bytes> streams;
+        for (const Part& part : parts) {
+            if (part.append.operation != first.operation || part.append.request != first.request) fail("INVALID_PARTS");
+            streams.push_back(part.stream);
+        }
+        std::sort(streams.begin(), streams.end());
+        if (std::adjacent_find(streams.begin(), streams.end()) != streams.end()) fail("INVALID_PARTS");
+        const Digest request = request_digest(first.request);
+        streams.insert(streams.begin(), Bytes(request.begin(), request.end()));
+        return digest_all("atto-journal-request-to-all-v1", streams);
+    }
     static Digest event_digest(const Digest& previous, std::int64_t version, std::int64_t epoch, const std::string& operation, const Event& event) {
         return digest("atto-journal-event-v1", previous, version, epoch, operation, event.kind, event.schema, event.payload);
     }

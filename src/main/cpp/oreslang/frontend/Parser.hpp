@@ -675,6 +675,7 @@ struct Function {
     std::string c_export_u32_symbol;
     FunctionEffects declared_effects{};
     bool has_declared_effects = false;
+    bool declared_pure = false; // written `pure fnc`; checked by check_effects
     std::string return_sum;
     bool has_terminal_return = false;
     std::size_t return_offset = 0; // the final return marker, if there is one
