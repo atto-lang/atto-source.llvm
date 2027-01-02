@@ -201,6 +201,12 @@ split in the same way. Use none of the actors until the reply is there. An actor
 before stops all of them, because nobody knows then what is stored.
 `tests/event_sourced_transaction_v1_c_host.hpp` shows it.
 
+A compiler whose Atto programs call `transaction.commit` uses `atto_event_sourced_calls_run_v1`.
+It takes the requests of the library as text, opens the actors, and answers in text. All of it
+blocks, so call it from the thread that waits for the disk. If `atto_event_sourced_calls_answer_v1`
+returns 1, another program has an actor. Send the same request again after a short, random pause.
+`tests/event_sourced_calls_v1_c_calls.hpp` shows it.
+
 ## On the actor runtime
 
 `Actor` blocks its caller while it writes. `Service` in `EventSourcedServiceV1.hpp` runs
