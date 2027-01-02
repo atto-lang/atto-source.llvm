@@ -143,7 +143,7 @@ jobs:
       matrix:
         sanitize: ["0", "1"]
     env:
-      DEPLOY_COMMIT: aa3af2cc7cab3902e10904391ce449fa404eb529
+      DEPLOY_COMMIT: 4c15e6c3f4259c3e524cfb785bf77596aa3eb3e9
       # Also builds images for processes of this compiler, and says who sends what.
       CRANELIFT_COMMIT: 46da201a7ca0887798f8e765f659d308339c1fb5
     steps:
