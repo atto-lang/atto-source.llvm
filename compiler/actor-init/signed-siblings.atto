@@ -1,0 +1,53 @@
+define actor Counter as
+    init { int seed; int step; }
+    state { let int total; let int turns = 0; }
+    on_start(): void {
+        const data = self.take_init();
+        self.handle_state(critical-write |s| -> { s.total = data.seed + data.step; });
+        return;
+    }
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> {
+            s.total = s.total + mail.value;
+            s.turns = s.turns + 1;
+        });
+        if mail.value == 1 then
+            self.handle_state(critical-write |s| -> { s.total = s.total * 9223372036854775807; });
+        fi
+        // The failed message consumes sequence 1 but contributes no state.
+        val turns = self.handle_state(critical-read |s| -> s.turns);
+        if mail.sequence == 2 then
+            if turns != 2 then stdio.println(0); fi
+        else
+            if turns != 1 then stdio.println(0); fi
+        fi
+        stdio.println(self.handle_state(critical-read |s| -> s.total));
+        return;
+    }
+end
+
+define actor Sibling as
+    init { int seed; }
+    state { let int total; }
+    on_start(): void {
+        const data = self.take_init();
+        self.handle_state(critical-write |s| -> { s.total = data.seed; });
+        return;
+    }
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
+        stdio.println(self.handle_state(critical-read |s| -> s.total));
+        return;
+    }
+end
+
+pub fnc main(): int {
+    const ActorRef a = spawn Counter() with { init { step = -2; seed = 42; } };
+    val b = spawn Sibling() with { init { seed = -41; } };
+    a.send(4);
+    b.send(-1);
+    a.send(1);
+    b.send(2);
+    a.send(2);
+    return 0;
+}

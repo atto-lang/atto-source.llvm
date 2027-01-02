@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::process::{Command, Stdio};
 
-mod actor_init;
 mod target_native;
 #[cfg(atto_nominal_graph)]
 mod nominal_llvm_ir;
@@ -410,12 +409,31 @@ impl<'a> FunctionEmitter<'a> {
             TExpr::Spawn(..) | TExpr::Send { .. } if self.in_actor() => {
                 Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor that starts actors or sends messages".into())
             }
-            TExpr::Spawn(actor_type, _) => {
+            TExpr::Spawn(actor_type, values) => {
                 if self.program.actors.is_empty() {
                     return Err("E_UNSUPPORTED_NATIVE_ACTOR: no actor table".into());
                 }
                 let result = self.id("actor_ref");
-                self.instr(format!("%{result} = call i32 @atto_actor_spawn(i32 {actor_type})"));
+                let arity = self.program.actors.get(*actor_type as usize)
+                    .ok_or("E_INTERNAL: invalid actor type")?.start.map_or(0, |s| s.values);
+                if values.len() != arity as usize {
+                    return Err("E_INTERNAL: startup arity mismatch".into());
+                }
+                if values.is_empty() {
+                    self.instr(format!("%{result} = call i32 @atto_actor_spawn(i32 {actor_type})"));
+                } else {
+                    // Evaluate in source order, then pass SSA operands in
+                    // declaration order. Nested spawns cannot alias scratch.
+                    let mut args = vec![String::new(); values.len()];
+                    for (slot, value) in values {
+                        let arg = args.get_mut(*slot as usize).ok_or("E_INTERNAL: invalid startup slot")?;
+                        if !arg.is_empty() || value.ty != Type::Int {
+                            return Err("E_INTERNAL: invalid startup operand".into());
+                        }
+                        *arg = format!("i64 {}", self.expr(value)?);
+                    }
+                    self.instr(format!("%{result} = call i32 @atto_spawn_{actor_type}({})", args.join(", ")));
+                }
                 self.checked_actor_result(&format!("%{result}"), "i32", "0");
                 Ok(format!("%{result}"))
             }
@@ -1159,13 +1177,13 @@ fn compile_ir_impl_with_probes(
 ) -> Result<String, String> {
     match admit_ir_impl(source, profile, effect_profile, partitions.is_some(), qualified_export.is_some())? {
         AdmittedIr::Direct(ir) => Ok(ir),
-        AdmittedIr::Typed(typed, startup) => {
+        AdmittedIr::Typed(typed) => {
             let float_allowed = profile == LibraryProfile::Hosted && effect_profile.is_none();
             let entry = match qualified_export {
                 Some(export) => NativeEntry::Qualified(export),
                 None => NativeEntry::Process,
             };
-            emit_admitted_ir(&typed, startup.as_ref(), float_allowed, partitions, entry, emit_debug_probes)
+            emit_admitted_ir(&typed, float_allowed, partitions, entry, emit_debug_probes)
         }
     }
 }
@@ -1174,7 +1192,7 @@ fn compile_ir_impl_with_probes(
 /// themselves; `Typed` still needs LLVM emission.
 enum AdmittedIr {
     Direct(String),
-    Typed(atto_compiler::check::TProgram, Option<actor_init::Plan>),
+    Typed(atto_compiler::check::TProgram),
 }
 
 /// The single externally visible entry of an emitted module.
@@ -1282,13 +1300,9 @@ fn admit_ir_impl(
         let candidate = check::check_native_readonly_candidate(&program).map_err(|e| e.to_string())?;
         return native_readonly::emit(&program, &candidate).map(AdmittedIr::Direct);
     }
-    let mut toks = atto_compiler::module_lower::lower(toks).map_err(|e| e.to_string())?;
-    let startup = actor_init::lower(&mut toks).map_err(|d| d.to_string())?;
-    if startup.is_some() && (profile != LibraryProfile::Hosted || effect_profile.is_some()
-        || linked_http.is_some() || partitioned || exported || target_native::requires_target_link(&toks)) {
-        return Err("E_INIT_PROFILE: plain hosted actors required".into());
-    }
-    let mut program = if target_native::requires_target_link(&toks) {
+    let toks = atto_compiler::module_lower::lower(toks).map_err(|e| e.to_string())?;
+    let target_link = target_native::requires_target_link(&toks);
+    let mut program = if target_link {
         target_native::lower(&toks)?
     } else if profile == LibraryProfile::FreestandingCore && effect_profile.is_none() {
         let missing = unlowered_collection(&toks);
@@ -1299,6 +1313,7 @@ fn admit_ir_impl(
         atto_compiler::parser::Parser::new(toks).parse_program()
             .map_err(|e| missing.map_or_else(|| e.to_string(), str::to_owned))?
     };
+    let linked = linked_http.is_some();
     if let Some(library) = linked_http {
         // Merge independently checked source units at the AST boundary, not
         // by text concatenation. The normal typed checker enforces all call
@@ -1334,15 +1349,14 @@ fn admit_ir_impl(
     if !native_actor_mode && (!typed.imports.is_empty() || !typed.globals.is_empty()) {
         return Err("E_UNSUPPORTED_NATIVE_RUNTIME: standalone I/O and actor state require actor runtime".into());
     }
-    // This compiler lowers starting values itself, for one shape of actor
-    // (src/actor_init.rs). Without this check, other actors would compile
-    // to a program that never runs on_start.
-    if typed.actors.iter().any(|a| a.start.is_some()) {
-        return Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start outside the integer startup profile".into());
+    if typed.actors.iter().any(|actor| actor.start.is_some())
+        && (profile != LibraryProfile::Hosted || effect_profile.is_some()
+            || linked || partitioned || exported || target_link) {
+        return Err("E_INIT_PROFILE: plain hosted actors required".into());
     }
     for import in &typed.imports {
         if !native_actor_mode || !matches!(import,
-            Import::ActorSpawn | Import::ActorSend | Import::PrintI64 |
+            Import::ActorSpawn | Import::ActorSend | Import::ActorInitPut | Import::ActorInitGet | Import::PrintI64 |
             Import::PrintBool | Import::PrintNewline
         ) {
             return Err(format!("E_UNSUPPORTED_NATIVE_IMPORT: {import:?}"));
@@ -1358,15 +1372,12 @@ fn admit_ir_impl(
             return Err("E_UNSUPPORTED_NATIVE_ACTOR: every actor requires receive".into());
         }
     }
-    if startup.is_some() && (typed.actors.len() != 1 || typed.actors[0].inits.len() != 1) {
-        return Err("E_INIT_PROFILE: expected one initialized actor and one field".into());
-    }
     let main = typed.funcs.get(typed.main as usize)
         .ok_or("E_INTERNAL: main index not found")?;
     if !main.params.is_empty() || main.ret != Type::Int {
         return Err("E_UNSUPPORTED_NATIVE_MAIN: requires main(): int".into());
     }
-    Ok(AdmittedIr::Typed(typed, startup))
+    Ok(AdmittedIr::Typed(typed))
 }
 
 fn provider_index(typed: &atto_compiler::check::TProgram, symbol: &str, arity: usize) -> Result<usize, String> {
@@ -1383,7 +1394,7 @@ fn provider_index(typed: &atto_compiler::check::TProgram, symbol: &str, arity: u
 fn admit_provider_source(source: &str, symbol: &str, arity: usize)
     -> Result<atto_compiler::check::TProgram, String> {
     match admit_ir_impl(source, LibraryProfile::FreestandingCore, None, false, true)? {
-        AdmittedIr::Typed(typed, _) => {
+        AdmittedIr::Typed(typed) => {
             provider_index(&typed, symbol, arity)?;
             Ok(typed)
         }
@@ -1392,17 +1403,16 @@ fn admit_provider_source(source: &str, symbol: &str, arity: usize)
 }
 
 fn emit_provider_ir(typed: &atto_compiler::check::TProgram, symbol: &str, arity: usize) -> Result<String, String> {
-    emit_admitted_ir(typed, None, false, None, NativeEntry::Provider(symbol, arity), false)
+    emit_admitted_ir(typed, false, None, NativeEntry::Provider(symbol, arity), false)
 }
 
 fn emit_admitted_ir(
-    typed: &atto_compiler::check::TProgram, startup: Option<&actor_init::Plan>, float_allowed: bool,
+    typed: &atto_compiler::check::TProgram, float_allowed: bool,
     mut partitions: Option<&mut Vec<String>>,
     entry: NativeEntry<'_>, emit_debug_probes: bool,
 ) -> Result<String, String> {
     let native_actor_mode = !typed.actors.is_empty();
-    let startup_fn = startup.map(|plan| typed.funcs.iter().position(|f| f.name == plan.start())
-        .ok_or("E_INIT_PROFILE: missing startup")).transpose()?;
+    let has_start = typed.actors.iter().any(|actor| actor.start.is_some());
     let mut out = String::from(
         "; Atto scalar native AOT: checked typed frontend, direct LLVM IR, no guest interpreter\n\
          declare void @llvm.trap()\n\
@@ -1445,24 +1455,31 @@ fn emit_admitted_ir(
             symbols.push(symbol);
         }
     }
-    if startup.is_some() {
+    if has_start {
         out.push_str("declare void @atto_actor_overflow()\ndeclare i32 @atto_actor_spawn_init(i32, ptr, i32)\ndeclare i64 @atto_actor_input(i32)\n");
+        // A separate helper frame bounds scratch storage even inside loops.
+        for (kind, actor) in typed.actors.iter().enumerate() {
+            let Some(start) = actor.start else { continue };
+            let n = start.values;
+            let func = typed.funcs.get(start.func as usize).ok_or("E_INTERNAL: invalid on_start")?;
+            if n > 256 || func.params.len() != n as usize || func.params.iter().any(|p| *p != Type::Int)
+                || func.ret != Type::Void {
+                return Err("E_UNSUPPORTED_NATIVE_ACTOR: startup ABI mismatch".into());
+            }
+            if n == 0 { continue; }
+            let args = (0..n).map(|i| format!("i64 %arg{i}")).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(out, "define internal i32 @atto_spawn_{kind}({args}) {{\nentry:\n  %inputs = alloca i64, i32 {n}");
+            for i in 0..n {
+                let _ = writeln!(out, "  %p{i} = getelementptr i64, ptr %inputs, i32 {i}\n  store i64 %arg{i}, ptr %p{i}");
+            }
+            let _ = writeln!(out, "  %child = call i32 @atto_actor_spawn_init(i32 {kind}, ptr %inputs, i32 {n})\n  ret i32 %child\n}}");
+        }
     }
     for (idx, func) in typed.funcs.iter().enumerate() {
-        if let Some(order)=startup.and_then(|p|p.site(&func.name)) {
-            let params=(0..order.len()).map(|i|format!("i64 %arg{i}")).collect::<Vec<_>>().join(", ");
-            let _=writeln!(out,"define internal i32 @atto_func_{idx}({params}) {{\nentry:\n  %inputs = alloca i64, i32 {}",order.len());
-            for (i,slot) in order.iter().enumerate(){
-                let _=writeln!(out,"  %p{i} = getelementptr i64, ptr %inputs, i32 {slot}\n  store i64 %arg{i}, ptr %p{i}");
-            }
-            let _=writeln!(out,"  %child = call i32 @atto_actor_spawn_init(i32 0, ptr %inputs, i32 {})",order.len());
-            out.push_str("  %bad = icmp eq i32 %child, 0\n  br i1 %bad, label %fail, label %ok\nfail:\n  call void @llvm.trap()\n  unreachable\nok:\n  ret i32 %child\n}\n");
-            continue;
-        }
         let allow_float = float_allowed && partitions.is_none() && !native_actor_mode && matches!(entry, NativeEntry::Process);
         let mut emitter = FunctionEmitter::new(typed, func, allow_float)?;
         emitter.emit_debug_probes = emit_debug_probes;
-        emitter.initialized_actor = startup.is_some();
+        emitter.initialized_actor = has_start;
         if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
         let (body, direct_callees) = emitter.emit_with_callees(idx)?;
         if let Some(parts) = partitions.as_deref_mut() {
@@ -1486,17 +1503,6 @@ fn emit_admitted_ir(
         // Each actor receives a fresh instance arena and its state initializers
         // run on its own pthread stack. No static LLVM global stores exist.
         for (idx, actor) in typed.actors.iter().enumerate() {
-            if let (Some(plan),Some(start))=(startup,startup_fn) {
-                let _=writeln!(out,"define internal void @atto_func_{}() {{\nentry:",typed.funcs.len()+idx);
-                let mut args=Vec::new();
-                for slot in 0..plan.slots {
-                    let _=writeln!(out,"  %v{slot} = call i64 @atto_actor_input(i32 {slot})");
-                    args.push(format!("i64 %v{slot}"));
-                }
-                let _=writeln!(out,"  %initial = call i64 @atto_func_{start}({})",args.join(", "));
-                let _=writeln!(out,"  call void @atto_actor_state_store(i32 {}, i64 %initial)\n  ret void\n}}",actor.inits[0].0);
-                continue;
-            }
             let mut init = TFunc {
                 name: format!("$actor_init_{idx}"),
                 params: Vec::new(), ret: Type::Void, locals: Vec::new(),
@@ -1514,11 +1520,17 @@ fn emit_admitted_ir(
             let _ = writeln!(out, "    i32 {ai}, label %init_{ai}");
         }
         let _ = writeln!(out, "  ]");
-        for ai in 0..typed.actors.len() {
-            let _ = writeln!(out,
-                "init_{ai}:\n  call void @atto_func_{}()\n  ret void",
-                typed.funcs.len() + ai
-            );
+        for (ai, actor) in typed.actors.iter().enumerate() {
+            let _ = writeln!(out, "init_{ai}:\n  call void @atto_func_{}()", typed.funcs.len() + ai);
+            if let Some(start) = actor.start {
+                let mut args = Vec::new();
+                for i in 0..start.values {
+                    let _ = writeln!(out, "  %v{ai}_{i} = call i64 @atto_actor_input(i32 {i})");
+                    args.push(format!("i64 %v{ai}_{i}"));
+                }
+                let _ = writeln!(out, "  call void @atto_func_{}({})", start.func, args.join(", "));
+            }
+            out.push_str("  ret void\n");
         }
         out.push_str("init_invalid:\n  call void @llvm.trap()\n  unreachable\n}\n");
         out.push_str("define void @atto_actor_receive(i32 %kind, i64 %value, i64 %sequence) {\nentry:\n");
@@ -2069,7 +2081,7 @@ mod tests {
     }
 
     #[test]
-    fn on_start_outside_the_startup_profile_is_refused_not_skipped() {
+    fn checked_on_start_runs_after_field_initializers_for_each_actor_type() {
         let program = |init: &str, take: &str, with: &str| format!("define actor First as
               receive(ActorMail<int> mail): void {{ return; }}
             end
@@ -2082,8 +2094,10 @@ mod tests {
             pub fnc main(): int {{ val w = spawn Worker(){with}; w.send(1); return 0; }}");
         for source in [program("", "", ""),
             program("init { int seed; }", "const data = self.take_init();", " with { init { seed = 1; } }")] {
-            let error = compile_ir(&source).unwrap_err();
-            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start"), "{error}");
+            let ir = compile_ir(&source).unwrap();
+            let init = ir.split_once("init_1:").unwrap().1.split_once("ret void").unwrap().0;
+            assert_eq!(init.matches("call void @atto_func_").count(), 2, "{init}");
+            assert_eq!(init.contains("call i64 @atto_actor_input"), source.contains("take_init"));
         }
     }
 

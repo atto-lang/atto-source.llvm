@@ -64,7 +64,11 @@ fn field_name(tokens: &[Token], at: usize, binder: &str) -> Option<String> {
 }
 
 fn guard(write: bool, binder: &str) -> Result<Vec<Token>, String> {
-    crate::actor_init::state_guard(write, binder).map_err(|e| e.to_string())
+    let mode = if write { "write" } else { "read" };
+    let mut tokens = atto_compiler::lexer::lex(&format!("self.handle_state(critical-{mode} |{binder}| ->"))
+        .map_err(|e| e.to_string())?;
+    tokens.pop(); // The caller appends the body before EOF.
+    Ok(tokens)
 }
 
 /// Authenticate the concrete nominal actor field before erasing the binder.

@@ -33,6 +33,7 @@
 #define ATTO_MAILBOX_CAP 128u
 #define ATTO_ARENA_BYTES 65536u
 #define ATTO_STACK_BYTES 262144u
+#define ATTO_MAX_INPUTS 256u
 #define ATTO_STATE_SLOTS 1024u
 #define ATTO_STATE_BYTES (ATTO_STATE_SLOTS * 8u)
 #define ATTO_TICKET_SLOTS 256u
@@ -82,7 +83,7 @@ typedef struct Actor {
     /* Startup values: an immutable copy kept until the actor retires, and the
      * one-shot slot each incarnation consumes. */
     uint32_t snapshot_count, input_count, input_cursor;
-    int64_t snapshot[32], inputs[32];
+    int64_t snapshot[ATTO_MAX_INPUTS], inputs[ATTO_MAX_INPUTS];
     Mail messages[ATTO_MAILBOX_CAP];
     TicketSlot receipts[ATTO_TICKET_SLOTS];
     uint64_t next_ticket;
@@ -140,21 +141,30 @@ static void initialize(Actor *actor) {
 static void deliver(Actor *actor, Mail mail, int64_t sequence) {
 #ifdef ATTO_ACTOR_RESTART_LIMIT
     jmp_buf fault;
-    if (setjmp(fault)) {
+    if (actor->snapshot_count && !actor->tenant && !mail.receipt &&
+        actor->restarts < ATTO_ACTOR_RESTART_LIMIT) {
+        // Only the actor worker can touch this scalar arena. Preserve the
+        // last committed slots even if a later guard in this turn panics.
+        // The native frontend rejects heap references and actor-side sends.
+        uint8_t committed[ATTO_STATE_BYTES];
+        memcpy(committed, actor->arena, sizeof(committed));
+        if (setjmp(fault)) {
+            receiver_fault = NULL;
+            actor->restarts++;
+            // on_start is pure and all its effects are in the stored state.
+            // Never replay the failed message or rewind the mailbox sequence.
+            memset(actor->arena, 0, ATTO_ARENA_BYTES);
+            actor->arena_next = ATTO_STATE_BYTES;
+            memcpy(actor->arena, committed, sizeof(committed));
+            return;
+        }
+        receiver_fault = &fault;
+        atto_actor_receive(actor->type_id, mail.value, sequence);
         receiver_fault = NULL;
-        actor->restarts++;
-        actor->next_seq = 0;
-        initialize(actor);
         return;
     }
-    if (actor->snapshot_count && !actor->tenant && !mail.receipt &&
-        actor->restarts < ATTO_ACTOR_RESTART_LIMIT)
-        receiver_fault = &fault;
 #endif
     atto_actor_receive(actor->type_id, mail.value, sequence);
-#ifdef ATTO_ACTOR_RESTART_LIMIT
-    receiver_fault = NULL;
-#endif
 }
 
 static void *actor_worker(void *arg) {
@@ -207,7 +217,7 @@ static void *actor_worker(void *arg) {
  * high 16 bits are generation. No slot reuse before global shutdown. */
 static int32_t actor_spawn_scoped(int32_t type_id, uint64_t tenant,
                                   const int64_t *values, uint32_t n) {
-    if (n > 32 || (n && !values)) return 0;
+    if (n > ATTO_MAX_INPUTS || (n && !values)) return 0;
     if (active_actor) return 0; /* actor-child spawning not yet admitted */
     pthread_mutex_lock(&registry_lock);
     if (finishing || type_id < 0 || count >= ATTO_MAX_ACTORS) {

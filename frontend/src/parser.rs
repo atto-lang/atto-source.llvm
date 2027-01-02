@@ -2852,7 +2852,16 @@ impl Parser {
             self.advance();
             if kind == BindKind::Const { kind = BindKind::Val; }
         }
-        let (name, ty) = if let Some(ty) = prefix_ty {
+        // Only a direct spawn supplies the nominal type for a short
+        // `const ActorRef a = spawn Worker() ...` declaration.
+        let short_ref = kind == BindKind::Const && prefix_ty.is_none()
+            && self.is_word("ActorRef") && matches!(self.peek_at(1), Tok::Ident(_))
+            && *self.peek_at(2) == Tok::Assign && self.word_at(3) == Some("spawn");
+        let (name, ty) = if short_ref {
+            self.advance();
+            let (name, _) = self.ident("an actor reference name")?;
+            (name, None)
+        } else if let Some(ty) = prefix_ty {
             let (name, _) = self.ident("a variable name")?;
             (name, Some(ty))
         } else if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
@@ -2900,6 +2909,9 @@ impl Parser {
         } else {
             self.parse_bare_root(false)?
         };
+        if short_ref && !matches!(init.kind, ExprKind::Spawn(..)) {
+            return Err(Diagnostic::new(pos, "E_TYPE", "short ActorRef binding requires a direct spawn"));
+        }
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() {
                 bindings.push(pos);
