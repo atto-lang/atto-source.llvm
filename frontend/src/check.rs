@@ -41,6 +41,9 @@ pub enum Import {
     ActorSpawn,
     /// `actor_send(ref: i32, value: i64)`: enqueue one message
     ActorSend,
+    /// `actor_send_result(ref: i32, value: i64) -> i64`: the same, and say what
+    /// became of it: its sequence number, or minus the code of a `SendError`
+    ActorSendResult,
     /// `actor_init_put(value: i64, index: i32)`: a starting value for the next spawn
     ActorInitPut,
     /// `actor_init_get(index: i32) -> i64`: a starting value of this actor
@@ -48,7 +51,7 @@ pub enum Import {
 }
 
 impl Import {
-    pub const ALL: [Import; 9] = [
+    pub const ALL: [Import; 10] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
@@ -56,6 +59,7 @@ impl Import {
         Import::PrintF64,
         Import::ActorSpawn,
         Import::ActorSend,
+        Import::ActorSendResult,
         Import::ActorInitPut,
         Import::ActorInitGet,
     ];
@@ -68,6 +72,7 @@ impl Import {
             Import::PrintF64 => "print_f64",
             Import::ActorSpawn => "actor_spawn",
             Import::ActorSend => "actor_send",
+            Import::ActorSendResult => "actor_send_result",
             Import::ActorInitPut => "actor_init_put",
             Import::ActorInitGet => "actor_init_get",
         }
@@ -171,10 +176,12 @@ pub enum TExpr {
     /// start an actor of the given type with these `(index, value)` starting
     /// values. They are evaluated in this order, which is the source's.
     Spawn(u32, Vec<(u32, TE)>),
-    /// enqueue `value` (int, or bool widened to i64) on an actor's mailbox
+    /// enqueue `value` (int, or bool widened to i64) on an actor's mailbox.
+    /// With `answer` it gives a `SendResult`, else nothing.
     Send {
         target: Box<TE>,
         value: Box<TE>,
+        answer: bool,
     },
     /// print an object; `tmp` is an i32 scratch local holding it
     PrintObj {
@@ -230,6 +237,9 @@ pub enum TStmt {
     Block(Vec<TStmt>),
     /// a path the checker proved impossible (after an exhaustive match)
     Unreachable,
+    /// Debug-build statement site, present only after `check_with_debug_sites`.
+    /// It observes the named scalar slots and never changes them.
+    DebugSite { pos: Pos, visible: Vec<(String, u32, Type)> },
 }
 
 #[derive(Clone, Debug)]
@@ -374,6 +384,7 @@ struct Globals<'a> {
     type_names: &'a [(String, Pos)],
     native_readonly_candidate: bool,
     native_portable_provider_candidate: bool,
+    debug_sites: bool,
 }
 
 /// Where the code being checked lives.
@@ -486,6 +497,22 @@ impl Globals<'_> {
     }
 }
 
+/// The codes of a `SendError` and what its `message` says. The codes are those
+/// of the general actors in NativeSourceMailActorsV1.h; programs must not depend
+/// on the words.
+const SEND_ERRORS: [(i64, &str); 3] = [
+    (2, "CLOSED: the actor is stopping"),
+    (1, "FULL: the mailbox is full"),
+    (3, "TERMINATED: the actor has ended"),
+];
+
+/// Whether a `SendResult` is `Ok`, or with `want` false, whether it is `Err`.
+fn send_accepted(result: TE, want: bool) -> TE {
+    let zero = TE { e: TExpr::I64(0), ty: Type::Int };
+    let op = if want { BinOp::Ge } else { BinOp::Lt };
+    TE { e: TExpr::Bin(op, Box::new(TE { ty: Type::Int, ..result }), Box::new(zero)), ty: Type::Bool }
+}
+
 /// Resolve parser type names against the declaration tables.
 fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[EnumDecl], actors: &[String]) -> R<Type> {
     Ok(match t {
@@ -498,6 +525,12 @@ fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[E
                 Type::Class(c as u32)
             } else if let Some(e) = enums.iter().position(|e| e.name == *n) {
                 Type::Enum(e as u32)
+            } else if let Some(t) = [Type::SendResult, Type::SendAck, Type::SendError].into_iter().find(|t| t.name() == n) {
+                let taken = |name: &str| classes.iter().chain(actors).any(|c| c == name) || enums.iter().any(|e| e.name == name);
+                if t == Type::SendResult && (taken("Ack") || taken("SendError")) {
+                    return Err(Diagnostic::new(*pos, "E_UNSUPPORTED_TYPE", format!("{n} in a file that declares its own Ack or SendError")));
+                }
+                t
             } else if actors.iter().any(|a| a == n) {
                 return Err(type_err(*pos, format!("'{n}' is an actor; its references have type ActorRef<{n}>")));
             } else {
@@ -711,7 +744,13 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
-    check_impl(p, false, false)
+    check_impl(p, false, false, false)
+}
+
+/// The ordinary checker plus one `TStmt::DebugSite` before each statement.
+/// Acceptance, slots and every other statement are the same as `check`.
+pub fn check_with_debug_sites(p: &Program) -> R<TProgram> {
+    check_impl(p, false, false, true)
 }
 
 /// Candidate typed tree only; whole-tree native admission must follow.
@@ -719,7 +758,7 @@ pub fn check(p: &Program) -> R<TProgram> {
 /// the closed readonly stack-object profile before emitting any artifact.
 /// Never select this candidate checker for ordinary browser or native code.
 pub fn check_native_readonly_candidate(p: &Program) -> R<TProgram> {
-    check_impl(p, true, false)
+    check_impl(p, true, false, false)
 }
 
 /// Candidate typed tree for the closed native scalar status/out provider only.
@@ -748,9 +787,9 @@ pub fn check_native_portable_provider_candidate(p: &Program) -> R<TProgram> {
         }
     }
     if !closed(e, 0, &mut 0) { return Err(deny()); }
-    check_impl(p, false, true)
+    check_impl(p, false, true, false)
 }
-fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_provider_candidate: bool) -> R<TProgram> {
+fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_provider_candidate: bool, debug_sites: bool) -> R<TProgram> {
     // Independently validate source and synthesized parameter metadata.
     // Inspect ASTs independently of parsing, including generated signatures.
     let params = p.funcs.iter().flat_map(|f| f.params.iter())
@@ -1235,6 +1274,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_prov
         type_names: tn,
         native_readonly_candidate,
         native_portable_provider_candidate,
+        debug_sites,
     };
 
     let nested_root_type = |t: Type| matches!(t, Type::Class(ci)
@@ -1915,6 +1955,7 @@ impl StartCheck<'_> {
                     false
                 }
                 TStmt::Break | TStmt::Continue | TStmt::Unreachable => false,
+                TStmt::DebugSite { .. } => true,
                 _ => return Err(self.only_state()),
             };
             if !goes_on {
@@ -1933,7 +1974,8 @@ impl StartCheck<'_> {
         let effect = any_in(e, &|n| !matches!(n.e,
             TExpr::I64(_) | TExpr::Bool(_) | TExpr::Local(_) | TExpr::GlobalGet(_) | TExpr::Neg(_) | TExpr::Not(_)
             | TExpr::Bin(..) | TExpr::Xor(..) | TExpr::Ternary(..) | TExpr::InlineTask { .. }));
-        let writes = any_in(e, &|n| matches!(&n.e, TExpr::InlineTask { body, .. } if !body.is_empty()));
+        let writes = any_in(e, &|n| matches!(&n.e, TExpr::InlineTask { body, .. }
+            if body.iter().any(|s| !matches!(s, TStmt::DebugSite { .. }))));
         if effect || writes {
             return Err(self.only_state());
         }
@@ -1966,7 +2008,7 @@ fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
         }
         TStmt::ForIn { source, body, .. } => any_in(source, f) || any_in_stmts(body, f),
         TStmt::Block(b) => any_in_stmts(b, f),
-        TStmt::Return(None) | TStmt::Break | TStmt::Continue | TStmt::Unreachable => false,
+        TStmt::Return(None) | TStmt::Break | TStmt::Continue | TStmt::Unreachable | TStmt::DebugSite { .. } => false,
     })
 }
 
@@ -1988,7 +2030,7 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::AdtPropagate { source, .. } => any_in(source, f),
         TExpr::Print { value, .. } | TExpr::PrintStrVal { value, .. } => any_in(value, f),
         TExpr::FieldGet { obj, .. } | TExpr::PrintObj { obj, .. } => any_in(obj, f),
-        TExpr::Send { target, value } => any_in(target, f) || any_in(value, f),
+        TExpr::Send { target, value, .. } => any_in(target, f) || any_in(value, f),
         TExpr::Spawn(_, values) => values.iter().any(|(_, v)| any_in(v, f)),
         _ => false,
     }
@@ -2172,6 +2214,7 @@ impl<'a> FnCx<'a> {
                 cond.ty == Type::Bool && Self::pure_inline_scalar_value(cond)
                     && Self::pure_inline_scalar_body(branch))
                 && otherwise.as_ref().is_none_or(|x| Self::pure_inline_scalar_body(x)),
+            TStmt::DebugSite { .. } => true,
             _ => false,
         })
     }
@@ -2208,7 +2251,7 @@ impl<'a> FnCx<'a> {
         }
         let TStmt::If(arms, None) = prior? else { return None; };
         let [(condition, body)] = arms.as_slice() else { return None; };
-        if !matches!(body.as_slice(), [TStmt::Return(Some(_))]) {
+        if !matches!(body.as_slice(), [TStmt::Return(Some(_))] | [TStmt::DebugSite { .. }, TStmt::Return(Some(_))]) {
             return None;
         }
         let TExpr::Bin(BinOp::Le, left, right) = &condition.e else { return None; };
@@ -2225,14 +2268,48 @@ impl<'a> FnCx<'a> {
 
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
         let mut checked = Vec::with_capacity(body.len());
+        let mut last_site = None;
         for stmt in body {
             let fact = self.positive_parameter_after(checked.last(), stmt);
             let previous = std::mem::replace(&mut self.return_divisor, fact);
+            // One source statement may have been parsed into several; it is one site.
+            let site = self.debug_site(stmt).filter(|s| match s {
+                TStmt::DebugSite { pos, .. } => last_site.replace(*pos) != Some(*pos),
+                _ => true,
+            });
             let result = self.stmt(stmt);
             self.return_divisor = previous;
+            checked.extend(site);
             checked.push(result?);
         }
         Ok(checked)
+    }
+
+    /// Scalars a debugger may read before `stmt` runs, innermost binding first.
+    fn debug_site(&self, stmt: &Stmt) -> Option<TStmt> {
+        if !self.g.debug_sites { return None; }
+        let pos = match stmt {
+            Stmt::Bind { pos, .. } | Stmt::Assign { pos, .. } | Stmt::FieldAssign { pos, .. }
+            | Stmt::If { pos, .. } | Stmt::While { pos, .. } | Stmt::Loop { pos, .. }
+            | Stmt::For { pos, .. } | Stmt::ForIn { pos, .. } | Stmt::Match { pos, .. } => *pos,
+            Stmt::Throw(_, pos) | Stmt::Yield(_, pos) | Stmt::YieldFrom(_, pos)
+            | Stmt::Return(_, pos) | Stmt::Break(pos) | Stmt::Continue(pos) => *pos,
+            Stmt::Expr(e) => e.pos,
+            _ => return None,
+        };
+        let mut visible: Vec<(String, u32, Type)> = Vec::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for l in self.scopes.iter().rev().flat_map(|s| s.iter().rev()) {
+            // A name hides the outer one of the same name, also when its own value cannot be shown.
+            if !seen.insert(&l.name) { continue; }
+            // Compiler-made names contain '$' or start with NUL.
+            let made = l.name.contains('$') || l.name.starts_with('\0');
+            if !made && !l.state && l.mail != START_VALUES && matches!(l.ty, Type::Int | Type::Bool) {
+                visible.push((l.name.clone(), l.slot, l.mail.unwrap_or(l.ty)));
+            }
+        }
+        visible.reverse();
+        Some(TStmt::DebugSite { pos, visible })
     }
 
     fn cond(&mut self, e: &Expr, what: &str) -> R<TE> {
@@ -2368,6 +2445,13 @@ impl<'a> FnCx<'a> {
                         "discarding an unclosed generator handle is prohibited"));
                 }
                 match v.e {
+                    // Nobody reads the answer, so the program needs no host
+                    // that can give one.
+                    TExpr::Send { target, value, answer: true } => {
+                        let asked = self.imports.iter_mut().rev().find(|i| **i == Import::ActorSendResult);
+                        *asked.expect("a send registers its import") = Import::ActorSend;
+                        TStmt::Expr(TE { e: TExpr::Send { target, value, answer: false }, ty: Type::Void })
+                    }
                     // A guard used as a statement is just its statements.
                     TExpr::InlineTask { body, value: None } if matches!(e.kind, ExprKind::HandleState { .. }) =>
                         TStmt::Block(body),
@@ -2544,7 +2628,7 @@ impl<'a> FnCx<'a> {
             lowered = a;
             lowered.as_slice()
         } else { arms };
-        if matches!(sty, Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr) {
+        if matches!(sty, Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr | Type::SendResult) {
             return self.match_adt(subj, arms, pos);
         }
         if !matches!(sty, Type::Int | Type::Bool | Type::Enum(_) | Type::Float | Type::Str) {
@@ -2862,7 +2946,7 @@ impl<'a> FnCx<'a> {
             Type::Int => scalar(compare(BinOp::Ne, int(0))),
             Type::OptionInt | Type::OptionResultIntStr =>
                 Ok((Pattern::Adt("Some".into(), Some(binding.into())), None)),
-            Type::ResultIntStr =>
+            Type::ResultIntStr | Type::SendResult =>
                 Ok((Pattern::Adt("Ok".into(), Some(binding.into())), None)),
             _ => Err(type_err(pos, "conditional return requires bool, int or an admitted Option/Result carrier")),
         }
@@ -2909,6 +2993,8 @@ impl<'a> FnCx<'a> {
                     let (tag, needed) = match (sty, name.as_str()) {
                         (Type::ResultIntStr, "Ok") => (0, Some(Type::Int)),
                         (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
+                        (Type::SendResult, "Ok") => (0, Some(Type::SendAck)),
+                        (Type::SendResult, "Err") => (1, Some(Type::SendError)),
                         (Type::OptionInt, "None") => (0, None),
                         (Type::OptionInt, "Some") => (1, Some(Type::Int)),
                         (Type::OptionResultIntStr, "None") => (0, None),
@@ -2933,9 +3019,9 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH",
                     format!("unreachable match arm {}: variant already covered", i + 1)));
             }
-            let test = key.map(|tag| TE {
-                e: TExpr::AdtIs { obj: Box::new(get()), tag: tag as u32 },
-                ty: Type::Bool,
+            let test = key.map(|tag| {
+                if sty == Type::SendResult { return send_accepted(get(), tag == 0); }
+                TE { e: TExpr::AdtIs { obj: Box::new(get()), tag: tag as u32 }, ty: Type::Bool }
             });
             self.scopes.push(Vec::new());
             let r = (|| -> R<(TE, Vec<TStmt>)> {
@@ -2945,6 +3031,8 @@ impl<'a> FnCx<'a> {
                     let slot = self.declare(name, ty, false, arm.pos)?;
                     let value = if key.is_none() {
                         get()
+                    } else if sty == Type::SendResult {
+                        TE { ty, ..get() }
                     } else {
                         TE { e: TExpr::AdtPayload(Box::new(get())), ty }
                     };
@@ -3609,7 +3697,8 @@ impl<'a> FnCx<'a> {
                             ),
                         ));
                     }
-                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr) {
+                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr
+                        | Type::SendResult | Type::SendAck | Type::SendError) {
                         return Err(Diagnostic::new(
                             pos,
                             "E_UNSUPPORTED",
@@ -4196,8 +4285,39 @@ impl<'a> FnCx<'a> {
                 "E_PRIVATE",
                 "actor fields are private mailbox-owned state; communicate with send(...)",
             )),
+            Type::SendAck if name == "sequence" => Ok(TE { ty: Type::Int, ..obj }),
+            Type::SendError if name == "code" => Ok(TE {
+                e: TExpr::Bin(BinOp::Sub, Box::new(TE { e: TExpr::I64(0), ty: Type::Int }), Box::new(TE { ty: Type::Int, ..obj })),
+                ty: Type::Int,
+            }),
+            Type::SendError if name == "message" => self.send_error_message(obj, pos),
+            Type::SendResult if matches!(name, "is_ok" | "is_err") =>
+                Err(type_err(pos, format!("'{name}' is a method; call it with ()"))),
             t => Err(type_err(pos, format!("{} has no member '{name}'", self.tn(t)))),
         }
+    }
+
+    /// The text for the code of a `SendError`, which is read once.
+    fn send_error_message(&mut self, error: TE, pos: Pos) -> R<TE> {
+        let tmp = self.temp(Type::Int, pos)?;
+        let mut text = None;
+        for (code, words) in SEND_ERRORS {
+            let (offset, len) = self.string(words, pos)?;
+            let words = TE { e: TExpr::StrConst(offset, len), ty: Type::Str };
+            text = Some(match text {
+                None => words,
+                Some(others) => {
+                    let code = TE { e: TExpr::I64(-code), ty: Type::Int };
+                    let read = TE { e: TExpr::Local(tmp), ty: Type::Int };
+                    let is = TE { e: TExpr::Bin(BinOp::Eq, Box::new(read), Box::new(code)), ty: Type::Bool };
+                    TE { e: TExpr::Ternary(Box::new(is), Box::new(words), Box::new(others)), ty: Type::Str }
+                }
+            });
+        }
+        Ok(TE {
+            e: TExpr::InlineTask { body: vec![TStmt::Set(tmp, TE { ty: Type::Int, ..error })], value: text.map(Box::new) },
+            ty: Type::Str,
+        })
     }
 
     fn field_get(&mut self, obj: TE, name: &str, pos: Pos) -> R<TE> {
@@ -4412,14 +4532,19 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
-                self.imports.push(Import::ActorSend);
+                self.imports.push(Import::ActorSendResult);
                 Ok(TE {
                     e: TExpr::Send {
                         target: Box::new(recv),
                         value: Box::new(v),
+                        answer: true,
                     },
-                    ty: Type::Void,
+                    ty: Type::SendResult,
                 })
+            }
+            Type::SendResult if matches!(name, "is_ok" | "is_err") => {
+                self.arity(name, 0, args.len(), pos)?;
+                Ok(send_accepted(recv, name == "is_ok"))
             }
             t => Err(type_err(pos, format!("{} has no method '{name}'", self.tn(t)))),
         }
