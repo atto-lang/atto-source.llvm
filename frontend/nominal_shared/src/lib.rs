@@ -1,5 +1,10 @@
 //! Source-only nominal graph frontend, pinned from the Atto Cranelift compiler.
 //! Native backends independently lower the checked source graph.
+mod event_sourced_calls;
+/// The reader of event-sourced actors. It is this repository's own, and Cranelift has a copy.
+mod event_sourced_reader {
+    pub(crate) use atto_compiler::event_sourced;
+}
 mod frontend;
 mod functional_pipelines;
 mod index_nominal_v1;
@@ -8,7 +13,7 @@ mod module_names;
 mod sha256;
 
 pub use frontend::nominal::{
-    ERROR_SCHEMA, ERROR_HAS_FIELDS, IO_ERROR_SCHEMA, DB_ERROR_SCHEMA, SELECT_RESULT_SCHEMA, CliOp, SupervisorSelection, ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA, PIPE_ERROR_SCHEMA, RESULT_SCHEMAS, PipeActorSignature, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA, ActorInterface, ActorKind, ActorSignature, ActorStateField, ActorType, Binary, CoverSite, DoubleOp, Function, MailDefault, MailField, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY, FlatShape, HttpOp, BytesOp, NioOp, NIO_PAIR_SCHEMA, Instruction, StreamStage, TrapLayers, LoopScratch, ProcessOp,
+    ERROR_SCHEMA, ERROR_HAS_FIELDS, IO_ERROR_SCHEMA, DB_ERROR_SCHEMA, SELECT_RESULT_SCHEMA, CliOp, SupervisorSelection, ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA, PIPE_ERROR_SCHEMA, RESULT_SCHEMAS, PipeActorSignature, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA, ActorInterface, ActorKind, Reference, ActorSignature, ActorStateField, ActorType, Binary, CoverSite, DoubleOp, Function, MailDefault, MailField, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY, FlatShape, HttpOp, BytesOp, NioOp, NIO_PAIR_SCHEMA, Instruction, StreamStage, TrapLayers, LoopScratch, ProcessOp,
     Program, Says, TaskSignature, Ty, Unary, Value, Widths, actor_messages, actor_outside, actor_sites, loop_can_exit, check, parse, parse_covered,
 };
 pub use functional_pipelines::{LinkedImportKind, LinkedUnit};

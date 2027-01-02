@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift b2fc9bf040d2.
+//! Nominal graph SSA planning pinned from atto-source.cranelift ab5492a5fc0d.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -31,7 +31,7 @@ mod cli;
 use cli::CliImports;
 #[path = "nominal_nio_native.rs"]
 mod nio;
-use nio::{EnvImports, FileImports, NioImports};
+use nio::{DurableCallImports, EnvImports, FileImports, NioImports};
 #[path = "nominal_actor_native.rs"]
 mod generic_actor;
 #[path = "nominal_thread_native.rs"]
@@ -242,6 +242,7 @@ struct Imports<T> {
     channel_start: Option<ChannelStartImports<T>>,
     nio: Option<NioImports<T>>,
     files: Option<FileImports<T>>,
+    durable_calls: Option<DurableCallImports<T>>,
     env: Option<EnvImports<T>>,
     mail: Option<MailImports<T>>,
 }
@@ -361,6 +362,10 @@ impl Imports<FuncId> {
         let files = program
             .uses_files
             .then(|| FileImports::declare(module))
+            .transpose()?;
+        let durable_calls = program
+            .uses_durable_calls
+            .then(|| DurableCallImports::declare(module))
             .transpose()?;
         let env = program
             .uses_env
@@ -503,6 +508,7 @@ impl Imports<FuncId> {
             channel_start,
             nio,
             files,
+            durable_calls,
             env,
             mail,
         })
@@ -532,6 +538,10 @@ impl Imports<FuncId> {
             .files
             .as_ref()
             .map(|files| files.references(module, ctx));
+        let durable_calls = self
+            .durable_calls
+            .as_ref()
+            .map(|calls| calls.references(module, ctx));
         let channel_start = self
             .channel_start
             .map(|start| start.references(module, ctx));
@@ -550,6 +560,7 @@ impl Imports<FuncId> {
             channel_start,
             nio,
             files,
+            durable_calls,
             env,
             mail,
             begin: reference(self.begin),
@@ -1556,16 +1567,6 @@ impl Lower<'_, '_> {
                 let equals = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, *expected);
                 self.builder.ins().uextend(I64, equals)
             }
-            Guest::SumUnwrapOr(schema, sum, fallback) => {
-                let sum = self.expression(sum)?;
-                let fallback = self.expression(fallback)?;
-                let tag = self.sum_tag(*schema, sum);
-                let schema = constant(self.builder, *schema);
-                let field = constant(self.builder, 1);
-                let value = call(self.builder, self.imports.get, &[sum, schema, field]);
-                let some = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, 1);
-                self.builder.ins().select(some, value, fallback)
-            }
             Guest::SumUnwrap(schema, expected, sum) => {
                 let sum = self.expression(sum)?;
                 let tag = self.sum_tag(*schema, sum);
@@ -2475,7 +2476,6 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
         | Guest::ArrayGet(left, right)
         | Guest::ArrayGetCopy(_, left, right)
         | Guest::ProductIndex(_, _, left, right)
-        | Guest::SumUnwrapOr(_, left, right)
         | Guest::ArrayAdd(left, right, _)
         | Guest::FlatArrayAdd(_, left, right)
         | Guest::StartsWith(left, right)
