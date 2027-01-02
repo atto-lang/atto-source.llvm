@@ -14,8 +14,7 @@ define actor Log as
   receive(ActorMail<int> mail): void { stdio.println("told " + to_string(mail.value)); }
 end
 define actor Worker as
-  let ActorRef<Log> log;
-  let int kept = 0;
+  state { let ActorRef<Log> log; let int kept = 0; }
   init(ActorRef<Log> log): void using state.write { self.handle_state(critical-write |s| -> { s.log = log; }); }
   on_start(): void using state.read {
     val kept = self.handle_state(critical-read |s| -> s.kept);

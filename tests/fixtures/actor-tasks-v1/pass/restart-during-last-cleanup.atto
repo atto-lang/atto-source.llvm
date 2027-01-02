@@ -5,7 +5,7 @@
 // The same, when nothing follows the finally: the receive returns, and its last
 // turn is kept.
 define actor Worker as
-  let int open = 0;
+  state { let int open = 0; }
   susp receive(ActorMail<int> mail): void using state.read, state.write {
     if mail.value == 2 do stdio.println("boom"); throw! new Error("asked"); fi
     if mail.value == 3 do
