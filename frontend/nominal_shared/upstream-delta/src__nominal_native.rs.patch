@@ -59,57 +59,62 @@
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -610,3 +612,3 @@
+@@ -591,2 +593,4 @@
+     program: &'a Program,
++    /// The functions that each function calls itself.
++    edges: &'a [Vec<usize>],
+     lifetimes: &'a array_lifetime::ArrayLifetimes,
+@@ -610,3 +614,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -627,3 +629,3 @@
+@@ -627,3 +631,3 @@
  fn serve_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -647,3 +649,3 @@
+@@ -647,3 +651,3 @@
  fn task_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -678,3 +680,3 @@
+@@ -678,3 +682,3 @@
  fn v2_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -729,2 +731,3 @@
+@@ -729,2 +733,3 @@
  /// What a function does with `Instruction::Cover`.
 +#[allow(dead_code)] // this backend refuses coverage and call counters
  #[derive(Clone, Copy)]
-@@ -757,3 +760,3 @@
+@@ -757,3 +762,3 @@
              let counter = row * 3 + event as u32;
 -            crate::linked_native::count_to(builder, base, counter, CALLS_MAX);
 +            unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter} {CALLS_MAX}");
          }
-@@ -1360,4 +1363,3 @@
+@@ -1360,4 +1365,3 @@
                      Binary::Rem | Binary::Mod => {
 -                        let valid = self.builder.ins().icmp_imm_s(IntCC::NotEqual, rhs, 0);
 -                        self.check(valid, Reason::ZeroDivisor);
 +                        self.fault_unless(rhs, control::ZERO_DIVISOR);
                          // MIN rem -1 is 0, but a native remainder may trap on
-@@ -2096,3 +2098,3 @@
+@@ -2096,3 +2100,3 @@
                  let counter = order[site as usize];
 -                crate::linked_native::count_hit(self.builder, base, counter);
 +                unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
              }
-@@ -2598,3 +2600,3 @@
+@@ -2598,3 +2602,3 @@
  fn emit_function(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2935,3 +2937,3 @@
+@@ -2935,3 +2939,3 @@
  fn emit_wrapper(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3032,82 +3034,18 @@
+@@ -3032,82 +3036,18 @@
  
 -fn object_module() -> Result<ObjectModule, String> {
 -    let mut flags = settings::builder();
@@ -204,7 +209,7 @@
 +    let (_, code) = build(program, |_| Ok(Counters::Refused))?;
 +    Ok(code.ok_or("E_ACTOR_CODE: the program has no general actors")?.to_string())
  }
-@@ -3116,5 +3054,13 @@
+@@ -3116,5 +3056,13 @@
      program: &Program,
 -    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 -) -> Result<Vec<u8>, String> {
@@ -221,11 +226,15 @@
 +) -> Result<(IrModule, Option<actor_code::ActorCode>), String> {
 +    let mut module = IrModule::new();
      if module.target_config().pointer_type() != I64 {
-@@ -3379,2 +3325,3 @@
+@@ -3359,2 +3307,3 @@
+         program,
++        edges: &edges,
+         lifetimes: &lifetimes,
+@@ -3379,2 +3328,3 @@
      }
 +    let mut code = None;
      if hosted {
-@@ -3384,2 +3331,10 @@
+@@ -3384,2 +3334,10 @@
              mail::emit_descriptors(&mut module, &graph, program)?;
 +            let mut recorder = actor_code::Recorder::default();
 +            for (id, function) in module.functions() {
@@ -236,7 +245,7 @@
 +            }
 +            code = Some(mail::emit_code(&mut module, &recorder, program)?);
          }
-@@ -3392,4 +3347,3 @@
+@@ -3392,4 +3350,3 @@
      }
 -    module.close()?;
 -    module.finish().emit().map_err(|e| e.to_string())

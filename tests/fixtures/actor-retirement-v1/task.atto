@@ -1,0 +1,27 @@
+// Tasks of two receives wait when a third receive fails. They keep their frames in
+// the heap of the actor, so they end with it: no task goes on, and none holds it.
+define actor Worker receives int as
+  susp receive(ActorMail<int> mail): void {
+    val int n = mail.value;
+    if n eq 3 { await process.sleep_async(20); panic! new Error("crash"); }
+    if n eq 4 { stdio.println("next"); return; }
+    val String text = "task " + to_string(n);
+    val t = task<int> {
+      try { await process.sleep_async(200); stdio.println(text + " goes on"); } finally { stdio.println(text + " cleans up"); }
+      return 1;
+    };
+    val int one = await t;
+    stdio.println(text + " was awaited");
+    return;
+  }
+end
+pub susp fnc main(): int {
+  val worker = await spawn Worker();
+  for (let int i = 1; i < 5; set i <- i + 1) { worker.send(i); }
+  await process.sleep_async(400);
+  worker.send(4);
+  stop! worker;
+  await worker.get_done();
+  stdio.println("worker done");
+  return 0;
+}

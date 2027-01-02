@@ -1,0 +1,32 @@
+// An actor ends while a thread that it started still reads its argument. One
+// thread may run at a time here, so that main can tell it is still running.
+fnc spin(String text): int {
+  val String same_text = "what the thread reads, message 1";
+  let int same = 0;
+  for (let int i = 0; i < ROUNDS; set i <- i + 1) {
+    if text eq same_text do set same <- same + 1; fi
+  }
+  return same;
+}
+fnc small(int n): int { return n + 1; }
+define actor Worker receives int as
+  susp receive(ActorMail<int> mail): void {
+    let handle = thread.create(spin, "what the thread reads, message " + to_string(mail.value)).run();
+    if mail.value eq 1 { panic! new Error("crash"); }
+    val int same = await handle.join();
+    return;
+  }
+end
+susp fnc another(): int { return await thread.create(small, 1).run().join(); }
+pub susp fnc main(): int {
+  val worker = await spawn Worker();
+  worker.send(1);
+  stop! worker;
+  await worker.get_done();
+  stdio.println("worker done");
+  match trap! await another() over
+    on Ok(value) -> { stdio.println("thread over"); }
+    on Err(failure) -> { stdio.println(failure.message); }
+  end
+  return 0;
+}

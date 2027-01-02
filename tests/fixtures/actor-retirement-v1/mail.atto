@@ -1,0 +1,33 @@
+// Mail of an actor that fails at messages 0, 100 and 200. The first failure
+// waits until 150 messages are queued; the others are sent during the failures.
+define actor Gate receives int as
+  receive(ActorMail<int> mail): void { return; }
+end
+define serial actor Worker receives int as
+  state { val ActorRef<Gate> gate; let int seen = 0; let int last = 0; }
+  init(ActorRef<Gate> gate): void using state.write { self.handle_state(critical-write |s| -> { s.gate = gate; }); return; }
+  susp receive(ActorMail<int> mail): void using state.read, state.write {
+    val int n = mail.value;
+    if n eq 0 {
+      val gate = self.handle_state(critical-read |s| -> s.gate);
+      await gate.get_done();
+    }
+    if Integer.rem(n, 100) eq 0 { panic! new Error("crash"); }
+    val int last = self.handle_state(critical-read |s| -> s.last);
+    if last >= n do stdio.println("out of order"); fi
+    val int seen = self.handle_state(critical-write |s| -> { s.last = n; s.seen = s.seen + 1; return s.seen; });
+    if n eq 299 do stdio.println("handled " + to_string(seen)); fi
+    return;
+  }
+end
+pub susp fnc main(): int {
+  val gate = await spawn Gate();
+  val worker = await spawn Worker(gate);
+  let int accepted = 0;
+  for (let int i = 0; i < 300; set i <- i + 1) {
+    if !worker.send(i).is_err() do set accepted <- accepted + 1; fi
+    if i eq 149 do stop! gate; fi
+  }
+  stdio.println("accepted " + to_string(accepted));
+  return 0;
+}
