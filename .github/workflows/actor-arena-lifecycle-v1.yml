@@ -7,13 +7,6 @@ on:
       - 'scripts/verify_actor_arena_lifecycle_v1.py'
       - 'scripts/test_actor_arena_lifecycle_v1.py'
       - '.github/workflows/actor-arena-lifecycle-v1.yml'
-  push:
-    paths:
-      - 'contracts/v1/SHARED_ACTOR_ARENAS_V1.md'
-      - 'contracts/v1/actor_arena_lifecycle_v1.json'
-      - 'scripts/verify_actor_arena_lifecycle_v1.py'
-      - 'scripts/test_actor_arena_lifecycle_v1.py'
-      - '.github/workflows/actor-arena-lifecycle-v1.yml'
   workflow_dispatch:
 permissions:
   contents: read

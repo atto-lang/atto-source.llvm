@@ -6,12 +6,6 @@ on:
       - 'tests/native_shared_domain_arena_test.cpp'
       - 'docs/SHARED_ACTOR_ARENAS_V1.md'
       - '.github/workflows/shared-domain-incarnation-native-host.yml'
-  push:
-    paths:
-      - 'src/main/cpp/oreslang/runtime/SharedDomainArena.hpp'
-      - 'tests/native_shared_domain_arena_test.cpp'
-      - 'docs/SHARED_ACTOR_ARENAS_V1.md'
-      - '.github/workflows/shared-domain-incarnation-native-host.yml'
   workflow_dispatch:
 permissions:
   contents: read

@@ -2,9 +2,6 @@ name: LLVM local native physical vector v2 parity
 on:
   pull_request:
     paths: ['verification/multi-pool-actual-refinement-v2/continuation_physical_vector.cpp', 'formal/actor-physical-lifecycle-vector-v2.mjs', '.github/workflows/llvm-physical-vector-v2.yml', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
-  push:
-    branches: [main]
-    paths: ['verification/multi-pool-actual-refinement-v2/continuation_physical_vector.cpp', 'formal/actor-physical-lifecycle-vector-v2.mjs', '.github/workflows/llvm-physical-vector-v2.yml', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
   workflow_dispatch:
 permissions:
   contents: read

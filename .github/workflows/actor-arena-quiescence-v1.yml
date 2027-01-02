@@ -6,12 +6,6 @@ on:
       - 'contracts/v1/actor_arena_quiescence_v1.json'
       - 'scripts/verify_actor_arena_quiescence_v1.py'
       - '.github/workflows/actor-arena-quiescence-v1.yml'
-  push:
-    paths:
-      - 'contracts/v1/ACTOR_ARENA_QUIESCENCE_V1.md'
-      - 'contracts/v1/actor_arena_quiescence_v1.json'
-      - 'scripts/verify_actor_arena_quiescence_v1.py'
-      - '.github/workflows/actor-arena-quiescence-v1.yml'
   workflow_dispatch:
 
 permissions:

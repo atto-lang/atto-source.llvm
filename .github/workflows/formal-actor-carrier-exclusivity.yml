@@ -8,13 +8,6 @@ on:
       - 'scripts/verify_actor_carrier_exclusivity.py'
       - 'scripts/verify_actor_dispatch_tickets.py'
       - '.github/workflows/formal-actor-carrier-exclusivity.yml'
-  push:
-    paths:
-      - 'docs/formal/ReentrantActorExclusiveCarrier.*'
-      - 'docs/formal/ActorDispatchIdentity.*'
-      - 'scripts/verify_actor_carrier_exclusivity.py'
-      - 'scripts/verify_actor_dispatch_tickets.py'
-      - '.github/workflows/formal-actor-carrier-exclusivity.yml'
   workflow_dispatch:
 
 permissions:

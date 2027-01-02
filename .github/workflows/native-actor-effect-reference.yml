@@ -4,11 +4,6 @@ on:
     paths:
       - 'tests/actor_execution_effect_reference_test.cpp'
       - '.github/workflows/native-actor-effect-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tests/actor_execution_effect_reference_test.cpp'
-      - '.github/workflows/native-actor-effect-reference.yml'
   workflow_dispatch:
 permissions:
   contents: read

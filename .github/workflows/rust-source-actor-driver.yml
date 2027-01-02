@@ -1,10 +1,5 @@
 name: Rust source-actor test driver compilation
 on:
-  push:
-    paths:
-      - 'tests/source_actor_e2e.rs'
-      - 'docs/RUST_SOURCE_ACTOR_E2E.md'
-      - '.github/workflows/rust-source-actor-driver.yml'
   pull_request:
     paths:
       - 'tests/source_actor_e2e.rs'

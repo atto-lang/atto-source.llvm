@@ -8,15 +8,6 @@ on:
       - tests/test_actor_frame_qualification_runner.py
       - formal/actor-frame-*.smt2
       - .github/workflows/actor-frame-qualification.yml
-  push:
-    branches: [main]
-    paths:
-      - src/main/cpp/oreslang/runtime/ActorFrameArena.hpp
-      - tests/actor_frame_arena_*.cpp
-      - tests/run_actor_frame_qualification.py
-      - tests/test_actor_frame_qualification_runner.py
-      - formal/actor-frame-*.smt2
-      - .github/workflows/actor-frame-qualification.yml
   workflow_dispatch:
 permissions:
   contents: read

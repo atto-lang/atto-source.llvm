@@ -4,11 +4,6 @@ on:
     paths:
       - 'tests/fixtures/rate-limit-weighted-scalar.ores'
       - '.github/workflows/rate-limit-llvm-guest.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tests/fixtures/rate-limit-weighted-scalar.ores'
-      - '.github/workflows/rate-limit-llvm-guest.yml'
   workflow_dispatch:
 permissions:
   contents: read

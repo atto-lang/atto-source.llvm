@@ -2,9 +2,6 @@ name: Multi-pool concurrent rollback
 on:
   pull_request:
     paths: ['verification/multi-pool-concurrent-rollback.cpp', 'verification/multi-pool-concurrent-admission.cpp', 'verification/multi-pool-many-owner.cpp', 'verification/multi-pool-generation-boundary.cpp', '.github/workflows/multi-pool-concurrent-rollback.yml', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp']
-  push:
-    branches: [main]
-    paths: ['verification/multi-pool-concurrent-rollback.cpp', 'verification/multi-pool-concurrent-admission.cpp', 'verification/multi-pool-many-owner.cpp', 'verification/multi-pool-generation-boundary.cpp', '.github/workflows/multi-pool-concurrent-rollback.yml', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp']
   workflow_dispatch:
 permissions:
   contents: read

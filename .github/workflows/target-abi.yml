@@ -1,14 +1,6 @@
 name: Target ABI and DOP safety (x86-64 and ARM64)
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/target-abi.yml
-      - scripts/verify-target-abi-dop.sh
-      - tests/dop_hostbuffer_concurrency_test.cpp
-      - tests/gpu_buffer_fence_test.cpp
   pull_request:
     paths:
       - .github/workflows/target-abi.yml

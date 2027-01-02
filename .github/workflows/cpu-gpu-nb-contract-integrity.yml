@@ -2,12 +2,6 @@ name: CPU-GPU-nb pinned source contract
 
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/cpu-gpu-nb-contract-integrity.yml
-      - contracts/v1/check_cpu_gpu_nb_contract.py
   pull_request:
     paths:
       - .github/workflows/cpu-gpu-nb-contract-integrity.yml

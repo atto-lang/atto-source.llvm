@@ -6,12 +6,7 @@ on:
       - 'tests/actor_elastic_admission_v1_test.c'
       - 'ci/test_actor_elastic_admission_v1.sh'
       - '.github/workflows/actor-elastic-admission-v1.yml'
-  push:
-    paths:
-      - 'runtime/actor_elastic_admission_v1.*'
-      - 'tests/actor_elastic_admission_v1_test.c'
-      - 'ci/test_actor_elastic_admission_v1.sh'
-      - '.github/workflows/actor-elastic-admission-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

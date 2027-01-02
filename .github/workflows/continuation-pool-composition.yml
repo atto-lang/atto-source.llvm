@@ -2,9 +2,6 @@ name: Native continuation pool composition
 on:
   pull_request:
     paths: ['verification/continuation_pool_composition.cpp', '.github/workflows/continuation-pool-composition.yml', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
-  push:
-    branches: [main]
-    paths: ['verification/continuation_pool_composition.cpp', '.github/workflows/continuation-pool-composition.yml', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
   workflow_dispatch:
 permissions:
   contents: read

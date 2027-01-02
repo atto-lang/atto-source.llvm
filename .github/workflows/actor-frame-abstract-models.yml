@@ -2,9 +2,7 @@ name: Actor frame abstract model replay (not native refinement)
 on:
   pull_request:
     paths: ['formal/actor-*.smt2', 'verification/historical-actor-settlement/**', '.github/workflows/actor-frame-abstract-models.yml']
-  push:
-    branches: [main]
-    paths: ['formal/actor-*.smt2', 'verification/historical-actor-settlement/**', '.github/workflows/actor-frame-abstract-models.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

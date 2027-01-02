@@ -6,12 +6,6 @@ on:
       - 'contracts/dispatch-v1/**'
       - 'scripts/verify-dispatch-corpus-v1.sh'
       - '.github/workflows/dispatch-corpus-integrity-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'contracts/dispatch-v1/**'
-      - 'scripts/verify-dispatch-corpus-v1.sh'
-      - '.github/workflows/dispatch-corpus-integrity-v1.yml'
   workflow_dispatch:
 
 permissions:
