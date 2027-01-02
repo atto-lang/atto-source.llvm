@@ -157,7 +157,9 @@ fn a_program_that_catches_failures_says_so() {
         ("finally", "try { return a; } finally { }", false),
         ("defer", "defer { }; return a;", false),
     ] {
-        let source = format!("{}\nfnc more(int a): int {{ {body} }}\n", fixture("places"));
+        // `main` calls it, or LLVM would remove it.
+        let places = fixture("places").replace("  return 0;\n", "  return more(0);\n");
+        let source = format!("{places}\nfnc more(int a): int {{ {body} }}\n");
         let dir = dir(name, &source);
         ok(debug(&dir));
         let object = fs::read(dir.0.join("debug.o")).unwrap();
