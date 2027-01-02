@@ -2,7 +2,7 @@
 //! (atto-spec chapter 27).
 #[path = "support/nominal_guest.rs"]
 mod nominal_guest;
-use nominal_guest::{compile, run};
+use nominal_guest::{compile, run, run_package};
 
 const PARTICLE: &str = "define inverted class Particle as
   pub let int x;
@@ -429,10 +429,76 @@ fn generic_classes_and_structs() {
          }",
         130_206,
     );
-    rejects(
-        "define struct Cell<T> as let value: T; end pub fnc main(): int { return 0; }",
-        "E_GENERIC",
+}
+
+#[test]
+fn a_struct_has_type_parameters() {
+    check(
+        "define inverted struct Entry<K, V> implements Show as
+           pub let K key;
+           pub let V value;
+           pub int count;
+         end
+         define interface Show as show(): int; end
+         impl Entry<K, V> as pub mtd show(): int { return self.count; } end
+         define struct Two<T> as { pub let T a; pub let T b; }
+         pub mtd (self: Two<T>) ready(): bool { return true; }
+         fnc made<T>(T key): Entry<T, int> { return Entry<T, int> { key: take! key, value: 4, count: 5 }; }
+         fnc rows<K>(InvertedArray<Entry<K, double>> es): int { return es.size; }
+         fnc fill<T>(mut InvertedArray<Two<T>> ts, T value, int n): void {
+           for (let int i = 0; i < n; i++) { ts.push(copy! value, copy! value); }
+           return;
+         }
+         pub fnc main(): int {
+           const mut es = new InvertedArray<Entry<String, double>>();
+           es.push(\"b\", 1.5, 1);
+           es.push(Entry<String, double> { count: 2, value: 0.5, key: \"a\" });
+           for (borrow! mut e of es) { e.value = e.value * 2.0; }
+           let int answer = 0;
+           if (es[0].key == \"b\" && es[1].value == 1.0) { set answer <- es[1].show(); }
+           const two = Two<bool> { a: true, b: false };
+           if (two.a && two.ready()) { set answer <- answer + 10 * rows(es); }
+           const mut ts = new InvertedArray<Two<int>>();
+           fill(borrow! mut ts, 3, 4);
+           const entry = made(\"k\");
+           return answer + 100 * (entry.value + entry.count) + 1000 * ts.size + 10000 * ts[3].b;
+         }",
+        34_922,
     );
+    for (main, message) in [
+        (
+            "const p = Two { a: 1, b: 2 };",
+            "E_GENERIC: write the type arguments",
+        ),
+        ("const p = Two<int, int> { a: 1, b: 2 };", "E_GENERIC"),
+        ("const p = Two<int> { a: 1, b: true };", "type mismatch"),
+        (
+            "const p = Two<int> { a: 1 };",
+            "field b of Two<int> has no value",
+        ),
+        ("const p = new Two<int>(1, 2);", "E_STRUCT"),
+    ] {
+        rejects(
+            &format!(
+                "define struct Two<T> as pub let T a; pub let T b; end pub fnc main(): int {{ {main} return 0; }}"
+            ),
+            message,
+        );
+    }
+}
+
+#[test]
+fn a_struct_with_type_parameters_is_imported() {
+    let shapes = "use namespace shapes;
+        define pub inverted struct Duo<A, B> as pub let A a; pub let B b; end";
+    let source = "import struct Duo from \"./shapes.atto\";
+        pub fnc main(): int {
+          const mut ds = new InvertedArray<Duo<int, String>>();
+          ds.push(Duo<int, String> { a: 2, b: \"x\" });
+          const d = Duo<bool, int> { a: true, b: 4 };
+          return ds[0].a * 10 + d.b;
+        }";
+    assert_eq!(run_package(source, &[("shapes.atto", shapes)]), Some(24));
 }
 
 #[test]
