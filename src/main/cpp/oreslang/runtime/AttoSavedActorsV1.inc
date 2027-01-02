@@ -167,8 +167,7 @@ LocalActor &saved_lane(OresSourceRootContextV1 &context, const SavedCode &code) 
         !(entry.ref = spawn_registered_actor_locked(context, parent, false)).scheduler_domain)
         throw saved::Error("the runtime refuses another actor");
     entry.id = context.new_handle();
-    const auto id = entry.id;
-    auto &lane = context.actors.emplace(id, std::move(entry)).first->second;
+    auto &lane = context.add_actor(std::move(entry));
     context.mail_slots[lane.ref.actor_slot] = &lane;
     return lane;
 }
@@ -357,7 +356,6 @@ struct AttoSavedTableV1 {
     // While it does, guarded by `mutex_`: for a key of which shard, and with which version.
     const Shard *starting_ = nullptr;
     SavedCodeRef starting_code_;
-    std::string warning_;
     const int64_t remember_ms_; // negative: for ever
     struct Forgetting { // one pass over the old messages, now and then
         int64_t next_ms = 0;
@@ -648,11 +646,9 @@ struct AttoSavedTableV1 {
         for (const auto &group : store_.saved_states(tenant_, domain_, actor_))
             try {
                 (void)load(code, group.schema, group.sample);
-            } catch (const saved::Error &failure) {
+            } catch (const saved::Error &) {
                 if (shards_.empty() ? !opens_anyway : std::any_of(shards_.begin(), shards_.end(), [&](const auto &shard) { return reads(shard.code, group); }))
                     throw;
-                if (shards_.empty())
-                    warning_ = std::to_string(group.actors) + " keys were saved by a version that is not loaded, and stop until it is staged again: " + failure.what();
             }
         for (const auto &group : store_.waiting_messages(tenant_, domain_, actor_))
             if (const auto mail = saved::decode_mail(group.greatest); !code->ordinal(mail.kind))
@@ -871,7 +867,18 @@ struct AttoSavedTableV1 {
             } catch (const std::exception &) { // the others wait for the end of the lease, then
             }
     }
-    const std::string &warning() const { return warning_; }
+    /// What the version that all shards run cannot read.
+    std::string warning() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::string out;
+        for (const auto &group : store_.saved_states(tenant_, domain_, actor_))
+            try {
+                (void)load(shards_[0].code, group.schema, group.sample);
+            } catch (const saved::Error &failure) {
+                out = std::to_string(group.actors) + " keys were saved by a version that is not loaded, and stop until it is staged again: " + failure.what();
+            }
+        return out;
+    }
     AttoSavedStatusV1 share() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!share_)
@@ -1438,7 +1445,9 @@ AttoSavedStatusV1 atto_saved_table_open(AttoSavedHostV1 *host, const AttoSavedTa
         deploy->serve(**out, chosen.version);
         if (atto_deploy_control_add_target_v1(options->deploy, name, options->actor, &SavedDeploy::operations, deploy) != ATTO_DEPLOY_OK)
             throw saved::Error(std::string("`atto deploy` does not take this table: the name ") + name + " is used already, or not one of letters, digits, dots, _ and -");
-        if (const auto &warning = (*out)->warning(); !warning.empty())
+        if (atto_deploy_control_take_back_v1(options->deploy, name) != ATTO_DEPLOY_OK)
+            passed_over += std::string(passed_over.empty() ? "" : "; ") + "a version that was being tried is not usable";
+        if (const auto warning = (*out)->warning(); !warning.empty())
             passed_over += (passed_over.empty() ? "" : "; ") + warning;
         saved_error = passed_over;
         return ATTO_SAVED_OK;

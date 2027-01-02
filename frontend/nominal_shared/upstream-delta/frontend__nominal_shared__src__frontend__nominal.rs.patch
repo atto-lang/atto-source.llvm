@@ -14,7 +14,7 @@
 -pub(crate) use coverage::{
 +#[allow(unused_imports)]
 +pub use coverage::{
-     CallTarget, CoverGuard, CoverSite, Inventory, actor_sites, entry_sites, parse_covered,
+     CallTarget, CoverCall, CoverGuard, CoverSite, Inventory, actor_sites, entry_sites,
 @@ -24,3 +27,3 @@
  };
 -pub(crate) use double::DoubleOp;
@@ -34,224 +34,59 @@
 -pub(crate) use function::Targets;
 +pub use function::Targets;
  #[allow(unused_imports)] // Used by the copy in atto-source.rs.
--pub(crate) use interface::{ActorInterface, ActorKind, ActorType};
-+pub use interface::{ActorInterface, ActorKind, ActorType};
+-pub(crate) use interface::{ActorInterface, ActorKind, ActorType, Widths};
++pub use interface::{ActorInterface, ActorKind, ActorType, Widths};
  #[path = "nominal_export.rs"]
-@@ -76,3 +79,3 @@
+@@ -73,2 +76,3 @@
+ #[path = "nominal_messages.rs"]
++#[allow(dead_code)]
+ mod messages;
+@@ -80,4 +84,5 @@
  mod namespace;
+-pub(crate) use names::{Flow, Place, Range, Use};
 -pub(crate) use namespace::{published_names, shared_names};
++#[allow(unused_imports)]
++pub use names::{Flow, Place, Range, Use};
 +pub use namespace::{published_names, shared_names};
  #[path = "nominal_pair.rs"]
-@@ -85,4 +88,4 @@
+@@ -90,4 +95,4 @@
  mod targets;
 -pub(crate) use errors::ERROR_HAS_FIELDS;
 -pub(crate) use generic_actor::{
 +pub use errors::ERROR_HAS_FIELDS;
 +pub use generic_actor::{
      ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA,
-@@ -90,7 +93,6 @@
+@@ -95,7 +100,7 @@
  };
 -pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
--#[allow(unused_imports)] // used by the CLI, not the library build
--pub(crate) use messages::actor_messages;
++pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
+ #[allow(unused_imports)] // used by the CLI, not the library build
+-pub(crate) use messages::{actor_messages, actor_outside};
 -pub(crate) use migration::{MailDefault, MailField};
 -pub(crate) use stream::StreamStage;
-+pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
-+pub use messages::actor_messages;
++pub use messages::{actor_messages, actor_outside};
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
  
-@@ -376,2 +378,3 @@
- struct RawActor {
-+    mailbox_capacity: Option<u32>,
-     name: String,
-@@ -421,3 +424,4 @@
-     PipeBuffer(TypeSyntax, Box<Expr>),
--    Task(TypeSyntax, Vec<Stmt>),
-+    /// Without a type, the result comes from where the task is used.
-+    Task(Option<TypeSyntax>, Vec<Stmt>),
-     List(Vec<Expr>),
-@@ -449,3 +453,3 @@
+@@ -459,3 +464,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -523,2 +527,4 @@
-     suspends: bool,
-+    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
-+    finally: bool,
+@@ -546,3 +551,3 @@
  }
-@@ -533,2 +539,30 @@
-     }
-+}
-+const TASK_OWNER: &str = "E_TASK_OWNER: a task stays with the function that started it, so it cannot become this Future; await it there";
-+fn task_as_future(found: Ty, expected: Ty) -> bool {
-+    matches!((found, expected), (Ty::TaskFuture(at), Ty::Future(wanted)) if at == wanted)
-+}
-+/// Whether a task that starts here is given to a `Future` of its result.
-+fn fresh_task_as_future(value: &TypedValue, expected: Ty) -> bool {
-+    task_as_future(value.ty, expected)
-+        && matches!(
-+            value.value,
-+            Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..)
-+        )
-+}
-+/// Whether a block returns a value. Tasks and lambdas inside it return their own.
-+fn returns_value(body: &[Stmt]) -> bool {
-+    body.iter().any(|statement| match statement {
-+        Stmt::Return(value) => value.is_some(),
-+        Stmt::If(_, yes, no) | Stmt::Try(yes, _, no) => returns_value(yes) || returns_value(no),
-+        Stmt::For(_, _, _, body)
-+        | Stmt::ForEach(_, _, _, body)
-+        | Stmt::Loop(body)
-+        | Stmt::Protect(body, _)
-+        | Stmt::TaskScope(body) => returns_value(body),
-+        Stmt::ActorMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.2)),
-+        Stmt::TryWriteMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.2)),
-+        Stmt::EnumMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.1)),
-+        _ => false,
-+    })
- }
-@@ -1025,2 +1059,15 @@
-     }
-+    /// The capacity of a new channel, after any spelling of its type.
-+    fn channel_of(
-+        &mut self,
-+        channel: TypeSyntax,
-+        written: &str,
-+        depth: usize,
-+    ) -> Result<Expr, String> {
-+        let mut args = self.arguments(depth + 1)?;
-+        match (args.pop(), args.is_empty()) {
-+            (Some(capacity), true) => Ok(Expr::ChannelNew(channel, Box::new(capacity))),
-+            _ => Err(error(format!("{written} takes one argument, its capacity"))),
-+        }
-+    }
-     fn arguments(&mut self, depth: usize) -> Result<Vec<Expr>, String> {
-@@ -1250,7 +1297,25 @@
-             self.need("bounded")?;
--            let mut args = self.arguments(depth + 1)?;
--            if args.len() != 1 {
--                return Err(error("Channel.bounded arity"));
--            }
--            Expr::ChannelNew(channel, Box::new(args.pop().unwrap()))
-+            self.channel_of(channel, "Channel.bounded", depth)?
-+        } else if self.peek() == "Channel"
-+            && self
-+                .tokens
-+                .get(self.at + 1)
-+                .is_some_and(|token| token == ".")
-+            && self
-+                .tokens
-+                .get(self.at + 2)
-+                .is_some_and(|token| token == "new")
-+        {
-+            // `Channel.new<T>(n)` is `Channel<T>.bounded(n)`.
-+            self.at += 3;
-+            self.need("<")
-+                .map_err(|_| error("Channel.new needs its element type: Channel.new<T>(n)"))?;
-+            let element = self.ty(1)?;
-+            self.need(">")?;
-+            let channel = TypeSyntax {
-+                name: vec!["Channel".into()],
-+                args: vec![element],
-+                lifetime: None,
-+            };
-+            self.channel_of(channel, "Channel.new", depth)?
-         } else if self.target_type_name() || self.store_type_name() {
-@@ -1258,5 +1323,9 @@
-         } else if self.eat("task") {
--            self.need("<")?;
--            let result = self.ty(0)?;
--            self.need(">")?;
-+            let result = if self.eat("<") {
-+                let result = self.ty(0)?;
-+                self.need(">")?;
-+                Some(result)
-+            } else {
-+                None
-+            };
-             self.need("{")?;
-@@ -1382,6 +1451,10 @@
-             let ty = self.ty(0)?;
--            let args = self.arguments(depth + 1)?;
--            let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
--            self.cover_call(token, written, args.len());
--            Expr::New(ty, args)
-+            if ty.name.as_slice() == ["Channel"] {
-+                self.channel_of(ty, "new Channel", depth)?
-+            } else {
-+                let args = self.arguments(depth + 1)?;
-+                let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
-+                self.cover_call(token, written, args.len());
-+                Expr::New(ty, args)
-+            }
-         } else if self.peek() == "-"
-@@ -2015,2 +2088,3 @@
-                             suspends: true,
-+                            finally: true,
-                         },
-@@ -2113,2 +2187,3 @@
-                 suspends,
-+                finally: false,
-             });
-@@ -2135,2 +2210,3 @@
-             suspends,
-+            finally: false,
-         })
-@@ -2681,4 +2757,39 @@
-         let mut has_state = false;
-+        let mut mailbox_capacity = None;
-         let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
-         while !self.eat("end") {
-+            if self.peek() == "mailbox" && self.tokens.get(self.at + 1).is_some_and(|t| t == "{") {
-+                if mailbox_capacity.is_some() || contract.is_some() || pipe_contract.is_some() || unary {
-+                    return Err(error("E_MAILBOX: expected one mailbox on a general actor"));
-+                }
-+                self.at += 2;
-+                let mut reject = false;
-+                while !self.eat("}") {
-+                    let key = self.name()?;
-+                    self.need(":")?;
-+                    match key.as_str() {
-+                        "capacity" if mailbox_capacity.is_none() => {
-+                            let value = self.peek().parse::<u32>()
-+                                .ok().filter(|v| (1..=1024).contains(v))
-+                                .ok_or_else(|| error("E_MAILBOX: expected capacity 1..1024"))?;
-+                            self.at += 1;
-+                            mailbox_capacity = Some(value);
-+                        }
-+                        "overflow" if !reject => {
-+                            self.need("#")?;
-+                            self.need("reject")?;
-+                            reject = true;
-+                        }
-+                        _ => return Err(error("E_MAILBOX: duplicate or unknown mailbox option")),
-+                    }
-+                    if !self.eat(",") {
-+                        self.need("}")?;
-+                        break;
-+                    }
-+                }
-+                if mailbox_capacity.is_none() || !reject {
-+                    return Err(error("E_MAILBOX: expected capacity and overflow"));
-+                }
-+                continue;
-+            }
-             if self.at_migration() {
-@@ -2785,2 +2896,3 @@
-         Ok(RawActor {
-+            mailbox_capacity,
-             name,
-@@ -3512,3 +3624,3 @@
+-const TASK_OWNER: &str = "E_TASK_OWNER: a task stays with the function that started it, so it cannot become this Future; await it there";
++const IN_TASK_SCOPE: &str = "E_TASK_OWNER: a `task scope` waits for its tasks before it ends, so a Future cannot leave it; return the Future after the block";
+ fn task_as_future(found: Ty, expected: Ty) -> bool {
+@@ -3742,3 +3747,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3632,6 +3744,8 @@
- }
+@@ -3863,7 +3868,7 @@
+ /// The schemas of `Result` types start here, those of `Option` types below.
+-pub(crate) const RESULT_SCHEMAS: i64 = 1 << 21;
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
-+/// The schemas of `Result` types start here, those of `Option` types below.
 +pub const RESULT_SCHEMAS: i64 = 1 << 21;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
  
@@ -259,22 +94,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3712,3 +3826,3 @@
+@@ -3944,3 +3949,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3720,3 +3834,3 @@
+@@ -3952,3 +3957,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3749,3 +3863,3 @@
+@@ -3981,3 +3986,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3755,9 +3869,9 @@
+@@ -3987,9 +3992,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -289,7 +124,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3841,10 +3955,10 @@
+@@ -4073,10 +4078,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -306,29 +141,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3854,3 +3968,3 @@
+@@ -4086,3 +4091,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3879,4 +3993,4 @@
-     /// Statements, then the locals that keep the pending exit and its value
--    /// while the cleanup runs, then the cleanup.
--    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
-+    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
-+    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
-     Return(Option<Value>),
-@@ -3887,3 +4001,3 @@
+@@ -4119,3 +4124,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3893,3 +4007,3 @@
-         }
--        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
-+        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
-         _ => false,
-@@ -3897,17 +4011,17 @@
+@@ -4129,17 +4134,20 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -343,7 +166,10 @@
 +pub struct Function {
 +    pub routine: bool,
 +    pub suspends: bool,
++    /// It starts tasks itself, or gets one from a call, so it has a scope.
 +    pub spawns_tasks: bool,
++    /// Its result is a task, which its caller takes over.
++    pub gives_task: bool,
 +    pub actor: Option<usize>,
 +    pub result: Ty,
 +    pub parameters: usize,
@@ -360,29 +186,32 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3916,3 +4030,3 @@
+@@ -4148,3 +4156,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3924,3 +4038,3 @@
+@@ -4156,3 +4164,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3936,3 +4050,3 @@
+@@ -4170,3 +4178,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3941,3 +4055,3 @@
+@@ -4175,3 +4183,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3948,35 +4062,35 @@
+@@ -4182,38 +4190,38 @@
  }
 -pub(crate) struct Program {
++pub struct Program {
+     /// The types of the locals, by statement. Empty in an ordinary build.
+     local_types: names::LocalTypes,
 -    pub(crate) functions: Vec<Function>,
 -    pub(crate) array_free: ArrayFreeTypes,
 -    pub(crate) entry: usize,
@@ -395,12 +224,12 @@
 -    pub(crate) uses_cli: bool,
 -    pub(crate) uses_channel_probe: bool,
 -    pub(crate) uses_nio: bool,
+-    pub(crate) uses_files: bool,
 -    pub(crate) uses_cleanup: bool,
 -    pub(crate) uses_pop: bool,
 -    pub(crate) uses_codepoints: bool,
 -    pub(crate) uses_double_text: bool,
 -    pub(crate) uses_split: bool,
-+pub struct Program {
 +    pub functions: Vec<Function>,
 +    pub array_free: ArrayFreeTypes,
 +    pub entry: usize,
@@ -413,6 +242,7 @@
 +    pub uses_cli: bool,
 +    pub uses_channel_probe: bool,
 +    pub uses_nio: bool,
++    pub uses_files: bool,
 +    pub uses_cleanup: bool,
 +    pub uses_pop: bool,
 +    pub uses_codepoints: bool,
@@ -441,17 +271,31 @@
      #[allow(dead_code)]
 -    pub(crate) actor_interfaces: Vec<ActorInterface>,
 +    pub actor_interfaces: Vec<ActorInterface>,
+     #[allow(dead_code)]
+-    pub(crate) widths: Widths,
++    pub widths: Widths,
+     /// For each function and then each task that suspends, how each local is laid
+@@ -4221,3 +4229,3 @@
+     #[allow(dead_code)]
+-    pub(crate) local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
++    pub local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
+     /// For each error class the fields that follow the message, in the same way. The
+@@ -4226,5 +4234,5 @@
+     #[allow(dead_code)]
+-    pub(crate) error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
++    pub error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
      /// The code word and name of each error class, to report an uncaught one.
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4042,2 +4156,5 @@
-                 return Err(error(double::NO_INT));
-+            }
-+            if task_as_future(self.ty, expected) {
-+                return Err(error(TASK_OWNER));
+@@ -4291,4 +4299,4 @@
              }
-@@ -4180,21 +4297,21 @@
+-            if task_as_future(self.ty, expected) {
+-                return Err(error(TASK_OWNER));
++            if task_as_future(self.ty, expected) && self.access == Access::Own {
++                return Ok(self.value);
+             }
+@@ -4433,21 +4441,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -491,211 +335,141 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4393,3 +4510,3 @@
-             Ty::Option(index) => Some((1 << 20) + index as i64),
--            Ty::Result(index) => Some((1 << 21) + index as i64),
-+            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
-             _ => None,
-@@ -6204,2 +6321,4 @@
-     lender_gone: bool,
-+    /// A task that was declared as a `Future`, so it has no task controls.
-+    task_as_future: bool,
-     returned_read_loan: bool,
-@@ -6490,2 +6609,5 @@
-         }
-+        if task_as_future(value.ty, expected) {
-+            return Err(error(TASK_OWNER));
-+        }
-         if matches!(value.ty, Ty::Row(_)) {
-@@ -6813,2 +6935,3 @@
-                 lender_gone: false,
-+                task_as_future: false,
-                 returned_read_loan: false,
-@@ -7065,5 +7188,5 @@
-         let before = on_exit.clone();
--        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
-+        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
-         if let Some(handle) = ends {
--            cleanup.push(Instruction::Eval(Value::Cli(
-+            code.push(Instruction::Eval(Value::Cli(
-                 CliOp::TaskScopeClose,
-@@ -7108,3 +7231,9 @@
-         self.record_exceptional_ownership(scope);
--        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
-+        result.push(Instruction::Protect(
-+            body,
-+            pending[0],
-+            pending[1],
-+            code,
-+            cleanup.finally,
-+        ));
-         Ok(body_returns || cleanup_ends)
-@@ -7142,2 +7271,3 @@
-             suspends: true,
-+            finally: false,
-         };
-@@ -7437,2 +7567,8 @@
-         }
-+        if let (Expr::Task(None, body), Some(Ty::Future(at) | Ty::TaskFuture(at))) =
-+            (expr, expected)
-+        {
-+            let result = self.declarations.future_types.borrow()[at];
-+            return self.generic_task(scope, result, body);
-+        }
-         if matches!(expr, Expr::Name(name) if name == "None") {
-@@ -8125,3 +8261,14 @@
+@@ -4463,2 +4471,3 @@
+             spawns_tasks: false,
++            gives_task: false,
+             actor: None,
+@@ -4679,3 +4688,9 @@
+                 ty,
+-                Ty::Int | Ty::Double | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_)
++                Ty::Int
++                    | Ty::Double
++                    | Ty::Bool
++                    | Ty::Text
++                    | Ty::Enum(_)
++                    | Ty::Data(_)
++                    | Ty::ActorRef(_)
+             ) || self.copy_sum(ty)
+@@ -4763,7 +4778,11 @@
              }
--            Expr::Task(ty, body) => return self.generic_task(scope, ty, body),
-+            Expr::Task(Some(ty), body) => {
-+                let result = self.declarations.resolve_type(self.signature.unit, ty)?;
-+                return self.generic_task(scope, result, body);
-+            }
-+            Expr::Task(None, body) => {
-+                if returns_value(body) {
-+                    return Err(error(
-+                        "E_TASK_RETURN_TYPE: write the result type of this task, as in task<int> { … }, or give it to a Future<T>",
-+                    ));
-+                }
-+                return self.generic_task(scope, Ty::Void, body);
-+            }
-             Expr::ChannelNew(ty, capacity) => return self.cli_channel_new(scope, ty, capacity),
-@@ -9482,2 +9629,5 @@
-                                 self.uses_text = true;
-+                            }
-+                            if let Some(audit) = &mut self.audit {
-+                                audit.may_throw(scope);
-                             }
-@@ -10513,4 +10663,8 @@
-                     let value = self.expression_expected(scope, expression, annotation)?;
-+                    // The name keeps the task, and with it every rule about where
-+                    // a task may go. It only loses the controls.
-+                    let as_future = annotation.is_some_and(|ty| fresh_task_as_future(&value, ty));
-                     let ty = match (value.ty, annotation) {
-                         (Ty::Row(row), Some(Ty::Class(class))) if row == class => value.ty,
-+                        _ if as_future => value.ty,
-                         (found, annotation) => annotation.unwrap_or(found),
-@@ -10594,2 +10748,3 @@
-                     scope.get_mut(name).expect("checked binding").named_loan = root.is_some();
-+                    scope.get_mut(name).expect("checked binding").task_as_future = as_future;
-                     if returned_read_loan {
-@@ -11055,8 +11210,18 @@
+-            if name == "Future" {
++            if name == "Future" || name == "TaskFuture" {
+                 let [payload] = ty.args.as_slice() else {
+-                    return Err(error("Future requires one payload"));
++                    return Err(error(format!("{name} requires one payload")));
+                 };
+-                return Ok(self.future_type(self.resolve_sent(unit, payload)?));
++                let future = self.future_type(self.resolve_sent(unit, payload)?);
++                return Ok(match future {
++                    Ty::Future(payload) if name == "TaskFuture" => Ty::TaskFuture(payload),
++                    future => future,
++                });
+             }
+@@ -6589,2 +6608,6 @@
+     loan_control_depth: usize,
++    /// How many `task scope` blocks the code is in.
++    task_blocks: usize,
++    /// The value is a name that moves to another name.
++    moves_controls: bool,
+     temporary_loans: HashSet<usize>,
+@@ -6705,2 +6728,4 @@
+             loan_control_depth: 0,
++            task_blocks: 0,
++            moves_controls: false,
+             temporary_loans: HashSet::new(),
+@@ -6808,4 +6833,4 @@
+         }
+-        if task_as_future(value.ty, expected) {
+-            return Err(error(TASK_OWNER));
++        if task_as_future(value.ty, expected) && value.access == Access::Own {
++            return Ok(TypedValue::owned(expected, value.value));
+         }
+@@ -7477,3 +7502,6 @@
+         };
+-        self.protect(scope, body, &cleanup, Some(handle), result)
++        self.task_blocks += 1;
++        let returns = self.protect(scope, body, &cleanup, Some(handle), result);
++        self.task_blocks -= 1;
++        returns
+     }
+@@ -7557,2 +7585,7 @@
+         let binding = Self::local(scope, name)?.clone();
++        // The controls that are left may move to another name here. Everyone else
++        // would expect the result too.
++        if binding.task_result_consumed && !self.moves_controls {
++            return Err(error("task result already consumed"));
++        }
+         // `take!` ends the use of a value too, such as a string or an int.
+@@ -8625,3 +8658,3 @@
                  }
-+                // Outside an actor's own turn, a sleep of zero does the same: it ends
-+                // the turn and lets the other tasks run.
-+                Stmt::Cooperate if self.signature.actor.is_none() => {
-+                    if !self.can_suspend() || self.state_guard.is_some() {
-+                        return Err(error("rt cooperate requires a function that can suspend"));
-+                    }
-+                    let sleep =
-+                        Expr::Member(Box::new(Expr::Name("process".into())), "sleep_async".into());
-+                    let sleep = Expr::Call(Box::new(sleep), vec![Expr::Int(0)]);
-+                    let pause = Stmt::Eval(Expr::Prefix("await".into(), Box::new(sleep)));
-+                    let (mut code, _) = self.statements(scope, &[pause])?;
-+                    result.append(&mut code);
-+                }
-                 Stmt::Cooperate => {
-                     self.require_suspendable_cleanup()?;
--                    if self.signature.actor.is_none()
--                        || !self.can_suspend()
--                        || self.state_guard.is_some()
--                    {
-+                    if !self.can_suspend() || self.state_guard.is_some() {
-                         return Err(error("rt cooperate requires a suspendable actor frame"));
-@@ -11443,3 +11608,3 @@
+-                if let Some(value) = self.old_state(receiver, name) {
++                if let Some(value) = self.old_state(receiver, name)? {
+                     return Ok(value);
+@@ -9837,3 +9870,7 @@
+                         receiver.ty,
+-                        Ty::ActorRef(_) | Ty::GenericMail(_) | Ty::UnionMail(_) | Ty::TaskFuture(_)
++                        Ty::ActorRef(_)
++                            | Ty::GenericMail(_)
++                            | Ty::UnionMail(_)
++                            | Ty::TaskFuture(_)
++                            | Ty::Future(_)
+                     ) {
+@@ -10960,3 +10997,8 @@
+                         .transpose()?;
+-                    let value = self.expression_expected(scope, expression, annotation)?;
++                    self.moves_controls = !matches!(annotation, Some(Ty::Future(_)))
++                        && matches!(expression, Expr::Prefix(op, task)
++                            if op == "take!" && matches!(task.as_ref(), Expr::Name(_)));
++                    let value = self.expression_expected(scope, expression, annotation);
++                    self.moves_controls = false;
++                    let value = value?;
+                     // The name keeps the task, and with it every rule about where
+@@ -11580,2 +11622,8 @@
+                             )?;
++                            if self.task_blocks > 0
++                                && matches!(value.ty, Ty::Future(_) | Ty::TaskFuture(_))
++                                && held::target(&value.value).is_none()
++                            {
++                                return Err(error(IN_TASK_SCOPE));
++                            }
+                             Some(
+@@ -11723,6 +11771,7 @@
+                         }
+-                        result.push(Instruction::Eval(
+-                            self.http_value(Ty::Void, HttpOp::FutureDiscard, vec![value.value])
+-                                .value,
+-                        ));
++                        // A task when it turns out that the call returned one.
++                        result.push(Instruction::Eval(Value::Http(
++                            HttpOp::FutureDiscard,
++                            vec![value.value],
++                        )));
+                     } else {
+@@ -11905,3 +11954,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11450,3 +11615,3 @@
+@@ -11912,3 +11961,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11465,3 +11630,3 @@
+@@ -11927,3 +11976,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -11997,2 +12162,33 @@
-     #[test]
-+    fn actor_ask_keeps_reply_ownership_and_type_checks() {
-+        let source = r#"
-+            define class Add implements UnaryRequest<int> as pub val int n; end
-+            define serial actor Calc receives Add sends int as
-+                receive(ActorMail<Add> mail): void { mail.reply(mail.value.n + 1).unwrap(); }
-+            end
-+            pub susp fnc main(): int {
-+                val target = await spawn Calc();
-+                val answer = await target.ask(new Add(41));
-+                stop! target;
-+                await target.get_done();
-+                return answer.unwrap();
-+            }
-+        "#;
-+        assert_eq!(check(source, &[]), Ok(()));
-+        let timed = source.replace("new Add(41)", "new Add(41), timeout_ms: 5000");
-+        assert_eq!(check(&timed, &[]), Ok(()));
-+        for invalid in [
-+            timed.replace("timeout_ms: 5000", "5000"),
-+            timed.replace("timeout_ms: 5000", "timeout_ms: false"),
-+            timed.replace("target.ask", "target.request"),
-+            source.replace("mail.value.n + 1", "false"),
-+            source.replace("new Add(41)", "41"),
-+            source.replace("mail.reply", "mail.respond_with(1).unwrap(); mail.reply"),
-+            source.replace("val answer = await target.ask", "target.ask").replace("return answer.unwrap()", "return 0"),
-+        ] {
-+            assert!(check(&invalid, &[]).is_err(), "{invalid}");
-+        }
-+    }
-+
-+    #[test]
-     fn actor_requests_cannot_be_abandoned() {
-@@ -12644,2 +12840,48 @@
-         assert!(failure.contains("E_LIFETIME"), "{failure}");
-+    }
-+
-+    #[test]
-+    fn every_case_of_a_match_may_reply_once() {
-+        let actor = |body: &str| {
-+            format!(
-+                "define class N implements UnaryRequest<R> as pub val int n; end define class R as pub val int r; end
-+                 define enum Way {{ Up, Down }}
-+                 fnc half(int n): Option<int> {{ if n > 3 {{ return Some(n); }} return None; }}
-+                 fnc way(int n): Way {{ if n > 3 {{ return Way.Up; }} return Way.Down; }}
-+                 define serial actor A receives N sends R as
-+                   state {{ let int n = 0; }}
-+                   receive(ActorMail<N> mail): void using state.read, state.write {{ {body} }}
-+                 end
-+                 pub fnc main(): int {{ return 0; }}"
-+            )
-+        };
-+        for (head, first, second) in [
-+            ("do match half(mail.value.n) over", "on Some(v)", "on None"),
-+            ("do match way(mail.value.n) over", "on Up", "on Down"),
-+        ] {
-+            let both = |one: &str, other: &str, after: &str| {
-+                actor(&format!(
-+                    "{head} {first} -> {{ {one} }} {second} -> {{ {other} }} end {after}"
-+                ))
-+            };
-+            let reply = "mail.respond_with(new R(1));";
-+            let leaving = "mail.respond_with(new R(1)); return;";
-+            for accepted in [
-+                both(reply, reply, ""),
-+                both(leaving, "", reply),
-+                both("", leaving, reply),
-+                both(leaving, leaving, ""),
-+            ] {
-+                parse(&accepted, &[]).unwrap_or_else(|failure| panic!("{accepted}: {failure}"));
-+            }
-+            for refused in [
-+                both(reply, "", reply),
-+                both("", reply, reply),
-+                both(reply, reply, reply),
-+                both(leaving, reply, reply),
-+            ] {
-+                let failure = parse(&refused, &[]).err().unwrap();
-+                assert!(failure.contains("explicit reply"), "{refused}: {failure}");
-+            }
-+        }
-     }
+@@ -12196,2 +12245,3 @@
+             spawns_tasks: !checker.tasks.is_empty(),
++            gives_task: false,
+             actor: signature.actor.filter(|_| method_effects.is_none()),
+@@ -12237,4 +12287,7 @@
+     uses_cli |= kept.awaits;
+-    uses_http |= awaits_future && kept.awaits_runtime;
++    uses_cli |= kept.awaits_task || kept.discards_task;
++    uses_nio |= kept.discards_task;
++    uses_http |= awaits_future && kept.awaits_runtime || kept.discards_response;
+     uses_dispatch |= kept.dispatch;
++    purity::task_scopes(&declarations, &mut functions, &mut tasks, entry)?;
+     purity::check(&declarations, &functions, &tasks)?;

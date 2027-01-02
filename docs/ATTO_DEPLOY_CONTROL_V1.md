@@ -170,6 +170,10 @@ atto_deploy_control_started_v1(control);   /* once the service is healthy */
   can go away. Promoting writes a small record that names the copy by SHA-256.
   A version that was staged or had traffic but was never promoted is not kept.
   Neither are actor state and operation receipts.
+- **Saved actors** keep their state, so for them staging also records the version
+  that is being tried, as `COHORT+SHA256.record`, until it has left or its
+  promotion is recorded. The next process takes back what it saved. See
+  [SAVED_ACTORS_V1](SAVED_ACTORS_V1.md).
 - **Going back.** To return to an earlier version after a promote, stage and
   promote that version. The record follows.
 - **At start.** The copy is loaded only if its bytes still match the recorded
