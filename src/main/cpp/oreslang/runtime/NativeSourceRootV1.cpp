@@ -936,6 +936,7 @@ struct OresSourceRootContextV1 {
 #if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
     std::atomic<uint64_t> mail_event_sequence{0};
     MailEvents mail_events; // guarded by mailbox_mutex
+    MailFault mail_fault;   // what main said about its failure; only its own turn uses it
     std::vector<MailUnloadedImage> mail_unloaded_images; // guarded by mailbox_mutex
 #endif
     std::vector<LocalActor *> mail_slots;
@@ -3282,6 +3283,7 @@ void retire(OresSourceRootContextV1 &context, bool success) {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         context.retiring = true;
         context.drain_waiter = {};
+        mail_main_end_locked(context, success);
         mail_failed = context.mail_failed;
         for (auto it = context.actors.rbegin(); it != context.actors.rend(); ++it) {
             auto &actor = it->second;
@@ -6187,9 +6189,11 @@ extern "C" void atto_source_mail_site_v1(const uint8_t *sites, uint64_t row) {
 }
 extern "C" void atto_source_mail_fault_v1(const uint8_t *sites, uint64_t row, uint64_t reason) {
     // The first one is where it began. Callers that pass the failure on name it again.
-    if (!sites || !reason || !active_task || !active_task->home || active_task->fault.reason)
+    auto *main = active_task || active_actor ? nullptr : current();
+    auto *fault = main ? &main->mail_fault : active_task && active_task->home ? &active_task->fault : nullptr;
+    if (!sites || !reason || !fault || fault->reason)
         return;
-    active_task->fault = {sites, row, std::min<uint64_t>(reason, std::size(mail_fault_reasons) - 1)};
+    *fault = {sites, row, std::min<uint64_t>(reason, std::size(mail_fault_reasons) - 1)};
 }
 // The statement behind this call, as MailEvent::site. The caller's image then
 // says which list the row belongs to. mailbox_mutex is held.

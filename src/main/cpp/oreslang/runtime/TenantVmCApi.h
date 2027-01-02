@@ -321,7 +321,8 @@ typedef struct AttoVmCUpgrade {
 /* The tenant's actors go on with the code of another library. They keep their references, their waiting messages and the
  * state of their last turn. Only for a VM from ores_vm_c_open_guest or ores_vm_c_open_guest_limited.
  *
- * No turn of this tenant starts from now on, and this waits up to `patience_ms`, at most an hour, for those that run.
+ * No turn of this tenant starts from now on, and this waits up to `patience_ms`, at most an hour, for those that run, and for
+ * receives that wait for an answer of a service. Keep answering requests meanwhile.
  * ORES_VM_C_BUSY if that was not enough, or if another upgrade is under way. If the new library keeps other fields, the states
  * are rewritten on copies first, and ORES_VM_C_GUEST_ERROR says that the tenant's code for that failed. With any status but
  * ORES_VM_C_OK the tenant goes on with the code and the state it had. Going back to earlier code is another upgrade.

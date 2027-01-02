@@ -134,7 +134,8 @@ typedef struct {
  *
  * An actor can have receives that wait for an answer. What they need again is in its stored bytes, and how many they are is
  * at `waits_at` there: two uint16_t, of which the one at `value & 1` belongs to what the commit of `value` stored. The host
- * reads it with that commit. While any waits, an actor that is stopped gets its answers before it ends. */
+ * reads it with that commit. While any waits, an actor that is stopped gets its answers before it ends, and
+ * an upgrade does not switch the tenant. */
 #define ATTO_VM_CONTRACT_VERSION 4u
 typedef struct {
     uint8_t digest[32];  /* of its name and type */

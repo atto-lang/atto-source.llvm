@@ -282,6 +282,11 @@ class DeployType {
         deploy.arguments_ = argument_list(*deploy.stable_, deploy.type_);
         return deploy.arguments_.c_str();
     }
+    static const uint8_t *code(void *target, int candidate) {
+        const auto &deploy = self(target);
+        const auto &image = candidate ? deploy.candidate_ : deploy.stable_;
+        return image ? code_digest(*image, deploy.type_) : nullptr;
+    }
     static AttoDeployStatusV1 issue(void *target, AttoDeployOperationIdV1 *out) {
         return atto_deploy_receipts_issue_v1(&self(target).receipts_, out);
     }
@@ -294,7 +299,7 @@ class DeployType {
     }
 
   public:
-    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, arguments, nullptr, nullptr, drain};
+    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, arguments, nullptr, nullptr, drain, code};
 
     DeployType(OresSourceRootContextV1 &context, std::string name, size_t type)
         : context_(context), name_(std::move(name)), type_(type), stable_(context.mail_images.front()), keep_stable_(*stable_) {
@@ -363,6 +368,8 @@ class ActorDeploy {
                 atto_deploy_control_trust_v1(control_, config.actor_deploy_trust.c_str(), &line) != ATTO_DEPLOY_OK)
                 throw std::runtime_error("--actor-control-trust needs a file that only its owner can write, with 1 to " + std::to_string(ATTO_DEPLOY_TRUSTED_KEYS_MAX) +
                                          " lines \"p256 KEY NAME\"" + (line ? ": line " + std::to_string(line) + " is not one, or is one too many" : ""));
+            if (const auto &program = *context.mail_images.front(); code_known(program))
+                atto_deploy_control_main_code_v1(control_, program.code->main);
             const bool store = !config.actor_store.empty();
             if (store) {
                 const auto status = atto_deploy_control_use_store_v1(control_, config.actor_store.c_str(), program_digest().c_str());
