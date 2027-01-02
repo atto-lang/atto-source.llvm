@@ -6570,7 +6570,7 @@ extern "C" int32_t ores_source_mail_report(int64_t report, uint64_t what, int64_
 }
 extern "C" int32_t ores_source_mail_timer(int64_t mode, int64_t key, int64_t ms, int64_t value, int64_t *out) {
     auto *mail = current_mail();
-    if (!mail || !out || !mail->started || mode < 0 || mode > 6) return ORES_SOURCE_OP_DENIED;
+    if (!mail || !out || !mail->started || mode < 0 || mode > 7) return ORES_SOURCE_OP_DENIED;
     auto &actor = *active_task->home;
     auto &context = *active_task->owner;
     const auto *descriptor = mail->code.descriptor;
@@ -6589,6 +6589,12 @@ extern "C" int32_t ores_source_mail_timer(int64_t mode, int64_t key, int64_t ms,
     if (!mode) {
         mail_stop_locked(context, actor);
         return ORES_SOURCE_OP_OK;
+    }
+    if (mode == 7) {
+        // A failed sleep produces failure mail on a subsequent turn.
+        const bool valid = key >= 0 && key <= 86400000;
+        value = valid ? ms : value;
+        ms = valid ? key : 0;
     }
     if (mail->stopping || ms < 0 || ms > INT32_MAX || (!ms && (mode == 2 || mode == 6)))
         return ORES_SOURCE_OP_DENIED;
