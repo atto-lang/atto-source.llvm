@@ -370,6 +370,8 @@ impl Emit<'_> {
             TStmt::Continue => self.br_to(Frame::Continue),
             TStmt::Block(b) => self.stmts(b),
             TStmt::Unreachable => self.op(0x00),
+            // Line sites are a native debug feature; Wasm emits nothing for them.
+            TStmt::DebugSite { .. } => {}
         }
     }
 

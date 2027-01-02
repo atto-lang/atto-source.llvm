@@ -230,6 +230,9 @@ pub enum TStmt {
     Block(Vec<TStmt>),
     /// a path the checker proved impossible (after an exhaustive match)
     Unreachable,
+    /// Debug-build statement site, present only after `check_with_debug_sites`.
+    /// It observes the named scalar slots and never changes them.
+    DebugSite { pos: Pos, visible: Vec<(String, u32, Type)> },
 }
 
 #[derive(Clone, Debug)]
@@ -374,6 +377,7 @@ struct Globals<'a> {
     type_names: &'a [(String, Pos)],
     native_readonly_candidate: bool,
     native_portable_provider_candidate: bool,
+    debug_sites: bool,
 }
 
 /// Where the code being checked lives.
@@ -711,7 +715,13 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
-    check_impl(p, false, false)
+    check_impl(p, false, false, false)
+}
+
+/// The ordinary checker plus one `TStmt::DebugSite` before each statement.
+/// Acceptance, slots and every other statement are the same as `check`.
+pub fn check_with_debug_sites(p: &Program) -> R<TProgram> {
+    check_impl(p, false, false, true)
 }
 
 /// Candidate typed tree only; whole-tree native admission must follow.
@@ -719,7 +729,7 @@ pub fn check(p: &Program) -> R<TProgram> {
 /// the closed readonly stack-object profile before emitting any artifact.
 /// Never select this candidate checker for ordinary browser or native code.
 pub fn check_native_readonly_candidate(p: &Program) -> R<TProgram> {
-    check_impl(p, true, false)
+    check_impl(p, true, false, false)
 }
 
 /// Candidate typed tree for the closed native scalar status/out provider only.
@@ -748,9 +758,9 @@ pub fn check_native_portable_provider_candidate(p: &Program) -> R<TProgram> {
         }
     }
     if !closed(e, 0, &mut 0) { return Err(deny()); }
-    check_impl(p, false, true)
+    check_impl(p, false, true, false)
 }
-fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_provider_candidate: bool) -> R<TProgram> {
+fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_provider_candidate: bool, debug_sites: bool) -> R<TProgram> {
     // Independently validate source and synthesized parameter metadata.
     // Inspect ASTs independently of parsing, including generated signatures.
     let params = p.funcs.iter().flat_map(|f| f.params.iter())
@@ -1235,6 +1245,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_prov
         type_names: tn,
         native_readonly_candidate,
         native_portable_provider_candidate,
+        debug_sites,
     };
 
     let nested_root_type = |t: Type| matches!(t, Type::Class(ci)
@@ -1915,6 +1926,7 @@ impl StartCheck<'_> {
                     false
                 }
                 TStmt::Break | TStmt::Continue | TStmt::Unreachable => false,
+                TStmt::DebugSite { .. } => true,
                 _ => return Err(self.only_state()),
             };
             if !goes_on {
@@ -1933,7 +1945,8 @@ impl StartCheck<'_> {
         let effect = any_in(e, &|n| !matches!(n.e,
             TExpr::I64(_) | TExpr::Bool(_) | TExpr::Local(_) | TExpr::GlobalGet(_) | TExpr::Neg(_) | TExpr::Not(_)
             | TExpr::Bin(..) | TExpr::Xor(..) | TExpr::Ternary(..) | TExpr::InlineTask { .. }));
-        let writes = any_in(e, &|n| matches!(&n.e, TExpr::InlineTask { body, .. } if !body.is_empty()));
+        let writes = any_in(e, &|n| matches!(&n.e, TExpr::InlineTask { body, .. }
+            if body.iter().any(|s| !matches!(s, TStmt::DebugSite { .. }))));
         if effect || writes {
             return Err(self.only_state());
         }
@@ -1966,7 +1979,7 @@ fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
         }
         TStmt::ForIn { source, body, .. } => any_in(source, f) || any_in_stmts(body, f),
         TStmt::Block(b) => any_in_stmts(b, f),
-        TStmt::Return(None) | TStmt::Break | TStmt::Continue | TStmt::Unreachable => false,
+        TStmt::Return(None) | TStmt::Break | TStmt::Continue | TStmt::Unreachable | TStmt::DebugSite { .. } => false,
     })
 }
 
@@ -2172,6 +2185,7 @@ impl<'a> FnCx<'a> {
                 cond.ty == Type::Bool && Self::pure_inline_scalar_value(cond)
                     && Self::pure_inline_scalar_body(branch))
                 && otherwise.as_ref().is_none_or(|x| Self::pure_inline_scalar_body(x)),
+            TStmt::DebugSite { .. } => true,
             _ => false,
         })
     }
@@ -2208,7 +2222,7 @@ impl<'a> FnCx<'a> {
         }
         let TStmt::If(arms, None) = prior? else { return None; };
         let [(condition, body)] = arms.as_slice() else { return None; };
-        if !matches!(body.as_slice(), [TStmt::Return(Some(_))]) {
+        if !matches!(body.as_slice(), [TStmt::Return(Some(_))] | [TStmt::DebugSite { .. }, TStmt::Return(Some(_))]) {
             return None;
         }
         let TExpr::Bin(BinOp::Le, left, right) = &condition.e else { return None; };
@@ -2225,14 +2239,48 @@ impl<'a> FnCx<'a> {
 
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
         let mut checked = Vec::with_capacity(body.len());
+        let mut last_site = None;
         for stmt in body {
             let fact = self.positive_parameter_after(checked.last(), stmt);
             let previous = std::mem::replace(&mut self.return_divisor, fact);
+            // One source statement may have been parsed into several; it is one site.
+            let site = self.debug_site(stmt).filter(|s| match s {
+                TStmt::DebugSite { pos, .. } => last_site.replace(*pos) != Some(*pos),
+                _ => true,
+            });
             let result = self.stmt(stmt);
             self.return_divisor = previous;
+            checked.extend(site);
             checked.push(result?);
         }
         Ok(checked)
+    }
+
+    /// Scalars a debugger may read before `stmt` runs, innermost binding first.
+    fn debug_site(&self, stmt: &Stmt) -> Option<TStmt> {
+        if !self.g.debug_sites { return None; }
+        let pos = match stmt {
+            Stmt::Bind { pos, .. } | Stmt::Assign { pos, .. } | Stmt::FieldAssign { pos, .. }
+            | Stmt::If { pos, .. } | Stmt::While { pos, .. } | Stmt::Loop { pos, .. }
+            | Stmt::For { pos, .. } | Stmt::ForIn { pos, .. } | Stmt::Match { pos, .. } => *pos,
+            Stmt::Throw(_, pos) | Stmt::Yield(_, pos) | Stmt::YieldFrom(_, pos)
+            | Stmt::Return(_, pos) | Stmt::Break(pos) | Stmt::Continue(pos) => *pos,
+            Stmt::Expr(e) => e.pos,
+            _ => return None,
+        };
+        let mut visible: Vec<(String, u32, Type)> = Vec::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for l in self.scopes.iter().rev().flat_map(|s| s.iter().rev()) {
+            // A name hides the outer one of the same name, also when its own value cannot be shown.
+            if !seen.insert(&l.name) { continue; }
+            // Compiler-made names contain '$' or start with NUL.
+            let made = l.name.contains('$') || l.name.starts_with('\0');
+            if !made && !l.state && l.mail != START_VALUES && matches!(l.ty, Type::Int | Type::Bool) {
+                visible.push((l.name.clone(), l.slot, l.mail.unwrap_or(l.ty)));
+            }
+        }
+        visible.reverse();
+        Some(TStmt::DebugSite { pos, visible })
     }
 
     fn cond(&mut self, e: &Expr, what: &str) -> R<TE> {
