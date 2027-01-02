@@ -541,6 +541,7 @@ struct MailMove {
     MailPlan plan;
     std::unique_ptr<atto::runtime::ActorMemory> old;
     bool forward = false; // away from code that failed for good (mail_fall_forward)
+    bool late = false;    // the time for the change was over: what only the old code can read is lost with the switch
 };
 // The state of an actor outside any heap.
 struct MailState {
@@ -600,7 +601,7 @@ struct MailActor {
     bool drain_cancel = false; // what happens then: whoever changed the route last chose it
     uint64_t key = 0, key_argument = 0; // the key made from that constructor argument; 0: none yet
     size_t unread = 0;              // accepted messages that the route cannot read; the code handles them first
-    bool cancelling = false;        // the time for the change is over: unread mail and, if moving, receives are given up
+    bool cancelling = false;        // the time for the change is over: receives are given up, and unread mail once the code has changed
     bool moving = false;            // the route is other code: once unread is 0, no new receive starts, and the code changes when no frame is left
     std::unique_ptr<MailMove> move; // set and cleared by the lane, which alone uses what is in it
     uint64_t kept = 0;              // the image that `trial` can go back to, for others than the lane; 0: none
@@ -781,6 +782,8 @@ void mail_drop_slot_locked(OresSourceRootContextV1 &context, LocalActor &actor) 
 }
 // The slots a finished or failed frame, or main (0), still holds.
 void mail_drop_slots_locked(OresSourceRootContextV1 &context, int64_t owner) {
+    if (!context.mail_unspawned)
+        return;
     for (auto &[id, actor] : context.actors)
         if (actor.mail && actor.owner_task == owner)
             mail_drop_slot_locked(context, actor);
@@ -833,14 +836,13 @@ bool mail_drained_locked(OresSourceRootContextV1 &context) {
     mail_drop_slots_locked(context, 0);
     if (context.mail_outstanding)
         return false;
-    for (auto found = context.actors.rbegin(); found != context.actors.rend(); ++found) {
-        auto &actor = found->second;
-        if (!actor.mail || actor.stopped)
-            continue;
-        mail_stop_locked(context, actor);
-        return false;
-    }
-    return true;
+    auto &ending = context.mail_ending;
+    while (!ending.empty() && ending.back()->stopped)
+        ending.pop_back();
+    if (ending.empty())
+        return true;
+    mail_stop_locked(context, *ending.back());
+    return false;
 }
 // Tasks or general actors that main has to wait for when it returns.
 bool work_left(OresSourceRootContextV1 &context) {
@@ -873,6 +875,16 @@ void mail_report_lost(const OresSourceRootContextV1 &context, const LocalActor &
     if (lost)
         mail_report(context, actor, "lost " + std::to_string(lost) + (lost == 1 ? " message" : " messages") + " that it had not received");
 }
+// What the actors left behind because main failed or the program was stopped. No
+// actor runs any more.
+void mail_report_unhandled(const OresSourceRootContextV1 &context) {
+    const auto count = context.mail_unhandled;
+    if (!count || context.stdio[2] < 0)
+        return;
+    const std::string text = std::to_string(count) + (count == 1 ? " message was" : " messages were") + " not handled, because " +
+                             (context.cancellation.load(std::memory_order_acquire) ? "the program was stopped\n" : "main failed\n");
+    (void)!::write(context.stdio[2], text.data(), text.size());
+}
 void mail_publish(OresSourceRootContextV1 &context, LocalActor &sender) {
     std::map<const LocalActor *, size_t> lost;
     std::unique_lock<std::mutex> guard(context.mailbox_mutex);
@@ -881,6 +893,8 @@ void mail_publish(OresSourceRootContextV1 &context, LocalActor &sender) {
             wipe(message.payload);
             if (target->termination_failed)
                 ++lost[target];
+            else if (context.retiring)
+                ++context.mail_unhandled;
             continue;
         }
         --target->mail->reserved;
@@ -907,6 +921,7 @@ void mail_discard(OresSourceRootContextV1 &context, LocalActor &sender) {
         target->mail->waiting_bytes -= message.bytes;
         if (target->mail->unread && !mail_readable(message, target->mail->route.message_type(target->mail->type))) {
             --target->mail->unread;
+            mail_boundary_route_locked(*target->mail);
             mail_kick_locked(context, *target);
         }
         wipe(message.payload);
@@ -1163,6 +1178,8 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     mail.life.over(failed);
     ATTO_BOUNDARY_LIFE(mail, over(mail.name, failed));
     const auto lost = failed ? mail.inbox.size() : 0;
+    if (!failed && context.retiring && !mail.lane && !mail.hidden) // the file of a saved actor still has its mail
+        context.mail_unhandled += mail.inbox.size();
     mail_stop_children_locked(context, mail);
     if (ran) // a slot that was never spawned did nothing
         mail_event(context, &actor, mail.code.image.get(), cancelled ? MailEventKind::cancel : MailEventKind::stop);
@@ -1173,11 +1190,15 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     mail.unread = 0;
     for (auto &message : mail.inbox)
         wipe(message.payload);
-    mail.inbox.clear();
-    mail.reserved = mail.waiting_bytes = 0;
+    // The entry of an ended actor stays, for those who still have its id. An
+    // empty queue would keep a block of memory in it.
+    mail.inbox = std::deque<MailMessage>();
+    mail.held = decltype(mail.held)();
+    mail.failures = std::deque<uint64_t>();
+    mail.waiting_bytes = mail.reserved = 0;
     for (auto &value : actor.init_values)
         wipe(value);
-    actor.init_values.clear();
+    actor.init_values = decltype(actor.init_values)();
     if (!actor.init_completed) {
         actor.init_completed = true;
         actor.init_error = Failure{failed ? EIO : ECANCELED, "actor " + mail.name + (failed ? " failed to start" : " stopped before it was ready")};
@@ -1609,8 +1630,9 @@ void mail_resume(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
 // (atto-spec chapter 27, rule 13), so other code waits until no frame is left.
 // True when more than the code changes: the state has to migrate, to be kept, or
 // to go back to what it was.
-bool mail_adopt_locked(const OresSourceRootContextV1 &context, MailActor &mail) {
-    if (mail.adopted == mail.generation || mail.exclusive || mail.holder || mail.unread)
+bool mail_adopt_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
+    auto &mail = *actor.mail;
+    if (mail.adopted == mail.generation || mail.exclusive || mail.holder || mail_waits_for_mail_locked(mail))
         return false;
     if (mail.moving && !mail.frames.empty())
         return false;
@@ -1630,6 +1652,8 @@ bool mail_adopt_locked(const OresSourceRootContextV1 &context, MailActor &mail) 
     mail.code = mail.route;
     mail.adopted = mail.generation;
     mail.moving = mail.cancelling = false;
+    if (mail.unread)
+        mail_lose_old_locked(context, actor);
     return false;
 }
 // An actor that was told to end, from here to mail_unwind: its suspended frames
@@ -1767,6 +1791,9 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
         if (actor.isolated)
             --context.isolated_actors; // whoever waits for its end may start another
         require(ores_native_actor_scheduler_stop_sealed(actor_scheduler(context, actor), actor.ref));
+        // One that a worker scope owns keeps its slot for the receipt of its end.
+        if (!actor.isolated && !actor.under_workers)
+            context.ended_slots.push_back(actor.ref);
         mail_notify_locked(context, mail);
         if (!context.mail_outstanding)
             publish_waiter(context, context.drain_waiter);
@@ -1784,7 +1811,7 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
         }
         return;
     }
-    const bool move = !unwinds && mail_adopt_locked(context, mail);
+    const bool move = !unwinds && mail_adopt_locked(context, actor);
     const auto maximum = mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives;
     const bool idle = !mail.exclusive && !mail.holder;
     if (unwinds ? mail_can_unwind(context, mail) : move || mail.accepted || (!mail.holder && !mail.held.empty()) || (idle && mail.life.starts()) ||
@@ -1815,16 +1842,17 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
             cancelled = std::exchange(mail.lane->cancelled, false);
             convert = !unwinds && std::exchange(mail.lane->convert, false);
         }
-        if (!unwinds && !cancelled && mail_adopt_locked(context, mail)) {
+        if (!unwinds && !cancelled && mail_adopt_locked(context, actor)) {
             move = true;
             mail.move = std::make_unique<MailMove>();
             mail.move->to = mail.route;
             mail.move->generation = mail.generation;
+            mail.move->late = mail.unread != 0;
         }
         give_way = !unwinds && !cancelled && !move && mail_gives_way_locked(mail);
         if (give_way) {
             ATTO_BOUNDARY(mail, late(mail.name, true));
-            dropped = mail_drop_unread_locked(context, mail);
+            dropped = mail_drop_unread_locked(context, mail, mail.route.message_type(mail.type), mail.code.message_type(mail.type));
             mail_boundary_route_locked(mail);
         }
         const bool idle = !unwinds && !cancelled && !move && !give_way && !convert && mail.life.runs() && !mail.exclusive && !mail.holder && mail.held.empty();

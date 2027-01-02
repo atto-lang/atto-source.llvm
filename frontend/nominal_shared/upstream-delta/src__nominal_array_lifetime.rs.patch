@@ -93,7 +93,14 @@
 +}
 +
  /// The runtime keeps no handle that it is given: it copies text and messages.
-@@ -318,3 +403,3 @@
+@@ -243,3 +328,6 @@
+             | CliOp::Write(..)
++            | CliOp::MailSpawn(..)
+             | CliOp::MailSend(..)
++            | CliOp::ActorStop
++            | CliOp::ActorAwaitDone
+             | CliOp::MailRestarted
+@@ -318,3 +406,3 @@
                  // How the body ended, and the value it returned or threw.
 -                Node::Code(Instruction::Protect(_, kind, value, _)) => {
 +                Node::Code(Instruction::Protect(_, kind, value, _, _)) => {

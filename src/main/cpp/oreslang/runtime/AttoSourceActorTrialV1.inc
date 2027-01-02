@@ -76,10 +76,12 @@ void mail_restore(OresSourceRootContextV1 &context, LocalActor &actor, uint64_t 
     bool failed = false; // not an operator's wish
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-        mail.move.reset();
+        const auto move = std::move(mail.move);
         mail.code = trial->from;
         mail.adopted = generation;
         mail.cancelling = false;
+        if (move && move->late)
+            mail_lose_old_locked(context, actor);
         mail.kept = 0;
         ATTO_BOUNDARY(mail, switched(mail.name, true));
         if (mail.generation == generation) {
