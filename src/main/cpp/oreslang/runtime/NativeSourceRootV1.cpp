@@ -1828,6 +1828,7 @@ int stop_request(OresSourceRootContextV1 &context, const sigset_t &signals) {
 #if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
 #include "AttoSourceFilesV1.inc"
 #else
+void detach_file_waiter_locked(OresSourceRootContextV1 &, const Pending &) {}
 void release_file_waiter_locked(OresSourceRootContextV1 &, const Pending &) {}
 #endif
 bool scope_finished(const OresSourceRootContextV1 &context, const TaskScope &scope) {
@@ -1969,6 +1970,8 @@ void cancel_pipe_invocation_locked(OresSourceRootContextV1 &context, LocalActor 
         if (request != context.requests.end())
             request->second->waiter = {};
     }
+    release_thread_waiter_locked(context, actor.pipe_pending);
+    detach_file_waiter_locked(context, actor.pipe_pending);
     if (actor.pipe_ticket.slot_generation)
         (void)publish_wake(context, actor.pipe_ticket, ORES_NATIVE_WAKE_CANCELLED);
 }
@@ -2716,6 +2719,8 @@ void finish_pipe_actor(OresSourceRootContextV1 &context, LocalActor &actor, Requ
                 waiting->second->abandoned = true;
         }
     }
+    release_thread_waiter_locked(context, actor.pipe_pending);
+    release_file_waiter_locked(context, actor.pipe_pending);
     actor.pipe_pending = {};
     actor.pipe_busy = false;
     actor.pipe_mail = 0;

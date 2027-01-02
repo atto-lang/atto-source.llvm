@@ -5,6 +5,15 @@
 // It starts with the first request and ends with the program. If the actors are in several
 // journals, it starts with the program.
 
+// The frame stops waiting before the work is done. What was read or written can still be taken.
+void detach_file_waiter_locked(OresSourceRootContextV1 &context, const Pending &pending) {
+    if (pending.kind != PendingKind::file)
+        return;
+    const auto found = context.files.works.find(pending.future);
+    if (found != context.files.works.end())
+        found->second->waiter = {};
+}
+// Nobody takes the result any more, and a write that has not begun does not happen.
 void release_file_waiter_locked(OresSourceRootContextV1 &context, const Pending &pending) {
     if (pending.kind != PendingKind::file)
         return;

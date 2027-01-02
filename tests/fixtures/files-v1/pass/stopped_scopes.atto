@@ -1,0 +1,54 @@
+// A task fails while its scope, or another task of the scope, waits for a file. The wait ends
+// there, and the work on the file may be done just then. In main and in an actor.
+// flags: --allow-read=. --allow-write=. --carriers 1
+// flags: --allow-read=. --allow-write=. --carriers 4
+// after: [[ "$(cat last)" == after ]]
+// order: main 60 | actor 60 | after
+import namespace fs from std.fs;
+susp fnc churn(String path, String text): int {
+  for (let int i = 0; i < 1000; set i <- i + 1) {
+    await fs.write_text(path, text);
+    val back = await fs.read_text(path);
+  }
+  return 1;
+}
+susp fnc fails(int after): int {
+  await process.sleep_async(after);
+  throw! new Error("enough");
+}
+susp fnc rounds(String who, String text): int {
+  let int failed = 0;
+  let int pause = 1;
+  for (let int round = 0; round < 60; set round <- round + 1) {
+    val after = pause;
+    set pause <- pause == 3 ? 1 : pause + 1;
+    try {
+      task scope {
+        val one = task<int> { return await churn(who + "-one", text); };
+        val two = task<int> { return await fails(after); };
+        val own = await churn(who + "-own", text);
+      }
+    } catch (Error e) { set failed <- failed + 1; }
+  }
+  return failed;
+}
+define actor Writer as
+  state { let int count = 0; }
+  susp receive(ActorMail<String> mail): void using state.read {
+    val failed = await rounds("actor", mail.value);
+    stdio.println("actor " + to_string(failed));
+  }
+end
+pub susp fnc main(): int {
+  let String text = "0123456789abcdef";
+  for (let int i = 0; i < 10; set i <- i + 1) { set text <- text + text; }
+  val failed = await rounds("main", text);
+  stdio.println("main " + to_string(failed));
+  val writer = await spawn Writer();
+  writer.send(text);
+  stop! writer;
+  await writer.get_done();
+  await fs.write_text("last", "after");
+  stdio.println(await fs.read_text("last"));
+  return 42;
+}

@@ -79,6 +79,7 @@ void detach_waiters_locked(OresSourceRootContextV1 &context, OresSourceTaskConte
             child->second->waiter = {};
     }
     release_thread_waiter_locked(context, pending);
+    detach_file_waiter_locked(context, pending);
 }
 // A scope of main or of a task of main has a failed child.
 void stop_scope_locked(OresSourceRootContextV1 &context, TaskScope &scope) {

@@ -1,0 +1,38 @@
+// An actor fails and starts again while other receives of it wait for a file. What they
+// asked for may be done just then, and must not wake them. The new start can use files.
+// flags: --allow-read=. --allow-write=. --carriers 1
+// flags: --allow-read=. --allow-write=. --carriers 4
+// after: for i in $(seq 0 59); do [[ "$(cat "last-$i")" == after ]]; done
+// order: done
+// never: WRONG
+import namespace fs from std.fs;
+define actor Writer as
+  state { let int failures = 0; }
+  susp receive(ActorMail<String> mail): void using state.read {
+    if mail.value eq "fail" do panic! new Error("as asked"); fi
+    if mail.value.starts_with("last-") do
+      await fs.write_text(mail.value, "after");
+      return;
+    fi
+    await fs.write_text("big", mail.value);
+    val back = await fs.read_text("big");
+    if back.starts_with("0123") == false do stdio.println("WRONG"); fi
+  }
+end
+pub susp fnc main(): int {
+  let String text = "0123456789abcdef";
+  for (let int i = 0; i < 12; set i <- i + 1) { set text <- text + text; }
+  let int pause = 0;
+  for (let int round = 0; round < 60; set round <- round + 1) {
+    val writer = await spawn Writer();
+    for (let int i = 0; i < 4; set i <- i + 1) { writer.send(text); }
+    if pause > 0 do await process.sleep_async(pause); fi
+    set pause <- pause == 2 ? 0 : pause + 1;
+    writer.send("fail");
+    writer.send("last-" + to_string(round));
+    stop! writer;
+    await writer.get_done();
+  }
+  stdio.println("done");
+  return 42;
+}
