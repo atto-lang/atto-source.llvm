@@ -616,6 +616,8 @@ struct MailActor {
     int64_t behavior_tag = 0;
     int strategy = 0; // one_for_one, one_for_all, rest_for_one
     bool sibling_restart = false; // under mailbox_mutex, consumed on the target lane
+    bool permanent = false;
+    bool restart_on_exit = false; // explicit guest exit, never supervisor or host shutdown
     bool temporary = false;
     bool configured = false;
     bool failure_observed = false;
@@ -1326,9 +1328,11 @@ void mail_start_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
     mail_recovered(context, mail);
     mail_fall_back(context, actor);
 }
-void mail_count_failure(OresSourceRootContextV1 &context, MailActor &mail) {
+void mail_count_failure(OresSourceRootContextV1 &context, MailActor &mail, bool clean_exit = false) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     mail.restart_admitted = false;
+    if (clean_exit && (!std::exchange(mail.restart_on_exit, false) || context.retiring || mail.forced ||
+                       context.cancellation.load(std::memory_order_acquire))) return;
     if (mail.temporary || (mail.configured && context.supervisor_failed)) return;
     auto &history = mail.configured ? context.supervisor_restarts : mail.failures;
     const auto now = now_ns();
@@ -1337,6 +1341,11 @@ void mail_count_failure(OresSourceRootContextV1 &context, MailActor &mail) {
     mail.restart_admitted = history.size() < mail.restart_limit;
     if (mail.restart_admitted) {
         history.push_back(now);
+        if (clean_exit) {
+            mail.down = MailDown::no;
+            mail.stopping = false;
+            if (!std::exchange(mail.start_counted, true)) ++context.mail_outstanding;
+        }
         // Children are registered serially with increasing actor IDs. Visit the
         // affected suffix in reverse without touching another lane's frames.
         if (mail.configured && mail.strategy) {
@@ -1363,6 +1372,13 @@ void mail_count_failure(OresSourceRootContextV1 &context, MailActor &mail) {
                 mail_stop_locked(context, peer);
         }
     }
+}
+// A clean guest exit can restart only after the old turn and tear_down finish.
+void mail_finish_exit(OresSourceRootContextV1 &context, LocalActor &actor) {
+    auto &mail = *actor.mail;
+    mail_count_failure(context, mail, true);
+    if (mail.restart_admitted) mail_restart(context, actor, 0);
+    else mail_end(context, actor, false);
 }
 // A receive panicked, or its wait could not be kept: no cleanup runs in the actor.
 void mail_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
@@ -1517,7 +1533,7 @@ void mail_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
         mail_started(context, actor);
     else if (role == MailRole::tear_down) {
         mail_publish(context, actor);
-        mail_end(context, actor, false);
+        mail_finish_exit(context, actor);
     } else {
         mail_commit(context, actor);
         std::unique_ptr<MailTrial> over; // gone after the lock
@@ -1877,7 +1893,7 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
     else if (finish && mail.code.descriptor->tear_down.init)
         mail_begin(context, actor, MailRole::tear_down);
     else if (finish)
-        mail_end(context, actor, false);
+        mail_finish_exit(context, actor);
     else if (!mail.holder && !mail.held.empty()) {
         const auto [id, outcome] = mail.held.front();
         mail.held.pop_front();

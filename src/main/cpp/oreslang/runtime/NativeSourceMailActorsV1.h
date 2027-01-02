@@ -54,6 +54,7 @@ int32_t ores_source_mail_lookup(int64_t id, int64_t key, int64_t *out, OresSourc
 int32_t ores_source_mail_behavior(int64_t set, int64_t tag, int64_t *out);
 int32_t ores_source_mail_supervise(int64_t id, int64_t limit, int64_t window, int64_t *out);
 int32_t ores_source_mail_supervise_v2(int64_t id, int64_t limit, int64_t window, int64_t strategy, int64_t *out);
+int32_t ores_source_mail_supervise_v3(int64_t id, int64_t limit, int64_t window, int64_t strategy, int64_t permanent, int64_t *out);
 int32_t ores_source_mail_observe(int64_t mode, int64_t handle, int64_t *out);
 int32_t ores_source_mail_timer(int64_t mode, int64_t key, int64_t ms, int64_t value, int64_t *out);
 int32_t ores_source_mail_restarted(int64_t *out);

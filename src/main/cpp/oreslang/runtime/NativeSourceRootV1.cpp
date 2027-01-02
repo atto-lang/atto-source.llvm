@@ -4900,6 +4900,8 @@ extern "C" int32_t ores_source_cli_actor_stop(int64_t actor) {
         if (found->second.mail->lane)
             return ORES_SOURCE_OP_DENIED;
         ATTO_SCHEDULE_RECORD("O %lld %lld", (long long)caller_id, (long long)actor);
+        auto &mail = *found->second.mail;
+        if (!mail.stopping) mail.restart_on_exit = mail.permanent;
         mail_stop_locked(*context, found->second);
         return ORES_SOURCE_OP_OK;
     }
@@ -6633,6 +6635,11 @@ extern "C" int32_t ores_source_mail_supervise(int64_t id, int64_t limit, int64_t
 }
 
 extern "C" int32_t ores_source_mail_supervise_v2(int64_t id, int64_t limit, int64_t window, int64_t strategy, int64_t *out) {
+    return ores_source_mail_supervise_v3(id, limit, window, strategy, 0, out);
+}
+
+extern "C" int32_t ores_source_mail_supervise_v3(int64_t id, int64_t limit, int64_t window, int64_t strategy, int64_t permanent, int64_t *out) {
+    if (permanent < 0 || permanent > 1 || (permanent && limit < 0)) return ORES_SOURCE_OP_DENIED;
     int64_t caller = 0;
     Pending *pending = nullptr;
     auto *context = request_caller(caller, pending, true);
@@ -6645,6 +6652,7 @@ extern "C" int32_t ores_source_mail_supervise_v2(int64_t id, int64_t limit, int6
     actor->mail->configured = true;
     actor->mail->strategy = static_cast<int>(strategy);
     actor->mail->temporary = limit < 0;
+    actor->mail->permanent = permanent != 0;
     actor->mail->restart_limit = limit < 0 ? 0 : static_cast<size_t>(limit);
     actor->mail->restart_window = static_cast<uint64_t>(window) * 1000000;
     *out = id;
@@ -6722,6 +6730,7 @@ extern "C" int32_t ores_source_mail_timer(int64_t mode, int64_t key, int64_t ms,
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     *out = 0;
     if (!mode) {
+        if (!mail->stopping) mail->restart_on_exit = mail->permanent;
         mail_stop_locked(context, actor);
         return ORES_SOURCE_OP_OK;
     }
