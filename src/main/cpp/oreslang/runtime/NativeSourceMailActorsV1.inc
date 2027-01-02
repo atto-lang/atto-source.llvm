@@ -1633,7 +1633,7 @@ bool mail_can_unwind(const OresSourceRootContextV1 &context, const MailActor &ma
 void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor, bool forced) {
     auto &mail = *actor.mail;
     mail_cut(mail);
-    while (!mail_cleanup_over(context, mail)) {
+    while (!mail.ended && !mail_cleanup_over(context, mail)) {
         // A turn that waits for its output has not committed yet: it goes first.
         int64_t id = mail.holder && mail.frames.at(mail.holder).cut ? mail.holder : 0;
         for (auto frame = mail.frames.rbegin(); !id && !mail.holder && frame != mail.frames.rend(); ++frame)
@@ -1655,6 +1655,8 @@ void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor, bool force
         mail.held.pop_front();
         mail_resume(context, actor, id, outcome);
     }
+    if (mail.ended) // that was the end of its tear_down
+        return;
     const bool over = mail_cleanup_over(context, mail);
     if (!mail.frames.empty() && !over)
         return;
