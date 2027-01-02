@@ -9,9 +9,11 @@
 
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <cstdio>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -588,6 +590,18 @@ static void join_notification_and_task_retirement_race() {
 }
 
 #if defined(__linux__)
+// The reactor thread may not have run yet on a busy machine, so wait by time,
+// not by a number of polls. A completion that never comes still fails.
+static std::optional<NativeEpollReactorManager::Completion> await_completion(
+    NativeEpollReactorManager& manager) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    for (;;) {
+        auto completion = manager.try_pop();
+        if (completion || std::chrono::steady_clock::now() >= deadline) return completion;
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+}
+
 static void reactor_completion_handoff_precedes_actor_done() {
     NativeActorGroup group(990001, 1);
     auto actor = group.adopt(990001, 1, 1, [] {});
@@ -608,11 +622,7 @@ static void reactor_completion_handoff_precedes_actor_done() {
         {ORES_ALLOCATION_DOMAIN_ACTOR, 88, 3, 4});
 
     assert(::write(pipefd[1], "x", 1) == 1);
-    std::optional<NativeEpollReactorManager::Completion> completion;
-    for (int retry = 0; retry < 3000 && !completion; ++retry) {
-        completion = manager.try_pop();
-        if (!completion) std::this_thread::yield();
-    }
+    auto completion = await_completion(manager);
     assert(completion && completion->actor
            && completion->actor->same_incarnation(actor));
     assert(completion->event.outcome == NativeEpollReactor::Outcome::ready);
@@ -664,11 +674,7 @@ static void reactor_completion_cancel_before_enqueue_releases_safely() {
         {ORES_ALLOCATION_DOMAIN_ACTOR, 88, 3, 4});
 
     assert(::write(pipefd[1], "x", 1) == 1);
-    std::optional<NativeEpollReactorManager::Completion> completion;
-    for (int retry = 0; retry < 3000 && !completion; ++retry) {
-        completion = manager.try_pop();
-        if (!completion) std::this_thread::yield();
-    }
+    auto completion = await_completion(manager);
     assert(completion && completion->actor
            && completion->actor->same_incarnation(actor));
 
