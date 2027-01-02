@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift fccae9103f3a.
+//! Nominal graph SSA planning pinned from atto-source.cranelift f4d868fb055a.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -39,7 +39,7 @@ mod thread;
 use generic_actor::{GenericActorImports, TaskImports};
 #[path = "nominal_actor_v2_native.rs"]
 mod actor_v2;
-use crate::nominal_frontend::ActorValueLayout;
+use crate::nominal_frontend::{ActorValueLayout, Says};
 #[path = "nominal_control_native.rs"]
 mod control;
 use control::{Control, Reason};
@@ -684,8 +684,9 @@ impl<'a> FunctionGraph<'a> {
     ) -> Counters<'a, cranelift_codegen::ir::GlobalValue> {
         match self.counters {
             Counters::Skipped => Counters::Skipped,
-            Counters::Sites(list, rows) => {
-                Counters::Sites(module.declare_data_in_func(list, &mut ctx.func), rows)
+            Counters::Sites(list, rows, says) => {
+                let list = module.declare_data_in_func(list, &mut ctx.func);
+                Counters::Sites(list, rows, says)
             }
             Counters::At(data, order) => {
                 Counters::At(module.declare_data_in_func(data, &mut ctx.func), order)
@@ -811,8 +812,17 @@ enum Counters<'a, T> {
     /// function only sees its own row.
     Calls(T, &'a [Option<u32>]),
     /// No counters: spawns, sends and failures name their statement. The digest
-    /// of the list of statements, and the row of each site in it.
-    Sites(T, &'a [Option<u32>]),
+    /// of the list of statements, and what each site is.
+    Sites(T, &'a [SiteRow], Says),
+}
+/// What a site is in an object for debugging.
+#[derive(Clone, Copy)]
+pub(crate) enum SiteRow {
+    None,
+    /// This row of the list of statements.
+    Statement(u32),
+    /// The start of a `catch`, which belongs to the statement around it.
+    Catch,
 }
 /// One past the largest count of a profiler row, so that it means "more".
 const CALLS_MAX: i64 = 1 << 32;
@@ -2163,11 +2173,11 @@ impl Lower<'_, '_> {
         match self.counters {
             Counters::Refused => return Err("E_COVERAGE_UNSUPPORTED".into()),
             Counters::Skipped | Counters::Calls(..) => {}
-            Counters::Sites(_, rows) => {
-                if let Some(row) = rows[site as usize] {
-                    self.begin_statement(row)?;
-                }
-            }
+            Counters::Sites(_, rows, _) => match rows[site as usize] {
+                SiteRow::Statement(row) => self.begin_statement(row)?,
+                SiteRow::Catch => self.caught(),
+                SiteRow::None => {}
+            },
             Counters::At(block, order) => {
                 let base = self.builder.ins().symbol_value(I64, block);
                 let counter = order[site as usize];
@@ -3268,8 +3278,8 @@ fn build<'a>(
     let handles = array_lifetime::ArrayLifetimes::new(program, array_lifetime::Kind::Handles);
     let rounds = handles.tables(program);
     let mut imports = Imports::declare(&mut module, program, operations.as_ref(), rounds)?;
-    if let (Counters::Sites(..), Some(mail)) = (counters, &mut imports.mail) {
-        mail.declare_sites(&mut module)?;
+    if let (Counters::Sites(_, _, says), Some(mail)) = (counters, &mut imports.mail) {
+        mail.declare_sites(&mut module, says)?;
     }
     let mut texts = BTreeMap::new();
     for (index, (text, ())) in literals.into_iter().enumerate() {

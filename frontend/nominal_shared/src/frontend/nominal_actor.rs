@@ -891,6 +891,7 @@ impl Checker<'_> {
             owned_parameters: HashSet::new(),
             inferring: false,
             site: self.site,
+            calling: names::Calling::default(),
         };
         let (mut instructions, returned) = inner.statements(&mut task_scope, body)?;
         if !returned {
