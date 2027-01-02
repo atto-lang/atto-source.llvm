@@ -195,7 +195,7 @@ void mail_boundary_route_locked([[maybe_unused]] MailActor &mail) {
 // True when the time for a change is over and the lane has something to give up:
 // receives, and messages that neither the route nor the present code can read.
 bool mail_gives_way_locked(const MailActor &mail) {
-    if (!mail.cancelling || !mail.started || mail.exclusive || mail.holder)
+    if (!mail.cancelling || !mail.life.runs() || mail.exclusive || mail.holder)
         return false;
     return (mail.moving && std::any_of(mail.frames.begin(), mail.frames.end(), [](const auto &item) { return mail_can_cancel(item.second); })) ||
            (mail.unread && std::any_of(mail.inbox.begin(), mail.inbox.end(), [&](const auto &message) {

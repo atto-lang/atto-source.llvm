@@ -180,7 +180,7 @@ void saved_lane_code(OresSourceRootContextV1 &context, LocalActor &actor, const 
 /// Ends a turn that waits: nothing of it is kept. One that has ended stays as it is.
 void saved_lane_cancel(OresSourceRootContextV1 &context, LocalActor &actor) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-    if (!actor.mail->spawned)
+    if (!actor.mail->life.spawned())
         return;
     actor.mail->lane->cancelled = true;
     mail_kick_locked(context, actor);
@@ -190,7 +190,7 @@ void saved_lane_start(OresSourceRootContextV1 &context, LocalActor &actor, Saved
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     auto &mail = *actor.mail;
     auto &lane = *mail.lane;
-    require(!mail.spawned && !mail.ended && mail.frames.empty() && mail.inbox.empty());
+    require(!mail.life.spawned() && !mail.life.ended() && mail.frames.empty() && mail.inbox.empty());
     lane.failed = nullptr;
     lane.cancelled = false;
     lane.outputs.clear();
@@ -208,7 +208,6 @@ void saved_lane_start(OresSourceRootContextV1 &context, LocalActor &actor, Saved
         mail.code.descriptor = &lane.before;
     }
     mail.settled.clear();
-    mail.started = !turn.first;
     mail.start_counted = turn.first;
     context.mail_outstanding += turn.first;
     if (turn.message) {
@@ -218,13 +217,13 @@ void saved_lane_start(OresSourceRootContextV1 &context, LocalActor &actor, Saved
         ++context.mail_outstanding;
         mail.inbox.push_back(std::move(*turn.message));
     }
-    mail.spawned = true;
+    mail.life.load(turn.first);
     mail_kick_locked(context, actor);
 }
 /// False if it has not ended by then. Without a time it waits for the end.
 bool saved_lane_wait(OresSourceRootContextV1 &context, LocalActor &actor, std::optional<std::chrono::milliseconds> wait) {
     std::unique_lock<std::mutex> lock(context.mailbox_mutex);
-    const auto rests = [&] { return !actor.mail->spawned; };
+    const auto rests = [&] { return !actor.mail->life.spawned(); };
     if (wait)
         return actor.mail->lane->rested.wait_for(lock, *wait, rests);
     actor.mail->lane->rested.wait(lock, rests);
