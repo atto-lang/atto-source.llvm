@@ -9,8 +9,8 @@ define actor Screen as
     let String name = "";
     let int presses = 0;
     let String text = "";
+    val ActorRef<Done> log;
   }
-  val ActorRef<Done> log;
   init(String name, ActorRef<Done> log): void using state.write {
     self.handle_state(critical-write |s| -> { set s.name <- copy!(name); set s.log <- log; });
   }
