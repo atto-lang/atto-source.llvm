@@ -82,3 +82,7 @@ These rules rely on the absence of alias creation, mutation, arbitrary
 calls and suspension in this profile. They do not implement a general
 borrow checker or cleanup for destructible elements. The ownership
 fixture corresponds to LC28. LC15 changes only the final read.
+
+A bare `for x in []` has no element type and fails with
+`E_LIST_EMPTY_SOURCE`. Bind the literal to a typed list first.
+The rule also applies to parenthesized and unreachable sources.

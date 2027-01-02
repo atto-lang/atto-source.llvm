@@ -51,7 +51,7 @@ std::vector<Token> lex(const string& s) {
     return result;
 }
 
-enum Kind { Int, Bool, List, BoolList, Moved };
+enum Kind { Int, Bool, List, BoolList, EmptyLiteral, Moved };
 struct Value {
     Kind kind;
     string id;
@@ -197,6 +197,7 @@ class Compiler {
                 } while (take(","));
                 need("]");
             }
+            if (!a.capacity) a.kind = EmptyLiteral;
             reserve(a);
             return a;
         }
@@ -269,6 +270,7 @@ class Compiler {
         auto binder = name();
         need("in");
         auto src = generatorSource(activations * bound, once);
+        require(src.kind != EmptyLiteral, "E_LIST_EMPTY_SOURCE");
         require(src.kind == List || src.kind == BoolList, "E_LIST_ITERABLE");
         need(",");
         bound *= src.capacity;
@@ -344,9 +346,8 @@ public:
             bool comp = peek() == "std" || (peek() == "list" && tokens.at(pos+1).text == "!");
             if (inferred) require(comp, "E_LIST_DESTINATION");
             if (list) require(comp || peek() == "[", "E_LIST_DESTINATION");
-            bool empty = peek() == "[" && tokens.at(pos+1).text == "]";
             auto value = comp ? comprehension(1,true) : expr(1);
-            if (empty && flags && value.kind == List) value.kind = BoolList;
+            if (list && value.kind == EmptyLiteral) value.kind = flags ? BoolList : List;
             Kind expected = flags ? BoolList : (list ? List : Int);
             require(inferred ? (value.kind == List || value.kind == BoolList) : value.kind == expected, comp ? "E_LIST_PROJECTION" : "E_LIST_DESTINATION");
             need(";");

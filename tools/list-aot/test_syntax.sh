@@ -12,6 +12,9 @@ reject() {
     test ! -s "$root/out"
     grep -F "$2" "$root/error"
 }
+reject 'list! for x in [], -> x' E_LIST_EMPTY_SOURCE
+reject 'list! for x in ([]), -> x' E_LIST_EMPTY_SOURCE
+reject 'list! for x in xs, when false, for y in [], -> y' E_LIST_EMPTY_SOURCE
 reject 'list!for x in xs, -> x' E_COMP_BOUNDARY
 reject 'list ! for x in xs, -> x' E_COMP_BOUNDARY
 reject 'list! for x in xs, -> x, -> x' E_COMP_FINAL
