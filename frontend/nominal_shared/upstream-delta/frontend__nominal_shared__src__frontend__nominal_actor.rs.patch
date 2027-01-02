@@ -1,6 +1,6 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_actor.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_actor.rs
-@@ -4,52 +4,52 @@
+@@ -4,53 +4,53 @@
  
 -pub(crate) const MAIL_SCHEMA: i64 = (1 << 25) + 4;
 -pub(crate) const REQUEST_ERROR_SCHEMA: i64 = (1 << 25) + 5;
@@ -53,12 +53,7 @@
 -    pub(crate) reply: Ty,
 -    pub(crate) payload_layout: ActorValueLayout,
 -    pub(crate) reply_layout: ActorValueLayout,
-+pub struct ActorProtocol {
-+    pub message: usize,
-+    pub reply: Ty,
-+    pub payload_layout: ActorValueLayout,
-+    pub reply_layout: ActorValueLayout,
- }
+-}
 -pub(crate) struct GenericActorSignature {
 -    pub(crate) message: Ty,
 -    pub(crate) reply: Ty,
@@ -68,6 +63,20 @@
 -    pub(crate) init_types: Vec<Ty>,
 -    pub(crate) init_layouts: Vec<ActorValueLayout>,
 -    pub(crate) v2: bool,
++pub struct ActorProtocol {
++    pub message: usize,
++    pub reply: Ty,
++    pub payload_layout: ActorValueLayout,
++    pub reply_layout: ActorValueLayout,
+ }
+-pub(crate) struct PipeActorSignature {
+-    pub(crate) input: Ty,
+-    pub(crate) output: Ty,
+-    pub(crate) input_layout: ActorValueLayout,
+-    pub(crate) output_layout: ActorValueLayout,
+-    pub(crate) init_types: Vec<Ty>,
+-    pub(crate) init_layouts: Vec<ActorValueLayout>,
+-    pub(crate) init_actor_mask: u64,
 +pub struct GenericActorSignature {
 +    pub message: Ty,
 +    pub reply: Ty,
@@ -78,14 +87,6 @@
 +    pub init_layouts: Vec<ActorValueLayout>,
 +    pub v2: bool,
  }
--pub(crate) struct PipeActorSignature {
--    pub(crate) input: Ty,
--    pub(crate) output: Ty,
--    pub(crate) input_layout: ActorValueLayout,
--    pub(crate) output_layout: ActorValueLayout,
--    pub(crate) init_types: Vec<Ty>,
--    pub(crate) init_layouts: Vec<ActorValueLayout>,
--    pub(crate) init_actor_mask: u64,
 +pub struct PipeActorSignature {
 +    pub input: Ty,
 +    pub output: Ty,
@@ -94,21 +95,44 @@
 +    pub init_types: Vec<Ty>,
 +    pub init_layouts: Vec<ActorValueLayout>,
 +    pub init_actor_mask: u64,
- }
++}
+ impl Declarations {
 @@ -590,2 +590,7 @@
                      .ok_or_else(|| error("task control requires owned handle"))?;
-+                if scope[&name_of_owner].task_as_future {
++                if scope[&name_of_owner].task.projected && name != "cancel" {
 +                    return Err(error(format!(
-+                        "a Future has no {name}; declare {name_of_owner} without a type, or as a TaskFuture"
++                        "E_TASK_CONTROL_TARGET: a Future has no {name}; declare {name_of_owner} without a type, or as a TaskFuture"
 +                    )));
 +                }
                  if !args.is_empty() {
-@@ -716,3 +721,3 @@
+@@ -596,6 +601,8 @@
+                         let owner = scope.get_mut(&name_of_owner).unwrap();
+-                        if owner.task_result_consumed {
+-                            return Err(error("task result already consumed"));
++                        if owner.task.result_consumed {
++                            return Err(error(
++                                "E_TASK_RESULT_CONSUMED: task result already consumed",
++                            ));
+                         }
+-                        owner.task_result_consumed = true;
++                        owner.task.result_consumed = true;
+                         self.record_exceptional_ownership(scope);
+@@ -603,3 +610,8 @@
+                     }
+-                    "cancel_task" => {
++                    "cancel_task" | "cancel" => {
++                        // A completed join retires the runtime handle. Cancelling
++                        // that terminal task is idempotent. Never send a stale ID.
++                        if scope[&name_of_owner].task.joined {
++                            return Ok(TypedValue::plain(Ty::Void, Value::Int(0)));
++                        }
+                         // Cancellation is part of the recursive value runtime,
+@@ -716,3 +728,3 @@
          scope: &mut Scope,
 -        ty: &TypeSyntax,
 +        result: Ty,
          body: &[Stmt],
-@@ -722,3 +727,2 @@
+@@ -722,3 +734,2 @@
          }
 -        let result = self.declarations.resolve_type(self.signature.unit, ty)?;
          let shape = self.declarations.actor_value_shape(result).ok();
