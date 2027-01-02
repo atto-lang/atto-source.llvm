@@ -227,6 +227,10 @@
       "upstream": "src/quoted_source.rs",
       "blob": "b98689d7cf5e4a7c55c3cb65b7fe98642640bbbe"
     },
+    "frontend/nominal_shared/src/event_sourced_calls.rs": {
+      "upstream": "src/event_sourced_calls.rs",
+      "blob": "6260cbf26d6b907ebbd8caf1de46c621650e52ea"
+    },
     "frontend/nominal_shared/src/module_link.rs": {
       "upstream": "src/module_link.rs",
       "blob": "18c45b737f0a12c1166465637c7e21509b6250c7"
@@ -250,10 +254,6 @@
     "frontend/nominal_shared/src/import_statement.rs": {
       "upstream": "src/import_statement.rs",
       "blob": "224fdd0d3d86b6dab355c3fad0c3f5200e6912e9"
-    },
-    "frontend/nominal_shared/src/event_sourced_calls.rs": {
-      "upstream": "src/event_sourced_calls.rs",
-      "blob": "6260cbf26d6b907ebbd8caf1de46c621650e52ea"
     }
   }
 }
