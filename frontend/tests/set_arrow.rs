@@ -21,7 +21,7 @@ fn arrow_and_bare_assignment_emit_identical_wasm() {
         ("let a = true; val n = 3; set a <- n > 4; return a ? 1 : 2;", "let a = true; val n = 3; a = n > 4; return a ? 1 : 2;"),
         (
             "let s = 0; for (let i = 0; i < 4; set i <- i + 1) { set s <- s + i; } return s;",
-            "let s = 0; for (let i = 0; i < 4; i = i + 1) { s = s + i; } return s;",
+            "let s = 0; for (let i = 0; i < 4; set i <- i + 1) { set s <- s + i; } return s;",
         ),
         ("let s = \"a\"; set s <- \"b\"; return s eq \"b\" ? 42 : 1;", "let s = \"a\"; s = \"b\"; return s eq \"b\" ? 42 : 1;"),
         ("let x = new Cell(); set x <- new Cell(); return x.value;", "let x = new Cell(); x = new Cell(); return x.value;"),

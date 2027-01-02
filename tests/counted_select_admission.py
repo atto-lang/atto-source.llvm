@@ -12,7 +12,7 @@ PINNED = {
   "reject-counted-scalar.atto": "a2a2dd184237f17b5e8d455f498719ef1ed01d97",
   "reject-counted-default.atto": "0c67c1fc8eaf55df6abb2b0fe7d2ce80f169bc69",
   "reject-counted-write.atto": "63fa3c9add56f3793e6d755f006cd3568acf1f04",
-  "counted-dynamic.atto": "7c9ea9270d766612de0d502147e0df31b0dc3454",
+  "counted-dynamic.atto": "5876825f9e29e005633eddae993b5a7ef9b9c70d",
   "counted-dynamic-zero.atto": "4707b13d3daebe05ced967418ba120cf801e2d8c",
   "reject-counted-dynamic-bool.atto": "36cd372a5385e34f2e3bd8dd936e4e0491052633",
   "reject-counted-dynamic-unknown.atto": "0e61da7a98987ed5a182148538b35b8a890abf26"

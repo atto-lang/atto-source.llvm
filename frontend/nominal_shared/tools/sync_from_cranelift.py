@@ -329,6 +329,8 @@ pub fn borrow_report_file(path: &Path, compiler_git_sha: &str, digest: impl Fn(&
             lib = lib.replace("ActorValueShape,", "ActorProtocol, ActorValueLayout, ActorValueShape,", 1)
         if "PIPE_ERROR_SCHEMA, PipeActorSignature" in nominal:
             lib = lib.replace("MAIL_SCHEMA,", "MAIL_SCHEMA, PIPE_ERROR_SCHEMA, PipeActorSignature,", 1)
+        if "pub(crate) const RESULT_SCHEMAS" in nominal:
+            lib = lib.replace("PIPE_ERROR_SCHEMA,", "PIPE_ERROR_SCHEMA, RESULT_SCHEMAS,", 1)
     if "pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY}" in nominal:
         lib = lib.replace("Function,", "Function, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY,", 1)
     if "ERROR_HAS_FIELDS" in nominal:
@@ -346,8 +348,8 @@ pub fn borrow_report_file(path: &Path, compiler_git_sha: &str, digest: impl Fn(&
     if "CoverSite" in nominal and "actor_sites" in nominal:
         lib = lib.replace("Binary,", "Binary, CoverSite,", 1)
         lib = lib.replace("Unary, Value,", "Unary, Value, actor_sites,", 1).replace(" parse,\n", " parse, parse_covered,\n", 1)
-    if "pub(crate) use messages::actor_messages;" in nominal:
-        lib = lib.replace("Value, actor_sites,", "Value, actor_messages, actor_sites,", 1)
+    if "pub(crate) use messages::{actor_messages, actor_outside};" in nominal:
+        lib = lib.replace("Value, actor_sites,", "Value, actor_messages, actor_outside, actor_sites,", 1)
     # The WebAssembly compiler in atto-source.rs uses a copy of this crate and needs these.
     if "pub(crate) use interface::{ActorInterface, ActorKind, ActorType}" in nominal:
         lib = lib.replace("ActorSignature, ActorStateField,", "ActorInterface, ActorKind, ActorSignature, ActorStateField, ActorType,", 1)

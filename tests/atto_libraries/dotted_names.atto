@@ -1,0 +1,11 @@
+// expect-exit: 74
+// Library units are named with dots, in quotes or not. Older spellings still
+// name the same unit.
+import module num from core.num;
+import module cmp from "core.cmp";
+import module num as older from "core/num";
+import fnc clamp from core.num;
+import namespace num as space from core.num;
+pub fnc main(): int {
+  return num.max(1, 2) + cmp.max3(10, 20, 30) + older.max(3, 4) + clamp(50, 0, 30) + space.max(7, 8);
+}

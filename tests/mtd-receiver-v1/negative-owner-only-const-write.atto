@@ -1,0 +1,12 @@
+// The body writes, so the call needs a writable object.
+define class Tally as
+  let int total = 41;
+end
+pub mtd (Tally) bump(): int {
+  self.total = self.total + 1;
+  return self.total;
+}
+pub fnc main(): int {
+  const t = new Tally();
+  return t.bump();
+}

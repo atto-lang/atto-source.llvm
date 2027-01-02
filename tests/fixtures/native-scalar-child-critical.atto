@@ -3,14 +3,14 @@ pub suspends fnc main(): int {
   val TaskFuture<int> child = task<int> {
     let int item = 17;
     critical gate {
-      item = item + 2;
+      set item <- item + 2;
     }
     return item;
   };
 
   let int sum = 18;
   critical gate {
-    sum = sum + 2;
+    set sum <- sum + 2;
   }
   await sleep(1ms);
   val int joined = await child;

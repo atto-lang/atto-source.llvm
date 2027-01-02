@@ -256,13 +256,14 @@ describe('transactions between journals', {concurrency: 4, timeout: 300_000}, ()
     await Promise.all([moves, moves.toReversed()].map(async order => {
       for (let at = 0; at < order.length;) {
         const program = await start(files.join());
+        // Between two answers, and never too late on a fast computer.
+        const last = at + Math.floor(Math.random() * 15);
         let timer;
         for (; at < order.length; ++at) {
           const [id, ...commands] = order[at];
           const answer = await patient(() => { ++pauses; return program.commit(id, ...commands); });
-          // A busy computer can need a while for the first one.
-          timer ??= setTimeout(() => { ++kills; program.kill(); }, Math.random() * 300);
           if (answer === undefined) break;
+          if (at >= last) timer ??= setTimeout(() => { ++kills; program.kill(); }, Math.random() * 3);
           assert(answer === done || answer === poor, answer);
           assert.equal(seen.get(id) ?? answer, answer, 'both get the same answer');
           seen.set(id, answer);

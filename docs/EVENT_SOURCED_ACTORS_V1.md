@@ -195,6 +195,11 @@ clang++ -std=c++17 -O2 -shared -fPIC -fvisibility=hidden -o libatto_event_source
 
 `tests/event_sourced_c_host.cpp` is a complete host.
 
+Several actors change in one commit with `atto_event_sourced_transaction_commit_v1`, which is
+split in the same way. Use none of the actors until the reply is there. An actor that is used
+before stops all of them, because nobody knows then what is stored.
+`tests/event_sourced_transaction_v1_c_host.hpp` shows it.
+
 ## On the actor runtime
 
 `Actor` blocks its caller while it writes. `Service` in `EventSourcedServiceV1.hpp` runs
@@ -265,6 +270,10 @@ only frozen and wakes up. Its next command gets `Stale`.
 - Each command, or each transaction, from a C++ host is its own disk write.
 - Transactions work with `Actor` and one `Store` or `EventlogStorage`. `Service` and the C
   interface do not have them yet. Actors in different files or in different groups of
+- Commands from Atto code run one after the other.
+- Each command, or each transaction, is its own disk write.
+- Transactions work with `Actor`, with the C interface, and with one `Store` or
+  `EventlogStorage`. `Service` does not have them yet. Actors in different files or in different groups of
   computers cannot change together yet.
 - The host sends the effects. Atto code cannot name their receiver yet.
 - Files of version 1 are refused, and there is no program that converts them.
