@@ -13,3 +13,5 @@ const data = self.take_init();	const data = self.take_init(1);	E_INIT_TAKE
 on_start(): void {	take_init(): void { return; } on_start(): void {	E_INIT_TAKE
 self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; });	self.count = data.seed + data.step;	E_SEALED
 self.handle_state(critical-read |s| -> s.count)	self.count	E_SEALED
+set step <- 9;	step = 9;	E_SYNTAX
+set step <- 9;	set steps <- 9;	E_UNBOUND

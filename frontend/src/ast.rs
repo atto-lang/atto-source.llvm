@@ -273,9 +273,6 @@ pub enum Stmt {
     Assign {
         name: String,
         value: Expr,
-        /// Written `set name <- value`. The arrow transfers a named source,
-        /// so the checker must not lower one as an ordinary alias.
-        arrow: bool,
         pos: Pos,
     },
     /// `target.field = value`: `self.field` in a class, `s.field` in an actor's

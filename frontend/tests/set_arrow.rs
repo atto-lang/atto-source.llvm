@@ -6,8 +6,10 @@ use atto_compiler::compile;
 fn program(body: &str) -> String {
     format!(
         "define class Cell as pub let int value = 1; end
+         define actor Worker as receive(ActorMail<int> mail): void {{ return; }} end
          fnc twice(int n): int {{ return n * 2; }}
-         pub fnc main(): int {{ {body} }}"
+         fnc half(int n): Result<int,string> {{ if n < 8 then return Err(\"small\"); fi return Ok(4); }}
+         pub fnc main(): int {{ val w = spawn Worker(); {body} }}"
     )
 }
 
@@ -24,6 +26,10 @@ fn the_arrow_writes_and_the_old_forms_are_refused() {
         "let s = \"a\"; val t = \"b\"; set s <- t; return s eq t ? 42 : 1;",
         "let s = \"a\"; val t = \"b\"; set s <- true ? t : \"c\"; return s eq t ? 42 : 1;",
         "let x = new Cell(); set x <- new Cell(); return x.value;",
+        "let mut Option<int> a = None; val Option<int> b = Some(5); set a <- b; set a <- true ? b : a; return 0;",
+        "let mut Option<Result<int,string>> a = None; val Option<Result<int,string>> b = Some(Ok(5)); set a <- b; return 0;",
+        "let mut a = half(8); val b = half(7); set a <- b; match b over on Ok(n) -> { return n; } on Err(_) -> { return 0; } end",
+        "let mut a = w.send(1); val b = w.send(2); set a <- b; return b.is_ok() ? 1 : 2;",
     ] {
         compile(&program(body)).unwrap_or_else(|e| panic!("{body}: {e}"));
     }
@@ -46,6 +52,10 @@ fn arrow_keeps_every_assignment_check() {
         ("let a = 1; set a <- a > 0; return a;", "E_TYPE"),
         ("set a <- 1; return 0;", "E_UNBOUND"),
         ("let x = new Cell(); val y = new Cell(); set x <- y; return y.value;", "E_MOVED"),
+        // The arrow takes the whole value; it never unwraps one.
+        ("let n = 0; val Option<int> b = Some(5); set n <- b; return n;", "E_TYPE"),
+        ("let n = 0; val b = half(8); set n <- b; return n;", "E_TYPE"),
+        ("let n = 0; val b = w.send(1); set n <- b; return n;", "E_TYPE"),
     ] {
         assert_eq!(compile(&program(body)).unwrap_err().code, code, "{body}");
     }
