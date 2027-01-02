@@ -65,9 +65,10 @@ Both can be set to `Required`. The host then does not start without them.
 - The last check of the library does not look at the addresses of ordinary loads and stores. It relies on wasm2c and clang there.
 - Time differences that come from shared caches, memory and the scheduler.
 - The manifest beside a library is not signed.
-- AttoAssembly as a tenant format (`lower-assembly`) is experimental. Its Cranelift backend still uses version 0.116.1, which has
-  four published critical flaws in very large functions (GHSA-897f-g5gm-fmxm, GHSA-mghf-wjfp-p5xm, GHSA-wpp4-fx5c-2pjv and
-  GHSA-grwg-pjfq-cww7). It must be updated before untrusted code may use it. Wasm guests go through wasm2c and clang, not Cranelift.
+- AttoAssembly as a tenant format (`lower-assembly`) is experimental. Its Cranelift backend still uses version 0.116.1,
+  which has published critical flaws in very large functions (such as GHSA-897f-g5gm-fmxm). The validator refuses modules above
+  64 KiB before the backend sees them, so we believe they cannot be reached; an update is under way. Wasm guests go through wasm2c
+  and clang, not Cranelift.
 - clang and wasm2c read data that a tenant chose. The operator has to run them in a sandbox.
 - File calls are refused on macOS 15, whose kernel does not keep a path below a folder. They work on macOS 26.
 
