@@ -997,7 +997,9 @@ const scenarios = {
     app.send('more'); await app.line('desk1 old more');
     await app.done(`publish ${desk} ${id} 3`, 'ok generation=4');
     await app.adopted('Desk', 4);
-    for (const line of ['wait', 'add', 'quiet']) app.send(line);
+    // The new code has to have begun: a message that still waits goes to the old one.
+    app.send('wait'); await app.line('desk2 waits');
+    for (const line of ['add', 'quiet']) app.send(line);
     while ((await app.actor('Desk')).queued < 2) await new Promise((next) => setTimeout(next, 5));
     await app.done(`rollback ${desk} 4`, 'ok generation=5');
     await app.line('desk1 quiet');
