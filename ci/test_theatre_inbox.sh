@@ -90,10 +90,21 @@ CFG
     run seed "dbname=postgres"
     run rollback "dbname=postgres"
     run interrupt "dbname=postgres"
+    createdb former
+    script="$PWD/tests/theatre/director.mjs"
+    (cd "$work"; PGDATABASE=former timeout 60 node "$script" stale "$work/native/llvm") &
+    watcher=$!
+    for i in {1..150}; do
+        [[ -f "$work/primary-ready" ]] && break
+        sleep 0.1
+    done
+    test -f "$work/primary-ready"
     pg_ctl -D "$primary" -m immediate -w stop
     pg_ctl -D "$standby" -w promote
     export PGPORT=54982
     test "$(psql -XAtc 'SELECT pg_is_in_recovery()')" = f
+    touch "$work/promoted"
+    wait "$watcher"
     PGDATABASE=director director resume "$reader"
     PGDATABASE=director director verify "$verifier"
     run recover "dbname=postgres"
