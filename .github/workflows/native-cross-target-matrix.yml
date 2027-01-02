@@ -1,18 +1,23 @@
 name: Cross-compile .atto fixtures for hosted Linux triples
 # Same .atto fixtures, compiled on x86_64 for x86_64, aarch64, i686 and armv7,
 # executed under qemu-user (binfmt), must match the native host build exactly.
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/native-cross-target-matrix.yml
+      - tests/hosted_cross_target_coverage_model.mjs
+      - tests/native_cross_target_matrix.rs
   pull_request:
     paths:
-      - '.github/workflows/native-cross-target-matrix.yml'
-      - 'src/main/cpp/oreslang/**'
-      - 'contracts/architecture/**'
-      - 'tests/native_cross_target_matrix.rs'
-      - 'tests/hosted_cross_target_coverage_model.mjs'
-      - 'tests/fixtures/**'
-      - 'CMakeLists.txt'
-  push:
-    branches: [main]
+      - .github/workflows/native-cross-target-matrix.yml
+      - contracts/architecture/**
+      - tests/native_cross_target_matrix.rs
+      - tests/hosted_cross_target_coverage_model.mjs
+  schedule:
+    - cron: 27 2 * * *
   workflow_dispatch:
 
 permissions:

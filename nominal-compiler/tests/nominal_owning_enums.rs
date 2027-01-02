@@ -11,6 +11,10 @@ define class Box as
   pub constructor(int value) { self.value = value; }
   pub grow(): void { set self.value <- self.value + 1; }
 end
+define class OneItem as
+  pub let Option<Box> item;
+  pub constructor(int n) { self.item = Some(new Box(n)); }
+end
 define enum Shape { Empty, One { box: Box }, Many { items: Array<int>, tag: String } }
 define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }
 define enum Json { Null, Num { n: int }, Str { s: String }, List { items: Array<Json> } }
@@ -238,6 +242,15 @@ fn a_lent_or_moved_value_is_refused() {
             "E_BORROW",
         ),
         (
+            "val h = new OneItem(5); match h.item over on Some(b) -> { val k = keep(take! b); } on None -> { } end return 0;",
+            "E_BORROW",
+        ),
+        (
+            "val h = new OneItem(5); match take! h.item over on Some(b) -> { } on None -> { } end \
+             match take! h.item over on Some(b) -> { } on None -> { } end return 0;",
+            "E_MOVED: field h.item was moved",
+        ),
+        (
             "match s over on One { box } -> { box.grow(); } on _ -> { } end return 0;",
             "E_BORROW",
         ),
@@ -306,5 +319,180 @@ fn impossible_and_unowned_fields_are_refused() {
         "define enum Bad { A { f: Array<Future<int>> }, B }",
         "return 0;",
         "E_",
+    );
+}
+
+#[test]
+fn a_class_field_can_start_as_a_variant() {
+    // With and without a constructor, and a fresh value for every object.
+    accept(
+        "define class Hold as pub let Tree<int> tree = Tree.Leaf; pub let int n = 0; \
+           pub add(int key): void { set self.n <- self.n + 1; set self.tree <- insert(Tree.Leaf, key); } end",
+        "val a = new Hold(); val b = new Hold(); a.add(3); a.add(4); \
+         return total(a.tree) * 100 + total(b.tree) * 10 + a.n;",
+        402,
+    );
+    accept(
+        "define class Hold as pub let Shape shape = Shape.Empty; pub let Poll<int> poll = Poll<int>.Ready { value: 7 }; \
+           pub let Option<Json> json = None; pub let int n; \
+           pub constructor(int n) { self.n = n; } end",
+        "val h = new Hold(3); val p = h.poll; \
+         return area(h.shape) * 100 + h.n * 10 + (match p over on Ready { value } -> value, on Pending -> 0 end);",
+        37,
+    );
+    // A field of the variant may be a variant, a negative number or `None`.
+    accept(
+        "define enum Color as Red, Green end \
+         define enum Pair<A, B> { Both { left: A, right: B } } \
+         define class Hold as pub let Pair<Poll<Color>, int> pair = Pair.Both { left: Poll.Ready { value: Color.Green }, right: -5 }; \
+           pub let Chain chain = Chain.End; pub let double d = 1.5; end",
+        "val h = new Hold(); return match h.pair over on Both { left, right } -> \
+           (match left over on Ready { value } -> value == Color.Green ? 9 : 1, on Pending -> 2 end) + right end;",
+        4,
+    );
+    // A parameter with the name of the enum does not hide it from the default.
+    accept(
+        "define class Hold as pub let Tree<int> tree = Tree.Leaf; pub let int n; pub constructor(int Tree) { self.n = Tree; } end",
+        "val h = new Hold(8); return h.n + total(h.tree);",
+        8,
+    );
+}
+
+#[test]
+fn a_default_variant_has_the_type_of_its_field() {
+    let hold =
+        |ty: &str, init: &str| format!("define class Hold as pub let {ty} field = {init}; end");
+    for (ty, init, message) in [
+        (
+            "Tree<int>",
+            "Shape.Empty",
+            "field initializer type mismatch",
+        ),
+        (
+            "Tree<int>",
+            "Tree<bool>.Leaf",
+            "field initializer type mismatch",
+        ),
+        ("Tree<int>", "Tree.Nothing", "unknown enum variant Nothing"),
+        ("Poll<int>", "Poll.Ready", "field count"),
+        (
+            "Poll<int>",
+            "Poll.Ready { value: true }",
+            "a field of a default variant is",
+        ),
+        (
+            "Shape",
+            "Shape.One { box: new Box(1) }",
+            "a field of a default variant is",
+        ),
+        (
+            "Poll<int>",
+            "Poll.Ready { other: 1 }",
+            "enum variant Ready field",
+        ),
+        ("Tree<int>", "7", "unsupported field initializer"),
+    ] {
+        refuse(&hold(ty, init), "val h = new Hold(); return 0;", message);
+    }
+}
+
+#[test]
+fn a_fresh_variant_without_type_arguments_is_owned() {
+    accept(
+        "",
+        "val t = insert(insert(Tree.Leaf, 3), 4); val u = insert(Tree<int>.Leaf, 5); return total(t) * 10 + total(u);",
+        75,
+    );
+    // A local with the name of the enum is an object, and its field is a loan.
+    refuse(
+        "define class Hold as pub let Tree<int> Leaf = Tree.Leaf; end",
+        "val Tree = new Hold(); val t = insert(Tree.Leaf, 3); return 0;",
+        "cannot consume a borrowed value",
+    );
+}
+
+#[test]
+fn parentheses_around_the_fields_change_nothing() {
+    accept("", "return area(Shape.One({ box: new Box(7) }));", 7);
+    accept(
+        "",
+        "return area(Shape.Many({ tag: \"ab\", items: [1, 2, 3], }));",
+        5,
+    );
+    accept(
+        "",
+        "return total(Tree<int>.Node({ left: Tree<int>.Leaf, value: 4, right: Tree<int>.Leaf }));",
+        4,
+    );
+    accept(
+        "",
+        "val p = Poll.Ready({ value: 9 }) with <T=int>; return match p over on Ready { value } -> value, on Pending -> 0 end;",
+        9,
+    );
+    // Like the form without parentheses, it takes its fields.
+    refuse(
+        "",
+        "val Box b = new Box(1); val s = Shape.One({ box: b }); return show(b);",
+        "E_",
+    );
+    refuse(
+        "",
+        "return area(Shape.One({ other: 1 }));",
+        "enum variant One field",
+    );
+    refuse(
+        "",
+        "return area(Shape.One({ box: new Box(1), box: new Box(2) }));",
+        "E_DUPLICATE",
+    );
+    refuse(
+        "",
+        "return area(Shape.One({ box: new Box(1) }, 2));",
+        "expected )",
+    );
+    refuse("", "return show({ value: 1 });", "expected");
+}
+
+#[test]
+fn a_list_can_end_with_a_comma() {
+    accept(
+        "",
+        "val Array<int> few = [1, 2, 3,]; return few.size * 10 + few.get(2);",
+        33,
+    );
+    accept(
+        "",
+        "return area(Shape.Many({ tag: \"\", items: [1,] }));",
+        1,
+    );
+    refuse(
+        "",
+        "val Array<int> none = [,]; return none.size;",
+        "expected",
+    );
+    refuse(
+        "",
+        "val Array<int> two = [1,,]; return two.size;",
+        "expected",
+    );
+}
+
+#[test]
+fn a_match_may_take_an_optional_error() {
+    let declarations = "fnc thrown(rebind Option<Error> reason): int {
+      match take! reason over on Some(e) -> { throw! e; } on None -> { return 21; } end
+    }
+    fnc length(rebind Option<Error> reason): int {
+      return match take! reason over on Some(e) -> e.message.length, on None -> 1 end;
+    }";
+    accept(
+        declarations,
+        "try { return thrown(Some(new Error(\"stop\"))); } catch (e) { return thrown(None) + e.message.length * length(Some(new Error(\"four\"))) + length(None) + 4; }",
+        42,
+    );
+    refuse(
+        "",
+        "val Option<Error> reason = Some(new Error(\"stop\")); match reason over on Some(e) -> { throw! e; } on None -> { } end return 0;",
+        "E_BORROW",
     );
 }

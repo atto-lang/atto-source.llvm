@@ -70,7 +70,7 @@ const COOPERATIVE_LOOP: &str = r#"pub suspends fnc main(): int {
         let int rounds = 0;
         while (rounds < 3) {
             await std.time.sleep(0ns);
-            rounds = rounds + 1;
+            set rounds <- rounds + 1;
         }
         writech data, 40;
         return rounds - 2;
@@ -78,13 +78,13 @@ const COOPERATIVE_LOOP: &str = r#"pub suspends fnc main(): int {
     let int count = 0;
     let int tally = 0;
     while (count < 1700) {
-        count = count + 1;
+        set count <- count + 1;
         if (count == 1100) {
             val int one = 1;
             rt cooperate;
-            tally = tally + one;
+            set tally <- tally + one;
         } else {
-            tally = tally + 0;
+            set tally <- tally + 0;
         } fi
     }
     data >> val message;
@@ -113,7 +113,7 @@ pub suspends fnc main(): int {
     val IteratorResult<int> repeated = await stream.next();
     let int result = 0;
     if (terminal.done && repeated.done) {
-        result = first.value.unwrap() + second.value.unwrap();
+        set result <- first.value.unwrap() + second.value.unwrap();
     } fi
     return result;
 }
@@ -123,7 +123,7 @@ const ITERATOR_EXHAUSTION: &str = r#"async gen* values(): AsyncIterator<int> {
     let int index = 0;
     while (index < 2) {
         yield -9223372036854775808 + index;
-        index = index + 1;
+        set index <- index + 1;
     }
     return;
 }
@@ -136,7 +136,7 @@ pub suspends fnc main(): int {
     await stream.close();
     let int result = 0;
     if (!first.done && !second.done && terminal.done) {
-        result = second.value.unwrap() - first.value.unwrap() + 41;
+        set result <- second.value.unwrap() - first.value.unwrap() + 41;
     } fi
     return result;
 }
@@ -146,7 +146,7 @@ const CRITICAL_FAST: &str = r#"pub suspends fnc main(): int {
     val gate = SharedMutex.new(0);
     let int result = 17;
     critical gate {
-        result = result + 2;
+        set result <- result + 2;
     }
     critical gate {
         if (result == 19) {
@@ -175,7 +175,7 @@ const CRITICAL_CONTENDED: &str = r#"pub suspends fnc main(): int {
     val TaskFuture<int> child = task<int> {
         let int first = 17;
         critical gate {
-            first = first + 1;
+            set first <- first + 1;
         }
         writech data, first;
         return 2;
@@ -183,7 +183,7 @@ const CRITICAL_CONTENDED: &str = r#"pub suspends fnc main(): int {
     await readable(0);
     let int second = 19;
     critical gate {
-        second = second + 3;
+        set second <- second + 3;
     }
     data >> val message;
     val int received = message.unwrap().unwrap();
@@ -741,12 +741,12 @@ fn main() {
         harness.reject(&work.0, &TIMERS.replace("2_000us", wrong));
     }
     for (before, after) in [
-        ("await pendingWrite;", ""),
-        ("await pendingWrite;", "await pendingWrite; await pendingWrite;"),
-        ("await pendingRead", "await pendingWrite"),
+        ("await pending_write;", ""),
+        ("await pending_write;", "await pending_write; await pending_write;"),
+        ("await pending_read", "await pending_write"),
         ("nb readch values", "nb readch wrong"),
         ("Future<Result<Option<int>,IoError>>", "Future<int>"),
-        ("readOutcome.unwrap().unwrap()", "readOutcome"),
+        ("read_outcome.unwrap().unwrap()", "read_outcome"),
     ] {
         harness.reject(&work.0, &CHANNEL_FUTURES.replace(before, after));
     }
@@ -826,19 +826,19 @@ fn main() {
         "await sleep(0ns);",
         "rt cooperate;",
         "critical gate { }",
-        "while (true) { result = 1; }",
-        "result = &result;",
+        "while (true) { set result <- 1; }",
+        "set result <- &result;",
     ] {
         harness.reject(
             &work.0,
-            &CRITICAL_FAST.replace("result = result + 2;", invalid),
+            &CRITICAL_FAST.replace("set result <- result + 2;", invalid),
         );
     }
     for (needle, invalid) in [
         ("await child;", "await sum;"),
         ("return sum + joined + 3;", "val int duplicate = await child; return duplicate;"),
-        ("sum = sum + 2;", "return sum;"),
-        ("item = item + 2;", "item = item + sum;"),
+        ("set sum <- sum + 2;", "return sum;"),
+        ("set item <- item + 2;", "set item <- item + sum;"),
     ] {
         harness.reject(&work.0, &SCALAR_CHILD.replace(needle, invalid));
     }
@@ -852,14 +852,14 @@ fn main() {
     }
     let early_channel_exit = CRITICAL_CONTENDED
         .replace("    await readable(0);\n", "")
-        .replace("second = second + 3;", "return 42;");
+        .replace("set second <- second + 3;", "return 42;");
     let guest = harness.compile(&work.0, &early_channel_exit, "2");
     for mode in ["--single-threaded", "--scheduler=round-robin"] {
         let output = collect(Command::new(&guest).arg(mode).spawn().unwrap());
         assert_eq!(output.status.code(), Some(42), "{output:?}");
     }
     let overflow =
-        CRITICAL_FAST.replace("result = result + 2;", "result = 9223372036854775807 + 1;");
+        CRITICAL_FAST.replace("set result <- result + 2;", "set result <- 9223372036854775807 + 1;");
     let guest = harness.compile(&work.0, &overflow, "2");
     let output = collect(
         Command::new(guest)

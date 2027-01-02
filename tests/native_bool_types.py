@@ -74,12 +74,12 @@ def main():
         ('branch-type-first-bool', 'pub fnc main():int{if true then bool ready=true;if ready then return 42; fi fi return 0;}'),
         ('scalar-alias-cast', 'declare type Code=int;pub fnc main():int{const x=7 as Code;return x+35;}'),
         ('scalar-alias-bool-cast', 'declare type Flag=bool;pub fnc main():int{const yes=true as Flag;if yes then return 42; fi return 0;}'),
-        ('mutable-inferred-scalar', 'pub fnc main():int{let x=7 as int;x=42;return x;}'),
+        ('mutable-inferred-scalar', 'pub fnc main():int{let x=7 as int;set x <- 42;return x;}'),
         ('chain-cast', 'pub fnc main():int{const x=7 as int as int;return x+35;}'),
         ('bool-chain-cast', 'pub fnc main():int{const x=true as bool as bool;if(x){return 42;}fi return 0;}'),
         ('inferred-val', 'pub fnc main():int{val x=7;const y=x as int;return y+35;}'),
-        ('inferred-let', 'pub fnc main():int{let x=7;x=42;return x;}'),
-        ('bool-let', 'pub fnc main():int{let x=false;x=true;if(x){return 42;}fi return 0;}'),
+        ('inferred-let', 'pub fnc main():int{let x=7;set x <- 42;return x;}'),
+        ('bool-let', 'pub fnc main():int{let x=false;set x <- true;if(x){return 42;}fi return 0;}'),
         ('inferred-bool-negation', 'pub fnc main():int{const x=!(false as bool);if(x){return 42;}fi return 0;}'),
         ('inferred-bool-call', 'fnc yes():bool{return true;}pub fnc main():int{const x=yes();if(x){return 42;}fi return 0;}'),
         ('cast-bool-call', 'fnc yes():bool{return true;}pub fnc main():int{const x=yes() as bool;if(x){return 42;}fi return 0;}'),
@@ -100,12 +100,12 @@ def main():
         ('identity-through-const-reference', 'pub fnc main():int{const x=7 as int;const y=x as int;return y*6;}' ),
     ])
     positive.extend([
-        ('ssa-let-multiwrite', 'pub fnc main():int{let x=7;x=x+1;x=x+34;return x;}'),
-        ('ssa-let-runtime-const-snapshot', 'pub fnc main():int{let x=7;const snap=x;x=42;return snap+35;}'),
-        ('ssa-let-runtime-val-snapshot', 'pub fnc main():int{let x=7;val snap=x;x=42;return snap+35;}'),
-        ('ssa-let-cast-snapshot', 'pub fnc main():int{let x=7;const snap=x as int;x=42;return snap+35;}'),
-        ('ssa-let-casted-write', 'pub fnc main():int{let x=7 as int;x=(x+35) as int;return x;}'),
-        ('ssa-let-from-immutable', 'pub fnc main():int{const base=7;let x=base;x=42;return x;}'),
+        ('ssa-let-multiwrite', 'pub fnc main():int{let x=7;set x <- x+1;set x <- x+34;return x;}'),
+        ('ssa-let-runtime-const-snapshot', 'pub fnc main():int{let x=7;const snap=x;set x <- 42;return snap+35;}'),
+        ('ssa-let-runtime-val-snapshot', 'pub fnc main():int{let x=7;val snap=x;set x <- 42;return snap+35;}'),
+        ('ssa-let-cast-snapshot', 'pub fnc main():int{let x=7;const snap=x as int;set x <- 42;return snap+35;}'),
+        ('ssa-let-casted-write', 'pub fnc main():int{let x=7 as int;set x <- (x+35) as int;return x;}'),
+        ('ssa-let-from-immutable', 'pub fnc main():int{const base=7;let x=base;set x <- 42;return x;}'),
     ])
     # The prelude derives Copy recursively from the tagged payload. An inferred
     # Option<int> copy retains the exact tag and payload type; both values remain
@@ -139,13 +139,13 @@ def main():
         ('class-field-write', FLAG+'pub fnc main():int{let mut Flag f=new Flag();f.set(1);return 0;}'),
         ('field-into-int', FLAG+'pub fnc main():int{let Flag f=new Flag();return f.read();}'),
         ('main-bool', 'pub fnc main():bool{return true;}'),
-        ('actor-initializer', 'define actor Worker as let count:int=true;pub on_message(int n):int{return n;}end pub fnc main():int{return 0;}'),
+        ('actor-initializer', 'define actor Worker as state { let count:int=true; } pub on_message(int n):int{return n;}end pub fnc main():int{return 0;}'),
         ('array-bool', 'pub fnc main():int{let mut Array<int> a=new Array<int>();a.add(true);return 0;}'),
         ('generic-bool', 'fnc id<T>(T n):T{return n;}pub fnc main():int{return id(true);}'),
     ]
     negative.extend([
-        ('type-first-immutable-reassign', 'pub fnc main():int{int x=7;x=8;return x;}'),
-        ('branch-type-first-immutable-reassign', 'pub fnc main():int{if true then int x=7;x=8;return x; fi return 0;}'),
+        ('type-first-immutable-reassign', 'pub fnc main():int{int x=7;set x <- 8;return x;}'),
+        ('branch-type-first-immutable-reassign', 'pub fnc main():int{if true then int x=7;set x <- 8;return x; fi return 0;}'),
         ('type-first-int-rejects-bool', 'pub fnc main():int{int x=true;return 0;}'),
         ('type-first-bool-rejects-int', 'pub fnc main():int{bool x=7;return 0;}'),
         ('cast-int-to-bool', 'pub fnc main():int{const x=7 as bool;return 0;}'),
@@ -172,8 +172,8 @@ def main():
         ('cast-bool-call-to-int', 'fnc yes():bool{return true;}pub fnc main():int{const x=yes() as int;return 0;}'),
         ('cast-int-call-to-bool', 'fnc seven():int{return 7;}pub fnc main():int{const x=seven() as bool;return 0;}'),
         ('cast-optional-bool-no-lowering', 'pub fnc main():int{const x=true as? bool;return 0;}'),
-        ('inferred-bool-let-int-write', 'pub fnc main():int{let x=true;x=7;return 0;}'),
-        ('inferred-int-let-bool-write', 'pub fnc main():int{let x=7;x=false;return 0;}'),
+        ('inferred-bool-let-int-write', 'pub fnc main():int{let x=true;set x <- 7;return 0;}'),
+        ('inferred-int-let-bool-write', 'pub fnc main():int{let x=7;set x <- false;return 0;}'),
         ('bool-cast-then-int', 'pub fnc main():int{const x=true as bool as int;return 0;}'),
         ('cast-int-as-bool-from-variable', 'pub fnc main():int{const x=7;const y=x as bool;return 0;}'),
     ])

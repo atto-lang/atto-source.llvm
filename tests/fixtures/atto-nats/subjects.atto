@@ -25,7 +25,7 @@ pub fnc valid_publish_subject(String subject): bool {
   if parts.size == 0 then
     return false;
   fi
-  for (let int i = 0; i < parts.size; i = i + 1) {
+  for (let int i = 0; i < parts.size; set i <- i + 1) {
     val String token = parts.get(i);
     if !valid_subject_token(token) || token.contains_literal("*") ||
        token.contains_literal(">") then
@@ -43,7 +43,7 @@ pub fnc valid_subscribe_pattern(String pattern): bool {
   if parts.size == 0 then
     return false;
   fi
-  for (let int i = 0; i < parts.size; i = i + 1) {
+  for (let int i = 0; i < parts.size; set i <- i + 1) {
     val String token = parts.get(i);
     if !valid_subject_token(token) then
       return false;
@@ -74,14 +74,14 @@ pub fnc subject_matches(String pattern, String subject): bool {
   fi
   // Authenticate/authorize and apply byte budgets at the ingress boundary.
   // This pure matching helper still rejects malformed inputs on its own.
-  for (let int i = 0; i < subject_parts.size; i = i + 1) {
+  for (let int i = 0; i < subject_parts.size; set i <- i + 1) {
     val String token = subject_parts.get(i);
     if !valid_subject_token(token) || token.contains_literal("*") ||
        token.contains_literal(">") then
       return false;
     fi
   }
-  for (let int i = 0; i < pattern_parts.size; i = i + 1) {
+  for (let int i = 0; i < pattern_parts.size; set i <- i + 1) {
     val String token = pattern_parts.get(i);
     if !valid_subject_token(token) then
       return false;

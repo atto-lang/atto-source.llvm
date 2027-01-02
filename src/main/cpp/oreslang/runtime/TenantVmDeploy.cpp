@@ -288,7 +288,7 @@ private:
         switch (result.status) {
             case Status::Ok: return true;
             case Status::NoContract: why = "the library does not say what its actors take and keep; build it with a newer lowering tool"; break;
-            case Status::StateChanged: why = actor + " keeps its state in another form"; break;
+            case Status::StateChanged: why = actor + " keeps its state in another form, and no upgrade or downgrade block leads there"; break;
             default:
                 why = actor + " takes or answers something else";
         }
@@ -439,6 +439,8 @@ private:
                 if (!canary_.waiting) return refuse(ATTO_DEPLOY_BUSY, "this step has not passed yet");
                 canary_.released = true;
                 return ATTO_DEPLOY_OK;
+            case ATTO_DEPLOY_OP_COMPARE: return refuse(ATTO_DEPLOY_INVALID_ARGUMENT, "the versions of a tenant cannot be compared");
+            case ATTO_DEPLOY_OP_RESTORE: return refuse(ATTO_DEPLOY_INVALID_ARGUMENT, "a tenant keeps no state from before an upgrade");
             default: break;
         }
         if (canary_runs()) return refuse(ATTO_DEPLOY_BUSY, "a canary runs");
@@ -538,7 +540,7 @@ private:
 };
 
 const AttoDeployTargetV1 Program::operations{load_entry,   retire_entry, epoch_entry, health_entry, tick_entry, issue_entry,
-                                             submit_entry, status_entry, nullptr,     reason_entry, "tenant",   nullptr};
+                                             submit_entry, status_entry, nullptr,     reason_entry, "tenant",   nullptr, nullptr, nullptr, nullptr};
 
 } // namespace
 

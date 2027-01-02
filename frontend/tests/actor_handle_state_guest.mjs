@@ -22,7 +22,7 @@ function run(module) {
     actor_send: (ref, value) => { queue.push([ref, value]); },
   }});
   assert.equal(instance().exports.main(), 0n);
-  for (const [ref, value] of queue) {
+  for (const [ref, value] of queue) { // grows while actors send
     const a = actors[ref];
     a.wasm.exports.actor_receive(a.type, value, a.sequence++);
   }
@@ -30,8 +30,7 @@ function run(module) {
 }
 
 const counter = (members, receive) => `define actor Counter as
-  let int total = 0;
-  let bool odd = false;
+  state { let int total = 0; let bool odd = false; }
   ${members}
   receive(ActorMail<int> mail): void { ${receive} return; }
 end
@@ -56,11 +55,40 @@ const cases = {
   'locals, branches and loops inside a guard': [counter('',
     `self.handle_state(critical-write |s| -> {
        let int left = mail.value;
-       while left > 0 do s.total = s.total + 1; s.odd = !s.odd; left = left - 1; if s.total > 6 then break; fi done
+       while left > 0 do s.total = s.total + 1; s.odd = !s.odd; set left <- left - 1; if s.total > 6 then break; fi done
      });
      stdio.println(self.handle_state(critical-read |s| -> s.total));
      stdio.println(self.handle_state(critical-read |s| -> s.odd));`), '5 true 7 true 6 false'],
 };
+
+// Actors that start and message others of the same file. The host delivers mail
+// in the order it was sent, so a child prints after all of the parent's turns
+// that were already waiting.
+const family = (members, receive, main) => `define actor Child as
+  state { let int seen = 0; }
+  receive(ActorMail<int> mail): void {
+    val seen = self.handle_state(critical-write |s| -> { s.seen = s.seen + 1; return s.seen; });
+    stdio.println(mail.value * 10 + seen); return;
+  }
+end
+define actor Parent as
+  ${members}
+  receive(ActorMail<int> mail): void { ${receive} return; }
+end
+pub fnc main(): int { ${main} return 0; }`;
+Object.assign(cases, {
+  'an actor starts another one and sends to it': [family('',
+    'val child = spawn Child(); child.send(mail.value); child.send(mail.value + 1);',
+    'val p = spawn Parent(); p.send(1); p.send(5);'), '11 22 51 62'],
+  'a reference goes through a method, a typed local and a branch': [family(
+    `fnc tell(ActorRef<Child> to, int n): int { to.send(n); return n + 1; }`,
+    `const ActorRef<Child> a = spawn Child(); val b = spawn Child();
+     val n = self.tell(a, mail.value); if n > 3 then b.send(n); else a.send(n); fi`,
+    'val p = spawn Parent(); p.send(1); p.send(7);'), '11 22 71 81'],
+  'an actor starts more of its own kind': [family('',
+    'stdio.println(mail.value); if mail.value > 0 then val next = spawn Parent(); next.send(mail.value - 1); fi',
+    'val p = spawn Parent(); p.send(3);'), '3 2 1 0'],
+});
 
 let count = 0;
 try {
@@ -71,7 +99,7 @@ try {
     assert.equal(r.status, 0, `${name}: ${r.stderr}${r.error ?? ''}`);
     assert.equal(run(new WebAssembly.Module(readFileSync(output))), want, name);
   }
-  console.log(`PASS ${Object.keys(cases).length} handle_state programs`);
+  console.log(`PASS ${Object.keys(cases).length} actor programs`);
 } finally {
   rmSync(work, {recursive: true});
 }

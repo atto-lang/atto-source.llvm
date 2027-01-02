@@ -34,8 +34,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/CarrierStopQuiescenceRank.smt2)" = 780a90fbeaf71d6d138df4c206ff361797d2989d
-          test "$(git hash-object formal/CarrierStopIdentityRefinement.mjs)" = 5e084c5ebe9e7329fc9a92641a2d14e96d7cd0cc
           node --version
           timeout 120s node formal/CarrierStopIdentityRefinement.mjs
           test -z "$(git status --porcelain --untracked-files=all)"

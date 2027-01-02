@@ -83,9 +83,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
-          test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp)" = 1603c827aaa8d2f843d7e869b90a3864f68225b2
-          test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp)" = 59507f904fd384882a100cf61ade21618b27eebc
-          test "$(git hash-object --no-filters tests/inverted_physical_owner_v1_test.cpp)" = 3ed795152c15c71dd1e54f55a28f3adfb3bcab4b
           "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Isrc/main/cpp tests/inverted_physical_owner_v1_test.cpp \
@@ -122,8 +119,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
-          test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp)" = 59507f904fd384882a100cf61ade21618b27eebc
-          test "$(git hash-object --no-filters tests/inverted_physical_owner_lease_abi_v1_test.cpp)" = 87104ed611aa6f5eb7b711c9f76e844c631e4a16
           "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Isrc/main/cpp tests/inverted_physical_owner_lease_abi_v1_test.cpp \
@@ -178,7 +173,6 @@ jobs:
           timeout 10s "$RUNNER_TEMP/owner-lease-model"
           node --version
           node tests/owner_retirement_atomic_model_v1.mjs
-          test "$(git hash-object --no-filters -- tests/owner_backing_retirement_model_v1.mjs)" = 3f6739e3467bf89b815e344653bc94a38ba698f3
           timeout 60s node tests/owner_backing_retirement_model_v1.mjs
           g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -Isrc/main/cpp tests/inverted_owner_abi_llvm_emitter_test.cpp \

@@ -231,7 +231,12 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
                 bump!();
                 Tok::YieldStar
             } else {
-                let member = matches!(out.last(), Some(Token { tok: Tok::Dot, .. }));
+                // The dot of `end.` is a terminator, not a member access.
+                let member = match out.as_slice() {
+                    [.., Token { tok: Tok::Ident(end), .. }, Token { tok: Tok::Dot, .. }] => end != "end",
+                    [.., Token { tok: Tok::Dot, .. }] => true,
+                    _ => false,
+                };
                 Tok::Ident(if s == "susp" {
                     "suspends".to_owned()
                 } else {

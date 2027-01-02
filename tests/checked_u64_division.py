@@ -1,9 +1,10 @@
 import os, subprocess as s, tempfile, pathlib, hashlib, resource
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 P=pathlib.Path(os.environ['ATTO_U64_DIV_SOURCE']).resolve(); src=P.read_bytes()
-assert hashlib.sha1(b'blob '+str(len(src)).encode()+b'\0'+src).hexdigest()=='0fd2d7bf59912bd9182261bd4b3182da1655fa5e'
+assert hashlib.sha1(b'blob '+str(len(src)).encode()+b'\0'+src).hexdigest()=='323e5a16a02de7391ce1478fdbfb094bb0a4b837'
 M=(1<<64)-1
-cases=[('7/3',2),('1+8/3*2',5),('20/3/2',3),('20/(3/2)',20),(f'{M}/1',M),(f'{M}/2',M//2),('9223372036854775808/9223372036854775809',0),(f'0/{M}',0),('1/0','zero'),('0/0','zero'),('0*(1/0)','zero'),(f'(1/0)+({M}+1)','zero'),('first(42,1/0)','zero'),(f'({M}+1)/0','overflow'),('1/(0-1)','overflow'),('(0-1)+(1/0)','overflow')]
+D=lambda a,b:f'Integer.div_trunc({a},{b})'
+cases=[(D(7,3),2),('1+'+D(8,3)+'*2',5),(D(D(20,3),2),3),(D(20,D(3,2)),20),(D(M,1),M),(D(M,2),M//2),(D(9223372036854775808,9223372036854775809),0),(D(0,M),0),(D(1,0),'zero'),(D(0,0),'zero'),('0*'+D(1,0),'zero'),(D(1,0)+f'+({M}+1)','zero'),('first(42,'+D(1,0)+')','zero'),(D(f'{M}+1',0),'overflow'),(D(1,'0-1'),'overflow'),('(0-1)+'+D(1,0),'overflow')]
 with tempfile.TemporaryDirectory() as tmp:
  os.chdir(tmp)
  def run(cmd,inp=None,expect=0):
@@ -29,7 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
     else:assert r.returncode==(-4 if mode=='llvm' else 71),(mode,expr,r)
   print(mode, '16 compiled guests passed',flush=True)
  # Export only the emitted helper for dynamic test inputs.
- ir=lower('1/1','llvm').replace('define internal i64 @checked_div(', 'define i64 @checked_div(')
+ ir=lower('Integer.div_trunc(1,1)','llvm').replace('define internal i64 @checked_div(', 'define i64 @checked_div(')
  pathlib.Path('helper.ll').write_text(ir)
  for opt in ['-O0','-O2']:
   run(['clang','--target=wasm32-unknown-unknown','-Wno-override-module',opt,'-nostdlib','-Wl,--no-entry','-Wl,--export=checked_div','helper.ll','-o','helper.wasm'])
@@ -40,7 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
    for line in run(['readelf','-Ws','target.o']).splitlines():
     if ' UND ' in line:assert line.split()[-1] in ['UND','_GLOBAL_OFFSET_TABLE_','__aeabi_unwind_cpp_pr0','__aeabi_unwind_cpp_pr1'],(target,opt,line)
  print('12 cross-target objects passed',flush=True)
- for e in ['1//2','1/*x*/2','1%2','1/-2','1/18446744073709551616']:
-  r=s.run(['./frontend'],input=f'pub fnc main():u64{{return {e};}}',capture_output=True,text=True);assert r.returncode==2 and not r.stdout and 'E_U64_PROFILE' in r.stderr
+ for e,why in [('1//2',''),('1/*x*/2',''),('1%2',''),(D(1,-2),''),(D(1,18446744073709551616),''),('Integer.div_trunc(1)',''),('Integer.rem(7,2)',''),('7/2','E_INT_DIVISION'),('8/2','E_INT_DIVISION'),('1/0','E_INT_DIVISION'),('first(42,7/2)','E_INT_DIVISION')]:
+  r=s.run(['./frontend'],input=f'pub fnc main():u64{{return {e};}} fnc first(u64 a,u64 b):u64{{return a;}}',capture_output=True,text=True);assert r.returncode==2 and not r.stdout and 'E_U64_PROFILE' in r.stderr and why in r.stderr,(e,r)
  assert 'checked_div' not in lower('2*3','llvm') and 'checked_div' not in lower('2*3','cpp')
- print('five rejects and nondivision helper omission passed')
+ print('eleven rejects and nondivision helper omission passed')

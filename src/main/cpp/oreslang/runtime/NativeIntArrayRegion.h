@@ -159,6 +159,22 @@ OresNativeIntArrayStatus oreslang_int_array_try_copy_from(
     OresNativeIntArrayRegion* source_region, OresNativeIntArrayHandle source,
     OresNativeIntArrayRegion* destination_region, OresNativeIntArrayHandle destination);
 
+/* An array of text that outlives the turns which use it, as in the state of an
+ * actor. Its elements are cells of `owner`, while a turn only knows text handles
+ * of its own: reading shows a cell as a new handle, and writing keeps a copy of
+ * the handle's text. `keep` returns 0 when there is no room, and `show` then
+ * gives the handle 0. `lose` hears of every cell that leaves the array. Views,
+ * exchange and copy_from see the cells themselves. */
+typedef struct {
+    void* owner;
+    int (*keep)(void* owner, int64_t text, int64_t* out_cell);
+    int64_t (*show)(void* owner, int64_t cell);
+    void (*lose)(void* owner, int64_t cell);
+} AttoIntArrayTextV1;
+/* For an empty array without an owner. `text` must outlive the array. */
+void atto_int_array_hold_text(OresNativeIntArrayRegion* region,
+    OresNativeIntArrayHandle handle, const AttoIntArrayTextV1* text);
+
 OresNativeIntArrayRegion* oreslang_int_array_region_open(void);
 OresNativeIntArrayHandle oreslang_int_array_new(OresNativeIntArrayRegion* region);
 void oreslang_int_array_reserve(OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle, uint64_t capacity);
@@ -207,10 +223,11 @@ uint64_t oreslang_int_array_peak_reserved_elements(OresNativeIntArrayRegion* reg
  * `length` again after anything that can change the array. An element address
  * is valid only for an index below the length read with it. Scalar elements
  * only: writing through a view does not retire an owned element. A dropped
- * array has the length 0. */
+ * array has the length 0. The alignment gives every target the same offsets:
+ * 32-bit x86 would otherwise put `capacity` right after a 4-byte pointer. */
 typedef struct {
     int64_t* values;
-    uint64_t capacity;
+    __attribute__((aligned(8))) uint64_t capacity;
     uint64_t length;
 } AttoIntArrayView;
 const AttoIntArrayView* atto_int_array_view(OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle);

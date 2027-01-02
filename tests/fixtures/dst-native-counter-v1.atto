@@ -2,7 +2,7 @@
 // This tests existing legacy actor fields, NOT the new declare/state language
 // surface or a compiler-owned critical-write MIR.
 define serial actor Counter as {
-    let total: int = 0;
+    state { let total: int = 0; }
     pub fnc on_message(int amount): int {
         self.handle_state(critical-write |s| -> { s.total = s.total + amount; });
         return self.handle_state(critical-read |s| -> s.total);

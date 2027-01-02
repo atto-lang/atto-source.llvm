@@ -6,6 +6,11 @@ on:
       - 'src/main/cpp/oreslang/runtime/AttoDeployControlV1.*'
       - 'src/main/cpp/oreslang/runtime/AttoDeployStoreV1.*'
       - 'src/main/cpp/oreslang/runtime/AttoDeployRulesV1.*'
+      - 'src/main/cpp/oreslang/runtime/AttoDeploySignatureV1.*'
+      - 'src/main/cpp/oreslang/runtime/AttoSha256V1.inc'
+      - 'src/main/cpp/oreslang/runtime/micro-ecc/**'
+      - 'tests/atto_deploy_signature_v1_test.c'
+      - 'scripts/test-atto-deploy-signature-v1.sh'
       - 'tests/atto_deploy_control_v1_test.c'
       - 'scripts/test-atto-deploy-control-v1.sh'
       - 'src/main/cpp/oreslang/runtime/AttoImageIdentityV1.h'
@@ -110,6 +115,11 @@ jobs:
           set -euo pipefail
           ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang \
             timeout 300 scripts/test-atto-actor-interface-v1.sh
+      - name: Signed images
+        run: |
+          set -euo pipefail
+          CC=clang ATTO_COMMON_SOURCE="$PWD/_common" scripts/test-atto-deploy-signature-v1.sh
+          CC=gcc scripts/test-atto-deploy-signature-v1.sh
       - name: Deploy to a running process with the atto-deploy CLI
         run: |
           set -euo pipefail

@@ -10,12 +10,17 @@ use super::*;
 pub(super) struct Named {
     pub(super) types: HashMap<String, (usize, String)>,
     pub(super) functions: HashMap<String, (usize, String)>,
+    pub(super) consts: HashMap<String, (usize, String)>,
+    /// One name may stand for extensions of several types.
+    pub(super) extensions: Vec<(String, (usize, String))>,
     /// Every file that the imports name.
     pub(super) files: Vec<usize>,
 }
 impl Named {
     fn contains(&self, name: &str) -> bool {
-        self.types.contains_key(name) || self.functions.contains_key(name)
+        self.types.contains_key(name)
+            || self.functions.contains_key(name)
+            || self.consts.contains_key(name)
     }
 }
 
@@ -44,14 +49,27 @@ pub(super) fn import_one(
         package: import.importer_package.clone(),
         ..Reach::default()
     };
+    if import.kind == LinkedImportKind::Type("extension") {
+        return extension::import(user, other, index, import, &from);
+    }
     let mut target = (index, name.clone());
     let mut forwarded = false;
     if found.is_empty()
-        && let Some(line) = other.reexport_for(name, keyword == "fnc", &from)?
+        && let Some(line) = other.reexport_for(name, keyword, &from)?
     {
         found.push((line.kind, Visibility::Public));
         target = line.target.clone().unwrap_or(target);
         forwarded = true;
+    }
+    // What the name is instead, for the message.
+    if found.is_empty() {
+        let extension = extension::symbol(name);
+        let declares = |name: &str| other.functions.iter().any(|f| f.name == name);
+        let function = declares(name).then_some("fnc");
+        let extension = declares(&extension).then_some("extension");
+        let other = other.type_keyword(name).map(|(keyword, _)| keyword);
+        let other = other.or(function).or(extension);
+        found.extend(other.map(|keyword| (keyword, Visibility::Private)));
     }
     match found.first() {
         Some((actual, _)) if *actual != keyword => {
@@ -62,7 +80,7 @@ pub(super) fn import_one(
         Some(_) => {}
         None => {
             return Err(error(format!(
-                "E_IMPORT: the file declares no {keyword} {name}"
+                "E_UNBOUND: the file declares no {keyword} {name}"
             )));
         }
     }
@@ -72,7 +90,7 @@ pub(super) fn import_one(
             .iter()
             .any(|(_, public)| other.reach.opens(*public, &from))
     {
-        return Err(error(format!("private {keyword} {name}")));
+        return Err(error(format!("E_PRIVATE: private {keyword} {name}")));
     }
     let declared = user.type_keyword(local).is_some()
         || user
@@ -84,8 +102,13 @@ pub(super) fn import_one(
             "E_DUPLICATE_NAME: the file cannot import {local}, which it already declares or which is reserved"
         )));
     }
+    let constant = keyword == "const" || user.named.consts.contains_key(local);
+    if constant && user.named.contains(local) {
+        return Err(error(format!("E_DUPLICATE: const {local}")));
+    }
     let names = match import.kind {
         LinkedImportKind::Function => &mut user.named.functions,
+        LinkedImportKind::Type("const") => &mut user.named.consts,
         _ => &mut user.named.types,
     };
     match names.insert(local.clone(), target) {
@@ -112,7 +135,12 @@ impl RawUnit {
         let errors = self.errors.iter().map(errors::RawError::name);
         let aliases = self.aliases.iter().map(|(name, _, _)| name.as_str());
         let types = classes.chain(interfaces).chain(actors);
-        let types = types.chain(enums).chain(errors).chain(aliases);
+        let consts = self.consts.iter().map(|item| item.name.as_str());
+        let types = types
+            .chain(enums)
+            .chain(errors)
+            .chain(aliases)
+            .chain(consts);
         names.extend(types.filter_map(|name| Some((false, name, self.type_keyword(name)?.1))));
         names
     }
@@ -124,6 +152,7 @@ impl RawUnit {
         let mut enums = self.enums.iter().map(enums::RawEnum::export);
         let failure = self.errors.iter().find(|class| class.name() == name);
         let alias = self.aliases.iter().find(|(alias, _, _)| alias == name);
+        let constant = self.consts.iter().find(|item| item.name == name);
         class
             .map(|class| {
                 (
@@ -140,6 +169,7 @@ impl RawUnit {
                     .map(|(_, public)| ("enum", public))
             })
             .or_else(|| alias.map(|(_, _, public)| ("type", *public)))
+            .or_else(|| constant.map(|item| ("const", item.public)))
     }
     /// Whether this is the module `name`.
     pub(super) fn is_module(&self, name: &str) -> bool {
@@ -250,7 +280,7 @@ pub fn published_names(source: &str) -> Result<Vec<String>, String> {
         .declared()
         .into_iter()
         .filter(|(_, _, public)| *public == Visibility::Public)
-        .map(|(_, name, _)| name.to_owned())
+        .map(|(_, name, _)| extension::written(name).to_owned())
         .collect();
     let modules = std::iter::once(&unit).chain(&unit.file_modules);
     let modules = modules.filter_map(|unit| unit.module.as_ref());
@@ -287,7 +317,11 @@ pub fn shared_names(source: &str) -> Result<Vec<String>, String> {
     names.extend(unit.errors.iter().map(|class| class.name().to_owned()));
     names.extend(unit.enums.iter().map(|item| item.export().0.to_owned()));
     names.extend(unit.aliases.into_iter().map(|(name, _, _)| name));
-    names.retain(|name| name != "main" && !unit.reach.internal.contains(name));
+    names.extend(unit.consts.into_iter().map(|item| item.name));
+    // An extension is active only in its own file, or where it is imported.
+    names.retain(|name| {
+        name != "main" && extension::written(name) == name && !unit.reach.internal.contains(name)
+    });
     Ok(names)
 }
 
@@ -338,6 +372,7 @@ impl LinkedUnit {
 enum Member {
     Function,
     Type,
+    Const,
     Module,
 }
 
@@ -379,10 +414,10 @@ impl ModuleGraph {
         for file in files {
             let unit = &self.units[*file];
             for (function, name, public) in unit.declared() {
-                let kind = if function {
-                    Member::Function
-                } else {
-                    Member::Type
+                let kind = match unit.type_keyword(name) {
+                    _ if function => Member::Function,
+                    Some(("const", _)) => Member::Const,
+                    _ => Member::Type,
                 };
                 let open = unit.reach.admits(name, public, &reach);
                 found.push((kind, name.to_owned(), (*file, name.to_owned()), open));
@@ -401,12 +436,13 @@ impl ModuleGraph {
                     continue;
                 };
                 let kind = match line.kind {
-                    "fnc" => Member::Function,
+                    "fnc" | "extension" => Member::Function,
                     "module" => Member::Module,
+                    "const" => Member::Const,
                     _ => Member::Type,
                 };
                 let open = unit.reach.opens(line.visibility, &reach);
-                found.push((kind, line.published.clone(), target, open));
+                found.push((kind, line.symbol(), target, open));
             }
         }
         let mut facade = RawUnit {
@@ -415,7 +451,10 @@ impl ModuleGraph {
             ..RawUnit::default()
         };
         let mut modules: HashMap<String, (usize, String)> = HashMap::new();
-        found.retain(|(_, name, _, _)| words.contains(name.split('.').next().unwrap_or(name)));
+        found.retain(|(_, name, _, _)| {
+            let name = extension::written(name);
+            words.contains(name.split('.').next().unwrap_or(name))
+        });
         for (kind, name, target, open) in found {
             if !open {
                 facade.reach.internal.insert(name);
@@ -424,12 +463,14 @@ impl ModuleGraph {
             let names = match kind {
                 Member::Function => &mut facade.named.functions,
                 Member::Type => &mut facade.named.types,
+                Member::Const => &mut facade.named.consts,
                 Member::Module => &mut modules,
             };
             let first = names.entry(name.clone()).or_insert_with(|| target.clone());
             if *first != target {
                 return Err(error(format!(
-                    "E_EXPORT: {alias}.{name} has two declarations; import one of them by name"
+                    "E_EXPORT: {alias}.{} has two declarations; import one of them by name",
+                    extension::written(&name)
                 )));
             }
         }

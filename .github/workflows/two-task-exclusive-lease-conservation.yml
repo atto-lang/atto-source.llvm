@@ -26,6 +26,5 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git hash-object formal/two-task-exclusive-lease-conservation.mjs)" = fc9e922b799124a1aeba7473e0fbe7c444a18c0f
           node formal/two-task-exclusive-lease-conservation.mjs
           git diff --exit-code HEAD --

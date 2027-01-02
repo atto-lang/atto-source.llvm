@@ -124,6 +124,7 @@ struct Expression {
     std::unique_ptr<Expression> when_false;
     std::vector<std::unique_ptr<Expression>> arguments;
     std::vector<std::string> argument_names; // indexed in lexical source order
+    bool struct_literal = false; // RecordConstruct written `Point{x: 1, y: 2}`; see StructLiterals.hpp
     std::vector<GenericTypeArgument> type_arguments;
     bool type_arguments_present = false;
     mutable std::string sum_type;
@@ -290,7 +291,7 @@ struct Parameter {
     enum class Passing { Automatic, Direct };
     Passing passing = Passing::Automatic;
     bool rebindable = false;
-    std::string shared_class; // frozen nominal payload, opaque handle ABI
+    std::string shared_class{}; // frozen nominal payload, opaque handle ABI
     bool takes_owner = false; // the callee owns the value: take!, or a receiving formal whose body keeps it
     // mut, rebind: a call may lend, or transfer with take! (atto-spec decision
     // 2026-12-31-ownership-operators-call-site-only).
@@ -351,6 +352,7 @@ struct LocalBinding {
     bool assignable = false; // mutable lexical slot, distinct from referent capability
     bool explicit_factory_take = false; // direct owned class result, not a place move or record view loan
     bool declared_mut = false; // written `let mut`; see InferredOwners.hpp
+    bool declared_const = false; // written `const` or type-first: a constant initializer must not overflow
     std::string shared_class;
     std::uint32_t coverage_site = kNoCoverageSite;
 };
@@ -382,6 +384,7 @@ struct ClassMethod {
 
 struct ClassDecl {
     bool exported = false;
+    bool is_struct = false; // `define struct`; see StructLiterals.hpp
     std::vector<ClassMethod> methods;
     std::string name;
     // Up to 16 scalar i64 or owned Array<int> fields.
@@ -545,7 +548,8 @@ struct Statement {
     // alias is compile-time-only;
     // no guest-visible pointer, dynamic handle or actor message transfer.
     std::string telemetry_operation;
-    // Throw: the literal message of `throw! new Error("...")`.
+    // Throw: the literal message of `throw! new Error("...")`. Any other String
+    // message is `expression`, and this is empty.
     std::string throw_message;
     // ForIndex: branch_local initializer, condition and checked next value.
     std::unique_ptr<Expression> loop_step;
@@ -672,6 +676,7 @@ struct Function {
     std::string c_export_u32_symbol;
     FunctionEffects declared_effects{};
     bool has_declared_effects = false;
+    bool declared_pure = false; // written `pure fnc`; checked by check_effects
     std::string return_sum;
     bool has_terminal_return = false;
     std::size_t return_offset = 0; // the final return marker, if there is one
@@ -916,6 +921,8 @@ struct ScalarGenerator {
 
 struct ModuleImport {
     bool selected_class = false;
+    // `import type Point from "./shapes.atto";` binds one struct. selected_class is also set.
+    bool selected_struct = false;
     // `import fnc name [as alias] from "path";` binds one pub function by name.
     bool selected_function = false;
     // `import extension name [as alias] from "path";` activates one extension method.

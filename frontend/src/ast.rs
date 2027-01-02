@@ -30,9 +30,19 @@ pub enum Type {
     /// First nested ADT profile: Some(Result<int,string>) or None.
     /// Generic ADT instantiations remain deliberately restricted.
     OptionResultIntStr,
+    /// `Result<Ack,SendError>`: what `send` returns. An `int` in every backend:
+    /// the message's sequence number if it was accepted, else minus the error code.
+    SendResult,
+    /// The payload of its `Ok`, with the same value.
+    SendAck,
+    /// The payload of its `Err`, with the same value.
+    SendError,
     /// Bounded, owned guest-Wasm generator handle for the admitted subset.
     GeneratorInt,
 }
+
+/// The name under which the parser records this type, for the checker to resolve.
+pub const SEND_RESULT: &str = "Result<Ack,SendError>";
 
 impl Type {
     /// Name of a scalar type. User types are named by the checker, which
@@ -47,6 +57,9 @@ impl Type {
             Type::OptionInt => "Option<int>",
             Type::ResultIntStr => "Result<int,string>",
             Type::OptionResultIntStr => "Option<Result<int,string>>",
+            Type::SendResult => SEND_RESULT,
+            Type::SendAck => "Ack",
+            Type::SendError => "SendError",
             Type::GeneratorInt => "Generator<int>",
             _ => "object",
         }
@@ -101,6 +114,9 @@ pub enum FieldMode {
     Constructor,
     /// Actor `let T name = e`: mailbox-owned state, assigned only inside `handle_state(critical-write ...)`.
     ActorState,
+    /// Actor `let T name;`: like `ActorState`, but `on_start` gives the first value.
+    /// The field's `init` holds the zero that the slot has until then.
+    ActorStart,
 }
 
 #[derive(Clone, Debug)]
@@ -177,6 +193,27 @@ pub enum ActorSendEffect {
 }
 
 /// `define actor Name as ... end` or `actor Name ... end` (Java Parser).
+/// `init { int a; }` and `on_start(): void { ... }` of an actor.
+#[derive(Clone, Debug)]
+pub struct Start {
+    pub pos: Pos,
+    /// Starting values that every spawn must supply, all of type int.
+    pub values: Vec<String>,
+    /// The name that `const name = self.take_init();` binds. Present when
+    /// `values` is not empty.
+    pub data: Option<String>,
+    /// What follows that statement.
+    pub body: Vec<Stmt>,
+}
+
+/// One `name = expr;` of `spawn A() with { init { ... } }`.
+#[derive(Clone, Debug)]
+pub struct StartValue {
+    pub name: String,
+    pub pos: Pos,
+    pub value: Expr,
+}
+
 #[derive(Clone, Debug)]
 pub struct ActorDecl {
     pub name: String,
@@ -187,6 +224,7 @@ pub struct ActorDecl {
     pub sends: Option<ActorSendEffect>,
     pub fields: Vec<Field>,
     pub receive: Option<Receive>,
+    pub start: Option<Start>,
     pub methods: Vec<Method>,
 }
 
@@ -417,7 +455,8 @@ pub enum ExprKind {
     /// `new Class(args)`
     New(String, Vec<Expr>),
     /// `spawn Actor()`
-    Spawn(String),
+    /// The actor type and its starting values, in source order.
+    Spawn(String, Vec<StartValue>),
     /// `base.name`: field read, `Enum.Variant`, or `mail.value`.
     Member(Box<Expr>, String),
     /// `base.name(args)`: method, `Class.static(args)` or `ref.send(v)`.

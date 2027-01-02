@@ -3366,7 +3366,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         }
         // A public function named read, close or poll would replace the C
         // library's for the runtime that is linked into the same program.
-        const bool named_like_c_library = native_main && is_c_library_function(symbol);
+        const bool named_like_c_library = native_main && is_c_library_name(symbol);
         llvm::Function* declaration = llvm::Function::Create(
             signature,
             (bounded_scalar_recursion || named_like_c_library ||
@@ -5191,7 +5191,9 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         };
         lower_control = [&](const Statement& stmt) {
             if (stmt.kind == Statement::Kind::Throw) {
-                pending_cleanup_v1::fail_throw(builder, stmt.throw_message);
+                auto* text = stmt.expression ? lower(*stmt.expression, builder, i64, storage,
+                    field_storage, declarations, &region_moves) : nullptr;
+                pending_cleanup_v1::fail_throw(builder, stmt.throw_message, text);
                 return;
             }
             if (stmt.kind == Statement::Kind::Break ||
@@ -6317,15 +6319,18 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 llvm::GlobalValue::ExternalLinkage, llvm::ConstantArray::get(words, init),
                 "atto_actor_" + actor.name + "_abi_v1");
             descriptor->setAlignment(llvm::Align(8));
+            const auto export_table = [&](const std::vector<std::uint64_t>& table, const char* suffix) {
+                auto* table_type = llvm::ArrayType::get(i64, table.size());
+                std::vector<llvm::Constant*> table_init;
+                for (std::uint64_t v : table) table_init.push_back(llvm::ConstantInt::get(i64, v));
+                auto* exported = new llvm::GlobalVariable(module, table_type, true,
+                    llvm::GlobalValue::ExternalLinkage, llvm::ConstantArray::get(table_type, table_init),
+                    "atto_actor_" + actor.name + suffix);
+                exported->setAlignment(llvm::Align(8));
+            };
             // Per-field table for derived state migrations.
-            const auto table = img::field_table(actor);
-            auto* table_type = llvm::ArrayType::get(i64, table.size());
-            std::vector<llvm::Constant*> table_init;
-            for (std::uint64_t v : table) table_init.push_back(llvm::ConstantInt::get(i64, v));
-            auto* fields_table = new llvm::GlobalVariable(module, table_type, true,
-                llvm::GlobalValue::ExternalLinkage, llvm::ConstantArray::get(table_type, table_init),
-                "atto_actor_" + actor.name + "_fields_v1");
-            fields_table->setAlignment(llvm::Align(8));
+            export_table(img::field_table(actor), "_fields_v1");
+            if (img::has_traits(actor)) export_table(img::traits_table(actor), "_traits_v1");
             emit_actor_migrations(module, actor);
         }
         auto* ctor = actorInits.at(actor.name);
@@ -7433,7 +7438,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     // another name, a public one keeps its name and its calls are marked. Last,
     // because earlier passes find functions by their symbol.
     for (auto& fn : module) {
-        if (fn.isDeclaration() || !is_c_library_function(fn.getName().str())) continue;
+        if (fn.isDeclaration() || !is_c_library_name(fn.getName().str())) continue;
         if (fn.hasInternalLinkage()) {
             fn.setName("atto." + fn.getName().str());
             continue;

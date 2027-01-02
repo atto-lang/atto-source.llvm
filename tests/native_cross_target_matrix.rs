@@ -56,42 +56,41 @@ const REQUIRED_RUNTIME_GUESTS: &[(&str, i32, &[u8])] = &[
     ("tests/fixtures/class-explicit-array-constructor.atto", 42, b""),
     ("tests/fixtures/native-class-string/copy-option-v1.atto", 0, b"7:42:true:true:true:true:9"),
 ];
-// These are explicitly reviewed non-executable units, not successful guests.
-// Any other missing main is a qualification failure, never an implicit skip.
 // Java and LLVM main contain identical Git blobs for these three negatives.
 const SHARED_CONSTRUCTOR_NEGATIVES: &[&str] = &[
     "tests/fixtures/class-explicit-array-constructor-duplicate-reject.atto",
     "tests/fixtures/class-explicit-array-constructor-missing-reject.atto",
     "tests/fixtures/class-explicit-array-constructor-order-reject.atto",
 ];
-const NON_ENTRY_UNITS: &[&str] = &[
-    "tests/fixtures/atto_parity_syntax/import_fnc/math.atto",
-    "tests/fixtures/atto_parity_syntax/import_fnc/parity.atto",
-    "tests/fixtures/core_baremetal/app.atto",
-    "tests/fixtures/telemetry-hybrid.atto",
-];
 
 #[derive(Debug, PartialEq, Eq)]
 enum EntryDisposition { Execute, NonEntry, Unexpected }
-fn entry_disposition(name: &str, has_main: bool, mandatory: bool) -> EntryDisposition {
-    match (has_main, mandatory, NON_ENTRY_UNITS.contains(&name)) {
-        (true, _, false) => EntryDisposition::Execute,
-        (false, false, true) => EntryDisposition::NonEntry,
+/// A library or actor unit declares no main, so there is nothing to execute.
+/// A main that the source has and the IR lacks, or the reverse, is a failure.
+fn entry_disposition(source: &str, has_main: bool, mandatory: bool) -> EntryDisposition {
+    match (has_main, declares_main(source), mandatory) {
+        (true, true, _) => EntryDisposition::Execute,
+        (false, false, false) => EntryDisposition::NonEntry,
         _ => EntryDisposition::Unexpected,
     }
 }
+fn declares_main(source: &str) -> bool {
+    source.lines().map(|line| line.split("//").next().unwrap_or("")).any(|code| {
+        code.match_indices("main").any(|(at, word)| {
+            let name_before = code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.');
+            !name_before && code[at + word.len()..].trim_start().starts_with('(')
+        })
+    })
+}
 fn check_entry_guard() {
-    for name in NON_ENTRY_UNITS {
-        assert_eq!(entry_disposition(name, false, false), EntryDisposition::NonEntry);
-        assert_eq!(entry_disposition(name, true, false), EntryDisposition::Unexpected);
-        assert_eq!(entry_disposition(name, false, true), EntryDisposition::Unexpected);
+    let (entry, unit) = ("pub fnc main(): int { return 0; }", "// no main() here\nfnc domain(): int { return 1; }");
+    for mandatory in [false, true] {
+        assert_eq!(entry_disposition(entry, true, mandatory), EntryDisposition::Execute);
+        assert_eq!(entry_disposition(entry, false, mandatory), EntryDisposition::Unexpected);
+        assert_eq!(entry_disposition(unit, true, mandatory), EntryDisposition::Unexpected);
     }
-    for (name, _, _) in REQUIRED_RUNTIME_GUESTS {
-        assert_eq!(entry_disposition(name, false, true), EntryDisposition::Unexpected);
-        assert_eq!(entry_disposition(name, true, true), EntryDisposition::Execute);
-    }
-    assert_eq!(entry_disposition("unclassified.atto", false, false), EntryDisposition::Unexpected);
-    assert_eq!(entry_disposition("unclassified.atto", true, false), EntryDisposition::Execute);
+    assert_eq!(entry_disposition(unit, false, false), EntryDisposition::NonEntry);
+    assert_eq!(entry_disposition(unit, false, true), EntryDisposition::Unexpected);
 }
 const SKIP_MARKERS: &[&str] = &["/fail/", "unsupported", "reject", "invalid", "negative"];
 /// The C actor runtime that compiled actor/record programs link against
@@ -106,6 +105,8 @@ const RUNTIME_FILES: &[&str] = &[
     "NativeActorLogicalFramesV1.c",
     // Owned Array<int> class fields and native telemetry spans.
     "NativeIntArrayRegion.c", "NativeTelemetrySpan.c",
+    // Code points of strings, and continuations that wait for a channel.
+    "NativeStringCodepoints.c", "SourceContinuation.c",
 ];
 
 struct Options {
@@ -329,27 +330,39 @@ fn run(program: &str, args: &[&str]) -> Option<(i32, Vec<u8>, String)> {
     // This hosted Linux harness requires GNU coreutils timeout. Bound every
     // compiler, linker and guest invocation, including descendant processes.
     // Reserve ambiguous timeout/launcher exit codes rather than counting a
-    // matching pair of infrastructure failures as guest parity.
+    // matching pair of infrastructure failures as guest parity. 128 itself is
+    // no signal (those are 128 + n, n > 0), and a guest returns it.
     let out = Command::new("timeout")
         .args(["--kill-after=5s", "--", "120s"])
         .arg(program).args(args).output()
         .unwrap_or_else(|e| fail(&format!("cannot start timeout for {program}: {e}")));
     let code = out.status.code().unwrap_or(-1);
-    if code < 0 || (124..=127).contains(&code) || code >= 128 {
+    if code < 0 || ((124..=255).contains(&code) && code != 128) {
         fail(&format!("{program} {args:?}: timeout, launcher failure, signal, or reserved exit status {code}; stderr={}", String::from_utf8_lossy(&out.stderr)));
     }
     Some((code, out.stdout, String::from_utf8_lossy(&out.stderr).into_owned()))
 }
 
-// Only this reviewed, exact repository path is an intentional abort guest.
+/// How an intentional failure ends: `expect` aborts, and an uncaught Error
+/// writes its message and then runs the target's trap instruction.
+#[derive(Clone, Copy)]
+enum Ending { Abort, Trap }
+// Only these reviewed, exact repository paths are intentional failures:
+// fixture, exact stdout, the exact first line of stderr, and the ending.
 // All other processes retain the ordinary fail-closed signal/timeout policy.
-const EXPECTED_PANIC_FIXTURE: &str = "tests/fixtures/atto_parity_syntax/expect_err.atto";
+const EXPECTED_PANICS: &[(&str, &[u8], &str, Ending)] = &[
+    ("tests/fixtures/atto_parity_syntax/expect_err.atto", b"before\nPARITY_FAIL|differs\n", "parity assertion failed", Ending::Abort),
+    ("tests/fixtures/core-four-v1/contract-failure.atto", b"", "uncaught Error: core-four-v1: precondition failed", Ending::Trap),
+];
 const EXPECTED_ARITHMETIC_TRAPS: &[&str] = &[
     "tests/fixtures/logical-punctuation-v1/and-reached-rhs-trap.atto",
     "tests/fixtures/logical-punctuation-v1/or-reached-rhs-trap.atto",
     "tests/fixtures/logical-punctuation-v1/xor-eager-trap.atto",
     // A terminal checked overflow is never an Err: it must trap (main ae526f7ab).
     "tests/fixtures/trap-int-overflow-terminal.atto",
+    "tests/fixtures/spec-functional-pipelines-edge/checked-overflow.atto",
+    // A shift by 64 is outside 0..63.
+    "tests/fixtures/compound-shift-assign-trap.atto",
 ];
 fn run_arithmetic_trap(program: &str, args: &[&str], signal: i32) -> Option<(i32, Vec<u8>, String)> {
     use std::os::unix::process::ExitStatusExt;
@@ -380,8 +393,52 @@ fn run_arithmetic_trap(program: &str, args: &[&str], signal: i32) -> Option<(i32
     Some((134, out.stdout, String::new()))
 }
 
-fn run_guest(program: &str, args: &[&str], expected_panic: bool) -> Option<(i32, Vec<u8>, String)> {
-    if !expected_panic { return run(program, args); }
+// The compiler supports these programs on the host only and must refuse every
+// cross target with this message. Once it accepts one, take it off the list.
+const CHANNEL_REFUSAL: &str = "native channel task requires ordinary hosted AOT";
+const CHURN_REFUSAL: &str = "bounded actor churn requires checked ordinary native trusted-main lowering";
+const HOST_ONLY_FIXTURES: &[(&str, &str)] = &[
+    ("tests/fixtures/inverted-owner-abi/append-write-read.atto", "inverted i64 slice cross target is not qualified"),
+    ("tests/fixtures/native-closed-channel-join-cycle.atto", CHANNEL_REFUSAL),
+    ("tests/fixtures/native-continuation-channel-futures.atto", CHANNEL_REFUSAL),
+    ("tests/fixtures/native-scalar-child-critical.atto", CHANNEL_REFUSAL),
+    ("tests/fixtures/source-actor-bounded-churn-v1/positive-do-done.atto", CHURN_REFUSAL),
+    ("tests/fixtures/source-actor-bounded-churn-v1/positive-zero.atto", CHURN_REFUSAL),
+    ("tests/fixtures/source-actor-bounded-churn-v1/positive.atto", CHURN_REFUSAL),
+];
+/// A refusal is a normal nonzero exit, no IR, and the expected message.
+fn refused_as_expected(result: &Option<(i32, Vec<u8>, String)>, message: &str) -> bool {
+    matches!(result, Some((code, ir, diagnostic))
+        if *code > 0 && ir.is_empty() && diagnostic.contains(&format!("oreslang-llvmc: {message} [file: ")))
+}
+fn check_refusal_guard() {
+    let text = format!("oreslang-llvmc: {CHANNEL_REFUSAL} [file: a.atto]");
+    let result = |code, ir: &[u8], text: &str| Some((code, ir.to_vec(), text.to_owned()));
+    assert!(refused_as_expected(&result(1, b"", &text), CHANNEL_REFUSAL));
+    assert!(!refused_as_expected(&result(0, b"", &text), CHANNEL_REFUSAL));
+    assert!(!refused_as_expected(&result(1, b"ir", &text), CHANNEL_REFUSAL));
+    assert!(!refused_as_expected(&result(1, b"", &text), CHURN_REFUSAL));
+    assert!(!refused_as_expected(&None, CHANNEL_REFUSAL));
+}
+
+// This guest must detect its own deadlock. The runtime then exits with 125, which
+// `timeout` also uses for its own failures, so the message has to be there too.
+const EXPECTED_DEADLOCK_FIXTURE: &str = "tests/fixtures/native-closed-channel-join-cycle.atto";
+const DEADLOCK_MESSAGE: &str = "DeadlockDetectedError: child -channel-> root -join-> child";
+fn run_deadlock(program: &str) -> Option<(i32, Vec<u8>, String)> {
+    let out = Command::new("timeout")
+        .args(["--kill-after=5s", "--", "120s"])
+        .arg(program).output()
+        .unwrap_or_else(|e| fail(&format!("cannot start deadlock guest {program}: {e}")));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() != Some(125) || stderr.trim_end() != DEADLOCK_MESSAGE || !out.stdout.is_empty() {
+        fail(&format!("{program}: expected a detected deadlock, observed {:?}, stdout={:?}, stderr={stderr}", out.status, out.stdout));
+    }
+    Some((125, out.stdout, String::new()))
+}
+
+fn run_guest(program: &str, args: &[&str], expected_panic: Option<(&[u8], &str, Ending)>, trap_signal: i32) -> Option<(i32, Vec<u8>, String)> {
+    let Some((expected_stdout, expected_message, ending)) = expected_panic else { return run(program, args) };
     use std::os::unix::process::ExitStatusExt;
     let out = Command::new("timeout")
         .args(["--kill-after=5s", "--", "120s"])
@@ -389,24 +446,31 @@ fn run_guest(program: &str, args: &[&str], expected_panic: bool) -> Option<(i32,
         .unwrap_or_else(|e| fail(&format!("cannot start expected panic guest {program}: {e}")));
     let stderr = String::from_utf8_lossy(&out.stderr);
     let mut lines = stderr.lines();
-    let message = lines.next() == Some("parity assertion failed");
+    let message = lines.next() == Some(expected_message);
+    let signal = match ending { Ending::Abort => 6, Ending::Trap => trap_signal };
+    let qemu_line = match signal {
+        4 => "qemu: uncaught target signal 4 (Illegal instruction) - core dumped",
+        5 => "qemu: uncaught target signal 5 (Trace/breakpoint trap) - core dumped",
+        6 => "qemu: uncaught target signal 6 (Aborted) - core dumped",
+        _ => fail("unsupported panic signal"),
+    };
     let mut qemu_abort = false;
     let mut timeout_abort = false;
     let mut clean = true;
     for line in lines {
         match line {
-            "qemu: uncaught target signal 6 (Aborted) - core dumped" if !qemu_abort => qemu_abort = true,
+            _ if line == qemu_line && !qemu_abort => qemu_abort = true,
             "timeout: the monitored command dumped core" if !timeout_abort => timeout_abort = true,
             _ => clean = false,
         }
     }
-    let abort = out.status.signal() == Some(6) ||
-        (out.status.code() == Some(134) && qemu_abort);
-    if !abort || !message || !clean || out.stdout != b"before\nPARITY_FAIL|differs\n" {
-        fail(&format!("{program} {args:?}: expected exact panic, observed status={:?}, stdout={:?}, stderr={stderr}", out.status, out.stdout));
+    let ended = out.status.signal() == Some(signal) ||
+        (out.status.code() == Some(128 + signal) && qemu_abort);
+    if !ended || !message || !clean || out.stdout != expected_stdout {
+        fail(&format!("{program} {args:?}: expected exact panic with signal {signal}, observed status={:?}, stdout={:?}, stderr={stderr}", out.status, out.stdout));
     }
-    // Canonicalize the proven abort, not arbitrary signal exits.
-    Some((134, out.stdout, "parity assertion failed\n".into()))
+    // Canonicalize the proven ending, not arbitrary signal exits.
+    Some((134, out.stdout, format!("{expected_message}\n")))
 }
 
 fn fixtures(root: &Path) -> Vec<PathBuf> {
@@ -434,6 +498,7 @@ fn main() {
     let o = parse();
     check_identity_guard();
     check_entry_guard();
+    check_refusal_guard();
     let work = env::temp_dir().join(format!("oreslang-cross-matrix-{}", process::id()));
     fs::create_dir(&work).unwrap_or_else(|e| fail(&e.to_string()));
     let required_fixture = work.join("required-wide-i64.atto");
@@ -473,8 +538,9 @@ fn main() {
         }
     }
     let mut required_passed = BTreeSet::new();
-    let mut expected_panic_passed = BTreeSet::new();
+    let mut expected_panic_passed: BTreeSet<(String, String)> = BTreeSet::new();
     let mut arithmetic_traps_passed = BTreeSet::new();
+    let mut host_only_refused = BTreeSet::new();
     let mut required_runtime_passed = BTreeSet::new();
     let p = |name: &str| work.join(name).to_string_lossy().into_owned();
     let mut compared: BTreeMap<String, (usize, usize)> = o.triples.iter().map(|t| (t.clone(), (0, 0))).collect();
@@ -541,11 +607,12 @@ fn main() {
         let has_main = String::from_utf8_lossy(&host_ir)
             .lines()
             .any(|l| l.starts_with("define") && l.contains(" @main("));
-        match entry_disposition(&name, has_main, required || expected.is_some()) {
+        let text = fs::read_to_string(fixture).unwrap_or_else(|e| fail(&format!("{name}: {e}")));
+        match entry_disposition(&text, has_main, required || expected.is_some()) {
             EntryDisposition::Execute => {},
             EntryDisposition::NonEntry => {
                 no_entry += 1;
-                println!("NOT_COMPARED reviewed non-entry unit: {name}");
+                println!("NOT_COMPARED unit without a main: {name}");
                 continue;
             }
             EntryDisposition::Unexpected => {
@@ -573,16 +640,18 @@ fn main() {
             needs_runtime = true;
             runtime_linked += 1;
         }
-        let expected_panic = name == EXPECTED_PANIC_FIXTURE;
+        let expected_panic = EXPECTED_PANICS.iter()
+            .find(|(fixture, _, _, _)| name == *fixture).map(|(_, stdout, message, ending)| (*stdout, *message, *ending));
+        let host_trap = if cfg!(target_arch="aarch64") { 5 } else { 4 };
         let arithmetic_trap = EXPECTED_ARITHMETIC_TRAPS.contains(&name.as_str());
+        let deadlock = name == EXPECTED_DEADLOCK_FIXTURE;
         if arithmetic_trap && !String::from_utf8_lossy(&host_ir).contains("call void @llvm.trap(") {
             fail(&format!("{name}: missing host arithmetic trap lowering"));
         }
         println!("EXEC host oracle {i}: {name}");
         let host_result = if arithmetic_trap {
-            let signal = if cfg!(target_arch="aarch64") { 5 } else { 4 };
-            run_arithmetic_trap(&hbin, &[], signal)
-        } else { run_guest(&hbin, &[], expected_panic) };
+            run_arithmetic_trap(&hbin, &[], host_trap)
+        } else if deadlock { run_deadlock(&hbin) } else { run_guest(&hbin, &[], expected_panic, host_trap) };
         let Some((host_code, host_out, _)) = host_result else { fail(&format!("{name}: host binary did not start")) };
 
         if host_code < 0 { fail(&format!("{name}: host oracle terminated by signal")); }
@@ -608,7 +677,18 @@ fn main() {
             let (ll, obj, bin) = (p(&format!("{stem}.ll")), p(&format!("{stem}.o")), p(&format!("{stem}.bin")));
             // 2. Emit for the triple.
             let target_arg = format!("--target={triple}");
-            let ir = match run(&o.compiler, &[&target_arg, &src]) {
+            let emitted = run(&o.compiler, &[&target_arg, &src]);
+            if let Some((_, message)) = HOST_ONLY_FIXTURES.iter().find(|(path, _)| *path == name.as_str()) {
+                if refused_as_expected(&emitted, message) {
+                    host_only_refused.insert((triple.clone(), name.clone()));
+                    println!("PASS host-only program refused for {triple}: {name}");
+                } else {
+                    failures.push(format!("{triple} {name}: expected the refusal {message:?}, got {:?}",
+                        emitted.map(|(code, ir, text)| (code, ir.len(), text))));
+                }
+                continue;
+            }
+            let ir = match emitted {
                 Some((0, ir, _)) if !ir.is_empty() => ir,
                 other => {
                     failures.push(format!("{triple} {name}: emission failed: {}", other.map(|r| r.2).unwrap_or_default().trim()));
@@ -645,24 +725,25 @@ fn main() {
             }
             require_elf(&bin, triple, true);
             println!("EXEC target {triple} fixture {i}: {name}");
+            let target_trap = if triple.starts_with("aarch64-") { 5 } else { 4 };
             let result = match o.runners.get(triple) {
                 Some(prefix) => {
                     let mut args: Vec<&str> = prefix[1..].iter().map(String::as_str).collect();
                     args.push(&bin);
                     if arithmetic_trap {
-                        run_arithmetic_trap(&prefix[0], &args, if triple.starts_with("aarch64-") { 5 } else { 4 })
-                    } else { run_guest(&prefix[0], &args, expected_panic) }
+                        run_arithmetic_trap(&prefix[0], &args, target_trap)
+                    } else { run_guest(&prefix[0], &args, expected_panic, target_trap) }
                 }
                 None => if arithmetic_trap {
-                    run_arithmetic_trap(&bin, &[], if triple.starts_with("aarch64-") { 5 } else { 4 })
-                } else { run_guest(&bin, &[], expected_panic) },
+                    run_arithmetic_trap(&bin, &[], target_trap)
+                } else { run_guest(&bin, &[], expected_panic, target_trap) },
             };
             let entry = compared.get_mut(triple).expect("triple");
             match result {
                 Some((code, out, _)) if code == host_code && out == host_out => {
-                    if expected_panic {
-                        expected_panic_passed.insert(triple.clone());
-                        println!("PASS intentional panic guest {triple} {name}: drained stdout + diagnosed abort");
+                    if expected_panic.is_some() {
+                        expected_panic_passed.insert((triple.clone(), name.clone()));
+                        println!("PASS intentional panic guest {triple} {name}: exact output and ending");
                     } else if arithmetic_trap {
                         arithmetic_traps_passed.insert((triple.clone(), name.clone()));
                         println!("PASS intentional arithmetic trap {triple} {name}");
@@ -702,8 +783,15 @@ fn main() {
             }
         }
         if o.runtime_dir.is_some() {
-            if !expected_panic_passed.contains(triple) {
-                failures.push(format!("{triple}: mandatory intentional panic guest did not execute successfully"));
+            for (fixture, _) in HOST_ONLY_FIXTURES {
+                if !host_only_refused.contains(&(triple.clone(), (*fixture).to_owned())) {
+                    failures.push(format!("{triple}: host-only program {fixture} was not refused"));
+                }
+            }
+            for (fixture, _, _, _) in EXPECTED_PANICS {
+                if !expected_panic_passed.contains(&(triple.clone(), (*fixture).to_owned())) {
+                    failures.push(format!("{triple}: mandatory intentional panic guest {fixture} did not execute successfully"));
+                }
             }
             for (fixture, _, _) in REQUIRED_RUNTIME_GUESTS {
                 if !required_runtime_passed.contains(&(triple.clone(), (*fixture).to_owned())) {

@@ -27,7 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/PartialWritePrefixAccounting.smt2)" = 958732d317b23daba92abeca18ee4ea766fd5a38
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

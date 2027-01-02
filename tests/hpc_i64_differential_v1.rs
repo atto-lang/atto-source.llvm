@@ -318,6 +318,8 @@ fn main() {
                 &format!("-O{level}"),
                 "-x", "ir", ir_str, "-x", "c", "-std=c11",
                 "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                // The compiler and clang may name the same Linux target differently.
+                "-Wno-override-module",
                 c_str, "-o", binary_str,
             ],
         );

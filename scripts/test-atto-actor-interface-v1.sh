@@ -50,7 +50,7 @@ done
 cmp "$work/v2.attoabi" "$work/v2-state-block.attoabi"
 cmp "$work/v2.attoi" "$work/v2-state-block.attoi"
 # The smallest int is a constant the language allows; trust the image about it.
-printf '%s\n' 'define actor Edge as' '  let int low = -9223372036854775808;' '  let int high = 9223372036854775807;' \
+printf '%s\n' 'define actor Edge as' '  state { let int low = -9223372036854775808;' '  let int high = 9223372036854775807; }' \
   '  receive(ActorMail<int> mail): void { return; }' 'end' 'pub routine main(): void { return; }' >"$work/edge.atto"
 emit edge "$work/edge.atto"
 
@@ -96,12 +96,18 @@ refuse() { # name diagnostic source [option]
   [ ! -s "$work/$1.ll" ] && [ ! -e "$work/$1.attoabi" ] && [ ! -e "$work/$1.attoi" ] || fail "$1 left output"
   echo "ATTO_ACTOR_INTERFACE_REFUSED case=$1"
 }
-one='define actor T as let int a = 1; receive(ActorMail<int> mail): void { return; } end'
+one='define actor T as state { let int a = 1; } receive(ActorMail<int> mail): void { return; } end'
 unsupported=E_ACTOR_INTERFACE_UNSUPPORTED
 refuse two-actors "$unsupported: the program must define exactly one actor" "$one ${one/actor T/actor U}"
 refuse no-actor "$unsupported: the program must define exactly one actor" ''
 refuse on-message "$unsupported: actor T must use receive(ActorMail<int>)" \
-  'define actor T as let int a = 1; pub mtd on_message(int v): int { return v; } end'
-refuse string-mail "$unsupported: actor T must use receive(ActorMail<int>)" "${one/<int>/<String>}"
+  'define actor T as state { let int a = 1; } pub mtd on_message(int v): int { return v; } end'
+# Its image returns a value without self.send, so it makes no claim about replies.
+"$llvmc" --target=host "$work/on-message.atto" >"$work/old.ll"
+grep -q '@atto_actor_T_fields_v1' "$work/old.ll" || fail "on_message lost its image"
+if grep -q '_traits_v1' "$work/old.ll"; then fail "on_message claims traits"; fi
+# Without a state block: with one, the parser takes an actor with String mail for an HTTP actor.
+refuse string-mail "$unsupported: actor T must use receive(ActorMail<int>)" \
+  'define actor T as receive(ActorMail<String> mail): void { return; } end'
 refuse wasm "require a native target" "$one" --target=wasm32
 echo ATTO_ACTOR_INTERFACE_V1_PASS

@@ -1,8 +1,14 @@
 name: Shared readonly LLVM native matrix
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
-    paths: [src/**, frontend/**, verification/readonly_reference_boundaries.rs, .github/workflows/readonly-shared-boundaries.yml]
+    paths:
+      - verification/readonly_reference_boundaries.rs
+      - .github/workflows/readonly-shared-boundaries.yml
+  schedule:
+    - cron: 33 3 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

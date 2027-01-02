@@ -6,6 +6,7 @@
 #include "oreslang/frontend/PathPackageGraph.hpp"
 #include "oreslang/frontend/ScalarExtensionMethods.hpp"
 #include "ImportCycleWarnings.hpp"
+#include <algorithm>
 #include <iostream>
 #include <cstdlib>
 #include "oreslang/types/NativeSumTypes.hpp"
@@ -79,6 +80,8 @@ public:
     Program run(const std::string& path, std::string text, SourceIdentity identity) {
         read_bytes = text.size();
         package_graph = frontend::PathPackageGraph::discover(fs::canonical(path));
+        if (package_graph)
+            for (const auto& warning : package_graph->warnings()) std::cerr << warning << '\n';
         visit(fs::canonical(path), std::move(text), identity, 0, false,
               frontend::CompilerLibraryTier::Core, root_provider_bits);
         // Defense in depth: the old module linker must never silently ignore
@@ -160,19 +163,20 @@ public:
                 fail(unit, "DOP_INVERTED_CROSS_UNIT_UNSUPPORTED: linked inverted owner needs checked schema/owner identity");
             // A file-scoped `use namespace foo;` header is source metadata,
             // NOT `import namespace`, package federation, or a module wrapper.
-            // Admit it only for already-supported explicit file function imports.
-            // Nominal classes, actor state and type/package ownership still need
-            // verified namespace v2 linkage and must fail closed here.
+            // Admit it only for already-supported explicit file imports: functions,
+            // and the classes and structs of an imported file, whose identity is
+            // the file they are declared in. Actor state and type/package ownership
+            // still need verified namespace v2 linkage and must fail closed here.
             if (!unit.package_namespace && !unit.program.namespace_name.empty() &&
                     (!unit.program.module.empty() ||
-                     !unit.program.classes.empty() ||
+                     (index == 0 && !unit.program.classes.empty()) ||
                      !unit.program.actors.empty() ||
                      !unit.program.sum_types.empty() ||
                      !unit.program.contracts.empty() ||
                      !unit.program.conforms.empty() ||
                      !unit.program.type_only_declarations.empty() ||
                      !unit.program.type_constraint_descriptors.empty())) {
-                fail(unit, "NAMESPACE_FUNCTION_ONLY: linked source namespace supports only plain top-level fnc declarations");
+                fail(unit, "NAMESPACE_FUNCTION_ONLY: linked source namespace supports only plain top-level fnc, class and struct declarations");
             }
             if (!unit.program.type_only_declarations.empty() ||
                     !unit.program.type_constraint_descriptors.empty()) {
@@ -290,6 +294,34 @@ private:
         return dependency == unit.dependencies.end()
             ? nullptr : find(*units[dependency->second], name.substr(dot + 1));
     }
+    // The package folder of a file and its namespace there. A file without a
+    // `use namespace` header is in the namespace of its folder, whose name is
+    // its path in the package. Without a manifest, the package is the folder
+    // of the entry file. Nothing if the file shares its namespace with no other.
+    std::optional<std::pair<fs::path, std::string>> file_namespace(const Unit& unit) const {
+        const auto& declared = unit.program.namespace_name;
+        if (unit.compiler_owned_library)
+            return declared.empty() ? std::nullopt : std::make_optional(std::make_pair(fs::path{}, declared));
+        auto root = unit.path.parent_path();
+        while (!project_root_import_detail::has_package_marker(root) && root != root.root_path())
+            root = root.parent_path();
+        const bool packaged = project_root_import_detail::has_package_marker(root);
+        if (!packaged) root = units.front()->path.parent_path();
+        if (!declared.empty()) return std::make_pair(root, declared);
+        const auto file = unit.path.lexically_relative(root);
+        if (packaged) {
+            const auto entry = frontend::PathPackageGraph::package_default_entry(root);
+            if (!entry) return std::nullopt;
+            if (*entry == file.generic_string()) return std::make_pair(root, std::string());
+        }
+        std::string name;
+        for (const auto& folder : file.parent_path()) {
+            if (folder == "..") return std::nullopt;
+            name += (name.empty() ? "" : ".") + folder.string();
+        }
+        std::replace(name.begin(), name.end(), '-', '_');
+        return std::make_pair(root, name);
+    }
     // Every file is loaded, so imported declarations can type a receiver.
     void lower_extension_calls(std::size_t index) {
         auto& unit = *units[index];
@@ -317,6 +349,19 @@ private:
                 if (const auto* cls = class_declaration(*other, fn.method_owner))
                     visible.methods[cls].push_back(&fn);
             }
+        }
+        for (const auto& [name, extension] : unit.program.scalar_extensions.declared) {
+            const auto& self = scalar_extensions::declaration(unit.program, name)->parameters.front();
+            const auto* cls = self.class_name.empty() ? nullptr : class_declaration(unit, self.class_name);
+            if (!cls) continue;
+            const auto own = file_namespace(unit);
+            if (!own || own != file_namespace(*declared_in.at(cls))) continue;
+            fail(unit, "E_EXTENSION_OWNED: " + std::string(cls->is_struct ? "struct" : "class") + " '" +
+                 self.class_name + "' is declared in this file's own namespace" +
+                 (unit.program.namespace_name.empty()
+                     ? ", which files without a 'use namespace' header share with their folder"
+                     : " '" + unit.program.namespace_name + "'") +
+                 " at byte " + std::to_string(extension.offset));
         }
         visible.foreign_class = [&](const void* declaration, const std::string& name) {
             const auto found = declared_in.find(declaration);
@@ -751,6 +796,8 @@ private:
                 if (extension != target.program.scalar_extensions.declared.end() && extension->second.exported)
                     fail(current, "E_IMPORT_KIND: '" + imported.selected_module +
                         "' is an extension method; use 'import extension " + imported.selected_module + "'");
+                if (found == target.functions.end() && target.classes.count(imported.selected_module))
+                    fail(current, "E_IMPORT_KIND: '" + imported.selected_module + "' is not a function");
                 bool exported = false;
                 if (found != target.functions.end())
                     for (const auto& arity : found->second) exported = exported || arity.second;
@@ -762,6 +809,18 @@ private:
                 continue;
             }
             if (imported.selected_class) {
+                const auto& name = imported.selected_module;
+                const auto declared = std::find_if(target.program.classes.begin(), target.program.classes.end(),
+                    [&](const ClassDecl& cls) { return cls.name == name; });
+                const bool is_struct = declared != target.program.classes.end() && declared->is_struct;
+                if (imported.selected_struct != is_struct && declared != target.program.classes.end())
+                    fail(current, "E_IMPORT_KIND: '" + name + "' is a " + (is_struct ? "struct" : "class") +
+                        "; use 'import " + (is_struct ? "type " : "class ") + name + "'");
+                if (imported.selected_struct && !is_struct)
+                    fail(current, (target.functions.count(name) ? "E_IMPORT_KIND: '" + name + "' is not a struct"
+                        : "E_UNBOUND: imported file declares no struct '" + name + "'"));
+                if (is_struct && !declared->exported)
+                    fail(current, "E_PRIVATE: struct '" + name + "' is not pub");
                 const auto cls = target.class_exports.find(imported.selected_module);
                 if (cls == target.class_exports.end() || !cls->second)
                     fail(current, "unknown or private imported class '" + imported.selected_module + "'");

@@ -1,0 +1,27 @@
+// What relay.atto does, with `await http.get`: it gets one page and tells another server what came of it, in the address of
+// a second call. So a host in any language can see at its own server what a guest that waits got.
+import namespace http from std.http;
+define class Relay as
+  pub val String source;
+  pub val String to;
+end
+susp fnc got(String url): String {
+  try {
+    val page = await http.get(url);
+    val text = await page.text();
+    return to_string(page.status) + "-" + text;
+  } catch (http.HttpError e) {
+    val parts = e.message.split_literal(": "); // the last one names the kind of error
+    return parts.get(parts.size - 1);
+  }
+}
+define actor Relayer as
+  state { let int relayed = 0; }
+  susp receive(ActorMail<Relay> mail): void using state.read, state.write {
+    val to = mail.value.to;
+    val said = await got(mail.value.source);
+    val told = trap! await http.get(to + "?" + said);
+    if told.is_ok() do self.handle_state(critical-write |s| -> { s.relayed += 1; }); fi
+  }
+end
+pub fnc main(): int { return 0; }

@@ -105,7 +105,7 @@ AttoLang is the canonical project identity. Use `.atto` source, `atto-*` package
 
 **Authoritative Rust language frontend and Rust-to-Wasm code generation:** [`atto-source.rs`](https://github.com/atto-lang/atto-source.rs). **WebAssembly execution and Workers:** [`atto-runtime.wasm`](https://github.com/atto-lang/atto-runtime.wasm). **Native C++/LLVM backend:** this repository.
 
-The `frontend/` directory below is a **frozen legacy 16-blob copy** of a 2026-11-14 Rust compiler snapshot, not a second supported source-to-Wasm compiler. It is retained only while the original Rust LLVM AOT bootstrap is transferred to the canonical Rust repository in [draft #468](https://github.com/atto-lang/atto-source.rs/pull/468). The Rust LLVM AOT emitter, target linker and actor runtime have been copied there with their original Git blob SHAs; compilation against the newer canonical frontend is **NOT_EXECUTED**. The legacy copy must not receive new syntax/parser/type-check changes. Run `bash ci/assert_legacy_frontend_frozen.sh` to verify its exact blobs.
+The `frontend/` directory below started as a copy of a 2026-11-14 Rust compiler snapshot. It is not a second supported source-to-Wasm compiler. It is retained only while the original Rust LLVM AOT bootstrap is transferred to the canonical Rust repository in [draft #468](https://github.com/atto-lang/atto-source.rs/pull/468). The Rust LLVM AOT emitter, target linker and actor runtime have been copied there with their original Git blob SHAs; compilation against the newer canonical frontend is **NOT_EXECUTED**. The copy is no longer frozen: it receives language changes, and CI does not compare it with the original snapshot.
 
 The subsequent cleanup must remove `frontend/` and obsolete Rust LLVM bootstrap entrypoints here **only after** source-local compiler and native guest tests pass and all workflow/script consumers are reconciled. The independent C++/LLVM compiler and its native security checks are retained. No private-source export or new CI permission is authorized.
 
@@ -282,7 +282,8 @@ cargo run -q --manifest-path "$T" -- --compiler . check --upstream ../atto-commo
 cargo run -q --manifest-path "$T" -- --compiler . ratio --list 20   # shared fraction and largest local files
 ```
 
-Pinned at atto-common-source `f3a44e2a`: 54 shared units, 47.1% of library code lines.
+Programs compiled by `atto-llvm` can import every file in the lock by its name in
+atto-common-source, for example `import module deque from "atto.alloc/deque";`.
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->

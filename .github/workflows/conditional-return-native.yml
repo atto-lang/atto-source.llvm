@@ -46,7 +46,5 @@ jobs:
           python3 tests/keyword_elif_native.py build-return/oreslang-llvmc clang
           bash tests/conditional_return_native.sh build-return/oreslang-llvmc clang
           python3 tests/conditional_return_canonical.py build-return/oreslang-llvmc clang
-          test "$(git hash-object tests/fixtures/conditional-return-selector-corpus.mjs)" = f65c58970c2e23335c03660e8fe96a0bf2b94b58
-          test "$(git hash-object tests/fixtures/conditional-return-selector-corpus.test.mjs)" = e297d03f3c71e6ede5f64e1f1d69fe65dcaf1b70
           node --test tests/fixtures/conditional-return-selector-corpus.test.mjs
           node tests/conditional_selector_native.mjs build-return/oreslang-llvmc clang

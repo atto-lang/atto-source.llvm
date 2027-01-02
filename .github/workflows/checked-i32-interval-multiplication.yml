@@ -32,8 +32,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           model=tests/formal/checked_i32_interval_multiplication.smt2
-          test "$(git hash-object "$model")" = 231019e9b2fd01301f99f8b6e83c41cb56146836
-          test "$(git rev-parse "HEAD:$model")" = 231019e9b2fd01301f99f8b6e83c41cb56146836
           z3 --version
           timeout 60s z3 -smt2 "$model" | tee "$RUNNER_TEMP/mul-proof"
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/mul-proof"

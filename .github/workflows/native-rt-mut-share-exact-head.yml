@@ -54,7 +54,7 @@ jobs:
           # must never silently produce a green CTest result.
           listing="$(ctest --test-dir build -N -R "$selected")"
           printf '%s\n' "$listing"
-          count="$(printf '%s\n' "$listing" | grep -Ec '^[[:space:]]*Test #[0-9]+: ' || true)"
+          count="$(printf '%s\n' "$listing" | grep -Ec '^[[:space:]]*Test +#[0-9]+: ' || true)"
           test "$count" -eq 5
           ctest --test-dir build --output-on-failure --timeout 180 -R "$selected"
           echo 'ATTO_NATIVE_OWNERSHIP_AND_IMPORT_TESTS=5'

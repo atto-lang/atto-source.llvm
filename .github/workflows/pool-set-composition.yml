@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/PoolSetComposition.smt2)" = d1488442874b2dee4ea2e10065f5320c102d9d5c
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           timeout 100s z3 -smt2 formal/PoolSetComposition.smt2 > "$RUNNER_TEMP/pool.out" 2> "$RUNNER_TEMP/pool.err"

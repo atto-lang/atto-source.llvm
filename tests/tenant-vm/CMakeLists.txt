@@ -303,11 +303,17 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND CARGO)
     # Other versions of it, for hot upgrades: one that adds the value twice, one with another state, one that does not say
     # what its state is, and one that claims more state than it has memory, which must be refused.
     file(READ "${CMAKE_CURRENT_LIST_DIR}/lowered/typed.wat" TYPED_WAT)
-    function(typed_version name from to)
-        string(REPLACE "${from}" "${to}" changed "${TYPED_WAT}")
-        if(changed STREQUAL TYPED_WAT)
-            message(FATAL_ERROR "typed.wat has no place to change for ${name}")
-        endif()
+    function(typed_version name) # then pairs: a text, and what takes its place
+        set(changed "${TYPED_WAT}")
+        set(pairs ${ARGN})
+        while(pairs)
+            list(POP_FRONT pairs from to)
+            set(before "${changed}")
+            string(REPLACE "${from}" "${to}" changed "${changed}")
+            if(changed STREQUAL before)
+                message(FATAL_ERROR "typed.wat has no place to change for ${name}")
+            endif()
+        endwhile()
         file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}.wat" CONTENT "${changed}" @ONLY)
         add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}.wasm"
             COMMAND "${WAT2WASM}" ${ANNOTATIONS} "${CMAKE_CURRENT_BINARY_DIR}/${name}.wat" -o "${CMAKE_CURRENT_BINARY_DIR}/${name}.wasm"
@@ -318,7 +324,21 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND CARGO)
     typed_version(typed_other_state "0001\\n" "0002\\n")
     typed_version(typed_silent "state\\tatto.state.v1.0000000000000000000000000000000000000000000000000000000000000001\\n" "")
     typed_version(typed_greedy "state_bytes\\t64" "state_bytes\\t200000")
-    foreach(name typed_next typed_other_state typed_silent)
+    # Two with fields, whose state can change: the second one then says that its state is far outside its memory. And one that
+    # has fields and no code for it, which must be refused.
+    set(field "\\nfield\\tn:int\\tI\\t1\\nmessage")
+    set(first_export "  (func (export \"atto_state_at\")")
+    typed_version(typed_fields "0001\\nmessage" "0005${field}" "${first_export}"
+        "  (func (export \"atto_migrate_0\") (param i32 i32))\n${first_export}")
+    typed_version(typed_far_fields "0001\\nmessage" "0006${field}" "${first_export}"
+        "  (func (export \"atto_migrate_0\") (param i32 i32) (global.set $at (i32.const 0x40000000)))\n${first_export}")
+    typed_version(typed_only_fields "0001\\nmessage" "0005${field}")
+    add_custom_target(tenant_vm_typed_only_fields ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/typed_only_fields.wasm")
+    add_test(NAME tenant_vm_typed_only_fields_is_refused COMMAND "${LOWER}" "${CMAKE_CURRENT_BINARY_DIR}/typed_only_fields.wasm"
+        --out "${GEN}/typed_only_fields" ${LOWER_ARGS})
+    set_tests_properties(tenant_vm_typed_only_fields_is_refused PROPERTIES TIMEOUT 60
+        PASS_REGULAR_EXPRESSION "REFUSED: missing required exports: atto_migrate_0")
+    foreach(name typed_next typed_other_state typed_silent typed_fields typed_far_fields)
         lower_guest(${name} "${CMAKE_CURRENT_BINARY_DIR}/${name}.wasm")
     endforeach()
     add_custom_target(tenant_vm_typed_greedy ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/typed_greedy.wasm")
@@ -328,9 +348,9 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND CARGO)
         PASS_REGULAR_EXPRESSION "REFUSED: an actor keeps more than its memory holds")
     if(TENANT_VM_TYPED_COMPILER)
         list(APPEND TYPED_DEFINITION TENANT_VM_HAVE_TYPED_ATTO)
-        foreach(fixture shop echo office notes copier fetcher relay)
+        foreach(fixture shop echo cells office notes copier fetcher relay store store_blocks lists lists_blocks waits copier_waits pages relay_waits)
             set(scratch "")
-            if(fixture MATCHES "^(notes|copier|fetcher|relay)$")
+            if(fixture MATCHES "^(notes|copier|copier_waits|fetcher|relay|relay_waits|pages)$")
                 set(scratch --scratch-bytes 131072) # room for messages of 64 KiB, with the text of a file
             endif()
             lower_guest(atto_typed_${fixture} "${CMAKE_CURRENT_LIST_DIR}/lowered/typed/${fixture}.atto"
@@ -351,6 +371,19 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND CARGO)
         shop_version(shop_next "s.count + n" "s.count + n + 1000")
         shop_version(shop_state "let Array<int> counts;" "let Array<int> counts; let int more = 0;")
         shop_version(shop_message "pub val String item" "pub val bool gift; pub val String item")
+        # And other code for the program that waits for files.
+        file(READ "${CMAKE_CURRENT_LIST_DIR}/lowered/typed/waits.atto" WAITS)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/lowered/typed/waits.atto")
+        string(REPLACE " after \"" " since \"" changed "${WAITS}")
+        if(changed STREQUAL WAITS)
+            message(FATAL_ERROR "waits.atto has no place to change")
+        endif()
+        file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/waits_next.atto" CONTENT "${changed}" @ONLY)
+        lower_guest(atto_typed_waits_next "${CMAKE_CURRENT_BINARY_DIR}/waits_next.atto" --typed-compiler "${TENANT_VM_TYPED_COMPILER}")
+        add_test(NAME tenant_vm_durable_actor_is_refused COMMAND "${LOWER}" "${CMAKE_CURRENT_LIST_DIR}/lowered/typed/durable.atto"
+            --out "${GEN}/durable" ${LOWER_ARGS} --typed-compiler "${TENANT_VM_TYPED_COMPILER}")
+        set_tests_properties(tenant_vm_durable_actor_is_refused PROPERTIES TIMEOUT 60
+            PASS_REGULAR_EXPRESSION "the durable actor Counter")
     endif()
 
     set(ATTO_DEFINITION "")
@@ -470,7 +503,7 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND CARGO)
             target_compile_definitions(tenant_vm_tls INTERFACE TENANT_VM_HAVE_TLS)
             target_link_libraries(tenant_vm_tls INTERFACE OpenSSL::SSL OpenSSL::Crypto)
         endif()
-        foreach(name tenant_vm_services_test tenant_vm_files_test tenant_vm_http_test)
+        foreach(name tenant_vm_services_test tenant_vm_files_test tenant_vm_await_files_test tenant_vm_http_test)
             string(REGEX REPLACE "^tenant_vm_" "" source ${name})
             if(TENANT_VM_SANITIZE OR TENANT_VM_TSAN)
                 set(sanitizer $<IF:$<BOOL:${TENANT_VM_TSAN}>,-fsanitize=thread,-fsanitize=address$<COMMA>undefined>)
@@ -575,6 +608,21 @@ add_dependencies(tenant_vm_artifact_key_test tenant_vm_artifact_key_fixture)
 add_test(NAME tenant_vm_artifact_key_test COMMAND tenant_vm_artifact_key_test "$<TARGET_FILE:tenant_vm_artifact_key_fixture>")
 set_tests_properties(tenant_vm_artifact_key_test PROPERTIES TIMEOUT 30)
 
+# Receives that wait for a service of the host. The guest is never sanitized, see above.
+add_library(tenant_vm_waits_guest STATIC waits_guest.c)
+target_compile_options(tenant_vm_waits_guest PRIVATE -O1 -fno-stack-protector -Wno-gnu-designator -Wno-c99-designator -fno-sanitize=all)
+add_executable(tenant_vm_waits_test waits_test.cpp "${ROOT}/src/main/cpp/oreslang/runtime/TenantVm.cpp")
+target_link_libraries(tenant_vm_waits_test PRIVATE tenant_vm_waits_guest Threads::Threads)
+if(TENANT_VM_SANITIZE)
+    target_compile_options(tenant_vm_waits_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_waits_test PRIVATE -fsanitize=address,undefined)
+endif()
+if(TENANT_VM_TSAN)
+    target_compile_options(tenant_vm_waits_test PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_waits_test PRIVATE -fsanitize=thread)
+endif()
+add_test(NAME tenant_vm_waits_test COMMAND tenant_vm_waits_test)
+set_tests_properties(tenant_vm_waits_test PROPERTIES TIMEOUT 120)
 # Hot upgrade: three versions of one program, loaded as a host loads them.
 add_executable(tenant_vm_upgrade_test upgrade_test.cpp "${ROOT}/src/main/cpp/oreslang/runtime/TenantVm.cpp"
     "${ROOT}/src/main/cpp/oreslang/runtime/TenantVmGuestLoader.cpp")

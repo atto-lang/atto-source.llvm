@@ -169,7 +169,12 @@ atto_deploy_control_started_v1(control);   /* once the service is healthy */
 - **What is kept.** Staging copies the image into the store, so the original file
   can go away. Promoting writes a small record that names the copy by SHA-256.
   A version that was staged or had traffic but was never promoted is not kept.
-  Neither are actor state and operation receipts.
+  Neither is actor state, and of the operation receipts only
+  [that of the promotion](#lost-replies).
+- **Saved actors** keep their state, so for them staging also records the version
+  that is being tried, as `COHORT+SHA256.record`, until it has left or its
+  promotion is recorded. The next process takes back what it saved. See
+  [SAVED_ACTORS_V1](SAVED_ACTORS_V1.md).
 - **Going back.** To return to an earlier version after a promote, stage and
   promote that version. The record follows.
 - **At start.** The copy is loaded only if its bytes still match the recorded
@@ -195,9 +200,43 @@ and keeps the earlier record.
   group or others. Otherwise open fails.
 - Each connection must come from the same user (`SO_PEERCRED` or `getpeereid`).
 - Staging loads code into the process, so anyone who can run programs as that
-  user can deploy. There is no finer authority or audit log yet.
+  user can deploy. [Signed images](#signed-images) are the only finer authority,
+  and there is no audit log yet.
 - The endpoint never listens on a network. From another machine, `atto-deploy`
   forwards the socket through an SSH login of the same user.
+
+## Signed images
+
+A process can be told to take only images that are signed with a key it trusts:
+
+```c
+size_t line;
+if (atto_deploy_control_trust_v1(control, "/etc/shop/deploy.keys", &line) != ATTO_DEPLOY_OK) stop();
+/* then the store, then the cohorts */
+```
+
+Programs with general actors take `--actor-control-trust FILE`. The file has one key
+per line, `p256 KEY NAME`, as `atto-deploy keygen` prints it, and at most 16 keys.
+
+- **Every image needs a signature** for its digest and this cohort. Without one,
+  `stage` answers `INVALID_ARTIFACT` with `ran 0`: no code of the image was loaded
+  and the operation ID is still free.
+- **After a restart** the signature of the stored image is checked again. If no
+  trusted key made it, the built-in version runs and `after_restart` is `host`.
+  So a key that is taken out of the file takes its versions with it.
+- **No way around it.** A file that cannot be used stops the start of the program,
+  and `--actor-control-fd`, which has no signatures, cannot be used with keys.
+- **Without trusted keys**, and for [tenants](#tenants), a request with a signature
+  is refused (`INVALID_ARGUMENT`) instead of passing unchecked.
+- **Only `stage` needs a key.** Whoever can connect can still move traffic, promote,
+  abort and roll back versions that were staged.
+- **The file must be out of the operator's reach**, or the operator can add a key.
+  The same holds for the start options of the program. A file that its group or
+  others can write is refused.
+
+The format, and what signatures do not stop, are in atto-common-source
+`contracts/v1/hot-deploy/README.md`. P-256 comes from
+[micro-ecc](../src/main/cpp/oreslang/runtime/micro-ecc/README.md).
 
 ## Protocol
 
@@ -208,9 +247,11 @@ tab-separated fields, starting with `atto-deploy-control/1`:
 |---|---|
 | Inventory | `inspect` |
 | New operation ID | `issue`, cohort |
-| Stage | `stage`, cohort, namespace, sequence, epoch, SHA-256 (lower-case hex), absolute path. Then, if wanted, `argument:N`: actors with equal values of their Nth constructor argument, counted from 1, get the version together. And `drain:cancel` or `drain:roll-back`: what happens to actors that are not ready in time |
+| Stage | `stage`, cohort, namespace, sequence, epoch, SHA-256 (lower-case hex), absolute path. Then, if wanted, `argument:N`: actors with equal values of their Nth constructor argument, counted from 1, get the version together. And `drain:cancel` or `drain:roll-back`: what happens to actors that are not ready in time. And `signature:HEX`: see [Signed images](#signed-images) |
 | Traffic | `traffic`, cohort, namespace, sequence, epoch, basis points (0 to 10000) |
 | Promote or abort | `promote` or `abort`, cohort, namespace, sequence, epoch |
+| Compare | `compare`, cohort, namespace, sequence, epoch, how many receives, one in how many. Runs the candidate on copies of live messages |
+| Restore | `restore`, cohort, namespace, sequence, epoch, how many changes each actor may lose. All actors go back to the stable version and their state from before the upgrade |
 | Start a canary | `canary-start`, cohort, namespace, sequence, epoch, basis points of each step (`100,1000,10000`), then `samples,milliseconds,failures`: the first two per step, the last in total. A final `,held` makes it wait after each step |
 | Release a held canary | `canary-continue`, cohort, namespace, sequence, epoch of the step |
 | Stop a canary | `canary-cancel`, cohort, namespace, sequence |
@@ -222,7 +263,13 @@ The reply starts with `atto-deploy-control/1`, the numeric status and its name
 
 `inspect` shows the version that runs now as `stable`, and the one the next
 process would run as `after_restart`. Both are a digest or `host`, the built-in
-version. `unconfirmed_starts` appears when starts have been counted. The reply to
+version. `stable_code` and `candidate_code` are what the compiler says that the
+code of this actor type is, and `main_code` the same for the code outside the
+actors. They are left out when the process does not know them, as for cohorts of
+source actors and tenants. `runtime_code` is the digest of the runtime that the program was
+built with, which no image can change. `scripts/runtime-code.sh` prints it for a checkout: it
+covers the runtime's sources, both C compilers and the flags of the build, but not the linker.
+`unconfirmed_starts` appears when starts have been counted. The reply to
 `promote` has the same lines. After a canary has started, `canary`,
 `canary_step`, `canary_samples` (in this step) and `canary_failures` follow. A held canary
 also has `canary_waiting`: 1 when its step has passed and can be released. Another
@@ -249,6 +296,21 @@ that still finish work of the code they had before; spawned actors only.
 `cancel`, since the last `stage` in this process or, before the first, since it started.
 The sums are final once `draining` is 0 and no more traffic is moved.
 
+`compare 1` at the top says that this endpoint knows `compare`. After a `compare`, `comparison` shows how many receives have been
+compared and how many are wanted (`40/1000`). Each counts under one of `comparison_same`, `comparison_state`,
+`comparison_messages`, `comparison_failed` (only the candidate failed) and `comparison_repaired` (only the stable version failed).
+`comparison_left_out` counts those that were chosen and could not be compared, and `comparison_field` names the first field that
+differed. The lines go away when actors get the candidate or it is dropped. Cohorts of source actors and tenants refuse the
+request. See [Comparing two versions](general-actor-hot-upgrade-v1.md#comparing-two-versions).
+
+`restore 1` at the top says that this endpoint knows `restore`. Its receipt has `restored`, the actors that got their state from
+before the upgrade, and `carried`, those that had none and went back with their present state. Cohorts of source actors, saved
+actors and tenants refuse the request. See
+[Until the new code has proven itself](general-actor-hot-upgrade-v1.md#until-the-new-code-has-proven-itself).
+
+`trusted_keys` after `epoch` is the number of keys that may sign images for this
+cohort. With 0 no signature is checked or taken. Older endpoints do not have the line.
+
 `member_kind` after `epoch` says what `members` counts, such as `tenant`. Without the line it is actors.
 
 `arguments` before `stable` lists what the constructor of the stable version takes:
@@ -262,7 +324,7 @@ For a change, `ran 1` means the operation ran, now or earlier (`replayed 1`), an
 `result` is its outcome. `ran 0` means nothing ran for this request.
 
 If a cohort refuses a change, `reason` can say why, for a person to read. Go by its name and not by its place. A receipt that
-is looked up later may not have it. `error` is something else: the request was malformed or named no cohort, so no cohort has seen it.
+is looked up later may not have it. `error` is something else: the request was malformed, named no cohort or had no valid signature, so no cohort has seen it.
 
 `inspect` prints `unknown` for the traffic share and the images if the host has
 changed the routing itself, because the endpoint did not see that change.
@@ -272,8 +334,23 @@ changed the routing itself, because the endpoint did not see that change.
 A controller asks for an ID, sends the change under it, and on doubt sends the
 identical request again. The change runs at most once, and a resent `stage` does
 not load the file again. If no reply ever arrives, look the ID up with `receipt`.
-Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
-32 most recent IDs of each cohort are kept.
+The 32 most recent IDs of each cohort are kept, in memory.
+
+One receipt survives a restart: that of the `promote` or `canary-start` that
+made the stored version current. Its ID is in the same record as the version and
+is written with it, so a process that dies just after a promote can still say
+after its restart whether the promote counted. `receipt` then answers with
+`before_restart 1` and without the numbers of actors moved. A `promote` sent
+again gets the same answer and runs nothing, and any other request under its ID
+is an `OPERATION_CONFLICT`. A canary sent again gets `OUTCOME_UNKNOWN`, because
+its steps are not stored; look its ID up instead.
+
+All other old IDs return `OUTCOME_UNKNOWN` after a restart. Staged versions and
+shares of traffic are gone with the process, so `inspect` shows all there is.
+The next promotion replaces the kept receipt. A host built before this existed
+takes a record with an operation for a damaged one: restoring returns
+`INVALID_ARTIFACT` and the stored version does not run. After going back to such
+a host build, promote the version again.
 
 ## Limits
 
@@ -284,15 +361,23 @@ Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
   atto-source.llvm or atto-source.cranelift. [Tenants](#tenants) from any host of `libtenantvm`.
 - If the host runs its own canary through the cohort API, `inspect` does not show
   it and changes return `BUSY`.
-- Receipts and actor state do not survive a restart.
+- Actor state does not survive a restart, and of the receipts only the last promotion's.
 - The store has been tested against killed processes, not power loss.
 - A client that stalls keeps others waiting for up to 2 seconds. `poll` itself
   waits that long only for a client that does not read its reply.
 
 ## Test
 
+`scripts/test-atto-deploy-signature-v1.sh` checks signatures against the shared vectors.
+
 `tests/atto_deploy_general_actors_v1.mjs` covers general actors with the same
 `atto-deploy` binary.
+
+`tests/atto_deploy_release_v1.mjs` covers `atto-deploy release`: a new version of a program whose actor types talk to each
+other, in processes under load. `--compiler` names `atto-llvm`, or `attoc-cranelift` with `--emit emit-hosted-nominal-object-v1`.
+
+`tests/general_actor_compare_v1.mjs --deploy PATH` covers `atto-deploy compare`, with the same
+two compilers.
 
 `tests/tenant-vm/deploy_test.cpp` covers tenants.
 

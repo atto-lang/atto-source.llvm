@@ -10,20 +10,27 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-#if defined(__linux__)
-#include <linux/openat2.h>
-#include <sys/random.h>
-#include <sys/syscall.h>
-#elif defined(__APPLE__)
-#ifndef O_RESOLVE_BENEATH
-#error "needs a macOS SDK with O_RESOLVE_BENEATH"
-#endif
+/* Where there is no openat2, a path is opened one folder at a time: on macOS and iOS, and on
+ * Android, which ends a process that makes a system call its filter does not know (before 12). */
+#ifndef ATTO_FS_STEPWISE
+#if defined(__ANDROID__) || defined(__APPLE__)
+#define ATTO_FS_STEPWISE 1
 #else
-#error "needs a kernel that keeps path resolution beneath a folder"
+#define ATTO_FS_STEPWISE 0
+#endif
+#endif
+#if defined(__linux__)
+#if !ATTO_FS_STEPWISE
+#include <linux/openat2.h>
+#include <sys/syscall.h>
+#endif
+#include <sys/random.h>
+#elif !defined(__APPLE__)
+#error "only for Linux, Android, macOS and iOS"
 #endif
 
-/* This implementation targets Linux openat2 and the macOS O_RESOLVE_BENEATH,
- * NOT portable UNIX: the kernel has to do the confinement, in one step.
+/* This implementation targets Linux openat2, where the kernel does the confinement in one
+ * step, and the systems of ATTO_FS_STEPWISE. NOT portable UNIX.
  * Resolve policy closes symlinks, magic links and bind/mount traversal.
  * It does not sandbox native code that can directly issue syscalls. */
 static int valid_rel(const char *text) {
@@ -43,8 +50,20 @@ static int valid_rel(const char *text) {
     }
     return 1;
 }
+/* A scope is a path or "*", or several of these, one per line. */
+static size_t line_length(const char *text) { return strcspn(text, "\n"); }
 static int valid_scope(const char *text) {
-    return text == NULL || (strcmp(text, "*") == 0) || valid_rel(text);
+    char line[ATTO_FS_SCOPE_LIMIT];
+    if (!text) return 1;
+    if (strnlen(text, ATTO_FS_SCOPE_LIMIT) >= ATTO_FS_SCOPE_LIMIT) return 0;
+    for (;; ++text) {
+        const size_t n = line_length(text);
+        memcpy(line, text, n);
+        line[n] = '\0';
+        if (strcmp(line, "*") != 0 && !valid_rel(line)) return 0;
+        text += n;
+        if (!*text) return 1;
+    }
 }
 static int ascii(const char *text) {
     for (; *text; ++text) if ((unsigned char)*text >= 128) return 0;
@@ -66,20 +85,31 @@ static void copy_scope(char dest[ATTO_FS_SCOPE_LIMIT], const char *source) {
 }
 static int matches(const char *scope, const char *path) {
     if (scope[0] == '\0') return 0;
-    if (strcmp(scope, "*") == 0) return 1;
-    const size_t n = strlen(scope);
-    return strlen(path) >= n && strncmp(scope, path, n) == 0 && (path[n] == '/' || path[n] == '\0');
+    for (;; ++scope) {
+        const size_t n = line_length(scope);
+        if (n == 1 && *scope == '*') return 1;
+        if (strlen(path) >= n && strncmp(scope, path, n) == 0 && (path[n] == '/' || path[n] == '\0')) return 1;
+        scope += n;
+        if (!*scope) return 0;
+    }
 }
 /* Errs on the side of denying, as the file system may not tell apart what an
  * exact comparison does. */
 static int denies(const char *scope, const char *path) {
     if (scope[0] == '\0') return 0;
-    if (strcmp(scope, "*") == 0 || (NAMES_FOLD && !ascii(path))) return 1;
-    for (; *scope; ++scope, ++path) {
-        const unsigned char a = (unsigned char)*scope, b = (unsigned char)*path;
-        if ((a >= 'A' && a <= 'Z' ? a + 32 : a) != (b >= 'A' && b <= 'Z' ? b + 32 : b)) return 0;
+    if (NAMES_FOLD && !ascii(path)) return 1;
+    for (;; ++scope) {
+        const size_t n = line_length(scope);
+        if (n == 1 && *scope == '*') return 1;
+        size_t same = 0;
+        for (; same < n; ++same) {
+            const unsigned char a = (unsigned char)scope[same], b = (unsigned char)path[same];
+            if ((a >= 'A' && a <= 'Z' ? a + 32 : a) != (b >= 'A' && b <= 'Z' ? b + 32 : b)) break;
+        }
+        if (same == n && (path[n] == '/' || path[n] == '\0')) return 1;
+        scope += n;
+        if (!*scope) return 0;
     }
-    return *path == '/' || *path == '\0';
 }
 static int authorized(atto_fs_broker *b, uint64_t tenant, uint64_t generation,
                       const char *path, int write) {
@@ -101,33 +131,52 @@ static int authorized(atto_fs_broker *b, uint64_t tenant, uint64_t generation,
     if (!matches(allow, path) || denies(deny, path)) return -EACCES;
     return 0;
 }
-#if defined(__APPLE__)
+#if ATTO_FS_STEPWISE
+/* To go through a folder, a user need not be allowed to list it. */
+#ifdef __APPLE__
+enum { THROUGH = O_SEARCH };
+#else
+enum { THROUGH = O_PATH | O_DIRECTORY };
+#endif
 static int same_device(int root_fd, int fd) {
     struct stat root, st;
     return fstat(root_fd, &root) == 0 && fstat(fd, &st) == 0 && root.st_dev == st.st_dev;
 }
-static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
-    const int fd = openat(root_fd, path, flags | O_CLOEXEC | O_RESOLVE_BENEATH | O_NOFOLLOW_ANY, mode);
-    if (fd < 0) return errno == ENOTCAPABLE ? -EXDEV : -errno;
-    if (!same_device(root_fd, fd)) { (void)close(fd); return -EXDEV; }
-    return fd;
-}
-/* A kernel that does not know a flag of open ignores it, so ask for what it must refuse. */
-static int confines(int root_fd) {
-    const int fd = openat(root_fd, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_RESOLVE_BENEATH);
-    if (fd < 0) return errno == ENOTCAPABLE;
-    (void)close(fd);
-    return 0;
-}
+#endif
 static int random_bytes(unsigned char *out, size_t length) {
+#if defined(__ANDROID__) || defined(__APPLE__) /* Android has getrandom only since version 9 */
     arc4random_buf(out, length);
     return 1;
+#else
+    return getrandom(out, length, 0) == (ssize_t)length;
+#endif
+}
+#if ATTO_FS_STEPWISE
+/* valid_rel has refused "..", and no step follows a link, so each one stays below the folder
+ * that is already open. Unlike openat2 this does not notice a folder of the same device that
+ * is mounted there; only root can mount one. */
+static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
+    char name[ATTO_FS_SCOPE_LIMIT];
+    int folder = root_fd;
+    for (;;) {
+        const size_t n = strcspn(path, "/");
+        const int last = path[n] == '\0';
+        const int how = last ? flags : THROUGH;
+        memcpy(name, path, n);
+        name[n] = '\0';
+        int fd = openat(folder, name, how | O_CLOEXEC | O_NOFOLLOW, mode);
+        int code = fd < 0 ? -errno : 0;
+        struct stat st;
+        /* For a link to a folder the kernel says "not a directory", as if nothing were there. */
+        if (code == -ENOTDIR && fstatat(folder, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode)) code = -ELOOP;
+        if (!code && !same_device(root_fd, fd)) { (void)close(fd); code = -EXDEV; }
+        if (folder != root_fd) (void)close(folder);
+        if (code || last) return code ? code : fd;
+        folder = fd;
+        path += n + 1;
+    }
 }
 #else
-static int confines(int root_fd) { (void)root_fd; return 1; } /* an old kernel has no openat2 at all */
-static int random_bytes(unsigned char *out, size_t length) {
-    return getrandom(out, length, 0) == (ssize_t)length;
-}
 static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
     struct open_how how = {0};
     /* RESOLVE_NO_SYMLINKS refuses a link by itself. With O_NOFOLLOW as well, a
@@ -157,7 +206,6 @@ int atto_fs_broker_init(atto_fs_broker *out, const char *trusted_root,
         (void)close(fd);
         return -err;
     }
-    if (!confines(fd)) { (void)close(fd); return -ENOTSUP; }
     /* No guest supplied root path; host has to validate its directory origin. */
     int gate_code = pthread_mutex_init(&out->gate, NULL);
     if (gate_code) { (void)close(fd); return -gate_code; }

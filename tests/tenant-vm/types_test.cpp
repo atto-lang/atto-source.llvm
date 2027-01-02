@@ -265,9 +265,18 @@ void files_that_are_not_right() {
         same(Types(file({{"null", {{{type, "I"}, "null"}}}})).opened.out, "Actor0: not a type that a message can have: " + type.substr(0, 200), type);
     };
     for (const char* type : {"", "?", "bytes", "float", "class {}", "class A{x:int;}", "class A{val x:int}", "class A{val x:int;val x:int;}", "class A{val x:int;",
-                             "enum E{}", "enum E{A}", "enum E{A{},A{}}", "enum E{A{val x:int;}}", "[int", "[int,int]", "[]", "Option<int", "Option<int,int>",
+                             "enum E{}", "enum E{A}", "enum E{A{},A{}}", "enum E{A{val x:int;}}", "enum E{A{x:[int];}}", "enum E{A{x:Option<int>;}}", "enum E{A{x:class C{};}}", "[int", "[int,int]", "[]", "Option<int", "Option<int,int>",
                              "Result<int>", "ActorRef<>", "int ", " int", "intint", "class A<{}", "init A(int", "init (int)", "[init A()]", "Option<?>"})
         bad_type(type);
+    const auto wide = [](int fields) {
+        std::string type = "enum E{A{";
+        for (int i = 0; i < fields; ++i) type += "f" + std::to_string(i) + ":int;";
+        return type + "},B{x:String;}}";
+    };
+    bad_type(wide(31)); // the compiler has no enum with more than 32 cells
+    std::string full = "T[I";
+    for (int i = 0; i < 30; ++i) full += ",I";
+    CHECK(Types(file({{"null", {{{wide(30), full + ",S]"}, "null"}}}})).opened.ok());
     std::string deep = "int";
     for (int i = 0; i < 100; ++i) deep = "[" + deep + "]";
     same(Types(file({{"null", {{{deep, "I"}, "null"}}}})).opened.out, "Actor0: a type that is nested too deep", "depth");
@@ -292,7 +301,7 @@ double seconds(const std::function<void()>& f) {
 // A reply is small, but the names in its type are as long as the tenant likes.
 void a_small_reply_cannot_become_a_large_text() {
     const std::string name(60000, 'n');
-    const Typed loud{"[class A{val " + name + ":int;}]", "A[T[I]]"}, quiet{"[enum E{A{},B{x:class A{val " + name + ":int;};}}]", "A[T[I,T[I]]]"};
+    const Typed loud{"[class A{val " + name + ":int;}]", "A[T[I]]"}, quiet{"[enum E{A{},B{" + name + ":int;}}]", "A[T[I,I]]"};
     const std::size_t count = 100000;
     const std::string head = {static_cast<char>(0xDD), 0, 1, static_cast<char>(0x86), static_cast<char>(0xA0)};
     const auto reply = [&](const Types& t, const std::string& element) {
@@ -303,7 +312,7 @@ void a_small_reply_cannot_become_a_large_text() {
         return frame;
     };
     const Types l = echo(loud), q = echo(quiet);
-    const std::string a = reply(l, "\x91\x07"), b = reply(q, {static_cast<char>(0x92), 0, static_cast<char>(0x91), 7});
+    const std::string a = reply(l, "\x91\x07"), b = reply(q, {static_cast<char>(0x92), 0, 7});
     const double took = seconds([&] {
         const Answer shown = l.from_frame(a), hidden = q.from_frame(b);
         CHECK(shown.out.size() < 200000 && shown.out.find("longer than 16 MiB as JSON") != std::string::npos);
@@ -408,7 +417,28 @@ struct Random {
 struct Made {
     Typed typed;
     std::function<std::string(Random&)> value; // as the core writes it
+    std::string cells = {};                    // what it takes in an enum, or nothing if it cannot be there
 };
+// The cells of an enum: which case it is, and then as many of each form as the case that needs most of them, in the order in
+// which they are first needed. So the n-th number of every case is in the same cell.
+std::string cells_of(const std::vector<std::string>& cases) {
+    std::string cells = "I";
+    std::size_t numbers = 0, texts = 0;
+    for (const std::string& one : cases) {
+        std::size_t of_numbers = 0, of_texts = 0;
+        for (const char form : one) {
+            if (form == 'S' ? ++of_texts <= texts : ++of_numbers <= numbers) continue;
+            ++(form == 'S' ? texts : numbers);
+            cells += form;
+        }
+    }
+    return cells;
+}
+std::string list_of_cells(const std::string& cells) {
+    std::string out = "T[I";
+    for (std::size_t i = 1; i < cells.size(); ++i) (out += ',') += cells[i];
+    return out + "]";
+}
 std::string joined(const std::vector<std::string>& parts) {
     std::string out;
     for (const auto& part : parts) out += (out.empty() ? "" : ",") + part;
@@ -416,14 +446,14 @@ std::string joined(const std::vector<std::string>& parts) {
 }
 Made make(Random& r, int depth) {
     switch (r.below(depth > 0 ? 11 : 5)) {
-    case 0: case 1: return {{"int", "I"}, [](Random& v) { return std::to_string(static_cast<std::int64_t>(v.next()) >> v.below(64)); }};
-    case 2: return {{"bool", "B"}, [](Random& v) { return v.below(2) ? "true" : "false"; }};
+    case 0: case 1: return {{"int", "I"}, [](Random& v) { return std::to_string(static_cast<std::int64_t>(v.next()) >> v.below(64)); }, "I"};
+    case 2: return {{"bool", "B"}, [](Random& v) { return v.below(2) ? "true" : "false"; }, "I"};
     case 3: return {{"String", "S"}, [](Random& v) {
         static const char* const pieces[] = {"a", "\xC3\xBC", "\xF0\x9F\x98\x80", "\\n", "\\\"", " ", "\\u0001", "{"};
         std::string out = "\"";
         for (int n = v.below(v.below(8) ? 6 : 300); n > 0; --n) out += pieces[v.below(8)];
         return out + "\"";
-    }};
+    }, "S"};
     case 4: return r.below(2) ? Made{{"void", "N"}, [](Random&) { return "null"; }}
                               : Made{{"[ActorRef<A>]", "A[I]"}, [](Random&) { return "[]"; }};
     case 5: {
@@ -450,11 +480,16 @@ Made make(Random& r, int depth) {
     const bool is_class = r.below(2) != 0;
     std::vector<std::vector<Made>> cases;
     std::string type, shape;
+    std::vector<std::string> cells;
     for (int n = is_class ? 1 : 1 + r.below(4), i = 0; i < n; ++i) {
         cases.emplace_back();
+        cells.emplace_back();
         if (!is_class) type += std::string(i ? "," : "") + "C" + std::to_string(i) + "{";
         for (int m = r.below(4), k = 0; k < m; ++k) {
-            cases.back().push_back(make(r, depth - 1));
+            Made made = make(r, depth - 1);
+            while (!is_class && made.cells.empty()) made = make(r, 0);
+            cells.back() += made.cells;
+            cases.back().push_back(std::move(made));
             const Made& field = cases.back().back();
             type += std::string(is_class ? r.below(2) ? "val " : "let " : "") + "f" + std::to_string(k) + ":" + field.typed.type + ";";
             shape += (shape.empty() ? "" : ",") + field.typed.shape;
@@ -467,11 +502,13 @@ Made make(Random& r, int depth) {
         return "{" + joined(parts) + "}";
     };
     if (is_class) return {{"class K{" + type + "}", "T[" + shape + "]"}, [=](Random& v) { return fields(cases[0], v); }};
-    return {{"enum E{" + type + "}", shape.empty() ? "I" : "T[I," + shape + "]"}, [=](Random& v) {
+    const std::string all = cells_of(cells);
+    if (all.size() > 32) return make(r, 0);
+    return {{"enum E{" + type + "}", all == "I" ? all : list_of_cells(all)}, [=](Random& v) {
         const auto i = static_cast<std::size_t>(v.below(static_cast<int>(cases.size())));
         const std::string name = "\"C" + std::to_string(i) + "\"";
         return cases[i].empty() ? name : "{" + name + ":" + fields(cases[i], v) + "}";
-    }};
+    }, all};
 }
 
 void random_values_come_back(int types) {

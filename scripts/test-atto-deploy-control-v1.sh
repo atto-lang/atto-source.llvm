@@ -22,7 +22,10 @@ crash="${ATTO_DEPLOY_CRASH:-}"; [ -n "$cli" ] || crash=
 sshd="${SSHD:-/usr/sbin/sshd}"; [ -n "$cli" ] || sshd=none
 fx="$root/tests/fixtures/atto-hot-deploy"
 rt="$root/src/main/cpp/oreslang/runtime"
-work="$(mktemp -d /tmp/atto-ctl.XXXXXX)"; trap '[ -z "${sshd_pid:-}" ] || kill "$sshd_pid"; rm -rf "$work"' EXIT   # socket paths are short
+work="$(mktemp -d /tmp/atto-ctl.XXXXXX)"   # socket paths are short
+# A host works until someone stops it, so none may be left when this ends early.
+trap '[ -z "${sshd_pid:-}" ] || kill "$sshd_pid" 2>/dev/null || true; pkill -9 -f "^$work/" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM
 
 case "$(uname -s)" in
   Darwin) cc="${CC:-/usr/bin/clang}"; so_ext=dylib; so_flags=(-shared -undefined dynamic_lookup); host_flags=() ;;
@@ -31,7 +34,7 @@ case "$(uname -s)" in
 esac
 versions=(counter-v1 counter-v2 counter-v3-unhealthy counter-v4-schema)
 for v in "${versions[@]}"; do "$llvmc" --target=host "$fx/$v.atto" >"$work/$v.ll"; done
-runtime_c=("$rt/AttoDeployControlV1.c" "$rt/AttoDeployStoreV1.c" "$rt/AttoActorDeployV1.c" "$rt/ActorOwnedI64Heap.c" "$rt/NativeActorScheduler.c"
+runtime_c=("$rt/AttoDeployControlV1.c" "$rt/AttoDeployStoreV1.c" "$rt/AttoDeploySignatureV1.c" "$rt/AttoActorDeployV1.c" "$rt/ActorOwnedI64Heap.c" "$rt/NativeActorScheduler.c"
            "$rt/NativeOresVM.c" "$rt/NativeActorFuture.c" "$rt/SourceActorBootstrap.c"
            "$rt/NativeExecutionContextStore.c" "$rt/NativeContinuationStore.c"
            "$rt/NativeAwaitTraceBridge.c" "$rt/NativeLogicalTrace.c" "$rt/NativeActorLogicalFramesV1.c")
@@ -66,7 +69,7 @@ one_process() {
   name="$1"; dir="$dir/$name"; store="$dir/store"; mkdir -m 700 "$dir" "$store"
   export ATTO_DEPLOY_SOCKET="$dir/ctl.sock"
   c=(--cohort counter); host=0
-  trap 'chmod 700 "$store"; [ "$host" = 0 ] || kill -9 "$host" 2>/dev/null || true' EXIT
+  trap '[ "$host" = 0 ] || kill -9 "$host" 2>/dev/null || true; chmod 700 "$store" 2>/dev/null || true' EXIT
   fail() { echo "ATTO_DEPLOY_FAIL $name opt=$opt line ${BASH_LINENO[*]} $*" >&2; cat "$dir/cli" "$dir/err" >&2; ls -l "$store" >&2; exit 1; }
   start() { # BASE : a new process
     rm -f "$dir/in" "$dir/out"; mkfifo "$dir/in" "$dir/out"
@@ -104,7 +107,8 @@ canary() (
   # A good version is promoted, and that survives a restart too.
   stage "$v2" "$s2"; want 0 "${ramp[@]}"; said 'canary\tpromoted'; said 'canary_step\t3/3'; said 'canary_failures\t0'
   said "stable\t$s2"; said 'candidate\tnone'; said "after_restart\t$s2"; probe 0 48 0
-  die; start build-a; runs "$s2" "$s2"; probe 0 48 0
+  id="$(awk '$1=="operation"{id=$2} END{print id}' "$dir/err")"; die; start build-a; runs "$s2" "$s2"; probe 0 48 0
+  want 0 receipt "${c[@]}" --operation "$id"; said 'kind\tcanary-start'; said 'before_restart\t1'; said "stable\t$s2"
 
   # A version that gives wrong answers never gets past the first step.
   stage "$v3" "$s3"; want 1 "${ramp[@]}"; said 'status\tCANARY_ROLLED_BACK'; said 'canary_step\t1/3'
@@ -169,6 +173,26 @@ restarts() (
   die; start build-a; runs "$s2" "$s2"; probe 0 48 0
   dies 14 build-a                                            # the store is in use
 
+  # A promote whose every reply was lost, in a process that then died: its ID still tells what happened.
+  asked() { "$dir/../host" ask "$ATTO_DEPLOY_SOCKET" "$(printf '%b' "$1")" >"$dir/cli" 2>>"$dir/err" || fail "no answer to $1"; }
+  value() { awk -F'\t' -v k="$1" '$1==k{print $2}' "$dir/cli"; }
+  last_id() { awk '$1=="operation"{id=$2} END{print id}' "$dir/err"; }
+  ramp "$v3" "$s3"; want 0 inspect; at="$(value epoch)"; stale="$(last_id)"; echo 'drop 4' >&3; read -r -t 120 line <&4
+  want 3 promote "${c[@]}"; id="$(last_id)"; raw="${id/:/\\t}"; [ "$id" != "$stale" ] || fail 'no ID'
+  for _ in 1 2; do   # the next start keeps it too
+    die; start build-a; runs "$s3" "$s3"
+    want 0 receipt "${c[@]}" --operation "$id"; said 'ran\t1'; said 'replayed\t1'; said 'kind\tpromote'; said "operation\t$id"
+    said 'result\tOK'; said 'before_restart\t1'; said "stable\t$s3"; said "after_restart\t$s3"
+  done
+  asked "promote\tcounter\t$raw\t$at"; said 'replayed\t1'; said 'result\tOK'                 # sent again: nothing runs
+  for other in "promote\tcounter\t$raw\t$((at + 1))" "abort\tcounter\t$raw\t$at" "traffic\tcounter\t$raw\t$at\t0"; do
+    asked "$other"; grep -q "OPERATION_CONFLICT" "$dir/cli" || fail "another request under that ID: $other"; said 'ran\t0'
+  done
+  want 1 receipt "${c[@]}" --operation "$stale"; said 'status\tOUTCOME_UNKNOWN'                # traffic is gone with its process
+  ramp "$v2" "$s2"; want 0 promote "${c[@]}"; now="$(last_id)"; die; start build-a; runs "$s2" "$s2"
+  want 1 receipt "${c[@]}" --operation "$id"; said 'status\tOUTCOME_UNKNOWN'                   # only the latest promotion
+  want 0 receipt "${c[@]}" --operation "$now"; said "stable\t$s2"
+
   # Going back after a promote is recorded too, and old copies are removed.
   ramp "$v3" "$s3"; want 0 promote "${c[@]}"; probe 0 0 48
   want 0 inspect; said 'images\t2'                          # the image the actors started from stays loaded
@@ -195,7 +219,8 @@ restarts() (
   # Damage is reported, never run.
   cp "$store/$s4.image" "$dir/good"; printf x >>"$store/$s4.image"; dies 11 build-a; cp "$dir/good" "$store/$s4.image"
   cp "$store/counter.record" "$dir/good"; printf x >>"$store/counter.record"; dies 11 build-a
-  head -c 40 "$dir/good" >"$store/counter.record"; dies 11 build-a; cp "$dir/good" "$store/counter.record"
+  head -c 40 "$dir/good" >"$store/counter.record"; dies 11 build-a
+  sed 's/	promote	/	demote	/' "$dir/good" >"$store/counter.record"; dies 11 build-a; cp "$dir/good" "$store/counter.record"
   start build-a; runs "$s4" "$s4"; die
 
   # An ordinary release replaces the deploy, for good.

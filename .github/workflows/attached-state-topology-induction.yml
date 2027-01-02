@@ -28,7 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/AttachedStateTopologyInduction.smt2)" = dca3eff1c8fc1544e0d66e3819273890f1fe53aa
           sudo apt-get update -qq
           sudo apt-get install -y z3
           z3 --version

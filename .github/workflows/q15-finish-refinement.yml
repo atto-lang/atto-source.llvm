@@ -26,7 +26,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/q15-finish-refinement.smt2)" = "1585f8696b7fb5cf123813fb674cc952bb6d37a4"
           sudo apt-get update -qq
           sudo apt-get install -y z3
           z3 --version

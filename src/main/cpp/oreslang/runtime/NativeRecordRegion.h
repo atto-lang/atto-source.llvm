@@ -5,6 +5,11 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* The lowest stack address that compiled code may reach on the calling thread,
+ * or 0 when it is not known. Compiled code asks on every entry from native code
+ * and refuses a call that would go below it. The room under it is for the
+ * runtime and system functions that the last call may use. */
+uint64_t atto_native_stack_limit_v1(void);
 /* Compiler-only scalar record storage (immutable by default, or a checked
  * writable-field mask for mutable scalar collection elements).
  * Handles carry invocation generation
@@ -40,6 +45,12 @@ int64_t ores_record_new_mutable(int64_t schema, int64_t fields,
 int64_t ores_record_set(int64_t handle, int64_t schema, int64_t field, int64_t value);
 int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field);
 int64_t ores_record_check(int64_t handle, int64_t schema);
+/* Check and read in one call: ores_record_check, or ores_record_check_shape when
+ * `fields` is not negative, and then ores_record_get. `status` is 0 when `value`
+ * is the field. Both parts come back in registers on the 64-bit Unix targets,
+ * which generated code relies on; do not add a third one. */
+typedef struct { int64_t value; int64_t status; } OresRecordField;
+OresRecordField ores_record_read(int64_t handle, int64_t schema, int64_t fields, int64_t field);
 /* The schema of a live record, to choose between the implementations of an
  * interface. A schema that does not match fails ores_record_check for good, so
  * that call cannot try one class after another. Returns 0 and fails the region

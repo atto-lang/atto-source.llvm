@@ -19,7 +19,7 @@ const MAX_INPUT_BYTES: u64 = 1 << 20;
 const USAGE: &str = "usage: atto-lower-assembly PROGRAM... --out FOLDER [options]
 
 EXPERIMENTAL: only for code that somebody reviewed.
-Each PROGRAM is an AttoAssembly module, version 3 to 6, and becomes one actor kind, in this order.
+Each PROGRAM is an AttoAssembly module, version 3 to 9, and becomes one actor kind, in this order.
 It is binary, or hexadecimal digits with spaces and # comments.
   --backend cranelift|llvm  (cranelift)
   --clang FILE              links, and compiles for the llvm backend
@@ -98,6 +98,10 @@ fn decode(source: &[u8]) -> Result<Vec<u8>, Refused> {
     };
     if program.len() > MAX_PROGRAM_BYTES {
         return refuse(format!("a program of {} bytes is too large", program.len()));
+    }
+    // A later version stays out until the tests of the tenant VM cover it, even if the compilers know it.
+    if program.starts_with(b"ATAB") && !matches!(program.get(4), Some(3..=9)) {
+        return refuse("only versions 3 to 9 run in a tenant VM");
     }
     Ok(program)
 }
@@ -214,6 +218,10 @@ mod tests {
     fn reads_both_forms() {
         assert_eq!(decode(b"41 54 4142 # ATAB\n\n06 fF# the end").unwrap(), b"ATAB\x06\xff");
         assert_eq!(decode(b"ATAB\x06\xff").unwrap(), b"ATAB\x06\xff");
+        assert!(decode(b"ATAB\x03").is_ok() && decode(b"ATAB\x09").is_ok());
+        for bad in [&b"ATAB"[..], b"ATAB\x02", b"ATAB\x0a", b"41544142 0a"] {
+            assert!(decode(bad).unwrap_err().0.contains("versions 3 to 9"), "{bad:?}");
+        }
         for bad in [&b"4"[..], b"4g", b"+1", b"41 5", b"\xff\xfe", "é1".as_bytes()] {
             assert!(decode(bad).is_err(), "{bad:?}");
         }

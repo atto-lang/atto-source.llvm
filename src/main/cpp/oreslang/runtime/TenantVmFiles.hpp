@@ -1,7 +1,8 @@
 #pragma once
 // A service that reads and writes files for tenants. A tenant can reach only what its grant allows, and nothing without one.
 //
-// The guest declares an actor of any name that receives these two classes, and never answers them itself:
+// A guest that awaits the functions of std.fs has the kind `atto.std.fs`, and nothing to declare. Open the service for that
+// kind. Another guest declares an actor of any name that receives these two classes, and never answers them itself:
 //
 //   define class ReadText as pub val int id; pub val String path; end
 //   define class WriteText as pub val int id; pub val String path; pub val String text; end
@@ -27,7 +28,7 @@
 
 namespace oreslang::runtime::vm {
 
-// Each is empty for nothing, "*" for everything beneath the root, or a folder or file beneath it. Deny wins over allow, and
+// Each is empty for nothing, "*" for everything beneath the root, or folders and files beneath it, one per line. Deny wins over allow, and
 // ignores case, as some file systems do. On macOS these also find a file under other spellings of a name, so there a deny
 // has to be ASCII, and refuses every path that is not.
 struct FileScopes {

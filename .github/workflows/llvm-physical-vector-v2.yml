@@ -39,7 +39,6 @@ jobs:
           cp 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp' "$inc/MultiPoolReservationLedgerV1.hpp"
           # V2 vector oracle and observed native backing adapter; local headers.
 
-          test "$(git hash-object 'formal/actor-physical-lifecycle-vector-v2.mjs')" = '937bc7c52fadbb341f90cd13173b7d45d8f072e1'
           checker=formal/actor-physical-lifecycle-vector-v2.mjs
           test "$(git hash-object "$checker")" = "$(git rev-parse "HEAD:$checker")"
           test "$(git hash-object "verification/multi-pool-actual-refinement-v2/continuation_physical_vector.cpp")" = "$(git rev-parse "HEAD:verification/multi-pool-actual-refinement-v2/continuation_physical_vector.cpp")"

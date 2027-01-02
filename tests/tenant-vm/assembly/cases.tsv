@@ -1,7 +1,7 @@
 # AttoAssembly programs, in the columns and by the rules of ../atto-suite/cases.tsv. EXPERIMENTAL: AttoAssembly is not an
 # approved format for untrusted code. The guest is atto_programs, which atto-lower-assembly makes from the .hex files here.
 # A message and a reply are an i32: four bytes, little-endian. Any other length, and a trap, is GuestError.
-# A restart clears the actor's memory, unlike that of a compiled .atto actor.
+# A restart clears the actor's memory. Kinds 7 and 8 are version 7: a trap restarts the actor, and it keeps the state of the turn before.
 # An actor ends when it fails four times within ten seconds. Many tenants run this table at once, so the turns that never end
 # have a short limit. With a long one, a busy machine needs more than ten seconds for four of them, and the actor goes on.
 #name	guest	kind	deadline_ms	messages	answers	end
@@ -15,3 +15,6 @@ stays-in-its-memory	programs	3	2000	hex:fc000000 hex:fd000000 hex:00010000 hex:f
 call-inside-an-expression	programs	4	2000	hex:03000000 hex:00000000 hex:ffffffff	hex:13000000 hex:01000000 hex:ffffffff	None
 starts-and-stops-an-actor	programs	5	2000	hex:05000000 hex:06000000 hex:07000000	hex:03000000 hex:03000000 hex:03000000	None
 turns-may-overlap	programs	6	2000	hex:01000000 hex:02000000 hex:03000000 hex:04000000 hex:05000000 hex:06000000 hex:07000000 hex:08000000	hex:02000000 hex:04000000 hex:06000000 hex:08000000 hex:0a000000 hex:0c000000 hex:0e000000 hex:10000000	None
+state-survives-a-restart	programs	7	2000	hex:ffffffffffffff7f hex:0100000000000000 hex:ffffffffffffffff	hex:ffffffffffffff7f ActorRestarted hex:feffffffffffff7f	None
+eight-byte-messages	programs	7	2000	hex:0500000000000000 empty bytes:4 hex:feffffffffffffff	hex:0500000000000000 GuestError GuestError hex:0300000000000000	None
+bool-state-and-failures	programs	8	2000	hex:01000000 hex:00000000 hex:00000000 hex:01000000 hex:00000000	hex:00000000 hex:01000000 hex:00000000 ActorRestarted hex:01000000	None

@@ -1,11 +1,14 @@
 #pragma once
-// Functions that the C library exports. A program's own function with one of
-// these names must stay private: the linker would otherwise use it in place of
-// the C library's, also for the runtime and the shared libraries of the program.
+// Functions and variables that the C library exports. A program's own function
+// with one of these names must stay private: the linker would otherwise use it in
+// place of the C library's, also for the runtime and the shared libraries of the
+// program. For a variable such as stderr, the runtime would read the function's
+// code as the variable's value.
 //
-// The names are the default versions that glibc 2.36 exports from libc.so.6 and
+// The functions are the default versions that glibc 2.36 exports from libc.so.6 and
 // libm.so.6 ("nm -D --defined-only"), without those that start with an
-// underscore, and the functions of macOS that the runtime calls. Keep the list sorted.
+// underscore, and the functions of macOS that the runtime calls. The variables are
+// those of glibc 2.41, and errno. Keep both lists sorted.
 #include <algorithm>
 #include <iterator>
 #include <string_view>
@@ -290,6 +293,7 @@ inline constexpr std::string_view kCLibraryFunctions[] = {
     "pthread_condattr_destroy", "pthread_condattr_getclock", "pthread_condattr_getpshared",
     "pthread_condattr_init", "pthread_condattr_setclock", "pthread_condattr_setpshared",
     "pthread_create", "pthread_detach", "pthread_equal", "pthread_exit",
+    "pthread_get_stackaddr_np", "pthread_get_stacksize_np",
     "pthread_getaffinity_np", "pthread_getattr_default_np", "pthread_getattr_np",
     "pthread_getconcurrency", "pthread_getcpuclockid", "pthread_getname_np",
     "pthread_getschedparam", "pthread_getspecific", "pthread_join", "pthread_key_create",
@@ -431,8 +435,19 @@ inline constexpr std::string_view kCLibraryFunctions[] = {
     "ynl",
 };
 
-inline bool is_c_library_function(std::string_view name) {
-    return std::binary_search(std::begin(kCLibraryFunctions), std::end(kCLibraryFunctions), name);
+inline constexpr std::string_view kCLibraryVariables[] = {
+    "argp_err_exit_status", "argp_program_bug_address", "argp_program_version",
+    "argp_program_version_hook", "daylight", "environ", "errno", "error_message_count",
+    "error_one_per_line", "error_print_progname", "getdate_err", "h_errlist", "h_nerr",
+    "in6addr_any", "in6addr_loopback", "obstack_alloc_failed_handler", "obstack_exit_failure",
+    "optarg", "opterr", "optind", "optopt", "program_invocation_name",
+    "program_invocation_short_name", "re_syntax_options", "rexecoptions", "signgam", "stderr",
+    "stdin", "stdout", "timezone", "tzname",
+};
+
+inline bool is_c_library_name(std::string_view name) {
+    return std::binary_search(std::begin(kCLibraryFunctions), std::end(kCLibraryFunctions), name) ||
+           std::binary_search(std::begin(kCLibraryVariables), std::end(kCLibraryVariables), name);
 }
 
 }  // namespace oreslang

@@ -3,16 +3,24 @@
 #include "oreslang/types/NativeSumTypes.hpp"
 #include "oreslang/frontend/ArraySignatures.hpp"
 #include "oreslang/frontend/CallableSelector.hpp"
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
 
 namespace oreslang {
 namespace {
 enum class Kind { Int, Bool, String, Class, Shared, Array, Sum, Void, NativeBoxI64 };
+// What is known about a name at compile time. `integer` is used for int only.
+struct Constant {
+    bool known = false;
+    std::int64_t integer = 0;
+};
 struct Type {
     Kind kind = Kind::Int;
     std::string name;
+    Constant constant{}; // set only for a `const` local; not part of the type
     bool operator==(const Type& other) const { return kind == other.kind && name == other.name; }
 };
 using Locals = std::unordered_map<std::string, Type>;
@@ -74,6 +82,67 @@ void require_shared_owner(const Expression& expression, Type target) {
 }
 void require(Type actual, Type expected, std::size_t offset, const std::string& detail) {
     if (!(actual == expected)) fail(offset, detail);
+}
+// Evaluates a `const` initializer that is made only of constants. Signed
+// overflow is an error here (atto-spec compile-time-constants-v1). Calls, reads
+// of `val`/`let`, and every other expression stay unknown and keep their
+// run-time check.
+Constant constant_value(const Expression& e, const Locals& locals, const std::string& name) {
+    using E = Expression::Kind;
+    const auto overflow = [&](const char* what) {
+        throw std::runtime_error(std::string("E_CONST_OVERFLOW: signed integer ") + what +
+            " in the initializer of const '" + name + "' at byte " + std::to_string(e.offset));
+    };
+    switch (e.kind) {
+        case E::Integer: return {true, e.integer};
+        case E::Boolean:
+        case E::String: return {true, 0};
+        case E::Variable: {
+            const auto found = locals.find(e.name);
+            return found == locals.end() ? Constant{} : found->second.constant;
+        }
+        case E::LogicalNot:
+        case E::Cast: return e.left ? constant_value(*e.left, locals, name) : Constant{};
+        case E::Negate: {
+            if (!e.left) return {};
+            const auto value = constant_value(*e.left, locals, name);
+            if (!value.known) return {};
+            if (value.integer == std::numeric_limits<std::int64_t>::min()) overflow("negate");
+            return {true, -value.integer};
+        }
+        case E::Add:
+        case E::Subtract:
+        case E::Multiply: {
+            if (!e.left || !e.right) return {};
+            const auto a = constant_value(*e.left, locals, name);
+            const auto b = constant_value(*e.right, locals, name);
+            if (!a.known || !b.known) return {};
+            std::int64_t result = 0;
+            const bool wrapped = e.kind == E::Add ? __builtin_add_overflow(a.integer, b.integer, &result)
+                : e.kind == E::Subtract ? __builtin_sub_overflow(a.integer, b.integer, &result)
+                : __builtin_mul_overflow(a.integer, b.integer, &result);
+            if (wrapped) overflow("arithmetic");
+            return {true, result};
+        }
+        case E::Equal:
+        case E::NotEqual:
+        case E::Less:
+        case E::LessEqual:
+        case E::Greater:
+        case E::GreaterEqual:
+        case E::LogicalAnd:
+        case E::LogicalOr:
+        case E::LogicalXor:
+            return {e.left && e.right && constant_value(*e.left, locals, name).known &&
+                constant_value(*e.right, locals, name).known, 0};
+        default: return {};
+    }
+}
+Type declared_local(const LocalBinding& binding, const Locals& locals) {
+    auto type = local_type(binding);
+    if (binding.declared_const && binding.initializer)
+        type.constant = constant_value(*binding.initializer, locals, binding.name);
+    return type;
 }
 }
 void validate_native_scalar_types(const Program& program) {
@@ -404,6 +473,7 @@ void validate_native_scalar_types(const Program& program) {
             case E::RecordConstruct: {
                 const bool owning = owned_result(e.name);
                 const auto& cls = owning ? *classes.at(e.name) : immutable_record(e.name);
+                if (e.struct_literal) fail(e.offset, "E_UNSUPPORTED: a struct value is not supported here");
                 if (e.arguments.size() != cls.constructor_parameters.size()) fail(e.offset, "record constructor argument arity mismatch");
                 for (std::size_t i = 0; i < e.arguments.size(); ++i) {
                     const auto expected = constructor_parameter_type(cls, i);
@@ -522,7 +592,7 @@ void validate_native_scalar_types(const Program& program) {
                 require(expression(*arg, locals), expected, arg->offset, "constructor parameter type mismatch");
                 require_shared_owner(*arg, expected);
             }
-            locals.emplace(binding.name, local_type(binding));
+            locals.emplace(binding.name, declared_local(binding, locals));
         }
         if (fn.scalar_while)
             require(locals.at(fn.scalar_while->counter), scalar(false), fn.offset, "loop counter requires int");
@@ -547,6 +617,8 @@ void validate_native_scalar_types(const Program& program) {
                 } else if (item.kind == Statement::Kind::Return) {
                     if (item.expression) require(expression(*item.expression, scope), result_type(fn), item.offset, "structured return type");
                     else if (!fn.returns_void) fail(item.offset, "non-void structured return requires value");
+                } else if (item.kind == Statement::Kind::Throw) {
+                    if (item.expression) require(expression(*item.expression, scope), scalar(ScalarType::String), item.offset, "throw message requires String");
                 } else if (item.kind == Statement::Kind::ForEach) {
                     const auto source = expression(*item.expression, scope);
                     if (source.kind != Kind::Array) fail(item.offset, "for-of requires an array");
@@ -597,7 +669,7 @@ void validate_native_scalar_types(const Program& program) {
                         require(expression(*binding.initializer, scope), expected, binding.offset, "branch local initializer");
                         require_shared_owner(*binding.initializer, expected);
                     }
-                    scope.emplace(binding.name, local_type(binding));
+                    scope.emplace(binding.name, declared_local(binding, scope));
                 } else if (item.kind == Statement::Kind::Conditional) {
                     if (item.condition) require(expression(*item.condition, scope), scalar(true), item.offset, "condition requires bool");
                     else compare(*item.condition_lhs, *item.condition_rhs, scope);

@@ -400,7 +400,7 @@ inline void validate_native_aot_global_symbol(const std::string& symbol) {
         "ores_string_from_i64", "ores_string_from_bool",
         "ores_string_static_literal", "ores_string_print_i64",
         "ores_string_print_bool", "ores_string_print_values",
-        "ores_string_print", "ores_string_concat", "ores_string_equal",
+        "ores_string_print", "ores_string_report_uncaught", "ores_string_concat", "ores_string_equal",
         "ores_string_replace_literal",
         "ores_string_region_begin", "ores_string_region_end",
         "ores_record_new", "ores_record_get", "ores_record_check_shape",

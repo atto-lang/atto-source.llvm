@@ -25,13 +25,14 @@ extend [the admission suite](../README.md) with stronger oracles.
 ## Run in LLVM source checkout
 
 ```sh
-python3 -m pip install 'jsonschema>=4.20,<5'
-python3 contracts/v1/semantics/test_runner.py -v
-python3 contracts/v1/semantics/run.py --validate
+cargo test --locked --manifest-path tools/conformance/Cargo.toml
+cargo build --release --locked --manifest-path tools/conformance/Cargo.toml
+PATH="$PWD/tools/conformance/target/release:$PATH"
+atto-conformance semantics --validate
 ./contracts/v1/node_modules/.bin/tsp compile contracts/v1/semantics
 cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build -j2
-python3 contracts/v1/semantics/run.py \
+atto-conformance semantics \
   --backend llvm --command './build/oreslang-llvmc {source}' \
   --clang clang --revision "$(git rev-parse HEAD)" \
   --report build/semantics-llvm.json
@@ -51,7 +52,7 @@ python3 contracts/v1/semantics/run.py \
 After both reports exist, use:
 
 ```sh
-python3 contracts/v1/semantics/compare.py \
+atto-conformance compare \
   --llvm build/semantics-llvm.json --graal target/semantics-graal.json
 ```
 
@@ -99,7 +100,7 @@ A release/merge job that intends to claim **full coverage of this fixture
 suite** must run the strict gate with independently verified commit hashes:
 
 ```sh
-python3 contracts/v1/semantics/compare.py \
+atto-conformance compare \
   --llvm build/semantics-llvm.json \
   --graal target/semantics-graal.json \
   --llvm-revision "$LLVM_SOURCE_SHA" \
@@ -128,7 +129,7 @@ successfully enqueues a message into a live actor's native mailbox. It carries
 for the external host thread. Subsequent `receive` must have the same ID
 and can occur at most once. All existing `send` semantics remain unchanged.
 
-LLVM's `oreslang-actor-trace-test` and `traces/native_probe.py` drive a
+LLVM's `oreslang-actor-trace-test` and `atto-conformance trace-probe` drive a
 real `HungryCarrier` with 24 accepted messages, wait for corresponding
 single-threaded handler callbacks, verify `CarrierStats` and lifecycle,
 then validate the complete causally reconstructed trace via JSON Schema and
@@ -153,6 +154,6 @@ carrier traces.
 
 **Scope:** this proves only arithmetic performed by actual compiled guest source *once the required conformance workflow executes*. It does **not** expose a guest `ProxyRequestSlab`, allocate actor arenas, send a callback, or establish owner-turn authorization. The host-level slab API and actual guest lowering require a second native-execution contract that admits, pins, retires, settles and recycles under real Java/GraalVM and native OresVM actor turns.
 
-The semantic suite's `cases.json`, normative schemas, TypeSpec manifest and all fixture Git blobs are now identical in the two branches; the three defer/finally cases that Java implements remain explicitly `llvm: pending`. The existing `contracts/v1/semantics/run.py` executors still differ by backend as intended.
+The semantic suite's `cases.json`, normative schemas, TypeSpec manifest and all fixture Git blobs are now identical in the two branches; the three defer/finally cases that Java implements remain explicitly `llvm: pending`. The `semantics` executors still differ by backend as intended.
 
 **Evidence limitation:** both source-organization conformance workflow runs on the new exact heads failed **before recording any steps**; a local Python arithmetic reference check passed, but **no checked-in Oreslang source was executed by a compiler** in this round. Do not mark this conformance case verified until the exact guest-result report is produced on an authorized runner.

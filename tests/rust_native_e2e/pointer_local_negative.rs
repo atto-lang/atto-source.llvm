@@ -18,13 +18,13 @@ pub fn run(h: &mut Harness) {
         ("free_twice", "free! s; free! s; return p;"),
         ("field_escape", "new Point(40, 2) at s; ref! p to s; val first = (deref! p).z; unref! p; destroy! s; free! s; return first;"),
         ("leak", "new Point(40, 2) at s; ref! p to s; val first = (deref! p).x; unref! p; destroy! s; return first;"),
-        ("null_clear", "new Point(40, 2) at s; ref! p to s; p = null; destroy! s; free! s; return p;"),
+        ("null_clear", "new Point(40, 2) at s; ref! p to s; set p <- null; destroy! s; free! s; return p;"),
     ] {
         h.negative(&format!("placement_{name}"), &format!("{placement}{body} }}"), &flags, None);
     }
     for (name, body) in [
         ("empty_read", "val x = deref! p; return x;"),
-        ("null", "p = null; return 42;"),
+        ("null", "set p <- null; return 42;"),
         ("double_detach", "ref! p to a; unref! p; unref! p; return 42;"),
         ("live_rebind", "ref! p to a; ref! p to a; unref! p; return 42;"),
         ("live_exit", "ref! p to a; return 42;"),
@@ -40,7 +40,7 @@ pub fn run(h: &mut Harness) {
         ("wrong_release", "val Pointer<int> p = rt ref value; val answer = rt deref p; rt unref value; return answer;", "expected"),
         ("scalar_cast", "val Pointer<int> p = rt ref value; val answer = p as int; rt unref p; return answer;", "expected"),
         ("copied_handle", "val Pointer<int> p = rt ref value; val Pointer<int> clone = p; val answer = rt deref p; rt unref p; return answer;", "duplicate or reserved immutable local"),
-        ("mutated_referent", "val Pointer<int> p = rt ref value; value = 43; val answer = rt deref p; rt unref p; return answer;", "expected"),
+        ("mutated_referent", "val Pointer<int> p = rt ref value; set value <- 43; val answer = rt deref p; rt unref p; return answer;", "expected"),
         ("unsupported_close", "val Pointer<int> p = rt ref value; val answer = rt deref p; p.close(); return answer;", "expected"),
         ("unsupported_write", "val Pointer<int> p = rt ref value; p.write_at(0, 99); val answer = rt deref p; rt unref p; return answer;", "expected"),
         ("bad_ref_spacing", "val Pointer<int> p = ref !value; val answer = rt deref p; rt unref p; return answer;", "adjacent"),

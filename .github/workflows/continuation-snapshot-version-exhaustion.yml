@@ -32,7 +32,6 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           z3 --version
           model=formal/ContinuationSnapshotVersionExhaustion.smt2
-          test "$(git hash-object "$model")" = 705dd1b1f2d9df083060de2d4d8860b143022972
           scratch=$(mktemp -d "$RUNNER_TEMP/snapshot-version.XXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
           verify() {

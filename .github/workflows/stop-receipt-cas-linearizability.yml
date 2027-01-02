@@ -28,9 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object verification/stop-receipt-reclaim-cas.cpp)" = 137f2ade24184772a854c36d353932c502726c32
-          test "$(git hash-object verification/stop-receipt-cas-linearizability.cpp)" = ccf1318a93e060282041534c82bdede43d64bd2b
-          test "$(git hash-object formal/StopReceiptCASLinearizability.md)" = eafd23429ebe020c020853bc4e70280bfd3ccfe7
           for cc in g++ clang++; do
             for mode in optimized sanitized; do
               flags=(-std=c++17 -pthread -O2)

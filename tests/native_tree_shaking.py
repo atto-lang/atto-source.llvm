@@ -53,7 +53,7 @@ pub fnc main(): int {
 """
 
 ACTOR_SURFACE = """define serial actor Worker as {
-  let total: int = 0;
+  state { let total: int = 0; }
   pub fnc on_message(int n): int {
     self.handle_state(critical-write |s| -> { s.total = s.total + n; });
     return self.handle_state(critical-read |s| -> s.total);
@@ -70,7 +70,7 @@ pub fnc main(): int {
 SCALAR_CONTINUATION_SURFACE = """pub routine count_to_one_thousand(): int {
   val count: int = 0;
   while (count < 1000) {
-    count = count + 1;
+    set count <- count + 1;
   }
   return count;
 }

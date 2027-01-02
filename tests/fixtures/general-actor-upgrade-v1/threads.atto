@@ -1,6 +1,7 @@
 // main turns each input line into one message for the worker. "leave" starts a
 // thread of v1 and fails while it runs, so nobody is left to take its result.
-// "tasks" ends while one of its tasks still waits.
+// "tasks" ends while one of its tasks still waits, and the cleanup of that task
+// takes longer than the receive.
 define enum Job { Leave, Work, Tasks }
 fnc spin(int n): int {
   let int x = 1;
@@ -8,7 +9,7 @@ fnc spin(int n): int {
   return n;
 }
 define actor Worker as
-  let int kept = 0;
+  state { let int kept = 0; }
   on_start(): void { stdio.println("v1 started"); }
   susp receive(ActorMail<Job> mail): void using state.read, state.write {
     do match mail.value over
@@ -19,7 +20,12 @@ define actor Worker as
       }
       on Tasks -> {
         val late = task<int> {
-          try { await process.sleep_async(600000); } finally { stdio.println("v1 cleanup"); }
+          susp defer {
+            stdio.println("v1 cleanup");
+            await process.sleep_async(300);
+            stdio.println("v1 cleaned");
+          };
+          await process.sleep_async(600000);
           return 0;
         };
         val five = task<int> {

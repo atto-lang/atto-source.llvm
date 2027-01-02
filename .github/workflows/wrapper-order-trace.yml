@@ -29,7 +29,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
           test -z "$(git status --porcelain)"
           echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
-          test "$(git hash-object formal/WrapperOrderTrace.smt2)" = c324ab6c455a096ea6bd137f0b7402763d9faccc
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

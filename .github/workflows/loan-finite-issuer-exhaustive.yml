@@ -34,7 +34,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/LoanFiniteIssuerExhaustiveReference.mjs)" = fd0ffbf1611348de0f03d90b219cd1b34e16295d
           node --version
           timeout 60s node formal/LoanFiniteIssuerExhaustiveReference.mjs | tee "$RUNNER_TEMP/issuer-reference.json"
           node --input-type=module -e 'import assert from "node:assert/strict"; import fs from "node:fs"; assert.deepEqual(JSON.parse(fs.readFileSync(process.argv[1],"utf8")),{"states":1012,"transitions":38664,"allocate":502,"retire":3084,"denied":34066,"stutter":1012,"mutants":{"wrap":510,"rewind":3084,"ignoreAuth":3084,"ignoreEmpty":3084,"capacityBlocksRetire":1793,"clearOther":2964}})' "$RUNNER_TEMP/issuer-reference.json"

@@ -19,6 +19,45 @@ pub fn compile(source: &str) -> Result<String, String> {
     Ok(emit(&atto_compiler::event_sourced::compile(source)?))
 }
 
+/// Adds the event-sourced actors of a program to its own module, with the table that
+/// `NativeSourceRootV1.cpp` reads. `sources` are the files that define them.
+pub fn add_to_program(ir: &mut String, sources: &[String]) -> Result<(), String> {
+    let mut table = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
+    for (number, source) in sources.iter().enumerate() {
+        let actor = atto_compiler::event_sourced::compile(source)?;
+        let name = format!("{}.{}", actor.namespace, actor.stored_type());
+        if !names.insert(name.clone()) {
+            return Err(format!("E_EVENT_SOURCED_CALL: two files define the actor {name}, and both would use the same stored events"));
+        }
+        // All names of the actor start with '@', and its texts are written in hex.
+        let own = format!("@atto_actor{number}.");
+        for line in emit(&actor).lines() {
+            let once = line.starts_with("declare ") || line.starts_with("%cell = ");
+            let known = |found: &str| match line.strip_prefix("declare ") {
+                Some(rest) => {
+                    let name = &rest[rest.find('@').unwrap_or(0)..=rest.find('(').unwrap_or(0)];
+                    found.starts_with("declare ") && found.contains(name)
+                }
+                None => found == line,
+            };
+            if once && ir.lines().any(known) {
+                continue;
+            }
+            let line = if once { line.to_owned() } else { line.replace('@', &own).replace(&format!("{own}llvm."), "@llvm.").replace(&format!("{own}memcmp("), "@memcmp(") };
+            ir.push_str(&line);
+            ir.push('\n');
+        }
+        table.push(format!("ptr {own}atto_event_sourced_program_v1"));
+    }
+    ir.push_str(&format!(
+        "\n@atto_event_sourced_program_count_v1 = constant i64 {0}\n@atto_event_sourced_programs_v1 = constant [{0} x ptr] [{1}]\n",
+        table.len(),
+        table.join(", ")
+    ));
+    Ok(())
+}
+
 fn emit(actor: &Actor) -> String {
     let rules = sha256::sha256(format!("{REPLAY_VERSION}\n{}", actor.replay_text()).as_bytes());
     let mut constants = Vec::new();

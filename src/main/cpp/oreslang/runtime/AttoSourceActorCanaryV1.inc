@@ -35,6 +35,7 @@ class ActorCanaries {
         uint64_t step_began = 0, members = 0;
         MailEvidence at_start, at_step, seen;
         Phase phase = Phase::running;
+        bool failing = false;                   // taken back because it failed
         bool waiting = false, released = false; // held: this step passed; its controller let it go
     };
     std::map<size_t, Canary> canaries_; // by type; a finished one stays until the next
@@ -42,7 +43,7 @@ class ActorCanaries {
     static uint64_t members_locked(const OresSourceRootContextV1 &context, size_t type, const MailRollout &rollout) {
         uint64_t count = 0;
         for (const auto &[id, actor] : context.actors)
-            count += actor.mail && actor.mail->type == type && !actor.mail->ended && !actor.mail->dropped &&
+            count += actor.mail && actor.mail->type == type && !actor.mail->life.ended() && !actor.mail->life.given_up() &&
                      rollout_chosen_locked(actor, rollout.salt, rollout.argument, rollout.share);
         return count;
     }
@@ -64,11 +65,14 @@ class ActorCanaries {
         canary.waiting = canary.released = false;
         return ATTO_UPGRADE_OK;
     }
-    void roll_back(OresSourceRootContextV1 &context, Canary &canary) {
+    // `failing`: the candidate did fail, so that an actor whose state cannot be
+    // carried back may lose what has changed since.
+    void roll_back(OresSourceRootContextV1 &context, Canary &canary, bool failing = false) {
+        canary.failing = canary.failing || failing;
         // The rollout is refused only while an actor cannot go back yet; the
         // next tick tries again.
         const auto status = upgrade_rollout(context, canary.stable->id, canary.candidate->id, 0, canary.salt,
-                                            canary.generation, canary.name, canary.argument, canary.drain);
+                                            canary.generation, canary.name, canary.argument, canary.drain, nullptr, canary.failing);
         canary.phase = status == ATTO_UPGRADE_OK ? Phase::rolled_back : Phase::rolling_back;
     }
     void tick(OresSourceRootContextV1 &context, size_t type, Canary &canary) {
@@ -99,7 +103,7 @@ class ActorCanaries {
         }
         switch (action) {
         case ATTO_CANARY_HOLD: return;
-        case ATTO_CANARY_ROLLBACK: return roll_back(context, canary);
+        case ATTO_CANARY_ROLLBACK: return roll_back(context, canary, canary.seen.failed - canary.at_start.failed > canary.policy.failures);
         case ATTO_CANARY_ADVANCE: break;
         }
         if (canary.step + 1 == canary.policy.steps.size())

@@ -1,0 +1,6 @@
+// Has to be refused: a tenant has no storage that outlives the host, so this state would be lost without a word.
+define durable actor Counter as
+  state { let int count = 0; }
+  receive(ActorMail<int> mail): void { }
+end
+pub fnc main(): int { return 0; }
