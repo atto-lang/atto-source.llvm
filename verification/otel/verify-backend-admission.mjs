@@ -5,11 +5,11 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const PROFILES = Object.freeze({
-  'oreslang-source.java': ['java', ['java-graalvm-jit', 'java-graalvm-native-aot'], 'STDLIB_GUEST_CANDIDATE_UNVERIFIED'],
-  'oreslang-source.llvm': ['llvm', ['llvm-native'], 'PARTIAL_NATIVE_STRING_CONSOLE_UNVERIFIED'],
-  'oreslang-source.wasm': ['wasm', ['wasm-node-worker'], 'NO_GUEST_STDOUT_ABI'],
-  'oreslang-source.forge': ['forge', ['forge-native'], 'SCALAR_BOOTSTRAP_NO_GUEST_OTEL'],
-  'oreslang-source.net': ['net', ['net-native-aot'], 'SCALAR_NATIVE_AOT_NO_GUEST_OTEL'],
+  'atto-source.java': ['java', ['java-graalvm-jit', 'java-graalvm-native-aot'], 'STDLIB_GUEST_CANDIDATE_UNVERIFIED'],
+  'atto-source.llvm': ['llvm', ['llvm-native'], 'PARTIAL_NATIVE_STRING_CONSOLE_UNVERIFIED'],
+  'atto-runtime.wasm': ['wasm', ['wasm-node-worker'], 'NO_GUEST_STDOUT_ABI'],
+  'atto-source.forge': ['forge', ['forge-native'], 'SCALAR_BOOTSTRAP_NO_GUEST_OTEL'],
+  'atto-source.net': ['net', ['net-native-aot'], 'SCALAR_NATIVE_AOT_NO_GUEST_OTEL'],
 });
 const REQUIRED = [
   'real_compiler_source_head_sha',
@@ -38,9 +38,9 @@ export function validate(document, expectedRepository) {
     ALLOWED_FIELDS.every(key => Object.hasOwn(document, key)),
     'manifest has missing/extra keys');
   check(document.schema === 'oreslang-otel-backend-admission/v1', 'wrong contract schema');
-  const suffix = document.repository?.replace('ores-truffle-oreslang/', '');
+  const suffix = document.repository?.replace('atto-lang/', '');
   check(typeof suffix === 'string' && Object.hasOwn(PROFILES, suffix) &&
-    document.repository === 'ores-truffle-oreslang/' + suffix,
+    document.repository === 'atto-lang/' + suffix,
     'unexpected repository');
   check(expectedRepository === undefined || expectedRepository === document.repository,
     'source repo differs from GitHub job identity');
@@ -49,10 +49,10 @@ export function validate(document, expectedRepository) {
   check(JSON.stringify(document.profiles) === JSON.stringify(profiles), 'target profiles changed');
   check(document.current_status === status, 'unverified runtime promoted without guest evidence');
   check(document.canonical_contract ===
-    'ores-truffle-oreslang/oreslang-platform-conformance:contracts/otel-five-backend-v1.json',
+    'atto-lang/atto-platform-conformance:contracts/otel-five-backend-v1.json',
     'not the canonical OTel guest contract');
-  check(document.fixture_git_blob === 'c22a8841b868cd89dd4cb720435d9585fbbb05cc' &&
-    document.library_git_blob === '6a1b9b940f10e4b273ae2b02be5cfff5e0572afc',
+  check(document.fixture_git_blob === 'bb9060177d40cf8908e616295d87cb1c44f4825c' &&
+    document.library_git_blob === '5167b229d071da24a278a35539bfcfcf1301f96b',
     'stale/unknown telemetry source blobs');
   check(Array.isArray(document.blocking_capabilities) &&
     document.blocking_capabilities.length >= 2 &&
@@ -85,9 +85,9 @@ function run() {
       o => { o.blocking_capabilities = []; },
       o => { o.parity_gained_from_mock = true; },
       o => { o.repository = 'unreviewed/oesource'; },
-      o => { o.repository = 'ores-truffle-oreslang/constructor'; },
-      o => { o.repository = 'ores-truffle-oreslang/toString'; },
-      o => { o.repository = 'ores-truffle-oreslang/__proto__'; },
+      o => { o.repository = 'atto-lang/constructor'; },
+      o => { o.repository = 'atto-lang/toString'; },
+      o => { o.repository = 'atto-lang/__proto__'; },
     ];
     for (const change of changes) {
       const mutated = structuredClone(manifest);

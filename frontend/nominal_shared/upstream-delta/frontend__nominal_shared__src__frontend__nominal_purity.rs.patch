@@ -5,24 +5,24 @@
 +    /// The calls made while critical code holds the state of an actor.
 +    guarded_calls: BTreeSet<usize>,
      dispatched: BTreeSet<usize>,
-@@ -112,3 +114,3 @@
+@@ -134,3 +136,3 @@
                  }
 -                Instruction::Protect(body, _, _, cleanup) => {
 +                Instruction::Protect(body, _, _, cleanup, _) => {
                      self.statements(body);
-@@ -250,3 +252,3 @@
+@@ -272,3 +274,3 @@
                  match op {
 -                    CliOp::MailSpawn(actor, _, site) => {
 +                    CliOp::MailSpawn(actor, _, site, _) => {
                          self.mail.push((self.site, *site));
-@@ -329,3 +331,6 @@
+@@ -357,3 +359,6 @@
                  self.mark("ambient actor state access");
 +                let outside = std::mem::take(&mut self.calls);
                  self.block(body, result);
 +                self.guarded_calls.extend(&self.calls);
 +                self.calls.extend(outside);
              }
-@@ -501,2 +506,64 @@
+@@ -529,2 +534,64 @@
 
 +/// Marks every function that starts tasks, or gets one from a call, because its
 +/// scope ends them. An ordinary function has no scope: what it starts belongs to
@@ -87,7 +87,7 @@
 +}
 +
  pub(super) fn check(
-@@ -580,3 +647,3 @@
+@@ -608,3 +675,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;

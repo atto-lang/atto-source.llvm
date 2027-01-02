@@ -8,6 +8,7 @@
 //                                             "lose" stores nothing, "hide" stores all
 //     save ACTOR
 // Commands are hex, and "-" is an empty one. Each answer is one line of JSON.
+// With C_HOST, all of this goes through the C interface.
 #include <sqlite3.h>
 
 #include <string>
@@ -21,7 +22,11 @@ static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, cha
     return SQLITE_IOERR;
 }
 #define sqlite3_exec failing_exec
+#ifdef C_HOST
+#include "event_sourced_transaction_v1_c_host.hpp"
+#else
 #include "EventSourcedTransactionV1.hpp"
+#endif
 #undef sqlite3_exec
 
 #include <dlfcn.h>
@@ -32,6 +37,12 @@ static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, cha
 #include <sstream>
 
 using namespace atto::event_sourced_v1;
+#ifdef C_HOST
+// A using declaration would be ambiguous here.
+#define Actor c_host::Actor
+#define Store c_host::Store
+#define Transaction c_host::Transaction
+#endif
 
 static const char* name(Status status) {
     static constexpr const char* NAMES[] = {"COMMITTED", "REFUSED", "CONFLICT", "FAULT", "STALE", "OUTCOME_UNKNOWN", "UNAVAILABLE"};
