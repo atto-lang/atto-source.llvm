@@ -67,6 +67,15 @@ class Inbox {
         auto &r = rows.front();
         return Head{number(r[0]), number(r[1]), number(r[2]), number(r[3]), r[4]};
     }
+    bool uses_turns(I actor) {
+        return !db.sql("SELECT actor FROM theatre_checkpoint WHERE actor=$1",{str(actor)}).empty();
+    }
+    I state_of(I actor) {
+        auto rows = db.sql("SELECT scalar_value FROM theatre_checkpoint WHERE actor=$1",
+                           {str(actor)});
+        require(!rows.empty(), "missing transactional handler");
+        return number(rows.front().at(0));
+    }
     void transition(I actor, const Head &h, const char *from, const char *to) {
         change([&](I) {
             auto live = front(actor);
@@ -105,6 +114,13 @@ public:
         epoch = db.transaction([&] {
             require(expected >= 0 && expected < std::numeric_limits<I>::max()
                     && number(lock()[2]) == expected, "lost takeover");
+            // Additive upgrade under the same scope lock as takeover.
+            db.sql("CREATE TABLE IF NOT EXISTS theatre_checkpoint(actor BIGINT PRIMARY KEY,"
+                   "scalar_value BIGINT NOT NULL,last_mid BIGINT NOT NULL)");
+            db.sql("CREATE TABLE IF NOT EXISTS theatre_outbox(turn_no BIGINT NOT NULL,"
+                   "ordinal INTEGER NOT NULL,sender BIGINT NOT NULL,target BIGINT NOT NULL,"
+                   "alias TEXT NOT NULL,revision BIGINT NOT NULL,payload BIGINT NOT NULL,"
+                   "PRIMARY KEY(turn_no,ordinal))");
             db.sql("UPDATE theatre_v1 SET epoch=$1", {str(expected+1)});
             db.sql("UPDATE theatre_mail SET phase='uncertain' WHERE phase='started'");
             return expected+1;
@@ -122,12 +138,14 @@ public:
             return result;
         });
     }
-    void register_actor(I actor, int kind) {
+    void register_actor(I actor, int kind, std::optional<I> initial_state = {}) {
         require(actor > 0 && kind >= 0, "invalid actor");
         change([&](I) {
             require(number(db.sql("SELECT count(*) FROM theatre_actor").at(0).at(0)) < 32,
                     "native slot limit");
             db.sql("INSERT INTO theatre_actor VALUES($1,$2)", {str(actor),str(kind)});
+            if (initial_state) db.sql("INSERT INTO theatre_checkpoint VALUES($1,$2,0)",
+                                      {str(actor),str(*initial_state)});
             return 0;
         });
     }
@@ -208,6 +226,7 @@ public:
     std::optional<Head> start(I actor) {
         return change([&](I attempt) {
             (void)type_of(actor);
+            require(!uses_turns(actor), "transactional handler required");
             auto h = front(actor);
             if (h) {
                 require(h->phase == "queued", "blocked by unsettled head");
@@ -217,6 +236,85 @@ public:
                 h->attempt = attempt;
             }
             return h;
+        });
+    }
+    bool transactional(I actor) {
+        return read([&] { return uses_turns(actor); });
+    }
+    struct OutboxFull : std::runtime_error { OutboxFull() : std::runtime_error("outbox full") {} };
+    struct Output { Binding target; I payload; };
+    struct Decision { I state; std::vector<Output> outputs; };
+
+    I checkpoint(I actor) {
+        return read([&] {
+            (void)type_of(actor);
+            return state_of(actor);
+        });
+    }
+
+    // Only for deterministic handlers with no external effects. Do not call
+    // start() first. The input stays queued until every write commits.
+    template<class Decide> bool atomic_turn(I actor, Decide decide) {
+        const I owner = epoch;
+        auto snapshot = read([&] {
+            (void)type_of(actor);
+            return std::make_pair(front(actor),state_of(actor));
+        });
+        if (!snapshot.first) return false;
+        const auto &h = *snapshot.first;
+        require(h.phase == "queued", "blocked by unsettled head");
+        const Decision result = decide(I(snapshot.second), I(h.value));
+        require(result.outputs.size() <= 32, "too many outputs");
+        return change([&](I serial) {
+            auto live = front(actor);
+            require(owner == epoch && live && live->phase == "queued" &&
+                    live->sequence == h.sequence && live->attempt == h.attempt &&
+                    live->id == h.id && live->value == h.value &&
+                    state_of(actor) == snapshot.second, "stale turn");
+            auto count = db.sql("SELECT count(*) FROM theatre_outbox WHERE sender=$1",
+                                {str(actor)});
+            if (number(count.at(0).at(0)) + I(result.outputs.size()) > 128) throw OutboxFull();
+            db.sql("DELETE FROM theatre_checkpoint WHERE actor=$1", {str(actor)});
+            db.sql("INSERT INTO theatre_checkpoint VALUES($1,$2,$3)",
+                   {str(actor),str(result.state),str(h.id)});
+            db.sql("UPDATE theatre_mail SET phase='done' WHERE mid=$1", {str(h.id)});
+            I ordinal = 0;
+            for (const auto &output : result.outputs) {
+                const auto &b = output.target;
+                current(b);
+                db.sql("INSERT INTO theatre_outbox VALUES($1,$2,$3,$4,$5,$6,$7)",
+                       {str(serial),str(ordinal++),str(actor),str(b.actor),b.name,
+                        str(b.revision),str(output.payload)});
+            }
+            return true;
+        });
+    }
+
+    // Within one ledger, enqueue and remove are atomic. A positive ID is
+    // reserved for external admission. Negative IDs use unique relay serials.
+    bool pending_for(I target) {
+        return read([&] {
+            return !db.sql("SELECT target FROM theatre_outbox WHERE target=$1 LIMIT 1",
+                           {str(target)}).empty();
+        });
+    }
+    bool relay_one(I target, bool fail_if_full=true) {
+        return change([&](I serial) {
+            (void)type_of(target);
+            auto rows = db.sql("SELECT turn_no,ordinal,alias,revision,payload FROM theatre_outbox "
+                               "WHERE target=$1 ORDER BY turn_no,ordinal LIMIT 1",{str(target)});
+            if (rows.empty()) return false;
+            const auto &r = rows.front();
+            auto n = db.sql("SELECT count(*) FROM theatre_mail WHERE actor=$1 AND phase<>'done'",
+                            {str(target)});
+            if (number(n.at(0).at(0)) >= 128) {
+                require(!fail_if_full, "mailbox full");
+                return false;
+            }
+            db.sql("INSERT INTO theatre_mail VALUES($1,$2,$3,$4,$5,$6,0,'queued')",
+                   {str(-serial),str(target),r[2],r[3],r[4],str(serial)});
+            db.sql("DELETE FROM theatre_outbox WHERE turn_no=$1 AND ordinal=$2",{r[0],r[1]});
+            return true;
         });
     }
     void processed(I actor, const Head &h) { transition(actor,h,"started","done"); }
