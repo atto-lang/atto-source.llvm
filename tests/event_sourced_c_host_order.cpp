@@ -135,10 +135,11 @@ static void transactions(atto_event_sourced_store_v1* store) {
     atto_event_sourced_transaction_free_v1(all);
 }
 
-/// A program has stopped in the middle of a transaction. Its home is open here, and nobody knows
-/// what storage did for it last. Then somebody else has to take it, before it can cancel.
-static void unknown_home(const std::string& file) {
-    const std::string deposit("\0\0\0\2\0\0\0\0\0\0\0\7", 12), tenant = "tenant-a", files[] = {file + ".4", file + ".5"};
+/// A program has stopped in the middle of a transaction, and another actor of it is opened here.
+/// The home is half open, and must not lose its owner. Or it is open, but nobody knows what
+/// storage did for it last. Then somebody else has to take it, before it can cancel.
+static void left_open(const std::string& file, bool half) {
+    const std::string deposit("\0\0\0\2\0\0\0\0\0\0\0\7", 12), tenant = "tenant-a", files[] = {file + (half ? ".6" : ".4"), file + (half ? ".7" : ".5")};
     char error[512];
     const auto open = [&] {
         const Input paths[] = {view(files[0]), view(files[1])};
@@ -192,21 +193,30 @@ static void unknown_home(const std::string& file) {
     close(pipes[1]);
 
     store = open();
-    auto* home = actor(store, keys[0]);
-    const std::int64_t first = epoch(home);
-    atto_event_sourced_test_fail(1000, 0);
-    CHECK(atto_event_sourced_submit_v1(home, view("lost"), view(deposit)) == 1);
-    atto_event_sourced_work_v1(home);
-    atto_event_sourced_test_fail(0, 0);
-    auto* other = actor(store, keys[1]);  // The home has not heard of its outcome yet.
-    CHECK(atto_event_sourced_next_v1(home) == 0 && said(home).rfind("5 ", 0) == 0);
-    atto_event_sourced_actor_free_v1(home);
-    home = actor(store, keys[0]);
-    CHECK(epoch(home) == first + 2);
-    CHECK(finish(home, atto_event_sourced_submit_v1(home, view("lost"), view(deposit))) == "0 2 ");
+    atto_event_sourced_actor_v1 *home = nullptr, *other = nullptr;
+    if (half) {
+        home = atto_event_sourced_actor_new_v1(store, atto_event_sourced_program_v1, view(keys[0]), error);
+        CHECK(atto_event_sourced_open_v1(home) == 1);
+        atto_event_sourced_work_v1(home);  // It is the owner now, and has read nothing.
+        other = actor(store, keys[1]);
+        CHECK(finish(home, atto_event_sourced_next_v1(home)).rfind("0 ", 0) == 0);
+    } else {
+        home = actor(store, keys[0]);
+        const std::int64_t first = epoch(home);
+        atto_event_sourced_test_fail(1000, 0);
+        CHECK(atto_event_sourced_submit_v1(home, view("lost"), view(deposit)) == 1);
+        atto_event_sourced_work_v1(home);
+        atto_event_sourced_test_fail(0, 0);
+        other = actor(store, keys[1]);  // The home has not heard of its outcome yet.
+        CHECK(atto_event_sourced_next_v1(home) == 0 && said(home).rfind("5 ", 0) == 0);
+        atto_event_sourced_actor_free_v1(home);
+        home = actor(store, keys[0]);
+        CHECK(epoch(home) == first + 2);
+        CHECK(finish(home, atto_event_sourced_submit_v1(home, view("lost"), view(deposit))) == "0 2 ");
+    }
     atto_event_sourced_actor_v1* two[] = {home, other};
     auto* all = atto_event_sourced_transaction_new_v1(two, 2);
-    CHECK(commit(all, "open", deposit, deposit) == "0 1 -1 " && said(home) == "0 3 " && said(other) == "0 2 ");
+    CHECK(commit(all, "open", deposit, deposit) == "0 1 -1 " && said(home) == (half ? "0 2 " : "0 3 ") && said(other) == "0 2 ");
     atto_event_sourced_transaction_free_v1(all);
     atto_event_sourced_actor_free_v1(home);
     atto_event_sourced_actor_free_v1(other);
@@ -363,7 +373,8 @@ int main(int count, char** args) {
     CHECK(atto_event_sourced_store_finish_open_v1(store) == 0);
     atto_event_sourced_store_close_v1(store);
     if (!nodes) {
-        unknown_home(file);
+        left_open(file, true);
+        left_open(file, false);
         several(file);
     }
     std::puts("ok");

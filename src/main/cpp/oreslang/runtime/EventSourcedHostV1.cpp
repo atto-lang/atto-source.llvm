@@ -57,8 +57,10 @@ struct atto_event_sourced_store_v1 {
     }
     std::vector<std::unique_lock<std::mutex>> hold() { return hold([](std::size_t) { return true; }); }
 
-    /// The actors that are open here and can go on. If one of them has to cancel a transaction
-    /// of somebody else, it stays open. All others are taken for that, as from another program.
+    /// The actors that have their owner here and can go on, also while they still read their
+    /// events. If one of them has to cancel a transaction of somebody else, it keeps its owner.
+    /// All others are taken for that, as from another program. The caller holds the locks of all
+    /// journals since it became the owner, so nobody can be in between.
     void opened(const Bytes& stream, std::int64_t epoch) {
         std::lock_guard<std::mutex> guard(epochs_lock_);
         if (several) epochs_[stream] = epoch;
@@ -84,7 +86,7 @@ struct atto_event_sourced_actor_v1 {
         : store(from), place(from.several ? from.several->place(program.space, program.actor_type, key) : 0),
           machine(program, from.journals[0].storage->tenant(), key) {}
     ~atto_event_sourced_actor_v1() { closed(); }
-    void closed() { store.closed(machine.stream(), machine.epoch()); }
+    void closed() { store.closed(machine.stream(), epoch); }
     /// The host broke something off. Nobody knows what storage did.
     void abandon() {
         machine.stop(Status::OutcomeUnknown, "NOT_FINISHED");
@@ -95,6 +97,8 @@ struct atto_event_sourced_actor_v1 {
     /// Its journal.
     std::size_t place;
     Machine machine;
+    /// Of the owner here. The machine gets it later.
+    std::int64_t epoch = 0;
     /// The work of this operation, and what storage said about it once it is done.
     std::optional<Job> job;
     std::optional<Outcome> outcome;
@@ -247,16 +251,21 @@ std::int32_t atto_event_sourced_release_v1(Actor_* actor) {
 }
 
 /// Becomes the owner. If the actor waits for a transaction, that ends first.
-static Outcome take(atto_event_sourced_store_v1& store, std::size_t place, const Job& job) {
+static Outcome take(Actor_& actor) {
+    atto_event_sourced_store_v1& store = actor.store;
+    const Job& job = *actor.job;
     // Any journal can have the decision.
     const auto locks = store.hold();
-    Storage& own = *store.journals[place].storage;
+    Storage& own = *store.journals[actor.place].storage;
     for (int tries = 0; tries < 3; ++tries) {
         Outcome out = perform(own, job);
         if (!out.error.empty()) return out;
         const std::int64_t epoch = out.taken.epoch;
         try {
-            if (!store.several->settle(own, job.stream, epoch)) return out;
+            if (!store.several->settle(own, job.stream, epoch)) {
+                store.opened(job.stream, actor.epoch = epoch);
+                return out;
+            }
         } catch (const Error& error) {
             // Another program was faster, and then the next question gets the answer.
             out.error = error.what();
@@ -272,7 +281,7 @@ static Outcome take(atto_event_sourced_store_v1& store, std::size_t place, const
 void atto_event_sourced_work_v1(Actor_* actor) {
     if (!actor->job || actor->outcome) return;
     if (actor->store.several && actor->job->kind == Job::Kind::Take) {
-        actor->outcome = take(actor->store, actor->place, *actor->job);
+        actor->outcome = take(*actor);
         return;
     }
     auto& journal = actor->store.journals[actor->place];
@@ -297,9 +306,11 @@ std::int32_t atto_event_sourced_next_v1(Actor_* actor) {
     }
     try {
         if (auto more = machine.recover(std::move(outcome))) return start(*actor, std::move(more));
-    } catch (const Error& error) { return answer(*actor, {Status::Unavailable, 0, false, {}, error.what()}); }
+    } catch (const Error& error) {
+        actor->closed();
+        return answer(*actor, {Status::Unavailable, 0, false, {}, error.what()});
+    }
     actor->opened = true;
-    actor->store.opened(machine.stream(), machine.epoch());
     return answer(*actor, {Status::Committed, machine.version(), false, machine.state(), ""});
 }
 
