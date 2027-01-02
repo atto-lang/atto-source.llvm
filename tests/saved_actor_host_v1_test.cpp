@@ -613,6 +613,8 @@ void deploys_change_the_version() {
         tell_all("one");
         need(h.run().empty(), "the first version");
         need(atto.ask("inspect") == 0 && atto.field("member_kind") == "shard" && atto.field("members") == "4" && atto.field("stable") == "host", atto.reply);
+        const auto code = atto.field("stable_code");
+        need(code.size() == 64 && atto.field("main_code").size() == 64, atto.reply);
 
         // Versions that cannot continue the actors, or not be taken back.
         need(atto.stage("Lost") == ATTO_DEPLOY_INCOMPATIBLE && atto.field("reason").find("count is gone") != std::string::npos, atto.reply);
@@ -622,6 +624,7 @@ void deploys_change_the_version() {
 
         // Half of the shards try the second version, and then go back.
         need(atto.stage("V2") == 0 && atto.change("traffic", "5000") == 0 && atto.field("on_candidate") == "2", atto.reply);
+        need(atto.ask("inspect") == 0 && atto.field("stable_code") == code && atto.field("candidate_code").size() == 64 && atto.field("candidate_code") != code, atto.reply);
         tell_all("two");
         need(h.run().empty(), "both versions");
         for (size_t i = 0; i < keys.size(); ++i)
