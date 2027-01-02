@@ -99,6 +99,10 @@ fn decode(source: &[u8]) -> Result<Vec<u8>, Refused> {
     if program.len() > MAX_PROGRAM_BYTES {
         return refuse(format!("a program of {} bytes is too large", program.len()));
     }
+    // The compilers know version 8 too. It stays out until the tests of the tenant VM cover it.
+    if program.starts_with(b"ATAB") && !matches!(program.get(4), Some(3..=7)) {
+        return refuse("only versions 3 to 7 run in a tenant VM");
+    }
     Ok(program)
 }
 
@@ -214,6 +218,10 @@ mod tests {
     fn reads_both_forms() {
         assert_eq!(decode(b"41 54 4142 # ATAB\n\n06 fF# the end").unwrap(), b"ATAB\x06\xff");
         assert_eq!(decode(b"ATAB\x06\xff").unwrap(), b"ATAB\x06\xff");
+        assert!(decode(b"ATAB\x03").is_ok() && decode(b"ATAB\x07").is_ok());
+        for bad in [&b"ATAB"[..], b"ATAB\x02", b"ATAB\x08", b"41544142 08"] {
+            assert!(decode(bad).unwrap_err().0.contains("versions 3 to 7"), "{bad:?}");
+        }
         for bad in [&b"4"[..], b"4g", b"+1", b"41 5", b"\xff\xfe", "é1".as_bytes()] {
             assert!(decode(bad).is_err(), "{bad:?}");
         }
