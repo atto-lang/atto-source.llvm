@@ -133,3 +133,89 @@
 +        let fits = Self::stack_fits(self.builder, self.depth, None);
 +        guard(self.builder, fits, self.fail);
      }
+@@ -506,2 +598,3 @@
+         cleanup: &[Instruction],
++        finally: bool,
+     ) -> Result<bool, String> {
+@@ -520,3 +613,4 @@
+         }
+-        // An error that escapes the cleanup is a panic.
++        // An error that escapes a `defer` is a panic, one of a `finally` is not
++        // always: see `second_error`.
+         let core = self.core();
+@@ -524,4 +618,5 @@
+         let broken = core.builder.create_block();
+-        core.exception = Some(escaped);
+-        core.raised = Some(escaped);
++        let [thrown, raised] = [(); 2].map(|()| if finally { core.error_block() } else { escaped });
++        core.exception = Some(thrown);
++        core.raised = Some(raised);
+         core.fail = broken;
+@@ -546,2 +641,7 @@
+         core.builder.ins().jump(escaped, &[BlockArg::Value(error)]);
++        if finally {
++            self.second_error(thrown, THREW, (kind, value), escaped)?;
++            self.second_error(raised, RAISED, (kind, value), escaped)?;
++        }
++        let core = self.core();
+         core.builder.switch_to_block(escaped);
+@@ -563,2 +663,59 @@
+         self.resume_exit(&region, kind, value, cleanup_ends)
++    }
++    /// An error left a `finally` through `block`. It goes on in place of how the
++    /// statements had ended, but a panic or a cancellation stays the outcome.
++    /// When another error was on its way, the new one is a panic inside an
++    /// actor. Outside, it replaces the first, unless that was raised and this
++    /// one is only thrown.
++    fn second_error(
++        &mut self,
++        block: Block,
++        exit: i64,
++        (kind, value): (usize, usize),
++        escaped: Block,
++    ) -> Result<(), String> {
++        let core = self.core();
++        core.builder.switch_to_block(block);
++        core.builder.seal_block(block);
++        let error = core.builder.block_params(block)[0];
++        let pending = core.load_local(kind)?;
++        let in_actor = self.panics_skip_cleanup();
++        let core = self.core();
++        let in_actor = core.builder.ins().icmp_imm_s(IntCC::NotEqual, in_actor, 0);
++        let second = core
++            .builder
++            .ins()
++            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, pending, THREW);
++        let second = core.builder.ins().band(in_actor, second);
++        let stopped =
++            core.builder
++                .ins()
++                .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, pending, PANICKED);
++        let panics = core.builder.ins().bor(second, stopped);
++        let goes_on = core.builder.create_block();
++        core.builder
++            .ins()
++            .brif(panics, escaped, &[BlockArg::Value(error)], goes_on, &[]);
++        core.builder.switch_to_block(goes_on);
++        core.builder.seal_block(goes_on);
++        self.cleanup_running(false);
++        let core = self.core();
++        if exit == RAISED {
++            core.raise(error);
++            return Ok(());
++        }
++        let keeps = core.builder.create_block();
++        let replaces = core.builder.create_block();
++        let was_raised = core.builder.ins().icmp_imm_s(IntCC::Equal, pending, RAISED);
++        core.builder
++            .ins()
++            .brif(was_raised, keeps, &[], replaces, &[]);
++        core.builder.switch_to_block(keeps);
++        core.builder.seal_block(keeps);
++        let first = core.load_local(value)?;
++        core.raise(first);
++        core.builder.switch_to_block(replaces);
++        core.builder.seal_block(replaces);
++        core.throw(error);
++        Ok(())
+     }
