@@ -45,10 +45,15 @@ fnc older_one(mut Shelf kept): bool {
   for (let int i = 0; i < 300; set i <- i + 1) { late.put(7); }
   return kept.sum() == 89700 && kept.name_at(0) == "n0" && kept.name_at(299) == "n299" && late.sum() == 4200;
 }
-pub susp fnc main(): int {
-  let int expected = 0;
-  for (let int i = 0; i < 100000; set i <- i + 1) { set expected <- Integer.rem(expected + i + i + 2, 1000003); }
-  let mut Shelf kept = new Shelf();
-  stdio.println("freed " + to_string(fresh_ones(100000) == expected) + " kept " + to_string(older_one(borrow! kept)) + " " + kept.name_at(150));
+define actor Work as
+  receive(ActorMail<int> mail): void {
+    let int expected = 0;
+    for (let int i = 0; i < 100000; set i <- i + 1) { set expected <- Integer.rem(expected + i + i + 2, 1000003); }
+    let mut Shelf kept = new Shelf();
+    stdio.println("freed " + to_string(fresh_ones(100000) == expected) + " kept " + to_string(older_one(borrow! kept)) + " " + kept.name_at(150));
+  }
+end
+pub fnc main(): int {
+  val work = spawn Work(); work.send(0);
   return 0;
 }

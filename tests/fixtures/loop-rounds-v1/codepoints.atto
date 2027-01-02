@@ -55,12 +55,17 @@ fnc called(mut Holder holder): int {
   holder.keep("C");
   return 1;
 }
-pub susp fnc main(): int {
-  stdio.println("calls " + to_string(in_calls(20000)) + " rounds " + to_string(in_rounds(20000)));
-  let mut Holder holder = new Holder();
-  val int field = in_a_field(borrow! holder, "AB");
-  val int calls = called(borrow! holder);
-  val Array<int> late = [90, 91, 92];
-  stdio.println("field " + to_string(field) + " local " + to_string(in_a_local("B")) + " later " + to_string(holder.first() * late.size * calls));
+define actor Work as
+  receive(ActorMail<int> mail): void {
+    stdio.println("calls " + to_string(in_calls(20000)) + " rounds " + to_string(in_rounds(20000)));
+    let mut Holder holder = new Holder();
+    val int field = in_a_field(borrow! holder, "AB");
+    val int calls = called(borrow! holder);
+    val Array<int> late = [90, 91, 92];
+    stdio.println("field " + to_string(field) + " local " + to_string(in_a_local("B")) + " later " + to_string(holder.first() * late.size * calls));
+  }
+end
+pub fnc main(): int {
+  val work = spawn Work(); work.send(0);
   return 0;
 }
