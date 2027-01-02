@@ -1926,6 +1926,7 @@ impl StartCheck<'_> {
                     false
                 }
                 TStmt::Break | TStmt::Continue | TStmt::Unreachable => false,
+                TStmt::DebugSite { .. } => true,
                 _ => return Err(self.only_state()),
             };
             if !goes_on {
@@ -1944,7 +1945,8 @@ impl StartCheck<'_> {
         let effect = any_in(e, &|n| !matches!(n.e,
             TExpr::I64(_) | TExpr::Bool(_) | TExpr::Local(_) | TExpr::GlobalGet(_) | TExpr::Neg(_) | TExpr::Not(_)
             | TExpr::Bin(..) | TExpr::Xor(..) | TExpr::Ternary(..) | TExpr::InlineTask { .. }));
-        let writes = any_in(e, &|n| matches!(&n.e, TExpr::InlineTask { body, .. } if !body.is_empty()));
+        let writes = any_in(e, &|n| matches!(&n.e, TExpr::InlineTask { body, .. }
+            if body.iter().any(|s| !matches!(s, TStmt::DebugSite { .. }))));
         if effect || writes {
             return Err(self.only_state());
         }
@@ -2183,6 +2185,7 @@ impl<'a> FnCx<'a> {
                 cond.ty == Type::Bool && Self::pure_inline_scalar_value(cond)
                     && Self::pure_inline_scalar_body(branch))
                 && otherwise.as_ref().is_none_or(|x| Self::pure_inline_scalar_body(x)),
+            TStmt::DebugSite { .. } => true,
             _ => false,
         })
     }
@@ -2236,10 +2239,15 @@ impl<'a> FnCx<'a> {
 
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
         let mut checked = Vec::with_capacity(body.len());
+        let mut last_site = None;
         for stmt in body {
             let fact = self.positive_parameter_after(checked.last(), stmt);
             let previous = std::mem::replace(&mut self.return_divisor, fact);
-            let site = self.debug_site(stmt);
+            // One source statement may have been parsed into several; it is one site.
+            let site = self.debug_site(stmt).filter(|s| match s {
+                TStmt::DebugSite { pos, .. } => last_site.replace(*pos) != Some(*pos),
+                _ => true,
+            });
             let result = self.stmt(stmt);
             self.return_divisor = previous;
             checked.extend(site);
@@ -2261,10 +2269,13 @@ impl<'a> FnCx<'a> {
             _ => return None,
         };
         let mut visible: Vec<(String, u32, Type)> = Vec::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
         for l in self.scopes.iter().rev().flat_map(|s| s.iter().rev()) {
-            // Compiler-made names contain '$'; a shadowed name is not visible.
-            if !l.state && matches!(l.ty, Type::Int | Type::Bool)
-                && !l.name.contains('$') && !visible.iter().any(|(n, ..)| *n == l.name) {
+            // A name hides the outer one of the same name, also when its own value cannot be shown.
+            if !seen.insert(&l.name) { continue; }
+            // Compiler-made names contain '$' or start with NUL.
+            let made = l.name.contains('$') || l.name.starts_with('\0');
+            if !made && !l.state && l.mail != START_VALUES && matches!(l.ty, Type::Int | Type::Bool) {
                 visible.push((l.name.clone(), l.slot, l.mail.unwrap_or(l.ty)));
             }
         }

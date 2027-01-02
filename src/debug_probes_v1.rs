@@ -34,7 +34,10 @@ pub fn actor_enter_call(actor_id_ir: &str, tenant_vm_id_ir: &str) -> String {
 /// Scalars copied out at one site. Later names are dropped, never misreported.
 pub const MAX_FIELDS: usize = 64;
 
+use atto_compiler::{ast::Type, diag::Pos};
+
 pub const START_CALL: &str = "  call void @__atto_dbg_start_v1(ptr @__atto_dbg_image_v1)\n";
+pub const NO_FRAMES: &str = "  store ptr null, ptr @__atto_dbg_top\n";
 pub const FRAME_LEAVE: &str = "store ptr %dbg_prev, ptr @__atto_dbg_top";
 
 /// The source a probed build was compiled from.
@@ -71,6 +74,16 @@ pub fn site_guard(site: usize, hit: &str, go: &str) -> [String; 4] {
 
 pub fn fire_call(site: usize, values: usize) -> String {
     format!("call void @__atto_dbg_fire_v1(i32 {site}, ptr %dbg_values, i32 {values}, ptr %dbg_frame) cold")
+}
+
+/// The first statement of a body, also inside a leading `block { ... }`.
+pub fn first_site(body: &[atto_compiler::check::TStmt]) -> Option<(Pos, &[(String, u32, Type)])> {
+    use atto_compiler::check::TStmt;
+    body.iter().find_map(|s| match s {
+        TStmt::DebugSite { pos, visible } => Some((*pos, visible.as_slice())),
+        TStmt::Block(nested) => first_site(nested),
+        _ => None,
+    })
 }
 
 /// Remove line sites from a body whose positions belong to another file.

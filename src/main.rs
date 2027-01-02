@@ -784,11 +784,7 @@ impl<'a> FunctionEmitter<'a> {
             // whose statements have no site still appears in the stack.
             let entry_site = image.borrow().next_site();
             for line in debug_probes_v1::frame_enter(entry_site, self.slots.len()) { self.instr(line); }
-            let first = self.func.body.iter().find_map(|s| match s {
-                TStmt::DebugSite { pos, visible } => Some((*pos, visible.as_slice())),
-                _ => None,
-            });
-            let (pos, visible) = first.unwrap_or_default();
+            let (pos, visible) = debug_probes_v1::first_site(&self.func.body).unwrap_or_default();
             let kind = if self.program.actors.iter().any(|a| a.receive == Some(index as u32)) { "actor_receive" } else { "fn_entry" };
             self.debug_site(kind, pos, visible)?;
         }
@@ -1216,6 +1212,8 @@ fn compile_ir_impl_with_probes(
 ) -> Result<String, String> {
     let debug_sites = debug_file.is_some() && partitions.is_none() && qualified_export.is_none();
     match admit_ir_impl(source, profile, effect_profile, partitions.is_some(), qualified_export.is_some(), debug_sites)? {
+        AdmittedIr::Direct(_) if debug_file.is_some() => Err("E_DEBUG_PROBES_PROFILE: --emit-debug-probes has no hooks yet for programs that use signals, \
+            bounded float arrays, sequence indexes or the borrow-default-v1 profile".into()),
         AdmittedIr::Direct(ir) => Ok(ir),
         AdmittedIr::Typed(typed, startup) => {
             let float_allowed = profile == LibraryProfile::Hosted && effect_profile.is_none();
@@ -1368,8 +1366,9 @@ fn admit_ir_impl(
     }
     let typed = if debug_sites {
         let mut typed = check::check_with_debug_sites(&program).map_err(|e| e.to_string())?;
-        // Linked library bodies have positions in another file.
-        for func in typed.funcs.iter_mut().filter(|f| linked_names.contains(&f.name)) {
+        // Linked library bodies have positions in another file, and a spawn helper
+        // would add a second function to the line of its `spawn`.
+        for func in typed.funcs.iter_mut().filter(|f| linked_names.contains(&f.name) || actor_init::is_spawn_helper(&f.name)) {
             debug_probes_v1::strip_sites(&mut func.body);
         }
         typed
@@ -1583,6 +1582,10 @@ fn emit_admitted_ir(
             out.push('\n');
         }
         let _ = writeln!(out, "define void @atto_actor_init(i32 %kind) {{\nentry:");
+        // Actor code starts at the bottom of its thread's stack. After a fault the runtime
+        // jumped out of the last turn, and its frames are gone without having left the list.
+        let empty_frames = if debug_image.is_some() { debug_probes_v1::NO_FRAMES } else { "" };
+        out.push_str(empty_frames);
         let _ = writeln!(out, "  switch i32 %kind, label %init_invalid [");
         for ai in 0..typed.actors.len() {
             let _ = writeln!(out, "    i32 {ai}, label %init_{ai}");
@@ -1600,6 +1603,7 @@ fn emit_admitted_ir(
             out.push_str("  %dbg_actor_id = zext i32 %kind to i64\n");
             let _ = writeln!(out, "  {}", debug_probes_v1::actor_enter_call("%dbg_actor_id", "0"));
         }
+        out.push_str(empty_frames);
         out.push_str("  switch i32 %kind, label %recv_invalid [\n");
         for ai in 0..typed.actors.len() {
             let _ = writeln!(out, "    i32 {ai}, label %recv_{ai}");
@@ -2887,6 +2891,77 @@ pub fnc main(): int {
         let found = sites(source);
         assert!(found.iter().any(|s| s == "5 statement main n:bool"), "{found:#?}");
         assert!(found.iter().any(|s| s == "7 statement main n:int"), "{found:#?}");
+    }
+
+    #[test]
+    fn names_without_a_readable_value_still_hide_outer_ones() {
+        let source = "\
+fnc f(int n): int {
+    val float n = 1.5;
+    return 7;
+}
+pub fnc main(): int { return f(1); }";
+        let found = sites(source);
+        assert!(found.iter().any(|s| s == "2 statement f n:int"), "{found:#?}");
+        assert!(found.iter().any(|s| s == "3 statement f"), "the float hides the parameter: {found:#?}");
+    }
+
+    #[test]
+    fn a_sync_task_with_statements_compiles() {
+        let source = "\
+pub fnc main(): int {
+    let int n = 0;
+    val int r = sync task<int> {
+        n = 2;
+        return 40;
+    };
+    return n + r;
+}";
+        let found = sites(source);
+        assert!(found.iter().any(|s| s == "4 statement main n:int"), "{found:#?}");
+        assert!(found.iter().any(|s| s == "7 statement main n:int,r:int"), "{found:#?}");
+    }
+
+    #[test]
+    fn a_leading_block_is_the_line_of_entry() {
+        let source = "\
+pub fnc main(): int {
+    block {
+        val int once = 1;
+    }
+    return 0;
+}";
+        let found = sites(source);
+        assert!(found.iter().any(|s| s == "3 fn_entry main"), "{found:#?}");
+    }
+
+    #[test]
+    fn rewritten_actor_source_keeps_its_lines() {
+        let source = include_str!("../compiler/actor-init/native.atto");
+        let found = sites(source);
+        assert!(found.iter().any(|s| s == "6 statement attoInternalInitStart"), "the statement of on_start: {found:#?}");
+        assert!(found.iter().any(|s| s == "18 statement main step:int"), "the spawn: {found:#?}");
+        assert!(!found.iter().any(|s| s.starts_with("1 ") || s.contains('$') || s.contains("slot")), "{found:#?}");
+        let helpers = found.iter().filter(|s| s.contains("InitSite")).count();
+        assert_eq!(helpers, found.iter().filter(|s| s.starts_with("0 fn_entry attoInternalInitSite")).count(), "{found:#?}");
+    }
+
+    #[test]
+    fn a_program_without_hooks_is_refused() {
+        let source = include_str!("../tests/fixtures/reactive-branch.atto");
+        compile_ir(source).expect("plain compile");
+        let error = compile_ir_with_debug_probes(source, LibraryProfile::Hosted, None, true).unwrap_err();
+        assert!(error.contains("E_DEBUG_PROBES_PROFILE"), "{error}");
+    }
+
+    #[test]
+    fn every_turn_starts_with_an_empty_frame_list() {
+        let source = include_str!("../compiler/actor-init/native.atto");
+        let ir = compile_ir_with_debug_probes(source, LibraryProfile::Hosted, None, true).unwrap();
+        for entry in ["@atto_actor_init(", "@atto_actor_receive("] {
+            let body = ir.split(&format!("define void {entry}")).nth(1).unwrap().split("switch").next().unwrap();
+            assert!(body.contains("store ptr null, ptr @__atto_dbg_top"), "{entry}: {body}");
+        }
     }
 
     #[test]
