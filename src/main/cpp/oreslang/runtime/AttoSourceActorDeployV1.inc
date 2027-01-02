@@ -44,8 +44,8 @@ class DeployType {
             (void)std::from_chars(image.sha256.data(), image.sha256.data() + 16, value, 16);
         return value;
     }
-    AttoDeployStatusV1 route(const MailImage &stable, const MailImage &candidate, uint32_t share, RolloutMoves *moves = nullptr) {
-        return deployed(upgrade_rollout(context_, stable.id, candidate.id, share, salt(candidate), rollout_, name_, argument_, drain_, moves));
+    AttoDeployStatusV1 route(const MailImage &stable, const MailImage &candidate, uint32_t share, RolloutMoves *moves = nullptr, const uint64_t *lose = nullptr) {
+        return deployed(upgrade_rollout(context_, stable.id, candidate.id, share, salt(candidate), rollout_, name_, argument_, drain_, moves, false, lose));
     }
     bool canary_runs() const {
         const auto phase = canary_.view(type_).phase;
@@ -55,7 +55,7 @@ class DeployType {
         out = {};
         std::lock_guard<std::mutex> guard(context_.mailbox_mutex);
         for (const auto &[id, actor] : context_.actors) {
-            if (!actor.mail || actor.mail->type != type_ || actor.mail->ended || actor.mail->stopping || actor.mail->dropped)
+            if (!actor.mail || actor.mail->type != type_ || actor.mail->life.ended() || actor.mail->stopping || actor.mail->life.given_up())
                 continue;
             const auto &mail = *actor.mail;
             const bool chosen = candidate_ && rollout_chosen_locked(actor, salt(*candidate_), argument_, share_);
@@ -108,6 +108,21 @@ class DeployType {
             routing.moved_to_stable = moves.to_stable;
         }
         share_ = request.candidate_bps;
+        ++epoch_;
+        return ATTO_DEPLOY_OK;
+    }
+    // Also possible after an abort or a canary: an actor whose state was carried back
+    // keeps the one from before the upgrade until the stable code has proven itself.
+    AttoDeployStatusV1 restore(const AttoDeployRequestV1 &request, AttoDeployRoutingReceiptV1 &routing) {
+        if (request.expected_epoch != epoch_)
+            return ATTO_DEPLOY_STALE_EPOCH;
+        RolloutMoves moves;
+        if (const auto status = route(*stable_, candidate_ ? *candidate_ : *stable_, 0, &moves, &request.lose_changes); status != ATTO_DEPLOY_OK)
+            return refuse(status, std::move(moves.why));
+        routing.moved_to_stable = moves.to_stable;
+        routing.restored = moves.restored;
+        routing.carried = moves.carried;
+        share_ = 0;
         ++epoch_;
         return ATTO_DEPLOY_OK;
     }
@@ -232,6 +247,8 @@ class DeployType {
             return traffic(request, routing);
         if (request.kind == ATTO_DEPLOY_OP_COMPARE)
             return compare(request);
+        if (request.kind == ATTO_DEPLOY_OP_RESTORE)
+            return restore(request, routing);
         if (request.expected_epoch != epoch_)
             return ATTO_DEPLOY_STALE_EPOCH;
         return request.kind == ATTO_DEPLOY_OP_PROMOTE ? promote() : abort();
@@ -302,7 +319,7 @@ class DeployType {
         *out = {0, losses.receives - type.before_.receives, losses.messages - type.before_.messages};
         for (const auto &[id, actor] : type.context_.actors) {
             // A reserved actor that has not been spawned changes when it is.
-            if (!actor.mail || actor.mail->type != type.type_ || !actor.mail->spawned || actor.mail->ended || actor.mail->stopping || actor.mail->dropped)
+            if (!actor.mail || actor.mail->type != type.type_ || !actor.mail->life.spawned() || actor.mail->life.ended() || actor.mail->stopping || actor.mail->life.given_up())
                 continue;
             out->draining += actor.mail->adopted != actor.mail->generation || actor.mail->unread;
         }
