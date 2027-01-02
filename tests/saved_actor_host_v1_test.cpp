@@ -482,7 +482,7 @@ void the_report_shows_what_waits() {
     need(h.tell("c", "1", "one") == ATTO_SAVED_OK && h.run() == std::set<std::string>{"c"}, "c stops");
     need(measured(h, "shards") == 4 && measured(h, "keys_active") == 1 && measured(h, "keys_stopped") == 2, "keys");
     need(measured(h, "messages_waiting") == 2 && measured(h, "outputs_waiting") == 3 && measured(h, "removal_failing") == 0, "what waits");
-    need(measured(h, "messages_run_total") + measured(h, "key_stops_total") == 0, "the program itself is version 1, which no shard runs");
+    need(measured(h, "messages_run_total") == 2 && measured(h, "key_stops_total") == 2, "what the version did");
     // 4 accepted, 2 run, and the 3 outputs of a delivered
     need(measured(h, "save_seconds_count") == 9 && measured(h, "saves_failed_total") == 0, "saves");
     need(atto_saved_next_stopped(h.table, nullptr, &key) == ATTO_SAVED_STOPPED && std::string(key) == "b" && reason("the receive failed"), "the first");
