@@ -131,10 +131,10 @@ private:
         if (found == all_.end()) fail("UNKNOWN_JOURNAL");
         return static_cast<std::size_t>(found - all_.begin());
     }
-    /// The first attempt has the ID of the operation. So the same ID for something else is a
-    /// conflict, also in a command for one actor.
+    /// The first attempt has the ID of the operation. The others have a digest, because the ID
+    /// can already have the greatest length.
     static std::string name_of(const std::string& operation, std::size_t attempt) {
-        return attempt == 1 ? operation : operation + " (attempt " + std::to_string(attempt) + ")";
+        return attempt == 1 ? operation : "attempt " + hex(digest("atto-transaction-attempt-v1", operation, static_cast<std::int64_t>(attempt)));
     }
     /// The program can also use the name of an attempt as an operation ID. So they have
     /// different requests.
@@ -236,15 +236,23 @@ private:
             }
             if (old.decision != Decision::Cancelled) fail("STALE_EPOCH");  // From a node that is behind.
             if (old.receipt.reply == GIVEN_UP) return std::nullopt;
+            // The program that stored it can have ended before the others knew.
+            if (auto conflict = tell(all, home, operation, asked, OTHER_REFUSED)) return conflict;
             return refusal(all, old.receipt.reply);
         }
-        // If only one actor has to promise, that also finds out if it knows the ID. Otherwise
-        // ask before anything is stored. A later attempt has another ID than the operation.
-        if (fault || refused || number > 1 || all.size() > 2)
+        // The home has cancelled the first attempt, but another actor may not have heard of it.
+        // This one has another name, so that actor would accept the operation ID again.
+        if (number > 1) {
+            if (auto conflict = tell(all, home, operation, asked, GIVEN_UP)) return conflict;
+        } else if (fault || refused || all.size() > 2) {
+            // If only one actor has to promise, that also finds out if it knows the ID.
+            // Otherwise ask before anything is stored.
+            const TransactionName id{operation, request_digest(asked)};
             for (std::size_t i = 0; i < all.size(); ++i)
-                if (i != first && taken(all[i], {operation, request_digest(asked)}, asked)) return TransactionReply{Status::Conflict, i, "OPERATION_CONFLICT", {}};
+                if (i != first && use(all[i], id, asked) == Use::Other) return conflict_in(i);
+        }
         if (fault) return fault;
-        if (refused) return refuse(all, home, same);
+        if (refused) return refuse(all, home, same, operation, asked);
 
         // All others promise. Different actors, so they share the disk writes.
         std::vector<std::string> problems(all.size());
@@ -285,20 +293,38 @@ private:
         return reply;
     }
 
-    /// Whether the actor has used this operation ID for something else.
-    static bool taken(const One& one, const TransactionName& name, const Bytes& request) {
+    static TransactionReply conflict_in(std::size_t part) { return {Status::Conflict, part, "OPERATION_CONFLICT", {}}; }
+
+    /// What the actor knows about an operation ID. Other: it has used it for something else.
+    enum class Use { New, Same, Other };
+    static Use use(const One& one, const TransactionName& name, const Bytes& request) {
         try {
             (void)one.store().find_operation(one.stream(), one.part.epoch, name.operation, request);
-            return false;
+            return Use::New;
         } catch (const Error& error) {
             if (std::string_view(error.what()) != "OPERATION_CONFLICT") throw;
         }
         try {
-            return one.store().decision(one.stream(), name).decision == Decision::Committed;
+            const Decision old = one.store().decision(one.stream(), name).decision;
+            return old == Decision::None ? Use::New : old == Decision::Cancelled ? Use::Same : Use::Other;
         } catch (const Error& error) {
             if (std::string_view(error.what()) != "OPERATION_CONFLICT") throw;
-            return true;
+            return Use::Other;
         }
+    }
+    /// Every other actor stores that the operation ID is used. Only after the home has cancelled
+    /// the first attempt. An actor that has used the ID for something else came first, and then
+    /// the operation is a conflict, which nobody has heard otherwise: an answer that is for good
+    /// waits for this.
+    std::optional<TransactionReply> tell(const std::vector<One>& all, const One& home, const std::string& operation, const Bytes& asked, const Bytes& reply) const {
+        const TransactionName id{operation, request_digest(asked)};
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            if (&all[i] == &home) continue;
+            const Use before = use(all[i], id, asked);
+            if (before == Use::Other) return conflict_in(i);
+            if (before == Use::New) sure([&] { return all[i].store().cancel(all[i].stream(), all[i].part.epoch, id, reply); });
+        }
+        return std::nullopt;
     }
 
     void prepare(std::vector<One>& all, const One& home, std::vector<std::string>& problems) const {
@@ -395,7 +421,7 @@ private:
     }
 
     /// At least one actor said no. That is the answer for good.
-    TransactionReply refuse(std::vector<One>& all, One& home, const TransactionName& name) const {
+    TransactionReply refuse(std::vector<One>& all, One& home, const TransactionName& name, const std::string& operation, const Bytes& asked) const {
         Bytes reply = REFUSED;
         for (const One& one : all) {
             if (!Machine::refused(one.part.append.reply)) continue;
@@ -409,8 +435,7 @@ private:
             return ended(all, static_cast<std::size_t>(&home - all.data()), error.what());
         }
         if (probe_) probe_("after-decision", name.operation);
-        // So that they also know the operation ID. The answer does not depend on it.
-        follow(all, home, [&](One& one) { one.store().cancel(one.stream(), one.part.epoch, name, OTHER_REFUSED); });
+        if (auto conflict = tell(all, home, operation, asked, OTHER_REFUSED)) return std::move(*conflict);
         return refusal(all, reply);
     }
     static TransactionReply refusal(const std::vector<One>& all, const Bytes& stored) {

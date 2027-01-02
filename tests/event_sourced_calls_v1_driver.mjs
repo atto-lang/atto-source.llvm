@@ -84,6 +84,7 @@ export async function start(db = fresh('.db'), most = 1024) {
     submit: (operation, command) => raw(list('submit', operation, command)),
     commit: (operation, ...commands) => raw(list('commit', operation, ...commands)),
     fail: (times = 3, skip = 0) => child.stdin.write(`fail ${times} ${skip}\n`),
+    busy: step => child.stdin.write(`busy ${step}\n`),
     lose: step => child.stdin.write(`lose ${step}\n`),
     // All of them in one call.
     together: async requests => {

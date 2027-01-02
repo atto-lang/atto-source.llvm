@@ -3,6 +3,7 @@
 // The answer is in hex too. "fail N SKIP" makes N commits end with an error, after they are stored, and SKIP good ones come first.
 // "lose N" makes SQLite undo everything at the end of the Nth step of a shared commit. "together N" answers
 // the next N requests in one call, and "commits" gives the number of commits until now.
+// "busy N" makes the Nth promise or cancellation from now fail, and nothing of it is stored.
 // "stop WHEN N" ends the program the Nth time that it gets to this step of a transaction.
 #include <sqlite3.h>
 
@@ -31,6 +32,15 @@ static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, cha
 
 using namespace atto::event_sourced_v1;
 
+// As a group of computers that has no majority at the moment.
+static int busy = 0;
+struct Journal : Store {
+    using Store::Store;
+    static void ask() { if (busy && --busy == 0) fail("NO_MAJORITY"); }
+    Settled prepare(const Part& part, const Bytes& home) override { return ask(), Store::prepare(part, home); }
+    Receipt cancel(const Bytes& stream, std::int64_t epoch, const TransactionName& name, const Bytes& reply) override { return ask(), Store::cancel(stream, epoch, name, reply); }
+};
+
 int main(int count, char** args) {
     if (count < 4) return 64;
     std::vector<const Program*> programs;
@@ -43,7 +53,7 @@ int main(int count, char** args) {
     std::vector<Storage*> journals;
     std::istringstream files(args[1]);
     for (std::string file; std::getline(files, file, ',');) {
-        stores.push_back(std::make_unique<Store>(file, "default", true));
+        stores.push_back(std::make_unique<Journal>(file, "default", true));
         journals.push_back(stores.back().get());
     }
     std::string stop;
@@ -57,6 +67,10 @@ int main(int count, char** args) {
     for (std::string line; std::getline(std::cin, line);) {
         if (line.rfind("fail ", 0) == 0) {
             std::istringstream(line.substr(5)) >> failures >> skipped;
+            continue;
+        }
+        if (line.rfind("busy ", 0) == 0) {
+            busy = std::stoi(line.substr(5));
             continue;
         }
         if (line.rfind("lose ", 0) == 0) {

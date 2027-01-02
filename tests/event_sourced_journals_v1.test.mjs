@@ -126,7 +126,10 @@ describe('transactions between journals', {concurrency: 4, timeout: 300_000}, ()
         }
         const empty = first === 'home' && !decided; // The home paid something else in between.
         const answer = amount === 101 ? list('refused', '', 2, 'insufficient funds') : empty ? list('refused', '', 2, 'insufficient funds') : done;
-        if (first !== 'nobody') for (let i = 0; i < 2; ++i) assert.equal(await next.commit('t', ...transfer), answer, where);
+        if (first !== 'nobody') {
+          for (let i = 0; i < 2; ++i) assert.equal(await next.commit('t', ...transfer), answer, where);
+          for (const key of [a, b, c]) assert.equal(await next.submit('t', account(key, ...deposit(50))), list('conflict', ''), where);
+        }
         else for (const key of [a, b, c]) assert.equal(await next.submit('look', account(key, ...withdraw(1000))), poor, where);
         const all = balances(files), sum = all[a] + all[b] + all[c];
         const spent = first === 'home' && !moved ? 41 : first === 'other' && moved ? 101 : 0;
@@ -138,6 +141,52 @@ describe('transactions between journals', {concurrency: 4, timeout: 300_000}, ()
         assert.equal(await next.close(), 0);
       }
     })));
+  });
+
+  test('after a try that was given up, every actor still knows the operation ID', async () => {
+    const conflict = list('conflict', ''), unavailable = /^11:unavailable.*NO_MAJORITY$/, id = 't'.repeat(128); // the longest
+    const used = async (bank, ...keys) => { for (const key of keys) assert.equal(await bank.submit(id, account(key, ...deposit(50))), conflict, key); };
+    await Promise.all([1, 2, 3].map(async step => {
+      // One of the others cannot promise. In between, nobody has changed.
+      const files = three(), bank = await opened(files, a, b, b2, c);
+      const transfer = [account(a, ...withdraw(3)), account(b, ...deposit(1)), account(b2, ...deposit(1)), account(c, ...deposit(1))];
+      for (let i = 0; i < 3; ++i) {
+        bank.busy(step);
+        assert.match(await bank.commit(id, ...transfer), unavailable);
+        assert.deepEqual(waiting(files), []);
+      }
+      for (let i = 0; i < 2; ++i) assert.equal(await bank.commit(id, ...transfer), done);
+      await used(bank, a, b, b2, c);
+      assert.deepEqual(balances(files), {[a]: 97, [b]: 101, [b2]: 101, [c]: 101});
+      // The names of the later tries, computed here.
+      const names = [2, 3, 4].map(n => `attempt ${digest('atto-transaction-attempt-v1', id, u64(n)).toString('hex')}`);
+      for (const file of files) {
+        const later = new Set(sql(file, "SELECT operation FROM operations WHERE operation LIKE 'attempt %'").map(one => one.operation));
+        assert(later.size > 0 && [...later].every(name => names.includes(name)), [...later].join());
+      }
+      assert.equal(await bank.close(), 0);
+    }));
+    await Promise.all([1, 2, 3, 4].map(async step => {
+      // The answer is no, and the home or one of the others cannot store it.
+      const files = three(), bank = await opened(files, a, b, b2, c);
+      const transfer = [account(a, ...withdraw(101)), account(b, ...deposit(99)), account(b2, ...deposit(1)), account(c, ...deposit(1))];
+      bank.busy(step);
+      assert.match(await bank.commit(id, ...transfer), unavailable);
+      for (let i = 0; i < 2; ++i) assert.equal(await bank.commit(id, ...transfer), poor);
+      await used(bank, a, b, b2, c);
+      assert.equal(await bank.close(), 0);
+    }));
+    // An actor that had not heard of it has used the ID. Then that came first.
+    for (const amount of [3, 101]) {
+      const files = three(), bank = await opened(files, a, b, c);
+      const transfer = [account(a, ...withdraw(amount)), account(b, ...deposit(amount - 1)), account(c, ...deposit(1))];
+      bank.busy(amount === 3 ? 2 : 3);
+      assert.match(await bank.commit(id, ...transfer), unavailable);
+      assert.equal(await bank.submit(id, account(c, ...deposit(50))), done);
+      for (let i = 0; i < 3; ++i) assert.equal(await bank.commit(id, ...transfer), conflict);
+      assert.deepEqual(balances(files), {[a]: 100, [b]: 100, [c]: 150});
+      assert.equal(await bank.close(), 0);
+    }
   });
 
   test('a disk write that fails leaves no half transfer and no wrong answer', async () => {
