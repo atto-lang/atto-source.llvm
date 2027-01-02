@@ -37,17 +37,17 @@ define actor Counter implements Counting as
     end
   }
 end
-susp fnc talk(int from): Result<int, RequestError> {
+susp fnc talk(int first): Result<int, RequestError> {
   val idle = await spawn Counter(2);
-  val (started, running) = (await idle.call(new Start(from)))?;
+  val (started, running) = (await idle.call(new Start(first)))?;
   val (sum, more) = (await running.call(new Add(1)))?;
   val (text, ended) = (await more.call(new Finish(0)))?;
   ended.complete_protocol();
   return Ok(sum);
 }
-susp fnc many(int from, int times): int {
+susp fnc many(int first, int times): int {
   let int last = 0;
-  for (let int i = 0; i < times; set i <- i + 1) { val r = await talk(from); set last <- r.unwrap(); }
+  for (let int i = 0; i < times; set i <- i + 1) { val r = await talk(first); set last <- r.unwrap(); }
   return last;
 }
 pub susp fnc main(): int {

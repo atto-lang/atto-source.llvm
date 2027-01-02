@@ -1,5 +1,5 @@
 // expect: E_STATE: actor state fields are
-// Nor an object in the state.
+// Not supported here yet, also not inside an object.
 define class Add implements UnaryRequest<int> as pub val int n; end
 define actor Adder receives Add sends int as
   receive(ActorMail<Add> mail): void { mail.respond_with(mail.value.n + 2).unwrap(); }

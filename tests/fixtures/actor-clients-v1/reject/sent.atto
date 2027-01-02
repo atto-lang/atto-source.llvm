@@ -1,5 +1,5 @@
 // expect: E_TYPE: unsupported ActorMail payload
-// The handle of a request actor cannot be sent to another actor.
+// Not supported here yet. The runtime lets only the turn that started a request actor use it.
 define class Add implements UnaryRequest<int> as pub val int n; end
 define actor Adder receives Add sends int as
   receive(ActorMail<Add> mail): void { mail.respond_with(mail.value.n + 2).unwrap(); }
