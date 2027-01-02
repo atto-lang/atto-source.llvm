@@ -406,6 +406,7 @@ void mail_expire_drains(OresSourceRootContextV1 &context) {
             mail.drain_deadline = now + context.config.actor_drain_ns;
         if (!mail.move && now >= mail.drain_deadline && mail.drain_cancel && !mail.cancelling) {
             mail.cancelling = true;
+            mail_boundary_route_locked(mail);
             mail.drain_deadline = now + context.config.actor_drain_ns;
             mail_kick_locked(context, actor);
         }

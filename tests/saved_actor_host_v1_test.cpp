@@ -726,6 +726,23 @@ void deploys_change_the_version() {
     Host h(file, 4, "", "Ledger", false);
     need(h.open("") == ATTO_SAVED_ERROR && reason("history is gone"), "without the store it does not");
 }
+/// The new version may have the cure. Until the end the message waits, as it could fail there too.
+void keys_that_stopped_go_on_after_a_promote() {
+    for (const bool canary : {false, true}) {
+        Host h(new_file(), 4, "", "Ledger", false);
+        Endpoint atto;
+        h.deploy = atto.control;
+        need(h.open("") == ATTO_SAVED_OK && h.tell("k", "1", "one") == ATTO_SAVED_OK && h.tell("other", "1", "one") == ATTO_SAVED_OK && h.run().empty(), "a table");
+        another_program_saves(h.file, "k", "x");
+        need(h.tell("k", "2", "two") == ATTO_SAVED_OK && h.run() == std::set<std::string>{"k"}, "it stops on the old version");
+        need(atto.stage("V2") == 0 && (canary ? atto.change("canary-start", "10000\t1,60000,0") : atto.change("traffic", "10000")) == 0, atto.reply);
+        need(h.tell("other", "2", "two") == ATTO_SAVED_OK && h.run().empty() && atto_saved_key(h.table, "k") == ATTO_SAVED_STOPPED, "it waits while the new one is tried");
+        need(canary ? atto.becomes("canary", "promoted") : atto.change("promote") == 0, atto.reply);
+        need(h.run().empty() && atto_saved_key(h.table, "k") == ATTO_SAVED_OK, "it goes on with the new version");
+        is(h.file, "k", "start,one,two, 2 0 v2", 0, renamed);
+        need(atto.ask("inspect") == 0 && atto.field("stable_unhealthy") == "0", atto.reply);
+    }
+}
 /// The process ends while some shards try a version, which only its own block can take back.
 void a_deploy_that_was_cut_short() {
     for (const auto &store : {std::string(), socket_directory + "/cut" + carriers}) {
@@ -960,6 +977,7 @@ int main(int argc, char **argv) {
     old_receipts_are_removed();
     processes_share_the_shards();
     deploys_change_the_version();
+    keys_that_stopped_go_on_after_a_promote();
     a_deploy_that_was_cut_short();
     a_deploy_that_cannot_start_keys();
     arrays_and_enums();

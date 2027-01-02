@@ -99,7 +99,8 @@ class SavedDeploy {
             return ATTO_DEPLOY_BUSY;
         if (const auto left = moving())
             return refuse(ATTO_DEPLOY_BUSY, std::to_string(left) + " shards still run a message of the old version");
-        stable_ = candidate_;
+        // Not earlier: a message that no version can run would end a canary that is not at fault.
+        (void)table_->retry(std::exchange(stable_, candidate_));
         return settled();
     }
     AttoDeployStatusV1 abort() {
