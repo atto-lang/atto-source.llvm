@@ -1,9 +1,6 @@
 --- a/src/nominal_array_lifetime.rs
 +++ b/src/nominal_array_lifetime.rs
-@@ -327,5 +327,8 @@
-         op,
--        CliOp::Nio(NioOp::Sleep | NioOp::ReadText | NioOp::WriteText)
-+        CliOp::Nio(NioOp::Sleep | NioOp::ReadText | NioOp::WriteText | NioOp::DurableCall)
+@@ -331,3 +331,6 @@
              | CliOp::Write(..)
 +            | CliOp::MailSpawn(..)
              | CliOp::MailSend(..)

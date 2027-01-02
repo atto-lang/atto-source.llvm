@@ -10,10 +10,10 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-/* Android ends a process that makes a system call its filter does not know, and
- * versions before 12 do not know openat2. There a path is opened one folder at a time. */
+/* Where there is no openat2, a path is opened one folder at a time: on macOS and iOS, and on
+ * Android, which ends a process that makes a system call its filter does not know (before 12). */
 #ifndef ATTO_FS_STEPWISE
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
 #define ATTO_FS_STEPWISE 1
 #else
 #define ATTO_FS_STEPWISE 0
@@ -25,17 +25,12 @@
 #include <sys/syscall.h>
 #endif
 #include <sys/random.h>
-#elif defined(__APPLE__)
-#ifndef O_RESOLVE_BENEATH
-#error "needs a macOS SDK with O_RESOLVE_BENEATH"
-#endif
-#else
-#error "needs a kernel that keeps path resolution beneath a folder"
+#elif !defined(__APPLE__)
+#error "only for Linux, Android, macOS and iOS"
 #endif
 
-/* This implementation targets Linux openat2 and the macOS O_RESOLVE_BENEATH,
- * NOT portable UNIX: the kernel has to do the confinement, in one step.
- * Android is the exception, see ATTO_FS_STEPWISE.
+/* This implementation targets Linux openat2, where the kernel does the confinement in one
+ * step, and the systems of ATTO_FS_STEPWISE. NOT portable UNIX.
  * Resolve policy closes symlinks, magic links and bind/mount traversal.
  * It does not sandbox native code that can directly issue syscalls. */
 static int valid_rel(const char *text) {
@@ -136,34 +131,20 @@ static int authorized(atto_fs_broker *b, uint64_t tenant, uint64_t generation,
     if (!matches(allow, path) || denies(deny, path)) return -EACCES;
     return 0;
 }
-#if defined(__APPLE__) || ATTO_FS_STEPWISE
+#if ATTO_FS_STEPWISE
+/* To go through a folder, a user need not be allowed to list it. */
+#ifdef __APPLE__
+enum { THROUGH = O_SEARCH };
+#else
+enum { THROUGH = O_PATH | O_DIRECTORY };
+#endif
 static int same_device(int root_fd, int fd) {
     struct stat root, st;
     return fstat(root_fd, &root) == 0 && fstat(fd, &st) == 0 && root.st_dev == st.st_dev;
 }
 #endif
-#if defined(__APPLE__)
-static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
-    const int fd = openat(root_fd, path, flags | O_CLOEXEC | O_RESOLVE_BENEATH | O_NOFOLLOW_ANY, mode);
-    if (fd < 0) return errno == ENOTCAPABLE ? -EXDEV : -errno;
-    if (!same_device(root_fd, fd)) { (void)close(fd); return -EXDEV; }
-    return fd;
-}
-/* A kernel that does not know a flag of open ignores it, so ask for what it must refuse. */
-static int confines(int root_fd) {
-    const int fd = openat(root_fd, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_RESOLVE_BENEATH);
-    if (fd < 0) return errno == ENOTCAPABLE;
-    (void)close(fd);
-    return 0;
-}
 static int random_bytes(unsigned char *out, size_t length) {
-    arc4random_buf(out, length);
-    return 1;
-}
-#else
-static int confines(int root_fd) { (void)root_fd; return 1; } /* an old kernel has no openat2 at all */
-static int random_bytes(unsigned char *out, size_t length) {
-#ifdef __ANDROID__ /* which has getrandom only since version 9 */
+#if defined(__ANDROID__) || defined(__APPLE__) /* Android has getrandom only since version 9 */
     arc4random_buf(out, length);
     return 1;
 #else
@@ -180,7 +161,7 @@ static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
     for (;;) {
         const size_t n = strcspn(path, "/");
         const int last = path[n] == '\0';
-        const int how = last ? flags : O_RDONLY | O_DIRECTORY;
+        const int how = last ? flags : THROUGH;
         memcpy(name, path, n);
         name[n] = '\0';
         int fd = openat(folder, name, how | O_CLOEXEC | O_NOFOLLOW, mode);
@@ -208,7 +189,6 @@ static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
     return (int)fd;
 }
 #endif
-#endif
 int atto_fs_broker_init(atto_fs_broker *out, const char *trusted_root,
                         const atto_fs_policy *policy) {
     if (!out) return -EINVAL;
@@ -226,7 +206,6 @@ int atto_fs_broker_init(atto_fs_broker *out, const char *trusted_root,
         (void)close(fd);
         return -err;
     }
-    if (!confines(fd)) { (void)close(fd); return -ENOTSUP; }
     /* No guest supplied root path; host has to validate its directory origin. */
     int gate_code = pthread_mutex_init(&out->gate, NULL);
     if (gate_code) { (void)close(fd); return -gate_code; }

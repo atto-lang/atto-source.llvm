@@ -1,13 +1,6 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_nio.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_nio.rs
-@@ -7,10 +7,11 @@
- /// name, the operation and that file. Everybody else calls the file.
--const HOST_OPERATIONS: [(&str, &str, &str); 2] = [
-+const HOST_OPERATIONS: [(&str, &str, &str); 3] = [
-     ("host_fs", "read_text", "atto.std/fs"),
-     ("host_fs", "write_text", "atto.std/fs"),
-+    ("host_actors", "call", "atto.std/distributed/transaction"),
- ];
+@@ -15,5 +15,5 @@
  
 -pub(crate) const NIO_PAIR_SCHEMA: i64 = (1 << 25) + 8;
 +pub const NIO_PAIR_SCHEMA: i64 = (1 << 25) + 8;
@@ -15,35 +8,8 @@
 -pub(crate) enum BytesOp {
 +pub enum BytesOp {
      Empty,
-@@ -30,3 +31,3 @@
+@@ -33,3 +33,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum NioOp {
 +pub enum NioOp {
      Listen,
-@@ -41,2 +42,4 @@
-     WriteText,
-+    /// Commands for event-sourced actors, and the answer, both as text.
-+    DurableCall,
-     /// The result type of the joined thread.
-@@ -117,3 +120,7 @@
-             }
--            self.uses_files = true;
-+            if alias == "host_fs" {
-+                self.uses_files = true;
-+            } else {
-+                self.uses_durable_calls = true;
-+            }
-         }
-@@ -129,2 +136,7 @@
-                 &[Ty::Text, Ty::Text],
-+            ),
-+            ("host_actors", "call") => (
-+                Ty::NioFuture(NioOp::DurableCall),
-+                CliOp::Nio(NioOp::DurableCall),
-+                &[Ty::Text],
-             ),
-@@ -283,3 +295,3 @@
-             NioOp::Read => Ty::Bytes,
--            NioOp::ReadText => Ty::Text,
-+            NioOp::ReadText | NioOp::DurableCall => Ty::Text,
-             NioOp::Write | NioOp::Close | NioOp::Sleep | NioOp::WriteText => Ty::Void,

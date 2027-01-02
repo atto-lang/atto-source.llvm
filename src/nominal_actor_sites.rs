@@ -1,9 +1,10 @@
 //! `--emit-debug-nominal-object-v1`: the ordinary program, except that each
-//! spawn, send and failure of a general actor tells the runtime which statement it is
-//! (docs/ACTOR_EVENTS_V1.md), and the atto-coverage v1 map of those statements.
+//! spawn, send, failure, caught failure and wait of a general actor or of `main`
+//! tells the runtime which statement it is (docs/ACTOR_EVENTS_V1.md), and the
+//! atto-coverage v1 map of those statements.
 //! The map names the object and not its IR, because that is what the build
 //! receipt of a linked program names.
-use super::{emit, emit_with, Counters};
+use super::{emit, emit_with, Counters, SiteRow};
 use crate::nominal_frontend::{actor_sites, parse, parse_covered, CoverSite};
 use crate::sha256::{hex_digest, sha256};
 use cranelift_module::{DataDescription, Linkage, Module};
@@ -34,7 +35,7 @@ fn lower(source: &str, unit: &str) -> Result<Sited, String> {
     if emit_with(&program, false, |_| Ok(Counters::Skipped))? != plain {
         return Err("E_COVERAGE_INVENTORY: sites changed the program (compiler bug)".into());
     }
-    let sites = inventory.sites;
+    let (sites, says) = (inventory.sites, inventory.says);
     let mut order: Vec<usize> = actor_sites(&program, &sites)?
         .into_iter()
         .map(|site| site as usize)
@@ -46,10 +47,16 @@ fn lower(source: &str, unit: &str) -> Result<Sited, String> {
     if order.windows(2).any(|w| sites[w[0]].key == sites[w[1]].key) {
         return Err("E_DEBUG_UNSUPPORTED: two functions share a name and arity".into());
     }
-    let mut rows = vec![None; sites.len()];
+    let mut rows: Vec<_> = sites
+        .iter()
+        .map(|site| match site.is_catch() {
+            true => SiteRow::Catch,
+            false => SiteRow::None,
+        })
+        .collect();
     let mut list = format!("atto-actor-sites-v1\n{}\n", hex_digest(source.as_bytes()));
     for (row, &at) in order.iter().enumerate() {
-        rows[at] = Some(row as u32);
+        rows[at] = SiteRow::Statement(row as u32);
         let site = &sites[at];
         list += &format!("{unit}::{}\t{}\t{}\n", site.key, site.line, site.column);
     }
@@ -62,7 +69,7 @@ fn lower(source: &str, unit: &str) -> Result<Sited, String> {
         let mut data = DataDescription::new();
         data.define(digest.into());
         module.define_data(list, &data).map_err(|e| e.to_string())?;
-        Ok(Counters::Sites(list, &rows))
+        Ok(Counters::Sites(list, &rows, says))
     })?;
     let mut sites: Vec<_> = sites.into_iter().map(Some).collect();
     let sites = order.iter().filter_map(|&at| sites[at].take()).collect();
@@ -97,7 +104,7 @@ pub(crate) fn compile(source: &str, unit: &str, output: &Path) -> Result<String,
         .output()
         .map_err(|e| format!("E_CLANG: {e}"))?;
     let config = format!(
-        "atto-debug-config-v1;mode=actor-sites;backend=atto-source.llvm;target=native-nominal-object;site-keys=checked-ordinal-v1;site-abi=atto_source_mail_site_v1;clang-o2={}",
+        "atto-debug-config-v1;mode=actor-sites;backend=atto-source.llvm;target=native-nominal-object;site-keys=checked-ordinal-v1;site-abi=atto_source_mail_site_v1,atto_source_mail_fault_v1,atto_source_mail_caught_v1,atto_source_mail_wait_v1;clang-o2={}",
         hex_digest(&version.stdout)
     );
     let compiler = std::env::current_exe().map_err(|e| format!("E_OUTPUT: {e}"))?;
@@ -125,7 +132,7 @@ pub(crate) fn compile(source: &str, unit: &str, output: &Path) -> Result<String,
 /// `--instrument-capabilities` of this command (schema
 /// atto.tool-hooks.capabilities.v1). `oreslang-llvmc` has a manifest of its own.
 pub(crate) fn capabilities() -> String {
-    const UNSUPPORTED: [&str; 23] = [
+    const UNSUPPORTED: [&str; 18] = [
         "fn.enter",
         "fn.exit.normal",
         "fn.exit.throw",
@@ -137,11 +144,6 @@ pub(crate) fn capabilities() -> String {
         "call",
         "alloc",
         "free",
-        "task.suspend",
-        "task.resume",
-        "error.throw",
-        "error.raise",
-        "error.catch",
         "error.recover",
         "cleanup.defer",
         "cleanup.finally",
@@ -158,7 +160,12 @@ pub(crate) fn capabilities() -> String {
     "actor.receive": {partial},
     "actor.exit": {partial},
     "actor.restart": {partial},
-    "fn.exit.panic": {partial}"#
+    "fn.exit.panic": {partial},
+    "task.suspend": {partial},
+    "task.resume": {partial},
+    "error.throw": {partial},
+    "error.raise": {partial},
+    "error.catch": {supported}"#
     );
     for hook in UNSUPPORTED {
         hooks += &format!(",\n    \"{hook}\": \"unsupported\"");
@@ -169,7 +176,7 @@ pub(crate) fn capabilities() -> String {
   "backend": "atto-source.llvm",
   "compiler_version": "{}",
   "contract": "atto.tool-hooks.v1",
-  "scope": "atto-llvm, nominal programs; index and coverage belong to oreslang-llvmc, which has its own manifest; an object for debugging (--emit-debug-nominal-object-v1) names the statement of each spawn and send, and the statement and reason of each failure of an actor, in the actor events that the native runtime records on request, and atto-debugger adds the identity of the build; it takes one source without imports, and refuses what nominal coverage refuses; receives, restarts and ends name the actor but no site, and there are no events for failures in main, for suspend or for resume; no profiler or tracer probes are emitted",
+  "scope": "atto-llvm, nominal programs; index and coverage belong to oreslang-llvmc, which has its own manifest; an object for debugging (--emit-debug-nominal-object-v1) names the statement of each spawn and send, the statement and reason of each failure of an actor or of main, where such a failure is caught, and where an actor or main waits, in the actor events that the native runtime records on request, and atto-debugger adds the identity of the build; it takes one source without imports, and refuses what nominal coverage refuses; receives, restarts and ends name the actor but no site, and the waits of a task are not recorded; no profiler or tracer probes are emitted",
   "flags": {{"debugger": "--emit-debug-nominal-object-v1 SOURCE.atto UNIT MAP.json -o OUTPUT.o"}},
   "tools": {{
     "index": {{"modes": [], "level": "L0"}},

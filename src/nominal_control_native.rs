@@ -85,7 +85,7 @@ const FAULTS: [(i64, &str); 5] = [
 ];
 
 /// Why a statement fails, for atto_source_mail_fault_v1 in an object for
-/// debugging. Such an object has no code that could catch the failure.
+/// debugging. Code that catches the failure says so with `caught`.
 #[derive(Clone, Copy)]
 pub(super) enum Reason {
     Throw = 1,
@@ -304,6 +304,8 @@ impl<'b> Lower<'_, 'b> {
         self.builder.ins().brif(status, failed, &[], normal, &[]);
         self.builder.switch_to_block(failed);
         self.builder.seal_block(failed);
+        // Counts only if the callee did not say it: an operation of the host.
+        self.failure(Reason::Other);
         let next = self.builder.create_block();
         let thrown = self
             .builder
@@ -548,6 +550,7 @@ pub(super) trait Control<'a, 'b: 'a> {
         core.builder.ins().jump(join, &[BlockArg::Value(result)]);
         core.builder.switch_to_block(thrown);
         core.builder.seal_block(thrown);
+        core.caught();
         let error = core.builder.block_params(thrown)[0];
         let error = core.caught_error(error)?;
         let err = constant(core.builder, 0);
