@@ -34,7 +34,14 @@ fn refuse(body: &str) {
         Ok(_) => panic!("accepted: {body}"),
         Err(error) => error.to_string(),
     };
-    let ownership = ["loan", "borrow", "moved", "E_MOVED", "E_BORROW"];
+    let ownership = [
+        "loan",
+        "borrow",
+        "moved",
+        "owner move",
+        "E_MOVED",
+        "E_BORROW",
+    ];
     assert!(
         ownership.iter().any(|word| error.contains(word)),
         "{body}\n{error}"
@@ -270,4 +277,29 @@ fn a_loop_over_a_borrowed_array_keeps_it_lent() {
     refuse(&format!(
         "{numbers} for (val x of a) {{ set n <- n + x; }} b.add(3); return n + a[0];"
     ));
+}
+
+#[test]
+fn the_step_of_a_for_starts_where_the_body_ends() {
+    // The body fills `a` again, so the step may use it.
+    accept(
+        "let mut a = new Box(4); let int n = eat(take! a); \
+         for (let int i = 0; i < 3; set i <- i + show(a)) { set a <- new Box(1); n = n + 10; } return n;",
+        34,
+    );
+    // A `continue` can skip that.
+    refuse(
+        "let mut a = new Box(4); let int n = eat(take! a); \
+         for (let int i = 0; i < 3; set i <- i + show(a)) { if n > 20 { continue; } set a <- new Box(1); } return n;",
+    );
+    // The step runs again after the next body.
+    refuse(
+        "let mut a = new Box(4); let int n = 0; \
+         for (let int i = 0; i < 3; set i <- i + eat(take! a)) { n = n + 1; } return n;",
+    );
+    // `c` borrows `b` when the step runs.
+    refuse(
+        "let mut a = new Box(4); let mut b = new Box(5); let int n = 0; let c <- a; \
+         for (let int i = 0; i < 3; set n <- n + show(c)) { i = i + 1; set c <- b; b.grow(); } return n;",
+    );
 }
