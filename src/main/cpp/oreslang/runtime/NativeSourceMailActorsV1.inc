@@ -870,6 +870,16 @@ void mail_report_lost(const OresSourceRootContextV1 &context, const LocalActor &
     if (lost)
         mail_report(context, actor, "lost " + std::to_string(lost) + (lost == 1 ? " message" : " messages") + " that it had not received");
 }
+// What the actors left behind because main failed or the program was stopped. No
+// actor runs any more.
+void mail_report_unhandled(const OresSourceRootContextV1 &context) {
+    const auto count = context.mail_unhandled;
+    if (!count || context.stdio[2] < 0)
+        return;
+    const std::string text = std::to_string(count) + (count == 1 ? " message was" : " messages were") + " not handled, because " +
+                             (context.cancellation.load(std::memory_order_acquire) ? "the program was stopped\n" : "main failed\n");
+    (void)!::write(context.stdio[2], text.data(), text.size());
+}
 void mail_publish(OresSourceRootContextV1 &context, LocalActor &sender) {
     std::map<const LocalActor *, size_t> lost;
     std::unique_lock<std::mutex> guard(context.mailbox_mutex);
@@ -878,6 +888,8 @@ void mail_publish(OresSourceRootContextV1 &context, LocalActor &sender) {
             wipe(message.payload);
             if (target->termination_failed)
                 ++lost[target];
+            else if (context.retiring)
+                ++context.mail_unhandled;
             continue;
         }
         --target->mail->reserved;
@@ -1159,6 +1171,8 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     std::unique_lock<std::mutex> guard(context.mailbox_mutex);
     ATTO_BOUNDARY(mail, over(mail.name, failed));
     const auto lost = failed ? mail.inbox.size() : 0;
+    if (!failed && context.retiring && !mail.lane && !mail.hidden) // the file of a saved actor still has its mail
+        context.mail_unhandled += mail.inbox.size();
     mail_stop_children_locked(context, mail);
     if (!mail.dropped) // a slot that was never spawned did nothing
         mail_event(context, &actor, mail.code.image.get(), mail.forced && !failed ? MailEventKind::cancel : MailEventKind::stop);
