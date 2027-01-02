@@ -280,6 +280,19 @@ public:
         }
         return std::nullopt;
     }
+    /// The `default` entry of a `[package]` manifest, or an empty string.
+    /// Nothing for an older project manifest, which has no folder namespaces.
+    static std::optional<std::string> package_default_entry(const std::filesystem::path& directory) {
+        const auto marker = project_root_import_detail::package_manifest_in(directory);
+        if (marker.empty()) return std::nullopt;
+        const auto manifest = tables(read_manifest(marker));
+        if (!manifest.count("package")) return std::nullopt;
+        const auto& namespaces = table(manifest, "namespaces");
+        const auto entry = namespaces.find("default");
+        if (entry == namespaces.end()) return std::string();
+        const auto source = quoted(entry->second);
+        return source.empty() || source.back() != '/' ? source : source + "namespace.atto";
+    }
     bool is_dependency_source(const std::filesystem::path& source) const {
         const auto* package = owner(source);
         return package && package->name != root_name_;

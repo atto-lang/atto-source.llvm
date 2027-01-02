@@ -5,6 +5,11 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* The lowest stack address that compiled code may reach on the calling thread,
+ * or 0 when it is not known. Compiled code asks on every entry from native code
+ * and refuses a call that would go below it. The room under it is for the
+ * runtime and system functions that the last call may use. */
+uint64_t atto_native_stack_limit_v1(void);
 /* Compiler-only scalar record storage (immutable by default, or a checked
  * writable-field mask for mutable scalar collection elements).
  * Handles carry invocation generation

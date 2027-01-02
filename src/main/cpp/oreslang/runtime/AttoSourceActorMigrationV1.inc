@@ -5,7 +5,8 @@
 // starts no new receive (drain); its new state is built in a second heap while
 // the old one stays as it is (copy); then code and heap change together
 // (switch). If anything goes wrong before the switch, the actor keeps its old
-// code and its old heap.
+// code and its old heap. What is kept after the switch is in
+// AttoSourceActorTrialV1.inc.
 bool same_text(const char *left, uint64_t left_bytes, const char *right, uint64_t right_bytes) {
     return left_bytes == right_bytes && (!left_bytes || std::memcmp(left, right, left_bytes) == 0);
 }
@@ -104,7 +105,7 @@ std::optional<MailPlan> mail_plan(const MailImage &from, const MailImage &to, si
     const auto a = mail_position(from, type), b = mail_position(to, type);
     // The elements of an array are not in the cells that a plan moves.
     for (const auto *each : {from.descriptors[a], to.descriptors[b]})
-        if (std::count(each->state_kinds, each->state_kinds + each->state_count, uint64_t{ORES_SOURCE_MAIL_STATE_ARRAY}))
+        if (std::any_of(each->state_kinds, each->state_kinds + each->state_count, mail_is_array))
             return std::nullopt;
     const auto &old_schema = from.schemas[a], &new_schema = to.schemas[b];
     for (uint64_t i = 0; i < new_schema.migration_count; ++i)
@@ -201,7 +202,7 @@ size_t mail_drop_unread_locked(OresSourceRootContextV1 &context, MailActor &mail
 void mail_plan_route_locked(OresSourceRootContextV1 &context, MailActor &mail) {
     const bool waiting = mail.moving || mail.unread;
     mail.unread = mail_unread_locked(context, mail);
-    mail.moving = mail.adopted != mail.generation && &mail_source_locked(mail) != mail.route.image.get();
+    mail.moving = mail.adopted != mail.generation && (mail.restoring || &mail_source_locked(mail) != mail.route.image.get());
     if (!waiting || (!mail.moving && !mail.unread))
         mail.cancelling = false;
     if (!mail.moving && !mail.unread)
@@ -219,19 +220,36 @@ void mail_refuse_move_locked(OresSourceRootContextV1 &context, LocalActor &actor
         mail.route = mail.code;
         mail.adopted = generation;
         mail.previous = 0;
+        mail.restoring = false;
+        mail.may_lose = 0;
     }
     mail_plan_route_locked(context, mail);
+}
+#include "AttoSourceActorTrialV1.inc"
+// The change in `move` leads back to the code that the trial came from.
+bool mail_goes_back(const MailActor &mail) {
+    return mail.trial && mail.move->to.image.get() == mail.trial->from.image.get();
+}
+// How many changes of the state the change in `move` may lose.
+uint64_t mail_may_lose(OresSourceRootContextV1 &context, const MailActor &mail) {
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    return mail.generation == mail.move->generation ? mail.may_lose : 0;
 }
 void mail_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) {
     auto &mail = *actor.mail;
     if (mail.lane)
         return mail_lane_moved(context, actor, done);
-    if (done)
+    if (done) {
         mail.memory->commit(mail_is_text(mail));
-    else {
+        if (!mail.trial && mail_wants_trial(context))
+            mail_keep_heap(context, actor, std::move(mail.move->old));
+    } else {
+        if (mail_goes_back(mail) && mail.changes <= mail_may_lose(context, mail))
+            return mail_restore(context, actor, mail.move->generation);
         mail.memory = std::move(mail.move->old);
         mail_report(context, actor, "could not migrate its state and keeps its old code");
     }
+    mail_try(mail);
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     const auto move = std::move(mail.move);
     mail.cancelling = false;
@@ -247,7 +265,34 @@ void mail_move(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     require(mail.move && mail.frames.empty());
     auto &move = *mail.move;
+    bool asked = false; // for the kept state, whatever the present one is
+    {
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        asked = mail.restoring && mail.generation == move.generation;
+    }
+    if (mail_goes_back(mail) && (asked || !mail.changes)) {
+        if (mail.changes <= mail_may_lose(context, mail))
+            return mail_restore(context, actor, move.generation);
+        mail_report(context, actor, "has changed its state more often than it may lose and keeps its code");
+    }
+    if (asked) {
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        const auto refused = std::move(mail.move);
+        mail.cancelling = false;
+        return mail_refuse_move_locked(context, actor, refused->generation);
+    }
     const auto plan = mail_plan(*mail.code.image.get(), *move.to.image.get(), mail.type);
+    if (plan && plan->same) { // only the code changes
+        if (!mail.trial)
+            mail_keep_copy(context, actor);
+        mail_try(mail);
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        const auto taken = std::move(mail.move);
+        mail.code = taken->to;
+        mail.adopted = taken->generation;
+        mail.cancelling = false;
+        return mail_plan_route_locked(context, mail);
+    }
     auto next = plan ? atto::runtime::ActorMemory::create(move.to.descriptor->state_count) : nullptr;
     move.old = std::move(mail.memory);
     mail.memory = std::move(next);
