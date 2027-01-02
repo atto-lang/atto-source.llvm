@@ -1252,7 +1252,9 @@ impl Parser {
             Expr::ChannelNew(channel, Box::new(args.pop().unwrap()))
         } else if self.target_type_name() || self.store_type_name() {
             Expr::Type(self.ty(0)?)
-        } else if self.eat("task") {
+        } else if self.peek() == "task" && self.tokens.get(self.at + 1).is_none_or(|v| v != ".") {
+            // `task.can_admit(...)` reads what `import task from std.task;` binds.
+            self.at += 1;
             self.need("<")?;
             let result = self.ty(0)?;
             self.need(">")?;

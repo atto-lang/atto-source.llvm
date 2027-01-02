@@ -6,7 +6,7 @@ pub fnc main(): int {
   if !task_api.deadline_reached(2, 2); do return 2; fi
   if task_api.remaining_slots(1, 2) != 1; do return 3; fi
   if task_api.remaining_slots(3, 2) != 0; do return 4; fi
-  let group = task_api.group_policy(7, 1);
+  let mut group = task_api.group_policy(7, 1);
   if group.try_admit(6); do return 5; fi
   if !group.try_admit(7); do return 6; fi
   if group.try_admit(7); do return 7; fi
