@@ -560,6 +560,7 @@ impl Lower<'_, '_> {
             CliOp::MailSpawn(..)
                 | CliOp::MailSend(..)
                 | CliOp::MailReserve(_)
+                | CliOp::MailDirectory(_, _)
                 | CliOp::MailObserve(_)
                 | CliOp::MailTimer(_)
             | CliOp::MailRestarted
@@ -685,6 +686,7 @@ impl Lower<'_, '_> {
             | CliOp::MailSpawn(..)
             | CliOp::MailSend(..)
             | CliOp::MailReserve(_)
+            | CliOp::MailDirectory(_, _)
             | CliOp::MailObserve(_)
             | CliOp::MailTimer(_)
             | CliOp::MailRestarted
