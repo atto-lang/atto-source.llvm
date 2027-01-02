@@ -5,9 +5,11 @@ use super::*;
 
 /// Operations of the host that only one file of the library may call: the
 /// name, the operation and that file. Everybody else calls the file.
-const HOST_OPERATIONS: [(&str, &str, &str); 3] = [
+const HOST_OPERATIONS: [(&str, &str, &str); 5] = [
     ("host_fs", "read_text", "atto.std/fs"),
     ("host_fs", "write_text", "atto.std/fs"),
+    ("host_env", "state", "compiler/env"),
+    ("host_env", "text", "compiler/env"),
     ("host_actors", "call", "atto.std/distributed/transaction"),
 ];
 
@@ -118,11 +120,21 @@ impl Checker<'_> {
                     "E_HOST_OPERATION: only {file} can call {alias}.{name}, so import that file"
                 )));
             }
-            if alias == "host_fs" {
-                self.uses_files = true;
-            } else {
-                self.uses_durable_calls = true;
+            self.uses_files |= alias == "host_fs";
+            self.uses_durable_calls |= alias == "host_actors";
+        }
+        // No program can spell the second module: a constant stands for it.
+        let env = match (alias.as_str(), name.as_str()) {
+            ("host_env", "state") => Some((Ty::Int, CliOp::EnvState)),
+            ("host_env" | constant::ENVIRONMENT, "text") | ("os", "read_env") => {
+                Some((Ty::Text, CliOp::EnvText))
             }
+            _ => None,
+        };
+        if let Some((ty, op)) = env {
+            self.uses_env = true;
+            let args = self.cli_args(scope, args, &[Ty::Text])?;
+            return Ok(Some(self.cli_value(ty, op, args)));
         }
         let (ty, op, params): (_, _, &[_]) = match (alias.as_str(), name.as_str()) {
             ("host_fs", "read_text") => (
