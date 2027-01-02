@@ -114,13 +114,60 @@
 +    named_line_end: Option<usize>,
 +    has_puns: bool,
      words: HashSet<String>,
-@@ -716,3 +749,4 @@
+@@ -691,2 +724,46 @@
+ }
++// Fill missing scalar slots after Pair keys are known, before the ordinary
++// type and loan checker. Literal defaults have no user-visible effects.
++fn expand_literal_defaults(
++    unit: &mut RawUnit,
++    defaults: &HashMap<String, Vec<(String, i64)>>,
++) -> Result<(), String> {
++    use generics::{Node, walk_unit};
++    let mut signatures = HashMap::new();
++    for function in &unit.functions {
++        if defaults.contains_key(&function.name) {
++            let params = function.params.iter().map(|p|p.name.clone()).collect::<Vec<_>>();
++            if signatures.insert(function.name.clone(), params).is_some() {
++                return Err(error("ambiguous overload with literal defaults"));
++            }
++        }
++    }
++    let mut scopes = vec![HashSet::new()];
++    walk_unit(unit, &mut |node| {
++        match node {
++            Node::Open => scopes.push(HashSet::new()),
++            Node::Close => { scopes.pop(); }
++            Node::Bind(name) => { scopes.last_mut().unwrap().insert(name.to_owned()); }
++            Node::Expr(Expr::Call(target, args)) => {
++                let Expr::Name(name) = target.as_ref() else { return Ok(()); };
++                let Some(params) = signatures.get(name) else { return Ok(()); };
++                if args.len() >= params.len() || scopes.iter().rev().any(|s|s.contains(name)) {
++                    return Ok(());
++                }
++                for (label, value) in &defaults[name] {
++                    let supplied = args.iter().enumerate().any(|(i, a)| match a {
++                        Expr::NamedArg(key, _) => key == label,
++                        _ => params.get(i) == Some(label),
++                    });
++                    if !supplied {
++                        args.push(Expr::NamedArg(label.clone(), Box::new(Expr::Int(*value))));
++                    }
++                }
++            }
++            _ => {}
++        }
++        Ok(())
++    })
++}
++
+ impl Parser {
+@@ -716,3 +793,4 @@
          let modules = modules.iter().map(String::as_str);
 -        let tokens = lex(source)?;
 +        let mut gaps = Vec::new();
 +        let (tokens, _) = lex_spaced(source, &mut gaps)?;
          // Only a namespace import asks which of its names the file uses.
-@@ -726,5 +760,19 @@
+@@ -726,5 +804,19 @@
          };
 +        let tokens = crate::module_names::normalize(tokens, modules).map_err(error)?;
 +        if tokens.len() != gaps.len() {
@@ -141,13 +188,43 @@
 +            tokens,
 +            gaps,
              ..Self::empty()
-@@ -736,2 +784,5 @@
+@@ -736,2 +828,5 @@
          Self {
 +            gaps: Vec::new(),
 +            named_line_end: None,
 +            has_puns: false,
              words: HashSet::new(),
-@@ -1021,27 +1072,3 @@
+@@ -952,2 +1047,10 @@
+     fn parameters(&mut self, method: bool) -> Result<(Vec<Parameter>, Receiver), String> {
++        self.parameters_with_defaults(method, None)
++    }
++
++    fn parameters_with_defaults(
++        &mut self,
++        method: bool,
++        mut defaults: Option<&mut Vec<(String, i64)>>,
++    ) -> Result<(Vec<Parameter>, Receiver), String> {
+         self.need("(")?;
+@@ -999,2 +1102,18 @@
+                 let (ty, name) = self.typed_name()?;
++                if self.eat("?") {
++                    let out = defaults.as_deref_mut().ok_or_else(|| error("optional parameter outside ordinary free function"))?;
++                    if ty.name.as_slice() != ["int"] || !ty.args.is_empty() || loan != Loan::Default || rebind {
++                        return Err(error("literal defaults require a plain int parameter"));
++                    }
++                    self.need("=")?;
++                    let neg = self.eat("-");
++                    let raw = self.peek();
++                    if raw.is_empty() || !raw.bytes().all(|c| c.is_ascii_digit()) {
++                        return Err(error("expected integer default"));
++                    }
++                    let value = format!("{}{raw}", if neg {"-"} else {""}).parse::<i64>()
++                        .map_err(|_| error("integer default outside int range"))?;
++                    self.at += 1;
++                    out.push((name.clone(), value));
++                }
+                 params.push(Parameter {
+@@ -1021,27 +1140,3 @@
              loop {
 -                if self
 -                    .tokens
@@ -176,7 +253,7 @@
 -                }
 +                self.push_argument(&mut args, depth)?;
                  if !self.eat(",") {
-@@ -1054,2 +1081,118 @@
+@@ -1054,2 +1149,137 @@
      }
 +
 +    fn push_argument(&mut self, args: &mut Vec<Expr>, depth: usize) -> Result<(), String> {
@@ -228,9 +305,14 @@
 +    // Only statement roots and explicit grouping own a whitespace-separated list.
 +    fn root_expr(&mut self, depth: usize, grouped: bool) -> Result<Expr, String> {
 +        let root = self.at;
++        let prefix_new = self.peek() == "new"
++            && self.tokens.get(root + 1).is_some_and(|t| crate::module_names::valid(t));
++        let qualified_new = self.tokens.get(root + 1..root + 4)
++            .is_some_and(|tokens| tokens == [":",":","new"])
++            && self.gaps.get(root + 2) == Some(&Gap::Attached);
 +        let dotted = self.tokens.get(root+1).is_some_and(|t|t==".")
 +            && self.tokens.get(root+2).is_some_and(|t|crate::module_names::valid(t));
-+        let first = root + if dotted {3} else {1};
++        let first = root + if prefix_new {2} else if qualified_new {4} else if dotted {3} else {1};
 +        let gap = match self.gaps.get(first) {
 +            Some(Gap::Line(indent)) if *indent > 0 => {
 +                let base = self.gaps[..=root].iter().rev().find_map(|g| match g {
@@ -246,10 +328,10 @@
 +                s.starts_with(['"', '\'']) || s.as_bytes().first().is_some_and(u8::is_ascii_digit))
 +            && self.line_item(first+1, gap);
 +        if !(positional || self.line_item(first,gap))
-+            || !crate::module_names::valid(self.peek())
++            || (!prefix_new && (!crate::module_names::valid(self.peek()) || self.peek()=="new"))
 +            || matches!(
 +                self.peek(),
-+                "if" | "new" | "await" | "match" | "mut" | "throw"
++                "if" | "await" | "match" | "mut" | "throw"
 +            )
 +        {
 +            return self.expr(0, depth);
@@ -257,12 +339,20 @@
 +        if depth > MAX_DEPTH {
 +            return Err(error("expression nesting limit"));
 +        }
-+        let owner = self.name()?;
-+        let (callee,name) = if dotted {
-+            self.need(".")?;
-+            let member = self.name()?;
-+            (Expr::Member(Box::new(Expr::Name(owner)),member.clone()),member)
-+        } else {(Expr::Name(owner.clone()),owner)};
++        let construction = if prefix_new || qualified_new {
++            if prefix_new { self.need("new")?; }
++            let ty = self.ty(0)?;
++            if qualified_new { self.at += 3; }
++            Some(ty)
++        } else { None };
++        let target = if construction.is_none() {
++            let owner = self.name()?;
++            Some(if dotted {
++                self.need(".")?;
++                let member = self.name()?;
++                (Expr::Member(Box::new(Expr::Name(owner)),member.clone()),member)
++            } else {(Expr::Name(owner.clone()),owner)})
++        } else { None };
 +        let mut args = Vec::new();
 +        while (args.is_empty() && positional) || self.line_item(self.at,gap) {
 +            let start=self.at;
@@ -282,6 +372,12 @@
 +            self.named_line_end = Some(self.at);
 +        }
 +        self.root = root;
++        if let Some(ty) = construction {
++            let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
++            self.cover_call(root, written, args.len());
++            return Ok(Expr::New(ty, args));
++        }
++        let (callee, name) = target.ok_or_else(|| error("missing named call target"))?;
 +        self.cover_call(root, format!("{name}/{}", args.len()), args.len());
 +        Ok(Expr::Call(Box::new(callee), args))
 +    }
@@ -295,22 +391,22 @@
 +    }
 +
      fn at_tokens(&self, expected: &[&str]) -> bool {
-@@ -1219,3 +1362,3 @@
+@@ -1219,3 +1449,3 @@
          } else if self.eat("(") {
 -            let first = self.expr(0, depth + 1)?;
 +            let first = self.root_expr(depth + 1, true)?;
              if self.peek() == "," {
-@@ -1797,3 +1940,3 @@
+@@ -1797,3 +2027,3 @@
          self.need("=")?;
 -        let value = self.expr(0, 0)?;
 +        let value = self.root_expr(0, false)?;
          Ok(Stmt::Let(name, ty, value, flavor))
-@@ -1871,3 +2014,3 @@
+@@ -1871,3 +2101,3 @@
                  let stmt = self.binding_decl()?;
 -                self.need(";")?;
 +                self.finish_root()?;
                  stmt
-@@ -2027,6 +2170,7 @@
+@@ -2027,6 +2257,7 @@
                  } else {
 -                    Some(self.expr(0, 0)?)
 +                    Some(self.root_expr(0, false)?)
@@ -320,7 +416,7 @@
 +                if self.named_line_end.take() != Some(self.at)
 +                    && !self.eat(";")
                      && !matches!(value, Some(Expr::Match(..)))
-@@ -2042,5 +2186,5 @@
+@@ -2042,5 +2273,5 @@
              } else {
 -                let expr = self.expr(0, 0)?;
 +                let expr = self.root_expr(0, false)?;
@@ -328,18 +424,56 @@
 -                self.need(";")?;
 +                self.finish_root()?;
                  Stmt::Eval(expr)
-@@ -3126,2 +3270,5 @@
+@@ -2276,2 +2507,13 @@
+     ) -> Result<RawFunction, String> {
++        self.function_with_defaults(name, public, method, routine, None)
++    }
++
++    fn function_with_defaults(
++        &mut self,
++        name: String,
++        public: Visibility,
++        method: bool,
++        routine: bool,
++        defaults: Option<&mut Vec<(String, i64)>>,
++    ) -> Result<RawFunction, String> {
+         let name_at = self.at - 1;
+@@ -2328,3 +2570,3 @@
+         self.named_signature = !lifetimes.is_empty();
+-        let (params, receiver) = self.parameters(method)?;
++        let (params, receiver) = self.parameters_with_defaults(method, defaults)?;
+         let entry = self.cover_entry(&name, params.len(), name_at);
+@@ -2858,2 +3100,3 @@
+     fn unit_body(&mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
++        let mut defaults = HashMap::new();
+         let namespace_header = if self.eat("use") {
+@@ -3023,3 +3266,10 @@
+                 };
+-                let mut function = self.function(name, public, false, routine)?;
++                let mut literals = Vec::new();
++                let mut function = self.function_with_defaults(name, public, false, routine, Some(&mut literals))?;
++                if !literals.is_empty() {
++                    if routine || suspends || !function.type_parameters.is_empty() {
++                        return Err(error("literal defaults require an ordinary synchronous function"));
++                    }
++                    defaults.insert(function.name.clone(), literals);
++                }
+                 function.suspends = suspends;
+@@ -3126,2 +3376,8 @@
          };
 +        if self.has_puns {
 +            pair::resolve_puns(&mut unit)?;
 +        }
++        if !defaults.is_empty() {
++            expand_literal_defaults(&mut unit, &defaults)?;
++        }
          unit.apply(&exports)?;
-@@ -3467,3 +3614,3 @@
+@@ -3467,3 +3723,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3734,8 @@
+@@ -3587,6 +3843,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +/// The schemas of `Result` types start here, those of `Option` types below.
@@ -350,22 +484,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3816,3 @@
+@@ -3667,3 +3925,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +3824,3 @@
+@@ -3675,3 +3933,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3853,3 @@
+@@ -3704,3 +3962,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3859,9 @@
+@@ -3710,9 +3968,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -380,7 +514,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +3945,10 @@
+@@ -3796,10 +4054,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -397,17 +531,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +3958,3 @@
+@@ -3809,3 +4067,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3842,3 +3991,3 @@
+@@ -3842,3 +4100,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3852,17 +4001,17 @@
+@@ -3852,17 +4110,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -439,27 +573,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +4020,3 @@
+@@ -3871,3 +4129,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +4028,3 @@
+@@ -3879,3 +4137,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +4040,3 @@
+@@ -3891,3 +4149,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +4045,3 @@
+@@ -3896,3 +4154,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +4052,35 @@
+@@ -3903,35 +4161,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -524,7 +658,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4284,21 @@
+@@ -4135,21 +4393,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -564,33 +698,53 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4348,3 +4497,3 @@
+@@ -4348,3 +4606,3 @@
              Ty::Option(index) => Some((1 << 20) + index as i64),
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -9340,2 +9489,5 @@
-                             }
+@@ -8342,11 +8600,11 @@
+                     }
+-                    let values = self.call_arguments(
+-                        scope,
+-                        arguments,
+-                        &signature.params,
+-                        false,
+-                        None,
+-                        true,
++                    // Constructors use the same checked source order and ABI
++                    // permutation as synchronous functions and methods.
++                    let plan = Self::named_argument_plan(arguments, &signature.params)?;
++                    let slots = arguments.iter().any(|a| matches!(a, Expr::NamedArg(..)))
++                        .then(|| plan.iter().map(|(slot, _)| *slot).collect());
++                    let values = self.call_argument_plan(
++                        scope, &plan, &signature.params, false, None, true,
+                     )?;
+-                    let value = self.row_call(constructor, values, None)?;
++                    let value = self.row_call(constructor, values, slots)?;
+                     return Ok(TypedValue::owned(ty, value));
+@@ -9339,2 +9597,5 @@
+                                 self.uses_text = true;
++                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
-+                            }
-                             let value = Value::SumUnwrap(schema, 1, Box::new(receiver.value));
-@@ -11289,3 +11441,3 @@
+                             }
+@@ -11289,3 +11550,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11448,3 @@
+@@ -11296,3 +11557,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11463,3 @@
+@@ -11311,3 +11572,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12269,2 +12421,56 @@
+@@ -12269,2 +12530,56 @@
      #[test]
 +    fn single_line_named_calls() {
 +        let check = |body: &str| {
@@ -647,7 +801,7 @@
 +
 +    #[test]
      fn named_arguments_bind_resolved_formals_in_source_order() {
-@@ -12488,2 +12694,48 @@
+@@ -12488,2 +12803,48 @@
          assert!(failure.contains("E_LIFETIME"), "{failure}");
 +    }
 +
