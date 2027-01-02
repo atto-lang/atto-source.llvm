@@ -533,6 +533,9 @@ impl Lower<'_, '_> {
         ) {
             return self.channel_probe_operation(op, args);
         }
+        if matches!(op, CliOp::ChannelStartRead | CliOp::ChannelStartWrite) {
+            return self.start_channel_operation(op, args);
+        }
         if matches!(
             op,
             CliOp::ActorSpawn(..)
@@ -619,6 +622,15 @@ impl Lower<'_, '_> {
             CliOp::ConnectionClose(s) => (runtime.connection_close, s, DB_ERROR_SCHEMA, false),
             CliOp::ArgsCount => return Ok(self.http_out(runtime.args_count, args)),
             CliOp::Arg => return Ok(self.http_out(runtime.arg, args)),
+            CliOp::EnvState | CliOp::EnvText => {
+                let env = self.imports.env.as_ref().ok_or("E_ENV_RUNTIME")?;
+                let function = if op == CliOp::EnvState {
+                    env.state
+                } else {
+                    env.text
+                };
+                return Ok(self.http_out(function, args));
+            }
             CliOp::Stdin => return Ok(self.http_out(runtime.stdin, args)),
             CliOp::TailInitialCount => return Ok(self.http_out(runtime.tail_initial_count, args)),
             CliOp::TailInitialAt => return Ok(self.http_out(runtime.tail_initial_at, args)),
@@ -678,6 +690,8 @@ impl Lower<'_, '_> {
             | CliOp::ChannelTryWrite(_)
             | CliOp::ChannelTryRead(_)
             | CliOp::ChannelTryReadResult(..)
+            | CliOp::ChannelStartRead
+            | CliOp::ChannelStartWrite
             | CliOp::ChannelDepth
             | CliOp::ChannelClose
             | CliOp::PipeSpawn(..)

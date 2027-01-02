@@ -3,7 +3,9 @@
 use super::actor_code::{ActorCode, Recorder};
 use super::actor_v2::{data, fill_layout, put32, put64, reloc_layout, LayoutData};
 use super::*;
-use crate::nominal_frontend::{CliOp, MailActorProgram, SupervisorSelection, SEND_ERROR_SCHEMA};
+use crate::nominal_frontend::{
+    CliOp, MailActorProgram, Says, SupervisorSelection, SEND_ERROR_SCHEMA,
+};
 use cranelift_module::DataId;
 
 const DESCRIPTOR: usize = 176;
@@ -22,9 +24,12 @@ pub(super) struct MailImports<T> {
     slot_drop: T,
     targets: T,
     broadcast: T,
-    /// Only in an object for debugging: what spawns or sends, and what fails.
+    /// Only in an object for debugging: what spawns or sends, what fails, and
+    /// what goes on from a failure or waits.
     site: Option<T>,
     fault: Option<T>,
+    caught: Option<T>,
+    wait: Option<T>,
     report: T,
     state_get: T,
     state_set: T,
@@ -57,6 +62,8 @@ impl MailImports<FuncId> {
             report: import("ores_source_mail_report", 4)?,
             site: None,
             fault: None,
+            caught: None,
+            wait: None,
             state_get: import("ores_source_mail_state_get", 2)?,
             state_set: import("ores_source_mail_state_set", 2)?,
             output: program
@@ -80,10 +87,22 @@ impl MailImports<FuncId> {
         })
     }
     /// Lets spawns, sends and failures say which statement they are.
-    pub(super) fn declare_sites(&mut self, module: &mut IrModule) -> Result<(), String> {
+    /// A program that catches nothing, or never waits, also links with a runtime
+    /// that cannot record it.
+    pub(super) fn declare_sites(
+        &mut self,
+        module: &mut IrModule,
+        says: Says,
+    ) -> Result<(), String> {
         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[]);
         self.site = Some(import("atto_source_mail_site_v1", 2)?);
         self.fault = Some(import("atto_source_mail_fault_v1", 3)?);
+        if says.catches {
+            self.caught = Some(import("atto_source_mail_caught_v1", 2)?);
+        }
+        if says.waits {
+            self.wait = Some(import("atto_source_mail_wait_v1", 2)?);
+        }
         Ok(())
     }
     pub(super) fn references(
@@ -106,6 +125,8 @@ impl MailImports<FuncId> {
             report: r(self.report),
             site: self.site.map(&mut r),
             fault: self.fault.map(&mut r),
+            caught: self.caught.map(&mut r),
+            wait: self.wait.map(&mut r),
             state_get: r(self.state_get),
             state_set: r(self.state_set),
             output: self.output.map(&mut r),
@@ -169,10 +190,12 @@ pub(super) fn attach_state_arrays(
 impl Lower<'_, '_> {
     /// Tells the runtime which statement the next spawn or send comes from.
     fn mail_site(&mut self, site: Option<u32>) -> Result<(), String> {
-        if let (Counters::Sites(list, rows), Some(site)) = (self.counters, site) {
+        if let (Counters::Sites(list, rows, _), Some(site)) = (self.counters, site) {
             let mail = self.imports.mail.as_ref().ok_or("E_MAIL_ACTOR_RUNTIME")?;
             let runtime = mail.site.ok_or("E_MAIL_ACTOR_RUNTIME")?;
-            let row = rows[site as usize].ok_or("E_COVERAGE_INVENTORY: a statement has no row")?;
+            let SiteRow::Statement(row) = rows[site as usize] else {
+                return Err("E_COVERAGE_INVENTORY: a statement has no row".into());
+            };
             let list = self.builder.ins().symbol_value(I64, list);
             let row = constant(self.builder, i64::from(row));
             self.builder.ins().call(runtime, &[list, row]);
@@ -185,11 +208,29 @@ impl Lower<'_, '_> {
             return;
         };
         let runtime = self.imports.mail.as_ref().and_then(|mail| mail.fault);
-        if let (Counters::Sites(list, _), Some(runtime)) = (self.counters, runtime) {
+        if let (Counters::Sites(list, ..), Some(runtime)) = (self.counters, runtime) {
             let list = self.builder.ins().symbol_value(I64, list);
             let row = constant(self.builder, i64::from(row));
             let reason = constant(self.builder, reason as i64);
             self.builder.ins().call(runtime, &[list, row, reason]);
+        }
+    }
+    /// Tells the runtime that the program goes on from a failure, in the
+    /// current statement.
+    pub(super) fn caught(&mut self) {
+        self.say(self.imports.mail.as_ref().and_then(|mail| mail.caught));
+    }
+    /// Tells the runtime that the program is about to wait in the current statement.
+    pub(super) fn waits(&mut self) {
+        self.say(self.imports.mail.as_ref().and_then(|mail| mail.wait));
+    }
+    fn say(&mut self, runtime: Option<FuncRef>) {
+        if let (Counters::Sites(list, ..), Some(runtime), Some(row)) =
+            (self.counters, runtime, self.statement.row)
+        {
+            let list = self.builder.ins().symbol_value(I64, list);
+            let row = constant(self.builder, i64::from(row));
+            self.builder.ins().call(runtime, &[list, row]);
         }
     }
     /// Ends the current step of a receive at an `await`. A parked wait commits
