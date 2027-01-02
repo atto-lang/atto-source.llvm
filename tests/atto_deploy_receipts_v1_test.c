@@ -189,7 +189,7 @@ static void bad_ids(void) {
     bad.namespace_id ^= 1;
     CHECK(submit(bad, traffic(1000)) == ATTO_DEPLOY_OUTCOME_UNKNOWN);
     CHECK(atto_actor_cohort_operation_status_v1(cohort, bad, &got) == ATTO_DEPLOY_OUTCOME_UNKNOWN);
-    CHECK(submit(id, (AttoDeployRequestV1){.kind = (AttoDeployOperationKindV1)9}) == ATTO_DEPLOY_INVALID_ARGUMENT);
+    CHECK(submit(id, (AttoDeployRequestV1){.kind = (AttoDeployOperationKindV1)10}) == ATTO_DEPLOY_INVALID_ARGUMENT);
     /* None of those used the ID up. A later ID running first does. */
     CHECK(submit(issue(), traffic(0)) == ATTO_DEPLOY_OK);
     CHECK(submit(id, traffic(1000)) == ATTO_DEPLOY_RECEIPT_EXPIRED);
