@@ -162,9 +162,9 @@ fnc look(int n): Result<Option<int>, String> {
 pub fnc main(): int {
     let int sum = 0;
     let int none = 0;
-    for (let int i = 0; i < 100000; i = i + 1) {
+    for (let int i = 0; i < 100000; set i <- i + 1) {
         val Option<int> found = look(i).unwrap();
-        if found.is_none() do none = none + 1; sum = sum + i; else sum = sum + found.unwrap(); fi
+        if found.is_none() do set none <- none + 1; set sum <- sum + i; else set sum <- sum + found.unwrap(); fi
     }
     stdio.println(sum, " ", none);
     return 0;
@@ -177,11 +177,11 @@ pub fnc main(): int {
     let Option<int> first = None;
     let Option<int> last = None;
     let int sum = 0;
-    for (let int i = 0; i < 20000; i = i + 1) {
+    for (let int i = 0; i < 20000; set i <- i + 1) {
         val Result<Option<int>, String> r = look(i);
-        if i == 19 do first = r.unwrap(); fi
-        last = r.unwrap();
-        sum = sum + last.unwrap();
+        if i == 19 do set first <- r.unwrap(); fi
+        set last <- r.unwrap();
+        set sum <- sum + last.unwrap();
     }
     stdio.println(first.unwrap(), " ", sum, " ", last.unwrap());
     return 0;
@@ -195,9 +195,9 @@ pub fnc main(): int {
     let Result<Option<int>, String> first = Err("none");
     let Result<Option<int>, String> last = Ok(None);
     val bool empty = last.unwrap().is_none();
-    for (let int i = 0; i < 20000; i = i + 1) {
-        if i == 19 do first = look(i); fi
-        last = look(i);
+    for (let int i = 0; i < 20000; set i <- i + 1) {
+        if i == 19 do set first <- look(i); fi
+        set last <- look(i);
     }
     stdio.println(first.unwrap().unwrap(), " ", last.unwrap().unwrap(), " ", empty);
     return 0;
@@ -207,7 +207,7 @@ stops nested-outer-limit 32766 <<'EOF' & pids+=($!)
 fnc look(int n): Result<Option<int>, String> { return Ok(Some(n)); }
 pub fnc main(): int {
     let Result<Option<int>, String> last = Ok(None);
-    for (let int i = 0; i < 70000; i = i + 1) { last = look(i); stdio.println(i); }
+    for (let int i = 0; i < 70000; set i <- i + 1) { set last <- look(i); stdio.println(i); }
     stdio.println(last.unwrap().unwrap());
     return 0;
 }

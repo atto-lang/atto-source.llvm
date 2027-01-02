@@ -542,6 +542,7 @@ private:
         }
         if (!current.program.imports.empty() && scalar_loop)
             fail(current, "experimental scalar-loop compilation does not admit module imports");
+        std::unordered_map<std::string, std::string_view> interface_sources;
         for (const auto& imported : current.program.imports) {
             if (++edges > 4096) fail(current, "native import graph exceeds 4096 edges");
             const auto& raw = imported.path;
@@ -580,6 +581,14 @@ private:
                                 ? "compiler-owned core modules may not depend on std/*"
                                 : "compiler-owned ores.core modules may not depend on alloc/*")
                             : "compiler-owned alloc modules may not depend on std/*");
+                if (library->interfaces_only) {
+                    if (imported.selected_class || imported.selected_function || imported.selected_extension || imported.namespace_file ||
+                            imported.selected_module != library->module_name)
+                        fail(current, "E_UNSUPPORTED: this compiler reads only the interfaces of '" + raw +
+                             "'; use 'import module " + std::string(library->module_name) + "'");
+                    interface_sources.emplace(imported.local_name, library->source);
+                    continue;
+                }
                 const std::string unit_id(library->unit_id);
                 const auto known = paths.find(unit_id);
                 selected = known == paths.end() ? units.size() : known->second;
@@ -842,6 +851,18 @@ private:
             if (!imported.selected_class)
                 current.dependencies.emplace(imported.local_name, selected);
         }
+        for (auto& cls : current.program.classes) for (auto& wanted : cls.interfaces) {
+            const auto source = interface_sources.find(wanted.module);
+            if (source == interface_sources.end()) continue; // check_interfaces reports it
+            try { wanted.methods = library_interface(source->second, wanted.name); }
+            catch (const std::exception& error) { fail(current, error.what()); }
+            wanted.resolved = true;
+        }
+        // Nothing of these modules is linked.
+        auto& imports = current.program.imports;
+        imports.erase(std::remove_if(imports.begin(), imports.end(), [&](const ModuleImport& imported) {
+            return interface_sources.count(imported.local_name) != 0;
+        }), imports.end());
         if (current.compiler_owned_library) {
             if (!frontend::core_closure_admitted(
                     current.core_closure,

@@ -35,7 +35,7 @@ pub fnc main(): int {
 
   table.clear();
   if !table.is_empty() || table.contains_key(2) || table.get(6).is_some(); do return 11; fi
-  for (let int i = 0; i < 3; i = i + 1) {
+  for (let int i = 0; i < 3; set i <- i + 1) {
     if table.try_insert(i, i * 7).is_err(); do return 12; fi
   }
   if table.try_insert(3, 0).is_ok() || table.get_or(2, 0) neq 14; do return 13; fi
