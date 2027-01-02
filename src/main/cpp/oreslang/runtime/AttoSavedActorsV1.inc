@@ -1104,6 +1104,8 @@ AttoSavedStatusV1 atto_saved_table_open(AttoSavedHostV1 *host, const AttoSavedTa
             auto made = std::make_unique<SavedDeploy>(*host, options->actor);
             std::lock_guard<std::mutex> guard(host->mutex);
             deploy = host->deploys.emplace_back(std::move(made)).get();
+            if (const auto &program = *host->context.mail_images.front(); code_known(program))
+                atto_deploy_control_main_code_v1(options->deploy, program.code->main);
         }
         const char *const name = options->deploy_name ? options->deploy_name : options->actor;
         AttoActorImageV1 *image = nullptr;
