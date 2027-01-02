@@ -43,8 +43,10 @@ static uint64_t mint_domain(void) {
     return 0;
 }
 static void wipe(void* addr, size_t n) {
-    volatile unsigned char* p = (volatile unsigned char*)addr;
-    while (n--) *p++ = 0;
+    if (!n) return;
+    /* The empty asm reads the memory, so the compiler cannot drop the clear. */
+    memset(addr, 0, n);
+    __asm__ __volatile__("" : : "r"(addr) : "memory");
 }
 static int lock(OresNativeActorLogicalFramesV1* s) {
     return s && pthread_mutex_lock(&s->mutex) == 0;

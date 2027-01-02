@@ -1,6 +1,6 @@
 // expect-exit: 23
 fnc replace(rebind n: int): int {
-    n = 3;
+    set n <- 3;
     return n;
 }
 

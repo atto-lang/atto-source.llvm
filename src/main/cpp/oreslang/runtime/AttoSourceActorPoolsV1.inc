@@ -21,7 +21,7 @@ OresNativeActorScheduler *actor_scheduler(const OresSourceRootContextV1 &context
 // Nothing of the actor runs any more, or ever will.
 bool actor_finished(const OresSourceRootContextV1 &context, const LocalActor &actor) {
     auto *scheduler = actor_scheduler(context, actor);
-    return !scheduler || ores_native_actor_scheduler_poll_done(scheduler, actor.ref);
+    return !scheduler || !actor.ref.scheduler_domain || ores_native_actor_scheduler_poll_done(scheduler, actor.ref);
 }
 // Wakes whoever waits with this ticket, in the pool that it belongs to. An
 // isolated actor that is gone has no one waiting. The lock keeps its scheduler

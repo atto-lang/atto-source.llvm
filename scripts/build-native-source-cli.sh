@@ -49,6 +49,15 @@ if [[ -n "${ATTO_SAVED_ACTOR_HOST:-}" ]]; then
     host_flag=-DATTO_SAVED_ACTOR_HOST=1
     link=("$ATTO_SAVED_ACTOR_HOST")
 fi
+# A program that runs inside another one, such as a phone app (AttoAppHostV1.h), is
+# a library without a `main`. It has no door for an operator.
+app_flag=-DATTO_APP_HOST=0
+if [[ "${ATTO_APP_HOST:-0}" == 1 ]]; then
+    if [[ "$host_flag" == *=1 || "${ATTO_ACTOR_UPGRADE:-0}" == 1 || "${ATTO_SCHEDULE_CONTROL:-0}" != 0 ]]; then
+        printf 'ATTO_APP_HOST does not go with ATTO_SAVED_ACTOR_HOST, ATTO_ACTOR_UPGRADE or ATTO_SCHEDULE_CONTROL\n' >&2; exit 2
+    fi
+    app_flag=-DATTO_APP_HOST=1
+fi
 if [[ "${ATTO_ACTOR_UPGRADE:-0}" == 1 || "$host_flag" == *=1 ]]; then
     nm -g "$object" | awk '$2 != "U" && $3 ~ /^_?atto_source_mail_(contract|schema)_table_v1$/ {found++} END {exit found != 2}' ||
         { printf 'ATTO_ACTOR_UPGRADE needs a program with general actors, from a compiler that writes their state schema\n' >&2; exit 2; }
@@ -69,9 +78,13 @@ if [[ "${ATTO_ACTOR_EVENTS:-0}" == 1 ]]; then
     [[ "$mail_flag" == *=1 ]] || { printf 'ATTO_ACTOR_EVENTS needs a program with general actors\n' >&2; exit 2; }
     events_flag=-DATTO_SOURCE_ACTOR_EVENTS=1
 fi
-if [[ "$events_flag" == *=0 ]] && nm -g "$object" | awk '$NF ~ /^_?atto_source_mail_(site|fault)_v1$/ {found=1} END {exit !found}'; then
+if [[ "$events_flag" == *=0 ]] && nm -g "$object" | awk '$NF ~ /^_?atto_source_mail_(site|fault|caught|wait)_v1$/ {found=1} END {exit !found}'; then
     printf 'this guest was compiled for debugging: build it with ATTO_ACTOR_EVENTS=1\n' >&2; exit 2
 fi
+# A program under test can stop as soon as an actor does something that the shared
+# state machines of a supervisor and its child do not allow. Any other contains none of that.
+boundary_flag=-DATTO_SOURCE_ACTOR_BOUNDARY=0
+if [[ "${ATTO_ACTOR_BOUNDARY:-0}" == 1 ]]; then boundary_flag=-DATTO_SOURCE_ACTOR_BOUNDARY=1; fi
 # A program that uses std.fs has the operations under it. Any other has none of them.
 files_flag=-DATTO_SOURCE_FILES=0
 if nm -g "$object" | awk '$NF ~ /^_?atto_source_fs_/ {found=1} END {exit !found}'; then files_flag=-DATTO_SOURCE_FILES=1; fi
@@ -84,11 +97,14 @@ fi
 # The same for reading the environment.
 env_flag=-DATTO_SOURCE_ENV=0
 if nm -g "$object" | awk '$NF ~ /^_?atto_source_env_/ {found=1} END {exit !found}'; then env_flag=-DATTO_SOURCE_ENV=1; fi
+# An app links SQLite only for a program that uses it: a phone may not have it.
+sqlite_flag=-DATTO_SOURCE_SQLITE=1
+if [[ "$app_flag" == *=1 ]] && ! nm -g "$object" | awk '$NF ~ /^_?ores_source_cli_sqlite_/ {found=1} END {exit !found}'; then sqlite_flag=-DATTO_SOURCE_SQLITE=0; fi
 # A caller that links many guests against one unchanged checkout can name a
 # directory for the runtime objects, so they compile once per set of flags.
 units="$output"
 if [[ -n "${ATTO_RUNTIME_OBJECTS:-}" ]]; then
-    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$files_flag" "$durable_flag" "$env_flag" "$host_flag" | shasum -a 256 | cut -c1-16)"
+    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$boundary_flag" "$files_flag" "$durable_flag" "$env_flag" "$host_flag" "$app_flag" "$sqlite_flag" | shasum -a 256 | cut -c1-16)"
     mkdir -p "$units"
 fi
 unit() { # unit NAME COMMAND...: compile NAME.o unless this run already has it
@@ -109,7 +125,7 @@ if [[ "$schedule_flag" != *=0 ]]; then
     unit AttoScheduleControlV1 "$clang" "${flags[@]}" "$schedule_flag" -std=c11 -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/AttoScheduleControlV1.c"
 fi
 for name in NativeSourceRootV1 NativeSourceTransferV2 NativeSourceBytesV1 NativeSourceTcpV1; do
-    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$files_flag" "$durable_flag" "$env_flag" "$host_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -I "$root/native/include" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
+    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$boundary_flag" "$files_flag" "$durable_flag" "$env_flag" "$host_flag" "$app_flag" "$sqlite_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -I "$root/native/include" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
 done
 if [[ "$files_flag" == *=1 ]]; then
     unit host_fs_broker "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/native/include" -c "$root/native/src/host_fs_broker.c"
@@ -120,14 +136,22 @@ elif [[ "$events_flag" == *=1 ]]; then images=(AttoActorDeployV1); fi # the dige
 for name in ${images[@]+"${images[@]}"}; do
     unit "$name" "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$name.c"
 done
-"$cxx" "${flags[@]}" -pthread "$object" "${runtime[@]}" ${link[@]+"${link[@]}"} -lsqlite3 -o "$output/native-cli"
-python3 - "$root" "$output" "$object" "$clang" "$cxx" "${SANITIZE:-0}" <<'PY_RECEIPT'
+product="$output/native-cli"
+if [[ "$app_flag" == *=1 ]]; then
+    product="$output/libatto-app.a"
+    rm -f "$product"
+    "${AR:-ar}" rcs "$product" "$object" "${runtime[@]}" # the app links it with the C++ library, and -lsqlite3 if the guest uses that
+else
+    "$cxx" "${flags[@]}" -pthread "$object" "${runtime[@]}" ${link[@]+"${link[@]}"} -lsqlite3 -o "$product"
+fi
+python3 - "$root" "$output" "$object" "$clang" "$cxx" "${SANITIZE:-0}" "$product" <<'PY_RECEIPT'
 import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
 root, output, guest = map(Path, sys.argv[1:4])
+product = Path(sys.argv[7])
 def git(*args):
     return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
 def sha(path):
@@ -141,12 +165,13 @@ receipt = {
     'runtime_files_sha256': {str(p.relative_to(root)): sha(p) for p in files if p.is_file()},
     'compiled_source_object': str(guest),
     'compiled_source_object_sha256': sha(guest),
-    'binary_sha256': sha(output / 'native-cli'),
+    'binary_sha256': sha(product),
     'clang': subprocess.check_output([sys.argv[4], '--version'], text=True).splitlines()[0],
     'cxx': subprocess.check_output([sys.argv[5], '--version'], text=True).splitlines()[0],
     'sanitized': sys.argv[6] != '0',
-    'dynamic_dependencies': subprocess.check_output(loader + [str(output / 'native-cli')], text=True).splitlines(),
+    'dynamic_dependencies': [] if product.suffix == '.a'
+        else subprocess.check_output(loader + [str(product)], text=True).splitlines(),
 }
 (output / 'build-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
 PY_RECEIPT
-printf '%s\n' "$output/native-cli"
+printf '%s\n' "$product"
