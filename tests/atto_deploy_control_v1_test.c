@@ -391,6 +391,10 @@ static void lifecycle(const char* v2, const char* v2_sha, const char* v3, const 
     /* Nor can their versions be compared. */
     CHECK(change(id, "compare", epoch(), "\t5\t1") == ATTO_DEPLOY_INVALID_ARGUMENT && has("ran\t1\n") && has("kind\tcompare\n"));
     issue(id);
+    /* Nor do they keep a state from before an upgrade. */
+    CHECK(change(id, "restore", epoch(), "\t5") == ATTO_DEPLOY_INVALID_ARGUMENT && has("ran\t1\n") && has("kind\trestore\n") && has("restored\t0\ncarried\t0\n"));
+    CHECK(ask("inspect") == 0 && has("restore\t1\n"));
+    issue(id);
 
     /* The reply is lost. The resend reports the first run and loads nothing. */
     atto_deploy_control_drop_replies_v1(control, 1);
