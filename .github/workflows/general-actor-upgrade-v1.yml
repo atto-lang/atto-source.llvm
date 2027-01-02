@@ -20,6 +20,7 @@ on:
       - tests/general_actor_upgrade_rules_v1.mjs
       - tests/atto_deploy_general_actors_v1.mjs
       - tests/atto_deploy_release_v1.mjs
+      - tests/general_actor_compare_v1.mjs
       - tests/fixtures/general-actor-upgrade-v1/**
       - tests/schedule_control_v1.mjs
       - tests/fixtures/schedule-control-v1/**
@@ -207,4 +208,8 @@ jobs:
           node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
             --compiler _cranelift/target/debug/attoc-cranelift --emit emit-hosted-nominal-object-v1 --sanitize ${{ matrix.sanitize }}
           node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Compare a new version on real messages
+        run: |
+          node tests/general_actor_compare_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}

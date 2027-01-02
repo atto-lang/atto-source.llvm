@@ -172,15 +172,15 @@ class Fd {
         return value_ >= 0;
     }
 };
-std::optional<std::string> absolute_path(std::string_view input) {
+// A relative path is beneath `folder`.
+std::optional<std::string> absolute_path(std::string_view input, const std::string &folder) {
     if (input.empty() || input.find('\0') != std::string_view::npos || input.size() > 4096)
         return std::nullopt;
     std::string path(input);
     if (path.front() != '/') {
-        std::array<char, 4096> current{};
-        if (!::getcwd(current.data(), current.size()))
+        if (folder.empty())
             return std::nullopt;
-        path = std::string(current.data()) + "/" + path;
+        path = folder + "/" + path;
     }
     std::string normalized;
     size_t index = 1;
@@ -489,7 +489,7 @@ void grant_files(ProcessOptions &options, std::string &lines, std::string_view l
     for (size_t at = 0;;) {
         const auto comma = list.find(',', at);
         const auto part = list.substr(at, comma == std::string_view::npos ? comma : comma - at);
-        const auto path = part == "." ? options.files.root : absolute_path(part).value_or("");
+        const auto path = part == "." ? options.files.root : absolute_path(part, options.files.root).value_or("");
         if (path.empty())
             throw std::runtime_error("a file permission needs paths without \"..\", and commas only between them");
         if (paths) {
@@ -531,9 +531,9 @@ void grant_env(std::vector<std::string> &scopes, std::string_view list) {
         at = comma + 1;
     }
 }
-ProcessOptions options(int argc, char **argv) {
+ProcessOptions options(int argc, char **argv, std::string folder = working_folder()) {
     ProcessOptions result;
-    result.files.root = working_folder();
+    result.files.root = std::move(folder);
     if (const char *strict = std::getenv("ATTO_REQUIRE_EXPLICIT_SUPERVISOR")) {
         const std::string_view value(strict);
         if (value != "0" && value != "1")
@@ -555,7 +555,7 @@ ProcessOptions options(int argc, char **argv) {
     if (const char *receipt = std::getenv("ATTO_WORKERS_RECEIPT")) {
         if (receipt[0] != '/')
             throw std::runtime_error("E_SPAWN_POLICY: invalid ATTO_WORKERS_RECEIPT");
-        result.workers_receipt = absolute_path(receipt);
+        result.workers_receipt = absolute_path(receipt, working_folder());
         if (!result.workers_receipt)
             throw std::runtime_error("E_SPAWN_POLICY: invalid ATTO_WORKERS_RECEIPT");
     }
@@ -1107,7 +1107,7 @@ bool denied(const std::set<std::string> &paths, const std::string &path) {
 }
 std::optional<std::string> authorized_path(OresSourceRootContextV1 &context, int64_t value, Failure &error) {
     const auto text = string_value(value);
-    const auto path = text ? absolute_path(*text) : std::nullopt;
+    const auto path = text ? absolute_path(*text, context.config.files.root) : std::nullopt;
     if (!path || !context.config.allowed_paths.count(*path) || denied(context.config.denied_paths, *path)) {
         error = io_failure(EACCES, "file capability not authorized");
         return std::nullopt;

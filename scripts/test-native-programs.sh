@@ -13,6 +13,8 @@
 #                              name (on Linux, where others can see the names)
 #   // before: command         runs in a new empty folder, in which the program then starts
 #   // after: command          has to succeed there when the program has ended
+#   // env: NAME=value        a variable in its environment, where \xff is a byte; several
+#                              lines are several
 #   // stop: text              it gets SIGTERM once it has printed this line
 #   // scheduled: yes          it also runs in chosen orders, like in atto test --race:
 #                              the same order twice gives the same record
@@ -62,8 +64,12 @@ run_once() { # run_once NAME FILE BINARY RUN FLAGS
         fail "$name" 'its folder could not be made' "$log"
         return
     fi
+    local variables=()
+    while IFS= read -r want; do
+        if [[ -n "$want" ]]; then variables+=("$(printf '%b' "$want")"); fi
+    done <<< "$(said env "$file")"
     # shellcheck disable=SC2086
-    (cd "$folder" && exec "$3/native-cli" $flags) > "$log" 2>&1 &
+    (cd "$folder" && exec env ${variables[@]+"${variables[@]}"} "$3/native-cli" $flags) > "$log" 2>&1 &
     pid=$!
     end=$((SECONDS + 120))
     want="$(said threads "$file")"
