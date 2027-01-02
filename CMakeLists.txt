@@ -8410,6 +8410,24 @@ if(BUILD_TESTING)
         add_test(NAME native_unary_plus_source_aot COMMAND "${CMAKE_COMMAND}" -E false)
     endif()
     set_tests_properties(native_unary_plus_source_aot PROPERTIES TIMEOUT 180)
+    # `pure fnc`: accepted programs run at -O0 and -O2, refused ones emit no IR.
+    if(ORE_STRUCTURAL_RUSTC AND ORE_CLANG)
+        add_custom_command(
+            OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-pure-functions"
+            COMMAND "${ORE_STRUCTURAL_RUSTC}" --edition=2021 -D warnings
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_pure_functions.rs"
+                -o "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-pure-functions"
+            DEPENDS tests/native_pure_functions.rs
+            VERBATIM)
+        add_custom_target(oreslang-native-pure-functions-build ALL
+            DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-pure-functions")
+        add_test(NAME native_pure_functions
+            COMMAND "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-pure-functions"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
+    else()
+        add_test(NAME native_pure_functions COMMAND "${CMAKE_COMMAND}" -E false)
+    endif()
+    set_tests_properties(native_pure_functions PROPERTIES TIMEOUT 180)
     if(ORE_STRUCTURAL_RUSTC)
         add_custom_command(
             OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/oreslang-strict-nonblocking-io-source-guard"
