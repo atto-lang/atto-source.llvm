@@ -323,11 +323,12 @@ fn the_map_names_the_object_and_is_never_overwritten() {
 }
 
 #[test]
-fn the_manifest_claims_the_debugger_and_nothing_else() {
+fn the_manifest_claims_every_tool_but_the_tracer() {
     let dir = dir("caps", "");
     let text = String::from_utf8(ok(compiler(&dir, &["--instrument-capabilities"]))).unwrap();
     assert!(text.contains(r#""debugger": {"modes": ["aot_dormant"], "level": "L1"}"#));
-    assert_eq!(text.matches("\"level\": \"L0\"").count(), 4);
+    assert_eq!(text.matches(r#"{"modes": ["aot"], "level": "L1"}"#).count(), 3);
+    assert_eq!(text.matches("\"level\": \"L0\"").count(), 1);
     assert!(!compiler(&dir, &["--instrument-capabilities", "x"])
         .status
         .success());
