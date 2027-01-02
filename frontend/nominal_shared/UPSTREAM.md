@@ -1,8 +1,8 @@
 # Source frontend provenance
 
 Source repository: `atto-lang/atto-source.cranelift` (authorized local Git checkout).
-Pinned source commit: `f4d868fb055aa07b8e1265b8062d40480f181dbc`.
-Pinned source tree: `a806cb0e9520d401f559ac5c84dab576f09d1f05`.
+Pinned source commit: `b2fc9bf040d2f0ecbbef55037ae6f7698feae891`.
+Pinned source tree: `db87411067e0d1d7f390bdb5ed8aa37bf0976635`.
 
 This source-only crate carries the checked nominal AST, type and ownership graph,
 HTTP capability declarations, and validated source package graph resolver.
@@ -19,47 +19,53 @@ standard library tracked in `vendor/atto-stdlib/lock.json`.
 
 | Upstream path | Git blob |
 | --- | --- |
-| `src/frontend/nominal.rs` | `cbea452a999730a2b39e81583828778afe9e1ee8` |
-| `src/frontend/nominal_borrow_audit.rs` | `e14a97a4f1527a418340e773db9d05a6aaf26ce1` |
-| `src/frontend/nominal_borrow_cells.rs` | `ca44ae5380d4bdde56e579ce3cab9b328e354067` |
+| `src/frontend/nominal.rs` | `b588c09ede4341ed1cc76bd82a195664a371cbdc` |
+| `src/frontend/nominal_borrow_audit.rs` | `82eee46e255935155f7bff3b3d17d65a6d0dcc70` |
+| `src/frontend/nominal_borrow_cells.rs` | `a9f9f3645029ad6d14fba0f0951a863364c1926f` |
+| `src/frontend/nominal_borrow_cleanup.rs` | `6e675f8efb83996cb866371db7083065ecfa3411` |
 | `src/frontend/nominal_http.rs` | `f1c4a7873c21b7a300171ef9c28a244c76cec0e0` |
 | `src/frontend/nominal_nio.rs` | `0d05e858b2e4748f0f9d5d418b95cf164a09b397` |
-| `src/frontend/nominal_cli.rs` | `21baa4ab03c184200905354a8e68911423e0acd6` |
-| `src/frontend/nominal_actor.rs` | `a5270a3e60cf4fb9c11e6d8d3c60ad97e5dfcb45` |
-| `src/frontend/nominal_generics.rs` | `ff22e5488ba4feff25af5c9d8990be223cc8589c` |
-| `src/frontend/nominal_mail.rs` | `4fa30f16b8c247e7593165381116354e27b214e1` |
+| `src/frontend/nominal_cli.rs` | `a28696943343b02906082957f285c8c031c7e567` |
+| `src/frontend/nominal_actor.rs` | `05cfcd6bf1f13d440c9a2f54920282bf56be4f3e` |
+| `src/frontend/nominal_generics.rs` | `b5752a1bd42c34d93cda55b98a8eb5910d763f4a` |
+| `src/frontend/nominal_mail.rs` | `9ac77520656de06c92c0fe3b738e4c7af2caeea1` |
 | `src/frontend/nominal_migration.rs` | `e9139f39541054dd651d8824a99e260b5c11f35f` |
 | `src/frontend/nominal_migration_test.rs` | `4bef957675fdb7c3db0f805874f7004e6e48e6f3` |
-| `src/frontend/nominal_enum.rs` | `1c9ecce050285f01a216fab73c608ad4d1b028a8` |
-| `src/frontend/nominal_error.rs` | `8208630404a264bf6318c69c6579f1df7ada24b9` |
-| `src/frontend/nominal_targets.rs` | `6c01e4e1aaf48b78a9ca3a4c39fbb62380e4538e` |
+| `src/frontend/nominal_enum.rs` | `9238645d739e1aba5d0c81fad4a065c951ba8029` |
+| `src/frontend/nominal_error.rs` | `a19499b377bcb34de557f89e7820d286a20f4e26` |
+| `src/frontend/nominal_targets.rs` | `7889f5c35b67b567dd8e18b08130f87e7c246a91` |
 | `src/frontend/nominal_stream.rs` | `4068b0c95f6eeb7bbfab2e04b2466e48782b6dee` |
 | `src/frontend/nominal_coverage.rs` | `54ddd0cde73a53b6126073b3f29e4bf25480e3e0` |
 | `src/frontend/nominal_inverted.rs` | `fbafefff866de7af2cb158e4447acaebfbfdac5c` |
 | `src/frontend/nominal_columns.rs` | `76b1c6f5b7c779dbdd1e55e6636b286a63ea6a31` |
-| `src/frontend/nominal_function.rs` | `37908e4de8ff09bb905e4ae5a6ff885ffe20a75c` |
-| `src/frontend/nominal_held.rs` | `1b1e3fa52c494ab2e871d16a0e68683f072962ae` |
+| `src/frontend/nominal_function.rs` | `e31dc1b6bec7d7e4f776ac276001a6129ea4a743` |
+| `src/frontend/nominal_held.rs` | `57490fbbe35403c968dfe07700731423e2d6d4da` |
 | `src/frontend/nominal_alias.rs` | `f5b00e36dab1219e554f85df10891ec6646e5fd4` |
-| `src/frontend/nominal_arrow.rs` | `090aa321686e1efb13c6b3d8fd4c23aabf927d62` |
+| `src/frontend/nominal_arrow.rs` | `c12372cfb412cd06516768898ecc2e271d8633f7` |
 | `src/frontend/nominal_double.rs` | `88858cf2e575c35801a527391f57677dda3a6750` |
 | `src/frontend/nominal_thread.rs` | `06b6106818a20e28022c1bacbf98f479fa026f63` |
 | `src/frontend/nominal_inference.rs` | `a93bc8b80b5d7ea038c3f41c80fc32edb2104487` |
 | `src/frontend/nominal_namespace.rs` | `3789ce60ce1e7a09a3ca87f433f7e972ff8a18e7` |
 | `src/frontend/nominal_export.rs` | `3034a4a4f3af2c4346146dd54830dd770a23bc56` |
 | `src/frontend/nominal_interface.rs` | `e948b9e466d35ab54f8abfa06674a277fca10f36` |
-| `src/frontend/nominal_liveness.rs` | `f2137757e2befda520d8a4f7c6267699c6a99ca4` |
+| `src/frontend/nominal_liveness.rs` | `2ca32d8f7ac5ac389b6c541dc748be75e39e5494` |
 | `src/frontend/nominal_const.rs` | `9fed67a83b0bea4e0ed99a3eb3f6ee09527f52f1` |
 | `src/frontend/nominal_pair.rs` | `9cc632361dd42dc2b68d5b49fe7dfff57248d30b` |
 | `src/frontend/nominal_protocol.rs` | `8a02dd0e557f26d6106b1397cefc4f4ae3476985` |
 | `src/frontend/nominal_messages.rs` | `dadbde387dddeeb53ccd55f620194ab3c27a31dd` |
 | `src/frontend/nominal_extension.rs` | `4a05815649371b2ea31719b0a11a443d8d66ae87` |
 | `src/frontend/nominal_names.rs` | `f730d3690fa53448b2f60f34731c3ea70ff76f82` |
+| `src/frontend/nominal_try.rs` | `dd2c423b33088eb7afd192ed171b5b073939db55` |
+| `src/frontend/nominal_started.rs` | `689432adcb408ef8f49bc4c494a8aa2491f4ada6` |
 | `src/frontend/nominal_messages_test.rs` | `649682ad84053bd3747518e277cc2972c08678d8` |
 | `src/frontend/nominal_purity.rs` | `6bc55bf07c73faa2e8a0053a100b5422d9687a11` |
 | `src/frontend.rs` | `1b79e203ab9085164e447a3cd8aec01e1578e16f` |
 | `src/quoted_source.rs` | `b98689d7cf5e4a7c55c3cb65b7fe98642640bbbe` |
 | `src/functional_pipelines_core.rs` | `425cd83ff75e3ece140d428dbc2ce6ee72f87e99` |
 | `src/module_link.rs` | `822aa813aef31157010eaecbfbe76c440e677c2f` |
+| `src/index_nominal_v1.rs` | `8d0fdcd028477ebdb0a3e439f8327b16233cec15` |
+| `src/index_declarations_v1.rs` | `3e2ec646105d5ac36a1cf256e0948b5ae2c82856` |
+| `src/sha256.rs` | `4d47880390f0664ce99071d4db1e6d75fb6e3c0c` |
 | `src/module_names.rs` | `bfae35029d024bc7a7e5b5afe81d72019230fdb0` |
 | `src/shared_unit_table.rs` | `25bf6c5b5f7f5b6033b5c151d30f584175700bf9` |
 | `src/import_statement.rs` | `224fdd0d3d86b6dab355c3fad0c3f5200e6912e9` |
@@ -76,6 +82,6 @@ The JSON text object source matches atto-common-source `3b237f16d97e8b1c50db8bc9
 
 After synchronizing the root shared-library lock, reproducibly refresh using an authorized local source checkout:
 
-    python3 tools/sync_from_cranelift.py /path/to/atto-source.cranelift f4d868fb055aa07b8e1265b8062d40480f181dbc . --alloc-string-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f --json-text-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f
+    python3 tools/sync_from_cranelift.py /path/to/atto-source.cranelift b2fc9bf040d2f0ecbbef55037ae6f7698feae891 . --alloc-string-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f --json-text-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f
 
 Use the standalone Cargo manifest for graph and linker tests. This check does not assert that a backend emitted or executed native code.

@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift f4d868fb055a.
+//! Nominal graph SSA planning pinned from atto-source.cranelift b2fc9bf040d2.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -55,7 +55,9 @@ mod mail;
 #[path = "nominal_mail_schema_native.rs"]
 mod mail_schema;
 use crate::nominal_llvm_ir::IrModule;
-use actor_v2::{AccessIds, ChannelProbeImports, LayoutData, PipeImports, V2Imports};
+use actor_v2::{
+    AccessIds, ChannelProbeImports, ChannelStartImports, LayoutData, PipeImports, V2Imports,
+};
 use mail::MailImports;
 
 const I64: cranelift_codegen::ir::Type = types::I64;
@@ -237,6 +239,7 @@ struct Imports<T> {
     hand_over: Option<T>,
     pipe: Option<PipeImports<T>>,
     channel_probe: Option<ChannelProbeImports<T>>,
+    channel_start: Option<ChannelStartImports<T>>,
     nio: Option<NioImports<T>>,
     files: Option<FileImports<T>>,
     env: Option<EnvImports<T>>,
@@ -347,6 +350,10 @@ impl Imports<FuncId> {
             .uses_channel_probe
             .then(|| ChannelProbeImports::declare(module))
             .transpose()?;
+        let channel_start = program
+            .starts_channels
+            .then(|| ChannelStartImports::declare(module))
+            .transpose()?;
         let nio = program
             .uses_nio
             .then(|| NioImports::declare(module))
@@ -362,7 +369,7 @@ impl Imports<FuncId> {
         let mail = (!program.mail_actors.is_empty())
             .then(|| MailImports::declare(module, program))
             .transpose()?;
-        let task = (!program.tasks.is_empty())
+        let task = (!program.tasks.is_empty() || program.starts_channels)
             .then(|| TaskImports::declare(module))
             .transpose()?;
         let mut import = |name, count, ty| declare(module, name, Linkage::Import, count, &[ty]);
@@ -493,6 +500,7 @@ impl Imports<FuncId> {
             hand_over,
             pipe,
             channel_probe,
+            channel_start,
             nio,
             files,
             env,
@@ -524,6 +532,9 @@ impl Imports<FuncId> {
             .files
             .as_ref()
             .map(|files| files.references(module, ctx));
+        let channel_start = self
+            .channel_start
+            .map(|start| start.references(module, ctx));
         let env = self.env.as_ref().map(|env| env.references(module, ctx));
         let mail = self.mail.map(|mail| mail.references(module, ctx));
         let mut reference = |id| module.declare_func_in_func(id, &mut ctx.func);
@@ -536,6 +547,7 @@ impl Imports<FuncId> {
             hand_over,
             pipe,
             channel_probe,
+            channel_start,
             nio,
             files,
             env,
