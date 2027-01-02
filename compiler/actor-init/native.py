@@ -123,8 +123,28 @@ def replay(count):
     return mutable.replace("a.send(0);", "a.send(4); " + fault_pair * count)
 
 
-if guest(replay(16), True) != b"24446" + b"44" * 16:
-    raise RuntimeError("startup snapshot replay mismatch")
+expected = b"24446" + b"".join(str(46 + 2 * n).encode() for n in range(1, 17))
+if guest(replay(16), True) != expected:
+    raise RuntimeError("failed turn rewound committed actor state")
+
+# A failed turn has already written two fields before the failing guard.
+# Each actor must preserve its own commit, and the second actor uses another
+# startup schema. The scheduler may interleave their independent outputs.
+siblings = (HERE / "signed-siblings.atto").read_text()
+trace = [int(v) for v in guest(siblings, True).splitlines()]
+if [n for n in trace if n > 0] != [44, 46] or [n for n in trace if n <= 0] != [-42, -40]:
+    raise RuntimeError(("signed sibling recovery", trace))
+
+# Exercise the full schema width on both sides of the pthread ABI.
+wide = source.replace(
+    "int seed; int step;", " ".join(f"int x{i};" for i in range(256))
+).replace("data.seed - data.step", "data.x255 - data.x0").replace(
+    "step = mark(step); seed = mark(calculate(42));",
+    " ".join(f"x{i} = {i};" for i in reversed(range(256))),
+)
+if guest(wide) != b"255":
+    raise RuntimeError("lost startup slot at the 256-field boundary")
+
 for src, supervised in [
     (replay(1), False),
     (replay(17), True),
@@ -137,7 +157,7 @@ bad = [
     ("step = mark(step);", "seed = 1;", "E_SPAWN_OPTION_DUPLICATE"),
     ("int step;", "int seed;", "E_INIT_DUPLICATE"),
     ("int step;", "bool step;", "E_INIT_TYPE"),
-    ("step = mark(step);", "step = true;", "E_TYPE"),
+    ("step = mark(step);", "step = true;", "E_INIT_TYPE"),
     ("const data", "let data", "E_INIT_TAKE"),
     ("take_init()", "take_init(1)", "E_INIT_TAKE"),
     ("data.step", "data.bad", "E_INIT_UNKNOWN"),
@@ -150,10 +170,10 @@ bad = [
     (READ, "stdio.print(self.total + mail.value);", "E_SEALED"),
     (READ, "self.total = mail.value;", "E_SEALED"),
     (WRITE, WRITE.replace("write", "read"), "E_READONLY"),
-    (READ, READ.replace("s.total + mail.value", "s.total = mail.value"), "E_READONLY"),
+    (READ, READ.replace("s.total + mail.value", "{ s.total = mail.value; }"), "E_READONLY"),
     (READ, READ.replace("s.total + mail.value", "s"), "E_ESCAPE"),
-    (READ, READ.replace("s.total + mail.value", "mark(s.total)"), "E_BORROW"),
-    (READ, READ.replace("s.total + mail.value", "self.total"), "E_BORROW"),
+    (READ, READ.replace("s.total + mail.value", "mark(s.total)"), "E_UNSUPPORTED_CRITICAL"),
+    (READ, READ.replace("s.total + mail.value", "self.total"), "E_SEALED"),
     (
         " with { init { step = mark(step); seed = mark(calculate(42)); } }",
         "",

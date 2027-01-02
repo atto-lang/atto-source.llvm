@@ -179,3 +179,14 @@ fn at_most_256_starting_values() {
     compile(&program(256)).unwrap();
     assert!(error(&program(257)).contains("E_INIT_LIMIT"));
 }
+
+#[test]
+fn short_actor_ref_requires_a_direct_spawn() {
+    let direct = changed("val left =", "const ActorRef left =");
+    compile(&direct).unwrap();
+    let copy = direct.replace("val right = spawn Worker() with { init { seed = 40; step = step; } };",
+        "const ActorRef right = left;");
+    assert!(check_source(&copy).is_err());
+    let wrong = changed("val left =", "const ActorRef<Unrelated> left =");
+    assert!(check_source(&wrong).is_err());
+}
