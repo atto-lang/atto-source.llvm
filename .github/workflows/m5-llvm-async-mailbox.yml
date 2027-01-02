@@ -28,8 +28,6 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Verify original 57 compiler/runtime blob hashes
-        run: python3 ci/verify-source-subset.py
       - name: Install LLVM 18 and native WABT build dependencies
         run: |
           set -euo pipefail

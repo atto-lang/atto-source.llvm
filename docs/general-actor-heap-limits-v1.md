@@ -23,6 +23,9 @@ applies to programs compiled by LLVM and by Cranelift.
   undone and the actor restarts with its last committed state. Other actors are
   not affected. If there is no room for a new actor, `spawn` fails or the actor
   fails to start.
+- A restart releases the old heap before it makes the new one. In between the state
+  is outside both, and it still counts. Each text and array of the state is copied
+  on its own, so at most the largest one is in memory twice, uncounted, for a moment.
 - During a hot upgrade with changed state an actor has two heaps, and both count.
   If the second does not fit, the actor keeps its old code and state.
 - An actor has room for 512 waiting messages, and with `--actor-mailbox-bytes` also
@@ -30,5 +33,22 @@ applies to programs compiled by LLVM and by Cranelift.
   for each value, object and field. It counts from the `send` until its receive starts.
   A `send` that finds no room returns a `FULL` error and changes nothing. A message
   that is larger than the whole limit gets `FULL` every time, and the error says so.
+- An actor that ends after a failure loses the messages that wait for it. The program
+  says how many: `actor Worker lost 3 messages that it had not received`.
 - If the turn that sent them fails, its messages are never delivered and their room
   is free again.
+
+## When an actor ends, so do the actors that it spawned
+
+An actor belongs to the actor whose receive or hook spawned it, and otherwise to
+`main`. When an actor ends, after `stop!` or for good after a failure, the actors
+that it spawned are told to stop. They take no more messages, handle those that they
+have accepted, run `tear_down` and release their heaps. Then the same happens to the
+actors that they spawned.
+
+- An actor that is to live longer has to be spawned by `main` or by an actor that
+  lives as long. Sending its `ActorRef` elsewhere does not change who it belongs to.
+- The end of the first actor does not wait for the others. Use `await child.get_done()`
+  in `tear_down` where the order matters.
+- A restart after a failure is not an end. The state is kept, and the actors that it
+  refers to go on.

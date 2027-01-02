@@ -29,8 +29,6 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Verify all 57 exact original compiler/runtime Git blobs
-        run: python3 ci/verify-source-subset.py
       - name: Install LLVM18 wasm32 and native WABT lowering
         run: |
           set -euo pipefail

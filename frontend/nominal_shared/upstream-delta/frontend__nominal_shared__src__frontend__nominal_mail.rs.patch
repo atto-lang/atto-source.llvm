@@ -61,7 +61,24 @@
 -    pub(crate) fn state_arrays(&self) -> usize {
 +    pub fn state_arrays(&self) -> usize {
          let kinds = self.state_kinds.iter();
-@@ -1597,3 +1597,3 @@
+@@ -1094,2 +1094,4 @@
+         let mut continuing: Option<Scope> = None;
++        let reply_before = self.claimed_http;
++        let mut continuing_reply = false;
+         let mut ends = Vec::new();
+@@ -1100,2 +1102,3 @@
+         for (condition, bindings, body) in arms.into_iter().rev() {
++            self.claimed_http = reply_before;
+             left -= 1;
+@@ -1156,2 +1159,3 @@
+                 self.require_consumed_try_writes(&arm_scope, payload)?;
++                continuing_reply |= self.claimed_http;
+                 if let Some(previous) = &continuing {
+@@ -1164,2 +1168,3 @@
+         }
++        self.claimed_http = continuing_reply;
+         if let Some(audit) = &mut self.audit {
+@@ -1597,3 +1602,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
