@@ -27,6 +27,8 @@ class PathPackageGraph {
     std::map<std::string, Package> packages_;
     std::string root_name_;
     std::vector<std::string> cycles_;
+    /// The package in each folder that was read, so that it is read only once.
+    std::map<std::filesystem::path, std::string> names_;
 
     static std::string trim(std::string value) {
         const auto start = value.find_first_not_of(" \t\r");
@@ -231,14 +233,7 @@ class PathPackageGraph {
         if (existing != packages_.end()) {
             if (existing->second.directory != package.directory)
                 throw std::runtime_error("E_PACKAGE_DUPLICATE: package name resolves to multiple roots");
-            if (!active.empty() && active.back() == package.name)
-                throw std::runtime_error("E_PACKAGE_CYCLE: '" + package.name + "' depends on itself");
-            auto from = std::find(active.begin(), active.end(), package.name);
-            if (from == active.end()) return;
-            std::string way;
-            for (; from != active.end(); ++from) way += *from + " -> ";
-            cycles_.push_back(way + package.name);
-            return;
+            return meet_again(package.name, active);
         }
         if (packages_.size() >= 128) throw std::runtime_error("E_PACKAGE_LIMIT: too many packages");
         const auto name = package.name;
@@ -247,11 +242,28 @@ class PathPackageGraph {
         active.push_back(name);
         for (const auto& [dependency, path] : it->second.dependencies) {
             const auto directory = dependency_directory(it->second.directory, path);
+            const auto known = names_.find(directory);
+            if (known != names_.end()) {
+                if (known->second != dependency) throw std::runtime_error("E_PACKAGE_NAME: dependency identity differs from manifest");
+                meet_again(dependency, active);
+                continue;
+            }
             auto target = parse_package(directory, tables(read_manifest(directory / ".atto.pkg.toml")));
             if (target.name != dependency) throw std::runtime_error("E_PACKAGE_NAME: dependency identity differs from manifest");
+            names_.emplace(directory, target.name);
             visit(std::move(target), active);
         }
         active.pop_back();
+    }
+    /// A dependency on a package that the walk has already reached.
+    void meet_again(const std::string& name, const std::vector<std::string>& active) {
+        if (!active.empty() && active.back() == name)
+            throw std::runtime_error("E_PACKAGE_CYCLE: '" + name + "' depends on itself");
+        auto from = std::find(active.begin(), active.end(), name);
+        if (from == active.end()) return;
+        std::string way;
+        for (; from != active.end(); ++from) way += *from + " -> ";
+        cycles_.push_back(way + name);
     }
     const Package* owner(const std::filesystem::path& path) const {
         const Package* result = nullptr;

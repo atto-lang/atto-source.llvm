@@ -1283,58 +1283,69 @@ fn dependency<'p>(
         .ok_or_else(|| "E_PACKAGE_MISSING: package graph entry is missing".into())
 }
 
-/// The names that a source text uses as `alias.name`, outside comments. Quoted
-/// text counts, because it may hold expressions.
-fn names_used_through<'s>(
-    alias: &str,
+/// The names that a source text uses as `alias.name`, where the alias may have
+/// dots itself. Comments and plain strings hold no uses, templates may.
+fn names_used_through<'s>(alias: &str, source: &'s str) -> Result<HashSet<&'s str>, String> {
+    let mut tokens = Vec::new();
+    name_tokens(source, false, &mut tokens)?;
+    let alias: Vec<&str> = alias.split('.').flat_map(|part| [".", part]).collect();
+    let alias = &alias[1..];
+    let uses = (0..tokens.len()).filter_map(|at| {
+        if !tokens[at..]
+            .iter()
+            .zip(alias)
+            .all(|(token, part)| token == part)
+        {
+            return None;
+        }
+        let rest = tokens.get(at + alias.len()..)?;
+        // `(alias).name` is the same.
+        let open = tokens[..at].iter().rev().take_while(|token| **token == "(");
+        let closed = rest.iter().take_while(|token| **token == ")").count();
+        let before = at.checked_sub(1).map(|before| tokens[before]);
+        match &rest[closed..] {
+            [".", name, ..] if before != Some(".") && closed <= open.count() => Some(*name),
+            _ => None,
+        }
+    });
+    Ok(uses.collect())
+}
+
+/// The words of a source text and every other character that is not a space. A
+/// string is the token `"`; the text of a template is read like source.
+fn name_tokens<'s>(
     source: &'s str,
-    quoted: bool,
-    names: &mut HashSet<&'s str>,
+    template: bool,
+    tokens: &mut Vec<&'s str>,
 ) -> Result<(), String> {
-    #[derive(PartialEq)]
-    enum Last {
-        Alias,
-        AliasDot,
-        Dot,
-        Other,
-    }
     let bytes = source.as_bytes();
-    let mut last = Last::Other;
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     let mut at = 0;
     while at < bytes.len() {
-        if !quoted && bytes[at..].starts_with(b"//") {
+        let start = at;
+        if !template && bytes[at..].starts_with(b"//") {
             while at < bytes.len() && line_break_width(bytes, at) == 0 {
                 at += 1;
             }
-        } else if !quoted && bytes[at..].starts_with(b"/*") {
+        } else if !template && bytes[at..].starts_with(b"/*") {
             at = skip_block_comment(bytes, at)?;
-        } else if !quoted && matches!(bytes[at], b'\'' | b'"' | b'`') {
-            let end = scan_quoted(source, at)?;
-            names_used_through(alias, &source[at..end], true, names)?;
-            at = end;
-            last = Last::Other;
-        } else if bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_' {
-            let start = at;
-            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+        } else if !template && matches!(bytes[at], b'\'' | b'"' | b'`') {
+            at = scan_quoted(source, at)?;
+            tokens.push("\"");
+            if bytes[start] == b'`' {
+                name_tokens(&source[start..at], true, tokens)?;
+                tokens.push("\"");
+            }
+        } else if word(bytes[at]) {
+            while at < bytes.len() && word(bytes[at]) {
                 at += 1;
             }
-            let word = &source[start..at];
-            if last == Last::AliasDot {
-                names.insert(word);
-            }
-            last = if last == Last::Other && word == alias {
-                Last::Alias
-            } else {
-                Last::Other
-            };
+            tokens.push(&source[start..at]);
         } else {
-            last = match bytes[at] {
-                b'.' if last == Last::Alias => Last::AliasDot,
-                b'.' => Last::Dot,
-                space if space.is_ascii_whitespace() => last,
-                _ => Last::Other,
-            };
-            at += 1;
+            at += source[at..].chars().next().map_or(1, char::len_utf8);
+            if !bytes[start].is_ascii_whitespace() {
+                tokens.push(&source[start..at]);
+            }
         }
     }
     Ok(())
@@ -2005,8 +2016,7 @@ impl SourceGraph<'_> {
             if import.package && import.kind == LinkedImportKind::Namespace {
                 let packages = self.packages;
                 let owner = dependency(root, packages, &import.specifier)?;
-                let mut used = HashSet::new();
-                names_used_through(&import.local_name, body, false, &mut used)?;
+                let used = names_used_through(&import.local_name, body)?;
                 let names = &import.exported_name;
                 let files =
                     namespace_files(owner, names, &used, &self.visiting, self.module_bytes)?;
@@ -2141,16 +2151,24 @@ mod tests {
     use super::*;
     #[test]
     fn a_namespace_import_uses_the_names_behind_its_alias() {
-        for (source, expected) in [
-            ("return app.inc(n);", vec!["inc"]),
-            ("new app.Dot(app.sums.add(1))", vec!["Dot", "sums"]),
-            ("app\n  /* x */ . inc", vec!["inc"]),
-            ("`http://a ${app.inc(1)}`", vec!["inc"]),
-            ("// app.inc\n/* app.inc */ inc; main; n.inc()", vec![]),
-            ("my.app.inc; myapp.inc; app; x.inc; 1.app", vec![]),
+        for (alias, source, expected) in [
+            ("app", "return app.inc(n);", vec!["inc"]),
+            ("app", "new app.Dot(app.sums.add(1))", vec!["Dot", "sums"]),
+            ("app", "app\n  /* x */ . inc", vec!["inc"]),
+            ("app", "`http://é ${app.inc(1)}`", vec!["inc"]),
+            ("app", "(app).inc + ((app)).dec", vec!["inc", "dec"]),
+            ("app", "f(app).inc; (my.app).inc", vec!["inc"]),
+            ("app", "// app.inc\n/* app.inc */ inc; n.inc()", vec![]),
+            ("app", "\"see app.inc\" + 'app.inc'; \"app\".inc", vec![]),
+            ("app", "my.app.inc; myapp.inc; app; x.inc; 1.app", vec![]),
+            (
+                "net.http",
+                "net.http.two(net . http.one)",
+                vec!["two", "one"],
+            ),
+            ("net.http", "net.two; http.two; my.net.http.two", vec![]),
         ] {
-            let mut names = HashSet::new();
-            names_used_through("app", source, false, &mut names).unwrap();
+            let names = names_used_through(alias, source).unwrap();
             assert_eq!(names, expected.into_iter().collect(), "{source}");
         }
     }
