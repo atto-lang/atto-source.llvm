@@ -60,7 +60,7 @@
 +pub use messages::actor_messages;
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
- 
+
 @@ -376,2 +378,3 @@
  struct RawActor {
 +    mailbox_capacity: Option<u32>,
@@ -81,9 +81,8 @@
 +    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
 +    finally: bool,
  }
-@@ -533,2 +539,30 @@
-     }
-+}
+@@ -534,2 +540,30 @@
+ }
 +const TASK_OWNER: &str = "E_TASK_OWNER: a task stays with the function that started it, so it cannot become this Future; await it there";
 +fn task_as_future(found: Ty, expected: Ty) -> bool {
 +    matches!((found, expected), (Ty::TaskFuture(at), Ty::Future(wanted)) if at == wanted)
@@ -111,9 +110,11 @@
 +        Stmt::EnumMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.1)),
 +        _ => false,
 +    })
- }
-@@ -1025,2 +1059,15 @@
-     }
++}
+ /// Whether a statement can leave the block by failing, which is not a guard exit.
+@@ -1024,2 +1058,15 @@
+         Ok((params, receiver))
++    }
 +    /// The capacity of a new channel, after any spelling of its type.
 +    fn channel_of(
 +        &mut self,
@@ -126,8 +127,7 @@
 +            (Some(capacity), true) => Ok(Expr::ChannelNew(channel, Box::new(capacity))),
 +            _ => Err(error(format!("{written} takes one argument, its capacity"))),
 +        }
-+    }
-     fn arguments(&mut self, depth: usize) -> Result<Vec<Expr>, String> {
+     }
 @@ -1250,7 +1297,25 @@
              self.need("bounded")?;
 -            let mut args = self.arguments(depth + 1)?;
@@ -254,7 +254,7 @@
 +/// The schemas of `Result` types start here, those of `Option` types below.
 +pub const RESULT_SCHEMAS: i64 = 1 << 21;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
- 
+
  impl Ty {
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
@@ -445,12 +445,12 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4042,2 +4156,5 @@
-                 return Err(error(double::NO_INT));
-+            }
+@@ -4043,2 +4157,5 @@
+             }
 +            if task_as_future(self.ty, expected) {
 +                return Err(error(TASK_OWNER));
-             }
++            }
+             return Err(error(format!(
 @@ -4180,21 +4297,21 @@
  }
 -pub(crate) struct ActorStateField {
@@ -496,22 +496,30 @@
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -6204,2 +6321,4 @@
+@@ -5656,4 +5773,5 @@
+                 }
+-                if actor.isolated {
+-                    // Never run it on the shared carriers instead.
++                // General mail was registered above. ActorMail<String> in an HTTP graph
++                // uses a claim ticket instead, and its descriptor carries isolation.
++                if actor.isolated && !(http_graph && actor.is_mail(false)) {
+                     return Err(error(format!(
+@@ -6204,2 +6322,4 @@
      lender_gone: bool,
 +    /// A task that was declared as a `Future`, so it has no task controls.
 +    task_as_future: bool,
      returned_read_loan: bool,
-@@ -6490,2 +6609,5 @@
-         }
+@@ -6489,2 +6609,5 @@
+             return Ok(TypedValue::owned(expected, value.value));
++        }
 +        if task_as_future(value.ty, expected) {
 +            return Err(error(TASK_OWNER));
-+        }
-         if matches!(value.ty, Ty::Row(_)) {
-@@ -6813,2 +6935,3 @@
+         }
+@@ -6813,2 +6936,3 @@
                  lender_gone: false,
 +                task_as_future: false,
                  returned_read_loan: false,
-@@ -7065,5 +7188,5 @@
+@@ -7065,5 +7189,5 @@
          let before = on_exit.clone();
 -        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
 +        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
@@ -519,7 +527,7 @@
 -            cleanup.push(Instruction::Eval(Value::Cli(
 +            code.push(Instruction::Eval(Value::Cli(
                  CliOp::TaskScopeClose,
-@@ -7108,3 +7231,9 @@
+@@ -7108,3 +7232,9 @@
          self.record_exceptional_ownership(scope);
 -        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
 +        result.push(Instruction::Protect(
@@ -530,20 +538,20 @@
 +            cleanup.finally,
 +        ));
          Ok(body_returns || cleanup_ends)
-@@ -7142,2 +7271,3 @@
+@@ -7142,2 +7272,3 @@
              suspends: true,
 +            finally: false,
          };
-@@ -7437,2 +7567,8 @@
-         }
+@@ -7436,2 +7567,8 @@
+             return Ok(value);
++        }
 +        if let (Expr::Task(None, body), Some(Ty::Future(at) | Ty::TaskFuture(at))) =
 +            (expr, expected)
 +        {
 +            let result = self.declarations.future_types.borrow()[at];
 +            return self.generic_task(scope, result, body);
-+        }
-         if matches!(expr, Expr::Name(name) if name == "None") {
-@@ -8125,3 +8261,14 @@
+         }
+@@ -8125,3 +8262,14 @@
              }
 -            Expr::Task(ty, body) => return self.generic_task(scope, ty, body),
 +            Expr::Task(Some(ty), body) => {
@@ -559,13 +567,13 @@
 +                return self.generic_task(scope, Ty::Void, body);
 +            }
              Expr::ChannelNew(ty, capacity) => return self.cli_channel_new(scope, ty, capacity),
-@@ -9482,2 +9629,5 @@
+@@ -9482,2 +9630,5 @@
                                  self.uses_text = true;
 +                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
                              }
-@@ -10513,4 +10663,8 @@
+@@ -10513,4 +10664,8 @@
                      let value = self.expression_expected(scope, expression, annotation)?;
 +                    // The name keeps the task, and with it every rule about where
 +                    // a task may go. It only loses the controls.
@@ -574,11 +582,11 @@
                          (Ty::Row(row), Some(Ty::Class(class))) if row == class => value.ty,
 +                        _ if as_future => value.ty,
                          (found, annotation) => annotation.unwrap_or(found),
-@@ -10594,2 +10748,3 @@
+@@ -10594,2 +10749,3 @@
                      scope.get_mut(name).expect("checked binding").named_loan = root.is_some();
 +                    scope.get_mut(name).expect("checked binding").task_as_future = as_future;
                      if returned_read_loan {
-@@ -11055,8 +11210,18 @@
+@@ -11055,8 +11211,18 @@
                  }
 +                // Outside an actor's own turn, a sleep of zero does the same: it ends
 +                // the turn and lets the other tasks run.
@@ -601,22 +609,22 @@
 -                    {
 +                    if !self.can_suspend() || self.state_guard.is_some() {
                          return Err(error("rt cooperate requires a suspendable actor frame"));
-@@ -11443,3 +11608,3 @@
- 
+@@ -11443,3 +11609,3 @@
+
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11450,3 +11615,3 @@
+@@ -11450,3 +11616,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11465,3 +11630,3 @@
+@@ -11465,3 +11631,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -11997,2 +12162,33 @@
+@@ -11997,2 +12163,33 @@
      #[test]
 +    fn actor_ask_keeps_reply_ownership_and_type_checks() {
 +        let source = r#"
@@ -650,11 +658,8 @@
 +
 +    #[test]
      fn actor_requests_cannot_be_abandoned() {
-@@ -12644,2 +12840,48 @@
-         assert!(failure.contains("E_LIFETIME"), "{failure}");
-+    }
-+
-+    #[test]
+@@ -12647,2 +12844,48 @@
+     #[test]
 +    fn every_case_of_a_match_may_reply_once() {
 +        let actor = |body: &str| {
 +            format!(
@@ -698,4 +703,7 @@
 +                assert!(failure.contains("explicit reply"), "{refused}: {failure}");
 +            }
 +        }
-     }
++    }
++
++    #[test]
+     fn owner_moves_follow_break_continue_and_exception_edges() {
