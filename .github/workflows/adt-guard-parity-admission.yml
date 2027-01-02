@@ -44,9 +44,11 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DLLVM_DIR="$(llvm-config --cmakedir)"
           cmake --build "$RUNNER_TEMP/adt-guard-llvm-build" --target oreslang-llvmc --parallel 2
+          rustc --edition=2021 -D warnings scripts/audit_no_gc_ir.rs -o "$RUNNER_TEMP/adt-guard-llvm-build/oreslang-no-gc-ir-audit"
       - name: Compile canonical guarded ADTs, execute any accepted positives O0/O2
         env:
           ORESLANG_LLVMC: ${{ runner.temp }}/adt-guard-llvm-build/oreslang-llvmc
+          ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/adt-guard-llvm-build/oreslang-no-gc-ir-audit
           LLVM_ADT_GUARD_RECEIPT_PATH: ${{ runner.temp }}/adt-guard-admission.json
         run: |
           node tests/adt_guard_v1_native_admission.mjs

@@ -23,7 +23,12 @@ for pair in scalar-order:14 scalar-parens:42 scalar-boundary:1; do
   id=${pair%%:*}
   expected=${pair#*:}
   binary="$work/$id"
-  bash scripts/compile-aot.sh "$src/$id.ores" "$binary" >"$work/compiler.stdout" 2>"$work/compiler.stderr"
+  bash scripts/compile-aot.sh "$src/$id.ores" "$binary" >"$work/compiler.stdout" 2>"$work/compiler.stderr" || {
+    exit_code=$?
+    cat "$work/compiler.stderr" >&2
+    echo "native compilation failed: $id exit=$exit_code" >&2
+    exit "$exit_code"
+  }
   [[ -f "$binary" && -x "$binary" && ! -L "$binary" ]] || { echo "compiler emitted no native guest: $id" >&2; exit 1; }
   artifact_sha=$(sha256sum "$binary" | cut -d' ' -f1)
   if "$binary" >"$work/stdout" 2>"$work/stderr"; then exit_code=0; else exit_code=$?; fi

@@ -26,6 +26,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y z3
           timeout 30 z3 formal/PhysicalReceiptSettlement.smt2 > "$RUNNER_TEMP/receipt-proof"
-          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/receipt-proof"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/receipt-proof"
           echo PHYSICAL_RECEIPT_REFERENCE_PASS
           git diff --exit-code HEAD --

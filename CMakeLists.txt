@@ -1761,7 +1761,7 @@ if(BUILD_TESTING)
     add_test(NAME cuda_cubin_driver_context_gate_host_only
         COMMAND oreslang-cuda-cubin-driver-smoke-test)
     set_tests_properties(cuda_cubin_driver_context_gate_host_only
-        PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+        PROPERTIES TIMEOUT 20)
     # SOURCE-FREE LLVM native metadata planner for recursively nested actor
     # pipelines. This is not .atto parsing, LLVM guest execution, actor
     # startup, message transport or supervision parity.

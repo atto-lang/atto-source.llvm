@@ -44,6 +44,7 @@ jobs:
           bash -n scripts/test-opto-sync-scalar-v1.sh
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
           cmake --build build --target oreslang-llvmc --parallel 2
+          rustc --edition=2021 -D warnings scripts/audit_no_gc_ir.rs -o build/oreslang-no-gc-ir-audit
           test -x build/oreslang-llvmc
           sha256sum build/oreslang-llvmc
       - name: Execute real LLVM/Clang guest binaries and compiler denials
