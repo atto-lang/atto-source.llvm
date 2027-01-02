@@ -44,7 +44,7 @@ loan tree and CFG ownership/lifetime proof, not merely native GEP addressing.
 
 ## Verification and merge gates
 
-`tests/native_projected_field_borrow_matrix.py` executes four LLVM IR ->
+`field_borrows` in `tests/rust-harness/src/compiler_guests.rs` executes four LLVM IR ->
 Clang guest binaries (all must exit 42) and six negative sources (all must
 reject with zero IR), including immutable-owner exclusive loans, partial
 moves, private fields and cross-field alias conflicts. Run both under normal
