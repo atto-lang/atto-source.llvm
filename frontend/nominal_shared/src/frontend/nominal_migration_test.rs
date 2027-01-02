@@ -1,12 +1,22 @@
 use super::*;
 
-/// A general actor with `state` and `blocks`, and a program that starts it.
+/// A general actor with `state` (its fields, or a whole state block with hooks
+/// after it) and `blocks`, and a program that starts it.
 fn program(state: &str, blocks: &str) -> String {
+    let state = if state.starts_with("state {") {
+        state.to_owned()
+    } else {
+        format!("state {{ {state} }}")
+    };
     format!(
         r#"
         define enum Mode {{ Idle, Busy }}
         define enum Shape {{ Dot, Named {{ name: String, size: int }} }}
         define enum Link {{ Nobody, To {{ sink: ActorRef<Sink>, tries: int }} }}
+        define class Spot as
+          pub let int x; pub let String name;
+          constructor(int x) {{ self.x = x; self.name = ""; }}
+        end
         define actor Sink as
           receive(ActorMail<int> mail): void {{ return; }}
         end
@@ -101,7 +111,7 @@ fn a_downgrade_writes_the_header() {
 #[test]
 fn enum_state_moves_with_all_its_cells() {
     let program = accepted(
-        "let Mode mode = Mode.Idle; let Shape shape = Shape.Dot; let ActorRef<Sink> sink;
+        "state { let Mode mode = Mode.Idle; let Shape shape = Shape.Dot; let ActorRef<Sink> sink; }
          init(ActorRef<Sink> to): void using state.write {
            self.handle_state(critical-write |s| -> { s.sink = to; }); return;
          }",
@@ -171,11 +181,37 @@ fn an_option_moves_with_the_cells_of_its_value() {
     );
 }
 
+/// An object is carried with the cells of its fields, and a block can read them.
+#[test]
+fn an_object_moves_with_the_cells_of_its_fields() {
+    let held = "let Spot at = new Spot(1); let int total = 0;";
+    let program = accepted(
+        held,
+        "upgrade from (int count, Spot at) as |old, s| -> { s.total = old.count; }",
+    );
+    let all = cells(&program);
+    // The block writes `total`, cell 2; `at` was in cells 1 and 2 and goes to 0 and 1.
+    assert_eq!(all, [(2, None), (0, Some(1)), (1, Some(2))]);
+    accepted(
+        held,
+        "upgrade from (Spot place) as |old, s| -> { s.at = old.place; }",
+    );
+    accepted(
+        "let int total = 0;",
+        "upgrade from (Spot at) as |old, s| -> { s.total = old.at.x + old.at.x; }",
+    );
+    refused(
+        "let int total = 0;",
+        "upgrade from (Spot at) as |old, s| -> { s.total = 1; }",
+        "E_UPGRADE_FIELD_UNDISPOSED",
+    );
+}
+
 #[test]
 fn a_literal_counts_only_while_no_start_hook_replaces_it() {
     let started = |body: &str| {
         format!(
-            "let int total = 0; let int origin = -7; let bool open = true; let String label = \"a\";
+            "state {{ let int total = 0; let int origin = -7; let bool open = true; let String label = \"a\"; }}
              on_start(): void using state.read, state.write {{ {body} return; }}
              private reset(): void using state.write {{
                self.handle_state(critical-write |s| -> {{ s.origin = 3; }}); return;
@@ -328,7 +364,7 @@ fn blocks_that_lose_invent_or_reuse_state_are_refused() {
 fn only_general_actors_take_blocks() {
     let source = r#"
         define actor Echo as
-          let int count = 0;
+          state { let int count = 0; }
           upgrade from (int old_count) as |old, s| -> { s.count = old.old_count; }
           susp receive(ActorMail<String> mail): void {
             val request = http.claim(mail.value);

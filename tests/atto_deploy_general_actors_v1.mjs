@@ -207,6 +207,22 @@ const scenarios = {
     assert.equal((await app.inspect()).stable_unhealthy, '0');
     await app.finish();
   },
+  // UPGRADE-06 in atto-spec conformance/actor-hot-upgrade-v1.json.
+  async 'only actors can be deployed'(app) {
+    const main = (body) => `\npub fnc main(): int { ${body} }\n`;
+    for (const [name, source] of Object.entries({
+      functions: `pub fnc worker(int n): int { return n * 2; }\n${main('return worker(4);')}`,
+      class: `define class Worker as\n  let int n = 1;\n  pub twice(): int { return self.n * 2; }\nend\n${main('val w = new Worker(); return w.twice();')}`,
+    })) {
+      writeFileSync(join(work, `${name}.atto`), source);
+      assert.match(await app.worker(2, 'stage', ...fromSource(name)), /has no general actors to load; no action taken/, name);
+    }
+    const after = await app.inspect();
+    assert.deepEqual([after.stable, after.candidate, after.epoch, after.images], ['host', 'none', '1', '0']);
+    assert.deepEqual(await app.work(), all('v1'));
+    await app.worker(0, 'stage', ...fromSource('v2')); // the same command takes an actor
+    await app.finish();
+  },
   async 'what cannot be done is refused'(app) {
     await app.stage(1, { ...images.v2, sha256: digest('v3') });
     await app.stage(1, images.otherState);
@@ -873,7 +889,7 @@ const restarts = {
     await begins(ours, 'v2', digest('v2')); // a start without keys keeps the signature
     // Someone who can write to the store still cannot bring in an image.
     const record = join(store, 'Worker.record'), signed = readFileSync(record, 'utf8');
-    assert.match(signed, /\nsignature\t[0-9a-f]{128}\nend\n$/);
+    assert.match(signed, /\nsignature\t[0-9a-f]{128}\noperation\t\d+:\d+\tpromote\t\d+\nend\n$/);
     writeFileSync(join(store, `${v3.sha256}.image`), readFileSync(v3.path));
     for (const text of [signed.replace(digest('v2'), digest('v3')), signed.replace(digest('v2'), digest('v3')).replace(/signature.*\n/, '')]) {
       writeFileSync(record, text);

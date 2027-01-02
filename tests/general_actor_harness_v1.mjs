@@ -54,6 +54,12 @@ export async function program(name, source, edit) {
   return join(work, name, 'native-cli');
 }
 
+export async function server(name, source) {
+  await run('bash', [join(root, 'scripts/build-native-source-http.sh'), await compile(name, source, forProgram), join(work, name)],
+    { env: { ...process.env, ATTO_ACTOR_UPGRADE: '1', SANITIZE: sanitize, CLANG: clang, CXX: clang.replace(/clang(?=(-\d+)?$)/, 'clang++') }, maxBuffer: 1 << 26 });
+  return join(work, name, 'native-http-server');
+}
+
 // The running program: its lines, and the operator's end of the socket.
 export class Running {
   constructor(binary, carriers, options = [], control = ['--actor-control-fd', '3']) {

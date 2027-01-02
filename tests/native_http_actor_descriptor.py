@@ -79,6 +79,7 @@ int main() {
                     "-I", str(root / "src/main/cpp"), str(harness),
                     str(root / "src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp"),
                     str(root / "src/main/cpp/oreslang/runtime/NativeHttpClientV1.cpp"),
+                    str(root / "src/main/cpp/oreslang/runtime/NativeHttpProxyV1.cpp"),
                     *objects, "-o", str(executable)], check=True, timeout=90)
     subprocess.run([str(executable)], check=True, timeout=10)
 

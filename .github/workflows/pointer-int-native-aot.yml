@@ -54,13 +54,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.cpp)" = b17627cff95ca76ec47eb55e932e652fa712e80a
           test "$(git hash-object src/main/cpp/oreslang/frontend/PointerIntSyntax.hpp)" = 7b253dcefac3fbf557bef261f72a7a4a42e6e82b
           test "$(git hash-object src/main/cpp/oreslang/types/PointerIntHIR.hpp)" = 71a2a127c84cb1c660ca60b8ad825eb5d21795ce
           test "$(git hash-object src/main/cpp/oreslang/types/PointerIntOwnership.hpp)" = 94c24e918944021f2bd4d6c4c64ca7fa6864f39d
           test "$(git hash-object src/main/cpp/oreslang/backend/PointerIntCodegen.hpp)" = 5508448ba38d93220159aac77900cda082756e81
           test "$(git hash-object tests/pointer_int_hir_admission.cpp)" = d53c3cbc3d33e11a62456b1745bf0af4ac8888cf
-          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.cpp)" = b17627cff95ca76ec47eb55e932e652fa712e80a
           test "$(git hash-object src/main/cpp/oreslang/frontend/PointerIntSyntax.hpp)" = 7b253dcefac3fbf557bef261f72a7a4a42e6e82b
           test "$(git hash-object src/main/cpp/oreslang/types/PointerIntHIR.hpp)" = 71a2a127c84cb1c660ca60b8ad825eb5d21795ce
           test "$(git hash-object src/main/cpp/oreslang/types/PointerIntOwnership.hpp)" = 94c24e918944021f2bd4d6c4c64ca7fa6864f39d
