@@ -1,6 +1,36 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_purity.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_purity.rs
-@@ -729,3 +729,3 @@
+@@ -281,3 +281,3 @@
+                     self.rooted
+-                        .get_or_insert("a file, database, channel, network or request operation");
++                        .get_or_insert("a file, database, channel or network operation");
+                 }
+@@ -447,3 +447,9 @@
+                 | CliOp::Write(..)
++                | CliOp::ActorSpawn(_, SupervisorSelection::InheritedLegacy)
++                | CliOp::ActorSpawnV2(_, SupervisorSelection::InheritedLegacy)
+                 | CliOp::ActorAwaitSpawn
++                | CliOp::ActorRequest
++                | CliOp::ActorRequestV2(_)
++                | CliOp::ActorAwaitRequest(_)
++                | CliOp::ActorAwaitRequestV2(_)
+                 | CliOp::ActorAwaitDone
+@@ -478,5 +484,11 @@
+         | CliOp::MailStateAssign(_) => None,
+-        CliOp::MailSpawn(..) | CliOp::MailReserve(_) | CliOp::MailStart(_) => {
+-            Some("starting an actor")
+-        }
++        CliOp::MailSpawn(..)
++        | CliOp::MailReserve(_)
++        | CliOp::MailStart(_)
++        | CliOp::ActorSpawn(..)
++        | CliOp::ActorSpawnV2(..) => Some("starting an actor"),
++        CliOp::ActorRequest
++        | CliOp::ActorRequestV2(_)
++        | CliOp::ActorAwaitRequest(_)
++        | CliOp::ActorAwaitRequestV2(_) => Some("a request to another actor"),
+         CliOp::MailTargets | CliOp::MailBroadcast(_) => Some("a broadcast"),
+@@ -729,3 +741,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;
