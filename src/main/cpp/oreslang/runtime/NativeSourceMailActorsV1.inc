@@ -571,7 +571,17 @@ constexpr size_t mail_capacity = 512, mail_live_receives = 64, mail_restarts = 3
 constexpr size_t mail_tasks = 128; // of one actor, until they are awaited
 constexpr size_t mail_waits = mail_live_receives + mail_tasks + 8; // its frames, each with one wait
 constexpr uint64_t mail_restart_window_ns = 10000000000ull;
+struct MailAlarm {
+    std::string name;
+    uint64_t period = 0, due = 0, epoch = 0;
+    int64_t payload = 0;
+    bool periodic = false, idle = false;
+};
 struct MailActor {
+    // Only the owning lane changes these, including wake and retirement.
+    std::map<uint64_t, MailAlarm> alarms;
+    OresNativeWakeTicket clock_wake{};
+    uint64_t clock_generation = 0, clock_due = 0, last_alarm = 0;
     size_t capacity = mail_capacity;
     std::string name;
     size_t type = 0;
@@ -968,6 +978,87 @@ void mail_abandon_frame(OresSourceRootContextV1 &context, MailActor &mail, int64
         mail_release_frame(context, task);
     mail_forget_frame(mail, id);
 }
+// One timer producer for all alarms of the actor. An outstanding ticket
+// is counted until its wake callback, even if cancellation won.
+constexpr uint64_t mail_alarm_slot = UINT64_MAX - 1;
+static void mail_reset_clock(OresSourceRootContextV1 &context, LocalActor &actor) {
+    auto &mail = *actor.mail;
+    uint64_t due = 0;
+    for (const auto &entry : mail.alarms)
+        if (entry.second.due && (!due || entry.second.due < due)) due = entry.second.due;
+    if (mail.clock_wake.slot_generation) {
+        if (!mail.clock_due || (due && due >= mail.clock_due)) return;
+        // Reuse the already-reserved wake for the next reschedule, even
+        // across a burst of replacements within one guest turn.
+        mail.clock_due = 0;
+        (void)publish_wake(context, mail.clock_wake, ORES_NATIVE_WAKE_CANCELLED);
+        return;
+    }
+    if (!due) return;
+    auto *scheduler = own_scheduler(context, actor.ref);
+    auto generation = ++mail.clock_generation;
+    mail.clock_due = due;
+    require(ores_native_actor_scheduler_reserve_wake(scheduler, actor.ref, actor.ref, mail_alarm_slot,
+                                                     generation, 1, generation, &mail.clock_wake));
+    require(ores_native_actor_scheduler_transfer_wake(scheduler, mail.clock_wake));
+    ++mail.tickets;
+    const auto now = now_ns();
+    if (!ores_native_actor_scheduler_arm_wake_timer(scheduler, mail.clock_wake, due > now ? due - now : 1))
+        (void)publish_wake(context, mail.clock_wake, ORES_NATIVE_WAKE_FAILED);
+}
+static void mail_cancel_alarms(OresSourceRootContextV1 &context, LocalActor &actor) {
+    actor.mail->alarms.clear();
+    mail_reset_clock(context, actor);
+}
+static void mail_fire_alarms(OresSourceRootContextV1 &context, LocalActor &actor) {
+    auto &mail = *actor.mail;
+    const auto now = now_ns();
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    if (mail.stopping || mail.ended || mail.moving || mail.after != MailAfter::nothing) {
+        mail.alarms.clear();
+        return;
+    }
+    for (auto &[id, alarm] : mail.alarms) {
+        if (!alarm.due || alarm.due > now) continue;
+        MailMessage message;
+        message.type = mail.code.message_type(mail.type);
+        message.payload.scalar = alarm.payload;
+        message.bytes = mail_bytes(message.payload);
+        const auto most = context.config.actor_mailbox_bytes;
+        if (mail.inbox.size() + mail.reserved >= mail.capacity || (most && message.bytes > most - mail.waiting_bytes)) {
+            alarm.due = now + 1000000;
+            continue;
+        }
+        message.alarm = id;
+        message.alarm_epoch = alarm.epoch;
+        alarm.due = 0;
+        message.sequence = mail.next_sequence++;
+        ++mail.outstanding;
+        ++context.mail_outstanding;
+        mail.waiting_bytes += message.bytes;
+        mail.inbox.push_back(std::move(message));
+        mail_kick_locked(context, actor);
+    }
+}
+// Clock expiry may race a cancellation, replacement or inactivity reset.
+// Check the exact delivery at dequeue, before starting a guest frame.
+static bool mail_check_alarm(MailActor &mail, const MailMessage &message) {
+    if (message.alarm) {
+        auto it = mail.alarms.find(message.alarm);
+        if (it == mail.alarms.end() || it->second.epoch != message.alarm_epoch) return false;
+        if (it->second.periodic) it->second.due = now_ns() + it->second.period;
+        else mail.alarms.erase(it);
+    }
+    for (auto &entry : mail.alarms) {
+        auto &alarm = entry.second;
+        if (alarm.idle) {
+            ++alarm.epoch;
+            alarm.due = now_ns() + alarm.period;
+        }
+    }
+    return true;
+}
+
 // A cleanup before a restart has a time limit. Its timer is a wake of the actor
 // that belongs to no frame.
 constexpr uint64_t mail_limit_slot = 1;
@@ -1069,6 +1160,7 @@ bool mail_lane_rests_locked(const MailActor &mail) {
            (mail.lane->failed || (!mail.lane->convert && mail.started && mail.inbox.empty()));
 }
 void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) {
+    mail_cancel_alarms(context, actor);
     auto &mail = *actor.mail;
     if (mail.lane && failed)
         return mail_lane_failed(context, actor, "on_start failed");
@@ -1568,6 +1660,7 @@ bool mail_can_unwind(const OresSourceRootContextV1 &context, const MailActor &ma
     return !mail.held.empty() || std::any_of(mail.frames.begin(), mail.frames.end(), [](const auto &item) { return item.second.cut; });
 }
 void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor, bool forced) {
+    mail_cancel_alarms(context, actor);
     auto &mail = *actor.mail;
     mail_cut(mail);
     while (!mail_cleanup_over(context, mail)) {
@@ -1679,6 +1772,7 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
                 return;
             convert = std::exchange(mail.lane->convert, false);
         }
+        if (mail.stopping || mail.moving) mail_cancel_alarms(context, actor);
         if (!unwinds && mail_adopt_locked(context, mail)) {
             move = true;
             mail.move = std::make_unique<MailMove>();
@@ -1695,8 +1789,15 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
             mail.waiting_bytes -= message.bytes;
             if (mail.unread && !mail_readable(message, mail.route.message_type(mail.type)))
                 --mail.unread;
-            mail_translate(message, mail.code.message_type(mail.type));
-            receive = true;
+            if (mail_check_alarm(mail, message)) {
+                mail_translate(message, mail.code.message_type(mail.type));
+                receive = true;
+            } else {
+                --mail.outstanding;
+                mail_settle_locked(context, 1);
+                wipe(message.payload);
+            }
+            mail_reset_clock(context, actor);
         } else
             finish = idle && mail.stopping && !mail.outstanding;
     }
@@ -1726,6 +1827,17 @@ void mail_wake(OresSourceRootContextV1 &context, LocalActor &actor, OresNativeWa
     auto &mail = *actor.mail;
     require(mail.tickets);
     --mail.tickets;
+    if (ticket.continuation_slot == mail_alarm_slot) {
+        if (mail.clock_wake.slot_generation == ticket.slot_generation &&
+            mail.clock_generation == ticket.continuation_generation) {
+            mail.clock_wake = {};
+            if (outcome == ORES_NATIVE_WAKE_FAILED) mail.alarms.clear();
+            else if (mail.clock_due) mail_fire_alarms(context, actor);
+            mail_reset_clock(context, actor);
+        }
+        mail_next(context, actor);
+        return;
+    }
     if (ticket.continuation_slot == mail_limit_slot) {
         if (mail.limit.slot_generation == ticket.slot_generation && mail.limits == ticket.continuation_generation) {
             mail.limit = {};
