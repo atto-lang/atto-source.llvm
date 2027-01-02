@@ -70,6 +70,13 @@ int upgrade_load(OresSourceRootContextV1 &context, const std::string &path, cons
     image->arguments = static_cast<const AttoSourceMailArgumentsV1 *>(dlsym(image->library, "atto_source_mail_arguments_v1"));
     image->code = static_cast<const AttoSourceMailCodeV1 *>(dlsym(image->library, "atto_source_mail_code_v1"));
     image->outside = static_cast<const AttoSourceMailOutsideV1 *>(dlsym(image->library, "atto_source_mail_outside_v1"));
+    const auto actors_v1 = reinterpret_cast<decltype(&oreslang_source_actor_count_v1)>(dlsym(image->library, "oreslang_source_actor_count_v1"));
+    const auto actor_v1 = reinterpret_cast<decltype(&oreslang_source_actor_descriptor_v1)>(dlsym(image->library, "oreslang_source_actor_descriptor_v1"));
+    const auto actors_v2 = reinterpret_cast<decltype(&oreslang_source_actor_count_v2)>(dlsym(image->library, "oreslang_source_actor_count_v2"));
+    const auto actor_v2 = reinterpret_cast<decltype(&oreslang_source_actor_descriptor_v2)>(dlsym(image->library, "oreslang_source_actor_descriptor_v2"));
+    if ((actors_v1 && (!actor_v1 || !read_descriptors(actors_v1(), actor_v1, image->request_actors))) ||
+        (actors_v2 && (!actor_v2 || !read_descriptors(actors_v2(), actor_v2, image->request_actors_v2))))
+        return refuse(ATTO_UPGRADE_INVALID_ARTIFACT);
     if (!count || !image->contracts || !mail_admit_table(context, *image, table, *count))
         return refuse(ATTO_UPGRADE_INVALID_ARTIFACT);
     for (size_t i = 0; i < image->types.size(); ++i)
