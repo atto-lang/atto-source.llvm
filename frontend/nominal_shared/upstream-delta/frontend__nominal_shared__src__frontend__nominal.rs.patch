@@ -372,3 +372,39 @@
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
+@@ -13152,2 +13157,5 @@
+     let mut uses_http_get = false;
++    // What the library's `http` file uses, apart from what the program itself uses.
++    let mut web_client = BTreeSet::new();
++    let (mut web_cli, mut web_get) = (false, false);
+     let mut uses_durable_calls = false;
+@@ -13224,3 +13232,11 @@
+         awaits_future |= checker.awaits_future;
+-        uses_cli |= checker.uses_cli;
++        let unit = &declarations.units[signature.unit];
++        if unit.library.is_some() && unit.provider == Some(cli::Provider::HttpClient) {
++            web_client.insert(function_index);
++            web_cli |= checker.uses_cli;
++            web_get |= checker.uses_http_get;
++        } else {
++            uses_cli |= checker.uses_cli;
++            uses_http_get |= checker.uses_http_get;
++        }
+         uses_channel_probe |= checker.uses_channel_probe;
+@@ -13230,3 +13246,2 @@
+         uses_files |= checker.uses_files;
+-        uses_http_get |= checker.uses_http_get;
+         uses_durable_calls |= checker.uses_durable_calls;
+@@ -13262,2 +13277,12 @@
+     uses_dispatch |= kept.dispatch;
++    // A server imports the same file for its proxy client. The functions that wait as
++    // a command-line program does are part of it only if the server can reach one.
++    if uses_http && !purity::reaches(&functions, &tasks, &web_client) {
++        for index in web_client {
++            functions[index] = declarations.functions[index].never_called();
++        }
++    } else {
++        uses_cli |= web_cli;
++        uses_http_get |= web_get;
++    }
+     purity::task_scopes(&declarations, &mut functions, &mut tasks, entry)?;
