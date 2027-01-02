@@ -16,6 +16,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-thread-join-scheduler-wake-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   wake-bridge:
     name: "wake bridge - ${{ matrix.compiler }} / ${{ matrix.mode }}"
@@ -70,7 +75,8 @@ jobs:
           set -euo pipefail
           test "$(git hash-object src/main/cpp/oreslang/runtime/NativeJoinActorSchedulerWakeV1.hpp)" = "cdcc4397075453f5e0b432f2cbe806c2eb727377"
           test "$(git hash-object tests/native_join_actor_scheduler_single_worker_v1_test.cpp)" = "bee79265181fb49ebc7801b5f54b793c4001f919"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = "26908b0d9cf6bf5cbaab931313edd9b0e015bea8"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = "1f27e7e4ec246752e469d0b492dd4e633164301f"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = "9b8a6af26085d12fdde6f0782f28519f79ea13b5"
           test "$(git hash-object src/main/cpp/oreslang/runtime/NativeThreadV1.c)" = "6d01bec02d52d7c48aa7507108655f287cd0e5e0"
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
@@ -116,7 +122,7 @@ jobs:
           set -euo pipefail
           test "$(git hash-object tests/native_join_real_task_continuation_scheduler_v1_test.cpp)" = "f3acae7f6975af2643c751cbbdcecb42017dd93d"
           test "$(git hash-object src/main/cpp/oreslang/runtime/NativeJoinTaskContinuationBridgeV1.hpp)" = "bedc82253a5500d773972472baf66bddeb34fc8b"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/TaskContinuationGate.hpp)" = "58f0d9710ff683139fe5df652878a58212006c2f"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/TaskContinuationGate.hpp)" = "ea140b4750a3da0ee6a80faa4731ff2b590b6185"
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
           if [[ "$CC" == gcc ]]; then CXX=g++; else CXX=clang++; fi

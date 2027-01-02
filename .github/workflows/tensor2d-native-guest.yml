@@ -10,6 +10,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: tensor2d-native-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   tensor2d-guest-and-host:
     runs-on: ubuntu-24.04
@@ -104,7 +109,7 @@ jobs:
             exit 1
           fi
           test ! -s build/tensor2d-evidence/division.ll
-          grep -q 'floating division unsupported' \
+          grep -q 'E_INT_DIVISION' \
             build/tensor2d-evidence/division.stderr
       - name: Record source and compiler provenance
         if: always()

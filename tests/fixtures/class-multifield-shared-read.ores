@@ -1,11 +1,11 @@
-define class Box as
+define class Crate as
   pub let int a = 12;
   pub let int b = 30;
 end
-fnc read(borrow Box box): int {
+fnc read(borrow Crate box): int {
   return box.a + box.b;
 }
 pub fnc main(): int {
-  let Box box = new Box();
+  let Crate box = new Crate();
   return read(rt borrow box);
 }

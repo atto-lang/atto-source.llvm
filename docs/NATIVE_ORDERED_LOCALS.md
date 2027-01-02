@@ -41,8 +41,35 @@ those resources requires explicit move, retirement and drop rules.
 Names become visible after their initializer has passed checks. Root locals
 remain visible through later statements and deferred cleanup. Branch and loop
 locals leave scope at the matching edge. Locals cannot shadow live owners, and
-loop back-edges must preserve outer ownership and loan state. Definite moves
-and restorations remain subject to predecessor-state checks.
+loop back-edges must preserve outer ownership and loan state.
+
+### Class owners in nested scopes
+
+A class owner can be declared in a branch, in a loop body or after an effect:
+
+```text
+let mut C a = new C();        // or val / const / let
+let mut C b = take! a;        // or rt take a, move! a
+let mut Bag c = take! make(); // an owned factory result
+```
+
+Each declaration has one stack slot, allocated once per call. A class without
+array fields needs no destructor, so leaving the scope only ends the slot. A
+factory result that owns arrays drops them on every edge out of the scope.
+
+A path that returns, breaks or continues does not take part in the join after a
+conditional. When two paths do join, a value moved on either one is moved
+afterwards, and a later use is a use after move. This holds only for values
+whose release does nothing. An owner with arrays, or an experimental owned
+region value, must still have the same state on both paths. A loop body cannot
+move an owner declared outside it and then start another iteration.
+
+Not supported yet:
+
+- constructing a class that owns arrays directly in a nested scope;
+- moving such a class into a nested scope;
+- moving a class whose fields are all `final` when it was constructed in a
+  nested scope, because it is held there as a shared immutable record.
 
 Ordered declarations preserve current-main transparent scalar alias and
 extension-method resolution. Type-only interfaces/traits remain non-runtime
@@ -58,9 +85,8 @@ in realtime analysis, even when their source is a named value.
 
 These declarations do not yet participate in pinned async continuation frames.
 Functions combining ordered locals or scalar assignments with the current
-`get_ready` await slice reject the source before IR. Likewise, owning arrays
-and mutable class owners declared after effects require scoped region/drop
-lowering. Their initializers are not hoisted across earlier statements.
+`get_ready` await slice reject the source before IR. Initializers are not
+hoisted across earlier statements.
 
 ## Evidence and remaining Spin work
 

@@ -1,0 +1,54 @@
+# Compiles the programs in tests/fixtures/threads-v1, tasks-v1, actor-pools-v1
+# and actor-tasks-v1 and runs them on real operating system threads.
+name: Native threads v1
+on:
+  pull_request:
+    paths:
+      - src/main/cpp/oreslang/runtime/**
+      - src/nominal_*.rs
+      - frontend/nominal_shared/**
+      - stdlib/alloc/contracts.atto
+      - scripts/build-native-source-cli.sh
+      - scripts/test-native-threads.sh
+      - scripts/test-native-programs.sh
+      - tests/fixtures/threads-v1/**
+      - tests/fixtures/tasks-v1/**
+      - tests/fixtures/actor-pools-v1/**
+      - tests/fixtures/actor-tasks-v1/**
+      - tests/fixtures/enum-actors-v1/**
+      - tests/fixtures/protocol-actors-v1/**
+      - tests/fixtures/task-scope-v1/**
+      - tests/fixtures/expect-v1/**
+      - tests/fixtures/contracts-v1/**
+      - tests/fixtures/taken-mail-v1/**
+      - .github/workflows/native-threads-v1.yml
+permissions:
+  contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-threads-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  threads:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        sanitize: ['0', '1', thread]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run the thread and task programs
+        env:
+          SANITIZE: ${{ matrix.sanitize }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang libsqlite3-dev
+          cargo build --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
+          scripts/test-native-threads.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/threads"
+          scripts/test-native-programs.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/programs" tasks-v1 actor-pools-v1 actor-tasks-v1 enum-actors-v1 protocol-actors-v1 task-scope-v1 expect-v1 contracts-v1 taken-mail-v1

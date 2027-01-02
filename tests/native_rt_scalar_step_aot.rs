@@ -222,7 +222,8 @@ fn verify() -> Result<(), String> {
     let denied = compile(&args, work, &args.fixture, false, "default-deny")?;
     ensure(!denied.ok && denied.stdout.trim().is_empty(),
         "default source-loop admission reopened")?;
-    ensure(denied.stderr.contains("requires verified LLVM continuation lowering"),
+    // Outside the profile this is an ordinary host loop, and it assigns to a `val`.
+    ensure(denied.stderr.contains("E_IMMUTABLE_REBIND"),
         "missing compiler default-deny diagnostic")?;
     let compiled = compile(&args, work, &args.fixture, true, "compiler-guest")?;
     check_success(&compiled, "real guest IR compiler")?;
@@ -240,7 +241,7 @@ fn verify() -> Result<(), String> {
     fs::write(&ir, &compiled.stdout).map_err(|e| format!("write IR: {e}"))?;
     let receipts = [
         "SCALAR_FRAME_AOT_TWO_TASKS_PASS",
-        "SCALAR_FRAME_AOT_INVALID_FRAME_TRAPS_16_PASS",
+        "SCALAR_FRAME_AOT_INVALID_FRAME_TRAPS_20_PASS",
         "SCALAR_FRAME_AOT_THREE_PEERS_BOUNDED_PROGRESS_PASS",
         "SCALAR_FRAME_AOT_CANCELLED_PEER_ISOLATION_PASS",
         "SCALAR_FRAME_AOT_BATCH_FUEL_BOUNDARIES_PASS",

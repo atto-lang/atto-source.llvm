@@ -8,7 +8,7 @@ Run `bash tests/native_borrow_tail_forward.sh COMPILER CLANG` to check actual em
 
 ## Canonical class formal spelling and implicit forwarding
 
-`fnc process(borrow! Data data) -> int { return calculate(data); }` forwards an existing caller-held class loan. The attached bang aliases the existing formal mode. The ownership pass normalizes an existing incoming class borrow to the same explicit loan node before ordinary validation and lowering; no new mode or runtime representation. The initial slice does not enable the broader implicit-owner profile, implicit exclusive loans, scalar forwarding sugar, local views, or hidden array-region arguments. A caller that owns its object still uses `process(borrow! data)` in this backend profile. Legacy formals remain supported. The native gate compares implicit and explicit function IR and executes both at O0/O2, with reject-before-IR controls.
+`fnc process(Data data) -> int { return calculate(data); }` forwards an existing caller-held class loan. The ownership pass normalizes an existing incoming class borrow to the same explicit loan node before ordinary validation and lowering; no new mode or runtime representation. The initial slice does not enable the broader implicit-owner profile, implicit exclusive loans, scalar forwarding sugar, local views, or hidden array-region arguments. A caller that owns its object still uses `process(borrow! data)` in this backend profile. Legacy formals remain supported. The native gate compares implicit and explicit function IR and executes both at O0/O2, with reject-before-IR controls.
 
 ## Physical register forwarding gate (x86-64 Linux)
 

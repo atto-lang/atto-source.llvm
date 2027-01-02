@@ -5,6 +5,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: ledger-u64-arithmetic-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   proof:
     runs-on: ubuntu-24.04
@@ -22,7 +27,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/ledger-u64-arithmetic.smt2)" = 138c86541d92168e44c61f8d389ed60d27a37f9c
-          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           sudo apt-get update
           sudo apt-get install -y z3
           z3 --version

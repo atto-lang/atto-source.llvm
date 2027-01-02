@@ -9,7 +9,7 @@ import {spawnSync} from 'node:child_process';
 const [compilerArg,clangArg]=process.argv.slice(2);
 assert.ok(compilerArg&&clangArg,'usage: node tests/research_lazy_division_native.mjs COMPILER CLANG');
 const bytes=readFileSync(new URL('./fixtures/research-lazy-division-corpus-v1.json',import.meta.url));
-assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),'327ce5e87e0dfee41702c7595cf422ecccd1ba40');
+assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),'605b683b1edaa46e2875fc2a53b9e5fd8447f2df');
 const corpus=JSON.parse(bytes);
 const dir=mkdtempSync(join(tmpdir(),'atto-research-lazy-div-'));
 function run(cmd,args){

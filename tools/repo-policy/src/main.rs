@@ -60,6 +60,7 @@ fn upstreams(repository: &str) -> Option<&'static [&'static str]> {
     match repository {
         "oreslang-source.java" => Some(&["oreslang-common-source", "oreslang-target-profiles"]),
         "oreslang-source.llvm" => Some(&["oreslang-common-source", "oreslang-target-profiles"]),
+        "atto-source.llvm" => Some(&["atto-common-source", "atto-target-profiles"]),
         "oreslang-source.wasm" => Some(&[
             "oreslang-source.llvm",
             "oreslang-target-profiles",
@@ -73,12 +74,18 @@ fn upstreams(repository: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// This repository moved to the atto-lang organization; the legacy names keep their old owner.
+fn owner(repository: &str) -> &'static str {
+    if repository == "atto-source.llvm" { "atto-lang" } else { "ores-truffle-oreslang" }
+}
+
 fn invalid(message: impl Into<String>) -> String {
     message.into()
 }
 
 fn verify_bytes(raw: &[u8], repository_name: &str) -> Result<BTreeMap<String, Value>, String> {
     let expected_upstreams = upstreams(repository_name).ok_or_else(|| invalid("unknown source repository"))?;
+    let owner = owner(repository_name);
     if raw.is_empty() || raw.len() > MAX_BYTES {
         return Err(invalid("manifest is empty or oversized"));
     }
@@ -108,7 +115,7 @@ fn verify_bytes(raw: &[u8], repository_name: &str) -> Result<BTreeMap<String, Va
     }
     match value.get("repository") {
         Some(Value::String(repository))
-            if repository == &format!("ores-truffle-oreslang/{repository_name}") => {}
+            if repository == &format!("{owner}/{repository_name}") => {}
         _ => return Err(invalid("repository identity mismatch")),
     }
     match value.get("role") {
@@ -346,7 +353,7 @@ mod tests {
         format!(
             "{{\"schemaVersion\":1,\"protocol\":{protocol},\"repository\":{repository},\"role\":\"compiler\",\"upstreams\":[{upstreams}],\"evidence\":{evidence},\"note\":{note}}}",
             protocol = serde_json::to_string(PROTOCOL).unwrap(),
-            repository = serde_json::to_string(&format!("ores-truffle-oreslang/{repo}")).unwrap(),
+            repository = serde_json::to_string(&format!("{}/{repo}", owner(repo))).unwrap(),
             upstreams = upstream_json,
             evidence = serde_json::to_string(evidence).unwrap(),
             note = serde_json::to_string(note).unwrap(),
@@ -373,6 +380,24 @@ mod tests {
             let verified = verify_bytes(&valid(repo), repo).unwrap();
             assert_eq!(verified["evidence"], Value::String("not-attested".into()));
         }
+    }
+
+    #[test]
+    fn renamed_repository_requires_its_own_owner_and_upstreams() {
+        let raw = String::from_utf8(valid("atto-source.llvm")).unwrap();
+        assert!(verify_bytes(raw.as_bytes(), "atto-source.llvm").is_ok());
+        let old_owner = raw.replace("atto-lang/", "ores-truffle-oreslang/");
+        assert!(verify_bytes(old_owner.as_bytes(), "atto-source.llvm").is_err());
+        assert!(verify_bytes(&valid("oreslang-source.llvm"), "atto-source.llvm").is_err());
+        let old_upstreams = manifest(
+            "atto-source.llvm", "not-attested", NOTE, upstreams("oreslang-source.llvm").unwrap());
+        assert!(verify_bytes(&old_upstreams, "atto-source.llvm").is_err());
+    }
+
+    #[test]
+    fn checked_in_manifest_matches_this_repository() {
+        let raw = include_bytes!("../../../.oreslang/integration.json");
+        assert!(verify_bytes(raw, "atto-source.llvm").is_ok());
     }
 
     #[test]

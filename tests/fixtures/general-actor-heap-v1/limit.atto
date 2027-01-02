@@ -1,0 +1,51 @@
+// Everything that the receives of one actor create is in that actor's 64 MiB
+// heap. One message fits; several that wait at the same time do not. Then that
+// actor fails, and no other.
+define actor Text as
+  susp receive(ActorMail<int> mail): void {
+    let String text = "0123456789abcdef";
+    let int i = 0;
+    while i < 20 do set text <- text + text; i++; done // 16 MiB stay
+    await process.sleep_async(mail.value);
+    stdio.println("text " + to_string(mail.value));
+  }
+end
+define actor Numbers as
+  susp receive(ActorMail<int> mail): void {
+    let mut Array<int> numbers = new Array<int>();
+    let int i = 0;
+    while i < 530000 do numbers.add(i); i++; done // room for 1,048,576: 8 MiB
+    await process.sleep_async(mail.value);
+    stdio.println("numbers " + to_string(numbers.get(529999) + mail.value));
+  }
+end
+define class Wide as
+  pub val int a; pub val int b; pub val int c; pub val int d; pub val int e; pub val int f;
+  pub val int g; pub val int h; pub val int i; pub val int j; pub val int k; pub val int l;
+end
+define actor Objects as
+  susp receive(ActorMail<int> mail): void {
+    let int i = 0;
+    let int sum = 0;
+    let mut Array<Wide> all = new Array<Wide>();
+    while i < 60000 do
+      val wide = new Wide(i, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11); // 112 bytes
+      set sum <- sum + wide.l;
+      all.add(take! wide);
+      i++;
+    done
+    await process.sleep_async(mail.value);
+    stdio.println("objects " + to_string(sum + mail.value));
+  }
+end
+pub fnc main(): int {
+  val text = spawn Text(); val texts = spawn Text();
+  val numbers = spawn Numbers(); val more = spawn Numbers();
+  val objects = spawn Objects(); val many = spawn Objects();
+  text.send(1); numbers.send(1); objects.send(1);
+  let int i = 0;
+  while i < 5 do texts.send(3000); i++; done
+  i = 0;
+  while i < 9 do more.send(3000); many.send(3000); i++; done
+  return 0;
+}

@@ -1,0 +1,5 @@
+import archive from "native:archive";
+
+pub fnc main(): int {
+    return archive.roundtrip_blocking(4096, 3);
+}

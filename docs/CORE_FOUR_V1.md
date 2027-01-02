@@ -1,17 +1,20 @@
-# Core four libraries (v1): range, cell, contracts, num
+# Core four libraries (v1): range, cell, num and alloc/contracts
 
-These are backend-owned AttoLang source files under core/. They do not depend
-on byte-identical source files in another compiler repository.
+core/num and alloc/contracts come from atto-common-source and are pinned in
+vendor/atto-stdlib/lock.json. core/range and core/cell are still this compiler's own files.
+
+contracts is in alloc because its messages are Strings, which core modules may not use.
 
 ## API and semantics
 
 - core/range: half-open and inclusive contains/empty/overlaps, inclusive clamp
-  returning Result on inverted bounds, and overflow-guarded forward/backward stepping.
+  returning None for an empty range, and overflow-guarded forward/backward stepping.
+  The file is a pinned copy of atto-common-source `stdlib/core/range.atto`.
 - core/cell: admission-only borrow-state transitions. 0=idle, -1=exclusive,
   1..MAX=shared count; saturation rejects additional shared borrows.
   Not a generic Cell<T> or RefCell<T>; not authorization to access memory.
-- core/contracts: requires, ensures and invariant are always-on runtime checks
-  which fail by rt fail. They may not disappear in JIT, release or AOT.
+- alloc/contracts: requires, ensures and invariant are always-on runtime checks
+  which fail by `throw! new Error(message)`. They may not disappear in JIT, release or AOT.
 - core/num: checked int64 add/sub/mul/div/rem/neg/abs; saturating
   add/sub/mul/neg/abs; wrapping add/sub/mul/neg. Signed overflow and division
   failure must not depend on host-language overflow behavior.
@@ -19,7 +22,7 @@ on byte-identical source files in another compiler repository.
 The intended imports are:
     import module range from "core/range";
     import module cell from "core/cell";
-    import module contracts from "core/contracts";
+    import module contracts from "alloc/contracts";
     import module num from "core/num";
 
 A file on disk is not proof that the compiler's import resolver supports it.

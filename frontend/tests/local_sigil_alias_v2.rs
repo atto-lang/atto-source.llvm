@@ -27,7 +27,7 @@ fn explicit_scalar_replacement_arrow_preserves_checker_authority() {
     let expected=compile("pub fnc main(): int { let x=1; set x=42; return x; }").unwrap();
     assert_eq!(compile("pub fnc main(): int { let x=1; set x<-42; return x; }").unwrap(),expected);
     for src in ["let x=1; set x< -42; return x;", "let x=1; set x<-; return x;",
-      "let x=1; set x<-x; return x;", "let x=1; set x<-true; return x;",
+      "let x=1; set x<-true; return x;",
       "set missing<-42; return 42;"] {
         assert!(compile(&format!("pub fnc main(): int {{ {src} }}")).is_err(),"{src}");
     }

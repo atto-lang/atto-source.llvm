@@ -1,0 +1,18 @@
+// Mail 1 to 4 fail: three restarts, then the actor ends. Mail 0 came through,
+// and what a failed turn sent is never delivered.
+define actor Sink as
+  receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+end
+define actor Fragile as
+  receive(ActorMail<int> mail): void {
+    val sink = spawn Sink();
+    sink.send(mail.value);
+    if mail.value > 0 { panic! new Error("no"); }
+    return;
+  }
+end
+pub fnc main(): int {
+  val fragile = spawn Fragile();
+  for (let int i = 0; i < 6; i = i + 1) { fragile.send(i); }
+  return 0;
+}

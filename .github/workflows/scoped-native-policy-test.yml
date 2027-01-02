@@ -1,0 +1,106 @@
+name: Native scoped policy and pinned TCP host tests (not guest parity)
+on:
+  pull_request:
+    paths:
+      - "contracts/v1/scoped_permission_policy.hpp"
+      - "contracts/v1/scoped_permission_policy_test.cpp"
+      - "contracts/v1/scoped-permissions-v1.json"
+      - "CMakeLists.txt"
+      - "contracts/v1/SCOPED_PERMISSIONS_V1.md"
+      - "contracts/v1/verify_scoped_permissions.py"
+      - "contracts/v1/scoped_tcp_boundary.hpp"
+      - "contracts/v1/scoped_tcp_boundary_test.cpp"
+      - "contracts/v1/scoped_file_boundary.hpp"
+      - "contracts/v1/scoped_file_boundary_test.cpp"
+      - "contracts/v1/native_scoped_policy_oracle.cpp"
+      - "contracts/v1/scoped_permission_serialization.hpp"
+      - "contracts/v1/verify_native_policy_vectors.py"
+      - ".github/workflows/scoped-native-policy-test.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: scoped-native-policy-test-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  native-policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Check SHA-256-pinned 52-case canonical permission corpus (not runtime proof)
+        run: python3 contracts/v1/verify_scoped_permissions.py --validate-only
+      - name: Compile with strict GCC warnings
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I contracts/v1 contracts/v1/scoped_permission_policy_test.cpp -o /tmp/ores-native-policy-gcc
+          /tmp/ores-native-policy-gcc
+      - name: Compile with strict Clang warnings
+        run: |
+          clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I contracts/v1 contracts/v1/scoped_permission_policy_test.cpp -o /tmp/ores-native-policy-clang
+          /tmp/ores-native-policy-clang
+      - name: Compile and exercise pinned TCP host boundary with GCC
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I contracts/v1 contracts/v1/scoped_tcp_boundary_test.cpp -o /tmp/ores-native-tcp-gcc
+          /tmp/ores-native-tcp-gcc
+      - name: Compile and exercise pinned TCP host boundary with Clang
+        run: |
+          clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I contracts/v1 contracts/v1/scoped_tcp_boundary_test.cpp -o /tmp/ores-native-tcp-clang
+          /tmp/ores-native-tcp-clang
+      - name: Execute Linux scoped file boundary with GCC (real file I/O)
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I contracts/v1 contracts/v1/scoped_file_boundary_test.cpp -o /tmp/ores-native-files-gcc
+          /tmp/ores-native-files-gcc
+      - name: Execute scoped file boundary with Clang ASan and UBSan
+        run: |
+          clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -I contracts/v1 contracts/v1/scoped_file_boundary_test.cpp -o /tmp/ores-native-files-clang
+          ASAN_OPTIONS=detect_leaks=1 /tmp/ores-native-files-clang
+      - name: Execute 52 canonical C++ host policy vectors (NOT guest parity)
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I contracts/v1 contracts/v1/native_scoped_policy_oracle.cpp -o /tmp/ores-native-permission-oracle
+          python3 contracts/v1/verify_native_policy_vectors.py --binary /tmp/ores-native-permission-oracle
+      - name: Write source-free exact-head native test receipt
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          expected = "de3594482d10623241a94cf531fd9e4fe71c49769dd68b2098f4ed5363870ac5"
+          observed = hashlib.sha256(pathlib.Path("contracts/v1/scoped-permissions-v1.json").read_bytes()).hexdigest()
+          if observed != expected:
+              raise SystemExit("canonical policy corpus changed after test")
+          record = {
+              "schema": "oreslang-scoped-host-policy-ci-v1",
+              "tested_head_sha": os.environ["EXPECTED_SHA"],
+              "canonical_vectors_sha256": expected,
+              "canonical_vectors": 52,
+              "authorization_cases": 45,
+              "deserialization_cases_in_corpus": 7,
+              "host_authorization_cases_executed": 45,
+              "host_serialization_cases_executed": 7,
+              "native_commands_completed": [
+                  "gcc-scoped-policy", "clang-scoped-policy",
+                  "gcc-pinned-tcp", "clang-pinned-tcp",
+                  "gcc-scoped-file", "clang-scoped-file-sanitized",
+                  "gcc-native-host-policy-52"
+              ],
+              "scope": "host-policy-only",
+              "compiler_executed": False,
+              "guest_host_io_parity_proven": False
+          }
+          target = pathlib.Path(os.environ["RUNNER_TEMP"]) / "ores-scoped-native-receipt.json"
+          target.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+          print("SOURCE_ONLY_NATIVE_RECEIPT_OK", target)
+          PY
+      - name: Upload source-free native test receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scoped-native-host-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ores-scoped-native-receipt.json
+          if-no-files-found: error
+          retention-days: 7

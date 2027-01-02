@@ -1,0 +1,17 @@
+// An actor that spawns another one and sends to it, and an empty mailbox at the end.
+define actor Child as
+  receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+end
+define actor Parent as
+  receive(ActorMail<int> mail): void {
+    val child = spawn Child();
+    child.send(mail.value);
+    child.send(mail.value + 1);
+    return;
+  }
+end
+pub fnc main(): int {
+  val parent = spawn Parent();
+  parent.send(10);
+  return 0;
+}

@@ -16,7 +16,7 @@
 //   [0] magic "ATTOACT1"  [1] abi_version = 1  [2] field_count
 //   [3] state_schema_id   [4] protocol_id      [5] flags
 //   [6] supervisor_protocol_id (CONTROL contract between actor and parent)
-//   [7] slot_capacity (heap slots: fields + handler-owned temporaries)
+//   [7] slot_capacity (at least one physical slot)
 #include "oreslang/frontend/Parser.hpp"
 
 #include <cstdint>
@@ -35,6 +35,13 @@ inline constexpr std::uint64_t kFlagTaskProfile = 1ull << 0;   // suspending Tas
 // Hosted isolated HTTP images cannot be installed by the scalar shared-domain deploy ABI.
 inline constexpr std::uint64_t kFlagIsolatedHosted = 1ull << 1;
 inline constexpr std::size_t kWords = 8;
+
+// A heap requires positive capacity even when its source schema is empty.
+// Leave the spare slot uninitialized and inaccessible as an actor field.
+inline std::size_t slot_capacity(const ActorDecl& actor) {
+    const auto slots = actor.fields.size() + actor.on_message.locals.size();
+    return slots == 0 ? 1 : slots;
+}
 
 inline std::uint64_t fnv1a64(std::string_view bytes) {
     std::uint64_t h = 0xcbf29ce484222325ull;
@@ -76,7 +83,7 @@ inline std::string protocol_canonical(const ActorDecl& actor) {
         s += scalar_name(h.parameters[i].scalar_type);
     }
     s += ")->";
-    s += h.returns_void ? "void" : scalar_name(h.return_type);
+    s += h.returns_void || actor.canonical_receive() ? "void" : scalar_name(h.return_type);
     if (!h.actor_task_await_name.empty()) s += "|task";
     return s;
 }
@@ -96,7 +103,8 @@ inline std::string supervisor_protocol_canonical(const ActorDecl& actor) {
 // Per-field table `atto_actor_<Type>_fields_v1` (i64 words):
 //   [0] field count N, then N entries of kFieldWords words, heap index order:
 //   name_id (fnv1a64 of the field name), type tag (0 int, 1 bool, 2 String),
-//   mutable (0/1), has_constant_initializer (0/1), constant initializer value.
+//   mutable (0/1), has_constant_initializer (0/1; 0 for a field on_start assigns), constant
+//   initializer value.
 // A deploy layer derives a code+schema migration from two tables only for
 // same-name same-type copies and newly added fields with constant
 // initializers; anything else (removed, renamed, retyped fields, or a new
@@ -127,11 +135,22 @@ inline bool constant_initializer(const oreslang::Expression* e, std::int64_t& ou
     return false;
 }
 
+/// The value a hot upgrade may give this field when it is new in the upgraded
+/// actor. A field on_start assigns has none: the incarnation is kept, so
+/// on_start will not run and the declared initializer is not its start value.
+inline bool upgrade_initializer(const ActorDecl& actor, const oreslang::LocalBinding& field,
+                                std::int64_t& out) {
+    if (actor.on_start)
+        for (const auto& step : actor.on_start->actor_field_writes)
+            if (!step.binds_local && step.field == field.name) return false;
+    return constant_initializer(field.initializer.get(), out);
+}
+
 inline std::vector<std::uint64_t> field_table(const ActorDecl& actor) {
     std::vector<std::uint64_t> words{actor.fields.size()};
     for (const auto& f : actor.fields) {
         std::int64_t init = 0;
-        const bool constant = constant_initializer(f.initializer.get(), init);
+        const bool constant = upgrade_initializer(actor, f, init);
         words.push_back(fnv1a64(f.name));
         words.push_back(type_tag(f.scalar_type));
         words.push_back(f.field_mutable ? 1 : 0);
@@ -144,6 +163,21 @@ inline std::vector<std::uint64_t> field_table(const ActorDecl& actor) {
 inline std::uint64_t flags(const ActorDecl& actor) {
     return (actor.on_message.actor_task_await_name.empty() ? 0 : kFlagTaskProfile) |
         (actor.execution_domain == oreslang::ActorExecutionDomain::Isolated ? kFlagIsolatedHosted : 0);
+}
+
+// `atto_actor_<Type>_traits_v1` (u64 words), only for an int-only actor with
+// `receive(ActorMail<int>)`: [0] size of the table in bytes, [1] 1 if the
+// source has `self.send`, else 0. Without it a returned 0 is ambiguous. A host
+// may ignore the table. Later traits go at the end.
+inline bool has_traits(const ActorDecl& actor) {
+    if (!actor.sealed_receive || actor.ingress != oreslang::ActorIngress::LegacyI64 || flags(actor) != 0)
+        return false;
+    for (const auto& field : actor.fields)
+        if (field.scalar_type != ScalarType::I64) return false;
+    return true;
+}
+inline std::vector<std::uint64_t> traits_table(const ActorDecl& actor) {
+    return {2 * sizeof(std::uint64_t), actor.replies ? 1ull : 0ull};
 }
 
 } // namespace atto::actor_image_v1

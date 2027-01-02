@@ -1,0 +1,42 @@
+// A saved actor that keeps arrays and enums, and receives three types.
+// The test makes another version of it by replacing text.
+define enum Unit { Meter, Foot }
+define enum Level { Low, High { by: int, unit: Unit }, Named { text: String, loud: bool } }
+define inverted class Row as
+  pub let int n;
+  pub let bool even;
+  pub let Unit unit;
+  pub constructor(int n, bool even, Unit unit) { self.n = n; self.even = even; self.unit = unit; }
+end
+
+define actor Shelf as
+  state {
+    let Level level = Level.Low;
+    let Array<int> sizes = new Array<int>();
+    let Array<bool> flags = new Array<bool>();
+    let Array<Unit> units = new Array<Unit>();
+    let InvertedArray<Row> rows = new InvertedArray<Row>();
+  }
+
+  receive(ActorMail<int | bool | String> mail): void using state.read, state.write {
+    let int n = 0;
+    let bool yes = false;
+    let String word = "";
+    do match mail.value over
+      is int as i -> { set n <- i; }
+      is bool as b -> { set yes <- b; }
+      is String as s -> { set word <- s; }
+    end
+    self.handle_state(critical-write |s| -> {
+      if (word eq "many") { for (let int i = 0; i < 140000; i++) { s.sizes.add(i); } }
+      s.sizes.add(s.sizes.size * 10 + n);
+      s.flags.add(yes);
+      s.units.add(yes ? Unit.Foot : Unit.Meter);
+      s.rows.push(new Row(0 - s.rows.size, yes, Unit.Foot));
+      s.rows[0].n = s.rows[0].n + 5;
+      s.level = word eq "" ? Level.High { by: n, unit: Unit.Foot } : Level.Named { text: word, loud: yes };
+    });
+  }
+end
+
+pub fnc main(): int { return 0; }

@@ -8,6 +8,7 @@
 // The former PointerIntAot.hpp standalone lexer was retired by canonical
 // Pointer<int> HIR M2a.  This deliberately restricted FFI proof must not
 // reintroduce that obsolete compiler path or depend on its implementation.
+#include "PrimitiveSpelling.hpp"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
@@ -84,7 +85,10 @@ inline std::vector<Token> lex(std::string_view source) {
         if (ident_start(ch)) {
             ++pos;
             while (pos < source.size() && ident_continue(source[pos])) ++pos;
-            tokens.push_back({std::string(source.substr(start, pos - start)), start, false});
+            const auto word = oreslang::frontend::canonical_primitive_after(
+                tokens.empty() ? std::string_view{} : std::string_view(tokens.back().text),
+                source.substr(start, pos - start));
+            tokens.push_back({std::string(word), start, false});
         } else if (ch >= '0' && ch <= '9') {
             ++pos;
             while (pos < source.size() && source[pos] >= '0' && source[pos] <= '9') ++pos;

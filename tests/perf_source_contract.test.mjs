@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const clock=readFileSync(new URL('../stdlib/perf.atto',import.meta.url),'utf8');
-const alloc=readFileSync(new URL('../stdlib/alloc/perf_trace_buffer.atto',import.meta.url),'utf8');
+// Comments may name what the code must not use.
+const alloc=readFileSync(new URL('../stdlib/alloc/perf_trace_buffer.atto',import.meta.url),'utf8').replace(/\/\/[^\n]*/g,'');
 const ids=readFileSync(new URL('../stdlib/perf_ids.atto',import.meta.url),'utf8');
 test('native AOT clock candidate is guarded before monotonic read',()=>{
  const begin=clock.split('pub fnc begin_ns')[1].split('pub fnc duration_ns')[0];
@@ -21,6 +22,8 @@ test('alloc tier is bounded, owner-local, no clock or I/O, disabled path does no
 });
 test('static probe IDs preserve Java/common-source registry identity',()=>{
  const records=[...ids.matchAll(/pub fnc ([a-z0-9_]+)\(\) -> int \{ return (\d+); \}/g)];
- assert.deepEqual(records.map(m=>Number(m[2])),[23,24,25,26,27,28,29]);
+ assert.deepEqual(records.map(m=>Number(m[2])),[26,27,28,29]);
+ // 23..25 belong to the actor runtime and are not in the core registry.
+ assert.doesNotMatch(ids,/pub fnc (?:actor|scheduler)_/);
  assert.equal(new Set(records.map(m=>m[1])).size,records.length);
 });

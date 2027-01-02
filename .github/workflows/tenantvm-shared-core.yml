@@ -1,0 +1,111 @@
+name: TenantVM shared core
+on:
+  pull_request:
+    paths:
+      - 'tools/tenant-vm/**'
+      - 'tests/tenant-vm/**'
+      - 'src/main/cpp/oreslang/runtime/TenantVm*'
+      - 'src/main/cpp/oreslang/runtime/ActorSlabHeap32.hpp'
+      - 'src/main/cpp/oreslang/runtime/AttoDeploy*'
+      - '.github/workflows/tenantvm-shared-core.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hostile-suite:
+    # The clamps, fault handling and stack switching are separate code on each architecture.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang wabt cmake python3 libssl-dev
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: # compiles the guests with typed messages
+          repository: atto-lang/atto-source.rs
+          ref: f22335bdd0f905481ec64e2ab9ec3c635e3beb9c
+          path: build/rs
+          persist-credentials: false
+      - name: Build libtenantvm and run the hostile suite on it
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --manifest-path build/rs/nominal/wasm/Cargo.toml
+          cmake -S tests/tenant-vm -B build/core -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DTENANT_VM_TYPED_COMPILER="$PWD/build/rs/nominal/wasm/target/release/atto-nominal-wasm" -DTENANT_VM_REQUIRE_TLS=ON
+          cmake --build build/core -j 4 --target tenant_vm_test tenant_vm_core_scheduling_test tenant_vm_predictor_flush_test tenant_vm_signal_chaining_test tenant_vm_async_calls_test tenant_vm_hostile_suite tenant_vm_host_speculation_test \
+            tenant_vm_host_speculation_mispredicted_test tenant_vm_host_speculation_unclamped_test tenant_vm_types_test tenant_vm_typed_suite tenant_vm_services_test tenant_vm_files_test tenant_vm_http_test tenant_vm_http_policy_test tenant_vm_waits_test tenant_vm_limits_test tenant_vm_upgrade_test tenant_vm_upgrade_c_api_test tenant_vm_deploy_test tenant_vm_lowered_test tenant_vm_typed_greedy tenant_vm_typed_only_fields
+          ctest --test-dir build/core --no-tests=error -V \
+            -R '^tenant_vm_(test|core_scheduling_test|predictor_flush_test|signal_chaining_test|async_calls_test|hostile_suite|host_speculation(_mispredicted|_unclamped)?_test|types_test|typed_suite|services_test|files_test|http_test|http_policy_test|waits_test|limits_test|upgrade(_c_api)?_test|deploy_test|lowered_test|typed_greedy_is_refused|typed_only_fields_is_refused|lower_guest_unit_tests)$'
+  thread-sanitizer:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang wabt cmake python3 libssl-dev
+      - name: Run the tenant VM and its hostile guests under ThreadSanitizer
+        run: |
+          set -euo pipefail
+          sudo sysctl -w vm.mmap_rnd_bits=28 # TSan cannot map its shadow memory with more
+          cmake -S tests/tenant-vm -B build/tsan -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DTENANT_VM_TSAN=ON
+          cmake --build build/tsan -j 4 --target tenant_vm_test tenant_vm_core_scheduling_test tenant_vm_predictor_flush_test tenant_vm_async_calls_test tenant_vm_lowered_test tenant_vm_upgrade_test tenant_vm_upgrade_c_api_test tenant_vm_deploy_test
+          ctest --test-dir build/tsan --no-tests=error --output-on-failure -j 2 \
+            -R '^tenant_vm_(test|core_scheduling_test|predictor_flush_test|async_calls_test|lowered_test|admission_test|upgrade(_c_api)?_test|deploy_test)$'
+  predictor-flush:
+    # The real kernel module. The arm64 machines offer the flush. The x86-64 ones hide it, so there the module has to refuse.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang cmake libssl-dev "linux-headers-$(uname -r)"
+      - name: Load the module and run the host with it
+        run: |
+          set -euo pipefail
+          cmake -S tests/tenant-vm -B build/flush -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build build/flush -j 4 --target tenant_vm_predictor_flush_test
+          make -C "/lib/modules/$(uname -r)/build" M="$PWD/tools/tenant-vm/kernel" modules
+          module=tools/tenant-vm/kernel/atto_predictor_flush.ko
+          if sudo insmod "$module" 2> refused.txt; then
+            sudo chmod 666 /dev/atto_predictor_flush
+            for i in 1 2 3; do build/flush/tenant_vm_predictor_flush_test | tee "run$i.txt"; grep -q 'the kernel module works here' "run$i.txt"; done
+            sudo rmmod atto_predictor_flush
+            if sudo dmesg | grep -E 'BUG:|Oops|WARNING:'; then exit 1; fi
+          else
+            cat refused.txt; grep -q 'No such device' refused.txt; [ "$(uname -m)" = x86_64 ]
+            build/flush/tenant_vm_predictor_flush_test
+          fi
+  assembly:
+    # AttoAssembly programs as tenants. Experimental, so apart from what has to work.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang wabt cmake
+      - name: Compile the programs with both compilers and run them in libtenantvm
+        run: |
+          set -euo pipefail
+          cmake -S tests/tenant-vm -B build/assembly -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DTENANT_VM_ASSEMBLY=ON
+          cmake --build build/assembly -j 4 --target tenant_vm_assembly_suite
+          ctest --test-dir build/assembly --no-tests=error --output-on-failure -R '^tenant_vm_assembly'

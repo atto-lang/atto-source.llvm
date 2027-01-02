@@ -1,8 +1,10 @@
 # LLVM native Atto telemetry stdlib source candidate
 
-`stdlib/telemetry.atto` is an independently maintained **LLVM-backend** Atto value/policy module. It is not an OTLP exporter, a compiler intrinsic provider, or a verified linked guest library.
+The rules (header fields, sampling, probe levels, span times, export queue) are in `stdlib/std/telemetry.atto`. That file is shared by all compilers and comes from `atto-common-source`, so change it there. Programs import it as `std/telemetry`.
 
-- `Traceparent v00` helper checks decoded ID/flags nonzero and range only; trusted wire adapters must validate hex/width/delimiters and `tracestate`.
+`stdlib/telemetry.atto` has only what LLVM adds: `SpanSnapshot`, `snapshot` and `ring_admissible`. It is not built into the compiler. Neither file is an OTLP exporter, a compiler intrinsic provider, or a verified linked guest library.
+
+- `traceparent_v00_fields_valid` in `std/telemetry` checks decoded ID/flags nonzero and range only; trusted wire adapters must validate hex/width/delimiters and `tracestate`.
 - `SpanSnapshot` is a **non-authoritative** value; guest-constructed copies cannot mint span or tenant capabilities. Its `snapshot` factory must stay **off** the hard-real-time hot path unless allocation is proven absent.
 - The native C/C++ runtime owns fixed-size actor/tenant trace rings, event-drop accounting, exact-once scope tickets, clock reads, actor envelopes and continuation context, and asynchronous exporter admission.
 - `ring_admissible` deliberately uses no additive `count + 1` or `required_bytes + used_bytes` that could overflow.

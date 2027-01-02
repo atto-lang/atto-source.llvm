@@ -1,0 +1,19 @@
+define class C as
+  pub let int x = 1;
+  pub let int y = 2;
+end
+fnc look(borrow C c): int { return c.x; }
+fnc bump(borrow mut C c): int { c.x = c.x + 1; return c.x; }
+fnc both(borrow C a, borrow C b): int { return a.x + b.y; }
+fnc mixed(borrow mut C a, borrow C b): int { a.x = b.y; return a.x; }
+fnc two(borrow mut C a, borrow mut C b): int { a.x = b.y; return a.x; }
+fnc make(int n): C { let mut C c = new C(); c.x = n; return c; }
+pub fnc main(): int {
+  let int k = 0;
+  while k < 5 {
+    let mut C c = make(k + 2);
+    k = k + bump(rt mut borrow c);
+    if k > 3 { let mut C d = take! c; k = k + look(rt borrow d); }
+  }
+  return k;
+}

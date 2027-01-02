@@ -7,7 +7,7 @@ set -euo pipefail
 clang="$1"; opt="$2"; ir="$3"; object="$4"; executable="$5"
 [[ "$(uname -s)" == Linux && ( "$opt" == 0 || "$opt" == 2 ) ]] || exit 64
 [[ -f "$ir" && ! -L "$ir" && ! -e "$object" && ! -L "$object" && ! -e "$executable" && ! -L "$executable" && "$object" != "$executable" ]] || exit 64
-"$clang" "-O$opt" -x ir -c "$ir" -o "$object"
+"$clang" "-O$opt" -Wno-override-module -x ir -c "$ir" -o "$object"
 [[ -s "$object" && -f "$object" && ! -L "$object" ]] || exit 65
 # A true relocatable ELF object, not textual IR, bitcode or executable.
 header="$(LC_ALL=C readelf -hW "$object" 2>&1)" || exit 65

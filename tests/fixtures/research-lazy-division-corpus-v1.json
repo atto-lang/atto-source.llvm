@@ -1,6 +1,6 @@
 {
   "schema": "atto.research-lazy-division.v1",
-  "source": "// oreslang:checked-i64-v1\npub fnc choose(int flag, int a, int b): int { return flag eq 0 ? 42 : a / b; }\npub fnc main(): int { return 0; }\n",
+  "source": "// oreslang:checked-i64-v1\npub fnc choose(int flag, int a, int b): int { return flag eq 0 ? 42 : Integer.div_trunc(a, b); }\npub fnc main(): int { return 0; }\n",
   "scope": "Candidate checked signed i64 conditional semantics; no execution receipts",
   "cases": [
     {

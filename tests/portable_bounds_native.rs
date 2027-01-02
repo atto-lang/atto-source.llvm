@@ -7,7 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const PINNED_BOUNDS_BLOB: &str = "a8ae98d0de39596ffad3a00be02d8f1e255de777";
+const PINNED_BOUNDS_BLOB: &str = "0699c3b52fc1d3c5ad103ebb9025ccc4517d98a2";
 
 struct Scratch(PathBuf);
 impl Scratch {
@@ -65,7 +65,7 @@ fn main() {
     assert_eq!(
         String::from_utf8_lossy(&observed.stdout).trim(),
         PINNED_BOUNDS_BLOB,
-        "canonical bounds.atto differs from Java and central conformance source"
+        "bounds.atto differs from the reviewed source"
     );
 
     let work = Scratch::new();

@@ -3,6 +3,7 @@
 set -euo pipefail
 compiler="$(realpath "${1:?compiler required}")"
 clang="$(realpath "$(command -v "${2:-clang}")")"
+fixtures="$(realpath "$(dirname "$0")/../fixtures/grouped-impl-v1")"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/build" "$scratch/deploy"
@@ -74,3 +75,35 @@ reject nested-forward "oreslang-llvmc:"
 printf 'define entity Customer as end\ndefine keyword entity as class end\ndefine keyword entity as class end\n' > duplicate-forward.atto
 reject duplicate-forward NATIVE_KIND_DUPLICATE
 echo 'EXTENSIBLE_LLVM_STANDALONE_NATIVE_GATE_PASS positives=6 negatives=14'
+
+# Exercise each receiver spelling through lowering and actual native execution.
+# Repeat with a different field value to guard against fixture-specific output.
+for form in explicit grouped split reordered; do
+  for value in 10 17; do
+    id="receiver-$form-$value"
+    sed "s/int value: 10;/int value: $value;/" "$fixtures/class-$form.atto" > "$id.atto"
+    "$compiler" "$id.atto" > "$id.ll"
+    test -s "$id.ll"
+    for opt in 0 2; do
+      binary="$scratch/deploy/$id-O$opt"
+      "$clang" "-O$opt" -x ir "$id.ll" -o "$binary"
+      status=0
+      (cd "$scratch/deploy"; env -i PATH=/usr/bin:/bin "./$id-O$opt") > "$id.out" 2> "$id.err" || status=$?
+      test "$status" -eq "$((value * 2))"
+      test ! -s "$id.out"
+      test ! -s "$id.err"
+      echo "GROUPED_RECEIVER_NATIVE_PASS id=$id opt=O$opt exit=$status"
+    done
+  done
+done
+grouped="$fixtures/class-grouped.atto"
+sed 's/impl Counter/impl Missing/' "$grouped" > missing-owner.atto
+reject missing-owner NATIVE_MTD_LOCAL_CLASS_REQUIRED
+sed 's/double_value/get_value/g' "$grouped" > duplicate-slot.atto
+reject duplicate-slot NATIVE_MTD_DUPLICATE_SLOT
+sed 's/double_value/constructor/g' "$grouped" > reserved-member.atto
+reject reserved-member NATIVE_MTD_RESERVED_MEMBER
+sed 's/pub mtd double_value/mtd double_value/' "$grouped" > hidden-method.atto
+reject hidden-method 'private instance method'
+sed 's/new Counter()/new Counter(1)/' "$grouped" > bad-arity.atto
+reject bad-arity 'constructor argument arity mismatch'

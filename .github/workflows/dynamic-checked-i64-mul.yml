@@ -13,6 +13,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: dynamic-checked-i64-mul-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -31,7 +36,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/checked_i64_dynamic_mul.py)" = 78b87ac7e6af28c212a33a0284c2e7919a9674e5
+          test "$(git hash-object tests/checked_i64_dynamic_mul.py)" = 02ea747e897dca38310020c15bc1f929e61e15ae
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm-dev binutils cmake ninja-build python3
           llvm-config --version

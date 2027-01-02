@@ -170,6 +170,9 @@ private:
         std::shared_future<void> done_future = done_promise.get_future().share();
         bool done_settled = false;
         std::atomic<bool> stop_issued{false};
+        // STOP request admission is NOT physical completion: the trusted
+        // callback may still hold actor arenas, I/O callbacks, or locks.
+        std::atomic<bool> stop_dispatch_finished{false};
         std::atomic<bool> physically_done{false};
         // True only after the group worker table was detached by close().
         std::atomic<bool> detached_from_group{false};
@@ -263,6 +266,8 @@ public:
         // receipts may still be charged, so this deliberately ignores loans.
         bool ready_for_actor_turn_quiescence() const noexcept {
             return ref_.ticket_->detached_from_group.load(std::memory_order_acquire)
+                && ref_.ticket_->stop_issued.load(std::memory_order_acquire)
+                && ref_.ticket_->stop_dispatch_finished.load(std::memory_order_acquire)
                 && !ref_.ticket_->logical_turn_active.load(std::memory_order_acquire)
                 && !ref_.ticket_->control_active.load(std::memory_order_acquire)
                 && !ref_.ticket_->control_reserved.load(std::memory_order_acquire);
@@ -441,7 +446,10 @@ public:
             // is still active or reserved. Failed admission is side-effect-free.
             if (ref.ticket_->logical_turn_active.load(std::memory_order_acquire)
                 || ref.ticket_->control_active.load(std::memory_order_acquire)
-                || ref.ticket_->control_reserved.load(std::memory_order_acquire))
+                || ref.ticket_->control_reserved.load(std::memory_order_acquire)
+                || (ref.ticket_->stop_issued.load(std::memory_order_acquire)
+                    && !ref.ticket_->stop_dispatch_finished.load(
+                            std::memory_order_acquire)))
                 return false;
             // Seal resource admission even when existing loans remain. A
             // failed finalization attempt is a terminal boundary: already
@@ -546,9 +554,12 @@ public:
                 }
             }
         }
+        // Physical STOP dispatch must not be held hostage by a readiness
+        // subscriber. A host callback may block forever: this cannot prevent
+        // requested actor shutdown from reaching any managed worker.
+        request_stops(stops);
         for (auto& rejection : rejections)
             notify(rejection.callbacks, rejection.ref.ticket_->result);
-        request_stops(stops);
     }
 
     /**
@@ -598,8 +609,13 @@ public:
                     // prevent the group from requesting actor shutdown.
                 }
             }
-            if (worker.phase != Phase::stopping)
-                dispatch_stop(worker.ref, worker.stop_request);
+            // A concurrent stop_workers() may have set Phase::stopping but
+            // not yet reached its out-of-lock dispatch (or may be blocked in
+            // another callback). Close must never skip such a STOP.
+            //
+            // stop_issued.exchange() is the sole physical exactly-once
+            // admission point, so racing dispatches are safe.
+            dispatch_stop(worker.ref, worker.stop_request);
         }
     }
 
@@ -702,6 +718,8 @@ private:
                 || it->second.ticket != ref.ticket_
                 || !ref.ticket_->detached_from_group.load(std::memory_order_acquire)
                 || ref.ticket_->physically_done.load(std::memory_order_acquire)
+                || !ref.ticket_->stop_issued.load(std::memory_order_acquire)
+                || !ref.ticket_->stop_dispatch_finished.load(std::memory_order_acquire)
                 || ref.ticket_->logical_turn_active.load(std::memory_order_acquire)
                 || ref.ticket_->control_active.load(std::memory_order_acquire)
                 || ref.ticket_->control_reserved.load(std::memory_order_acquire))
@@ -809,7 +827,11 @@ private:
         if (ref.ticket_->physically_done.load(std::memory_order_acquire)) return;
         if (ref.ticket_->stop_issued.exchange(true, std::memory_order_acq_rel))
             return;
+        // Publish physical completion even if a trusted stop callback
+        // throws. The retirement registry itself must still prove that
+        // resources actually quiesced; this flag is only callback lifetime.
         try { stop(); } catch (...) { /* do not strand sibling workers */ }
+        ref.ticket_->stop_dispatch_finished.store(true, std::memory_order_release);
     }
 
     static void request_stops(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native AttoLang compiler evidence: independent T? and name? fail closed.
+"""Native AttoLang compiler evidence: T? is a required slot, name? fails closed.
 
 This test runs the built native LLVM compiler against actual .atto sources.
 The positive controls must produce LLVM IR that Clang links and runs. All
@@ -40,12 +40,6 @@ def main():
                                       "pub fnc main():int{return sum(first:40,second:2);}"),
     ]
     rejected = [
-        ("required_option", "fnc f(int? value):int{return 42;}",
-         "E_OPTION_TYPE_ABI_UNSUPPORTED"),
-        ("nontrailing_option", "fnc f(int first,int? next):int{return first;}",
-         "E_OPTION_TYPE_ABI_UNSUPPORTED"),
-        ("option_bool", "fnc f(bool? value):int{return 42;}",
-         "E_OPTION_TYPE_ABI_UNSUPPORTED"),
         ("name_omission", "fnc f(int value?):int{return 42;}",
          "E_OPTIONAL_FORMAL_ABI_UNSUPPORTED"),
         ("nontrailing_omission", "fnc f(int first?,int second):int{return second;}",
@@ -53,13 +47,16 @@ def main():
         ("default_omission", "fnc f(int value?=42):int{return value;}",
          "E_OPTIONAL_FORMAL_ABI_UNSUPPORTED"),
         ("double_question", "fnc f(int? value?):int{return 42;}",
-         "E_OPTION_TYPE_ABI_UNSUPPORTED"),
+         "E_OPTIONAL_FORMAL_ABI_UNSUPPORTED"),
         ("default_without_marker", "fnc f(int value=42):int{return value;}",
          "E_PARAMETER_DEFAULT_REQUIRES_NAME_QUESTION"),
-        ("optional_return", "fnc f():int?{return None;}",
+        ("optional_void_return", "fnc f():void?{return;}",
          "E_OPTION_RETURN_ABI_UNSUPPORTED"),
-        ("namefirst_required_option", "fnc f(value:int?):int{return 42;}",
+        ("optional_generic", "fnc f<T>(T? value):int{return 42;}",
          "E_OPTION_TYPE_ABI_UNSUPPORTED"),
+        ("optional_argument_omitted", "fnc f(int? value):int{return 42;}"
+                                      "pub fnc main():int{return f();}",
+         "wrong call arity"),
         ("namefirst_omittable", "fnc f(value?:int):int{return 42;}",
          "E_OPTIONAL_FORMAL_ABI_UNSUPPORTED"),
         ("namefirst_defaulted_omission", "fnc f(value?:int=42):int{return value;}",
@@ -68,8 +65,6 @@ def main():
          "E_OPTIONAL_FORMAL_ABI_UNSUPPORTED"),
         ("namefirst_default_requires_marker", "fnc f(value:int=42):int{return value;}",
          "E_PARAMETER_DEFAULT_REQUIRES_NAME_QUESTION"),
-        ("namefirst_option_bool", "fnc f(value:bool?):int{return 42;}",
-         "E_OPTION_TYPE_ABI_UNSUPPORTED"),
     ]
 
     with tempfile.TemporaryDirectory(prefix="atto-native-parameter-presence-") as tmp:

@@ -79,8 +79,7 @@ for level in 0 2; do
     "$runtime/NativeIntArrayRegion.c" \
     "$runtime/NativeRecordRegion.c" -pthread -o "$dir/matcher-O$level"
   [[ -s "$dir/matcher-O$level" ]]
-  # NativeStringRegion is NIO-only for stdout: the guest must write to a
-  # FIFO/pipe, never a regular file. pipefail preserves its real exit status.
+  # pipefail preserves the guest's real exit status.
   "$dir/matcher-O$level" 2>"$dir/stderr-O$level" | cat >"$dir/stdout-O$level"
   [[ ! -s "$dir/stderr-O$level" ]]
   cmp "$dir/expected.stdout" "$dir/stdout-O$level"

@@ -4,6 +4,6 @@ end
 pub fnc main() -> int {
   const worker: ActorRef<Worker> = spawn Worker();
   worker.send(42);
-  stop worker;
+  stop! worker;
   return 42;
 }

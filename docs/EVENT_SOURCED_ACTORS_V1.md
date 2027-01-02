@@ -1,0 +1,143 @@
+# Event-sourced durable actors on LLVM
+
+An event-sourced actor keeps every change as an event in SQLite, and comes back with the
+same state after a crash. It can also send messages that are stored together with the
+event, so that neither is lost without the other.
+
+The files follow atto-spec, `architecture/event-sourced-storage-v2.md`. They are journals
+of atto-eventlog.rs, and that program can read and continue them. atto-source.java and
+atto-source.cranelift write the same files, so an actor can move between the three compilers.
+A saved state is used only by the compiler that wrote it, so the first start after such a
+move reads all events.
+
+## Use
+
+```sh
+atto-llvm --event-sourced-actor-v1 bank_account.atto -o bank_account.ll
+clang++ -std=c++17 -Isrc/main/cpp/oreslang/runtime host.cpp bank_account.ll -lsqlite3
+```
+
+The compiled file exports `atto_event_sourced_program_v1`. The host opens a store and
+owns the actor:
+
+```cpp
+#include "EventSourcedActorV1.hpp"
+using namespace atto::event_sourced_v1;
+extern "C" const Program atto_event_sourced_program_v1;
+
+Store store("bank.db", "tenant-a");
+Actor actor(store, atto_event_sourced_program_v1, "account-42"); // Recovers the state.
+Reply reply = actor.submit("operation-1", command_bytes);
+```
+
+- Opening an actor makes you its only owner. The owner before you gets `Stale`.
+- To retry, send the same operation ID with the same command. The reply then has
+  `duplicate` set, and nothing is stored twice. It has no state.
+- `Refused` is stored and final. Use a new operation ID to ask again.
+- `Fault` means that the command is invalid, or that the program failed on it, for example
+  with an overflow. Nothing is stored, and the ID can be used again.
+- After `OutcomeUnknown` the actor is stopped. Open it again and retry.
+- Every 100 events the state is saved too, so a start reads few events.
+
+The file must start with a namespace, such as `use namespace demo.bank;`. The namespace,
+the actor's name and its field name are part of the stored ID. If you change one of them,
+the actor no longer finds its data.
+
+## Sending messages
+
+```text
+define durable actor BankAccount implements EventSourced<Account, Command, Event>, Publishes<Account, Event, Receipt> as
+  ...
+  pure effects(Account after, Event event): Array<Receipt> { ... }
+end
+```
+
+`effects` runs once for each new event, and never on replay. Its results are stored with
+the event. After that the host sends them:
+
+```cpp
+for (const Effect& effect : actor.take_effects()) {
+    receiver.submit(effect.id, command_for(effect));  // The ID makes a repeat harmless.
+    actor.confirm(effect);                            // Once the receiver has stored it.
+}
+```
+
+An effect that is not confirmed goes to the next owner again. So a receiver can see it
+twice, but always with the same ID. `tests/fixtures/event-sourced-actor-v1/publishing_account.atto`
+is a complete actor.
+
+`tests/event_sourced_actor_v1_host.cpp` is a complete host.
+
+## From other languages
+
+`EventSourcedHostV1.h` is the same host in C, for languages that cannot call C++. Each
+operation is split into a part that computes and a part that waits for the disk, so the
+host chooses the thread that waits. atto-source.net uses it. Build it with the program, or as
+a library:
+
+```sh
+clang++ -std=c++17 -O2 -shared -fPIC -fvisibility=hidden -o libatto_event_sourced.so \
+  src/main/cpp/oreslang/runtime/EventSourcedHostV1.cpp -lsqlite3
+```
+
+`tests/event_sourced_c_host.cpp` is a complete host.
+
+## On the actor runtime
+
+`Actor` blocks its caller while it writes. `Service` in `EventSourcedServiceV1.hpp` runs
+many actors on the runtime's pools instead:
+
+```cpp
+ActorId ada;
+service.open(atto_event_sourced_program_v1, "account-42", on_open, ada);
+service.submit(ada, "operation-1", command_bytes, on_reply);
+```
+
+- The actor decides on its own pool, and gives the thread back while storage writes. Other
+  actors run during that time. The reply comes when the data is on disk.
+- Storage work runs in another pool, on one actor for each store. The service starts no
+  threads.
+- An actor takes one command at a time. `submit` returns `Full` when its queue is full.
+- `on_effect`, given to the constructor, gets each effect once. Keep it until `confirm` works.
+- `close` frees the lane for another actor, so open as many lanes as you need at once. It
+  also lets the next owner start.
+- If the runtime stops an actor during a write, the caller gets `OutcomeUnknown`. The
+  runtime reports the actor as done only after the write has ended.
+
+`tests/event_sourced_service_v1_host.cpp` shows how to set up the pools.
+
+## On several computers
+
+`Storage` in `EventSourcedStorageV2.hpp` is the interface between actors and their journal.
+`Store` is a file on this computer. `EventlogStorage` in `capi/` of
+[atto-eventlog.rs](https://github.com/atto-open-infra/atto-eventlog.rs) keeps the same journal
+on five computers, and a command is stored once three of them have it. The actor and its
+compiled code stay the same. What changes for the host:
+
+- **Call `renew()` of the service several times in each lease**, for example every second. An
+  owner that is silent for one lease loses its actors to the next one that asks.
+- `open` waits while another computer has the actor. `Actor` throws `HELD` instead.
+- Each command waits for the network, about 20 ms. Give `Service` several stores, so that
+  several actors can write at the same time.
+- A command can be too large for this journal. It is then a `Fault`, and the actor goes on.
+
+An actor that the next owner has taken can write nothing more, also if its computer was
+only frozen and wakes up. Its next command gets `Stale`.
+
+## How it is built
+
+- `frontend/src/event_sourced.rs` reads and checks the source. It does not depend on LLVM.
+- `src/event_sourced_native.rs` writes the LLVM code. The code allocates nothing.
+- `EventSourcedStorageV2.hpp` has the encoding and the journal in SQLite.
+- `EventSourcedActorV1.hpp` has recovery and the commit of one command.
+
+## Limits
+
+- Atto code cannot start or call these actors yet. A C++ host does it.
+- Each command is its own disk write.
+- The host sends the effects. Atto code cannot name their receiver yet.
+- Files of version 1 are refused, and there is no program that converts them.
+- The namespace must be written in the file. It is not taken from the folder, because
+  moving the file would then lose the data.
+- Tenant, actor and operation names are ASCII.
+- Hex integers and strings with line breaks are refused. Java accepts them.

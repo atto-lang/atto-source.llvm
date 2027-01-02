@@ -2,7 +2,7 @@
 use std::{env,fs,path::Path,process::Command};
 const OUTPUT:&str="ci/guest-evidence";
 const OBS:&str="build/atto-tenant-full-source/m4-observations.txt";
-const FIXTURE:&str="fixtures/m4/shared_actor_counter.atto";
+const FIXTURE:&str="fixtures/m4/shared_actor_counter_v2.atto";
 const REQUIRED:[&str;6]=[
 "ATTO_M4_LLVM_SOURCE_GUEST_RETURN=43",
 "ATTO_M4_LLVM_ACTOR_CALLS_OBSERVED=3",

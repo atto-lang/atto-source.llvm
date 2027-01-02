@@ -1,0 +1,37 @@
+{
+  "schema": "ores-tenant-vm-guest-v1",
+  "library": "guest.dylib",
+  "sha256": "6a869f827a38feab1956fbef1ca0a6d6c2890948aff59424e198ecbd1164822",
+  "input": "fleet.atto",
+  "input_sha256": "7c170f32009be176c07a49b09c6ee0126251739c5bfad9107ac765da8334bc6c",
+  "wasm_sha256": "4a2178c1ddde3e6597200a4736a2142424e91fcc94707ae680cc6877b5680272",
+  "mode": "bounds",
+  "test_defines": [],
+  "memory_bytes": 131072,
+  "scratch_bytes": 4096,
+  "admission": {
+    "table_slots": 0,
+    "functions": 11,
+    "exports": [
+      "main",
+      "oreslang_vm_actor_0_field_get",
+      "oreslang_vm_actor_0_field_set",
+      "oreslang_vm_actor_0_fields",
+      "oreslang_vm_actor_0_init",
+      "oreslang_vm_actor_0_on_message",
+      "oreslang_vm_actor_1_field_get",
+      "oreslang_vm_actor_1_field_set",
+      "oreslang_vm_actor_1_fields",
+      "oreslang_vm_actor_1_init",
+      "oreslang_vm_actor_1_on_message"
+    ]
+  },
+  "kinds": {
+    "actors": 2,
+    "main": 2
+  },
+  "tools": {
+    "clang": "Homebrew clang version 23.1.7",
+    "wasm2c": "1.0.42"
+  }
+}

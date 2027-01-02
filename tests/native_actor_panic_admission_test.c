@@ -1,4 +1,5 @@
 #include <unistd.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include "oreslang/runtime/NativeActorScheduler.h"
 #include <stdatomic.h>
@@ -134,6 +135,10 @@ static void run_wakes(int retain) {
     Fixture f = {0};
     int pipefd[2], commits = 0;
     CHECK(pipe(pipefd) == 0);
+    for (int i = 0; i < 2; ++i) {
+        int flags = fcntl(pipefd[i], F_GETFL);
+        CHECK(flags >= 0 && fcntl(pipefd[i], F_SETFL, flags | O_NONBLOCK) == 0);
+    }
     f.s = ores_native_actor_scheduler_open_with_wakes(3, 2, 3, receive, receive, notice, wake, &f);
     CHECK(f.s);
     f.retain = retain;

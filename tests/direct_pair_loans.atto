@@ -1,0 +1,20 @@
+define struct Point as
+    u64 x;
+    u64 y;
+end
+
+fnc relay(u64 flag, Point p, byval Point q): u64 {
+    return pick(flag, p, borrow! q) + square(p.x);
+}
+
+fnc alias_read(byval Point p): u64 {
+    return pick(1, p, p) + p.y;
+}
+
+fnc pick(u64 flag, rebind byval Point p, Point q): u64 {
+    if flag eq 1 do set p <- q; fi
+    return add(p.x, p.y);
+}
+
+fnc square(u64 n): u64 { return n * n; }
+fnc add(u64 a, u64 b): u64 { return a + b; }

@@ -1,0 +1,286 @@
+name: Bounded reactive graph
+on:
+  pull_request:
+    paths:
+      - "frontend/src/reactive_plan.rs"
+      - "frontend/src/lib.rs"
+      - "tests/reactive_wasm.rs"
+      - "tools/reactive_java.rs"
+      - "tests/fixtures/reactive-switch.atto"
+      - "src/main.rs"
+      - "src/reactive_int.rs"
+      - "tools/reactive_llvm.rs"
+      - "runtime/reactive_guest.cpp"
+      - "frontend/src/lexer.rs"
+      - "frontend/src/diag.rs"
+      - "tests/fixtures/reactive-main.atto"
+      - "tests/fixtures/reactive-multi.atto"
+      - "tests/fixtures/reactive-diamond.atto"
+      - "tests/fixtures/reactive-branch.atto"
+      - "tests/fixtures/reactive-text.atto"
+      - "tests/fixtures/reactive-scope.atto"
+      - "tests/fixtures/reactive-loan.atto"
+      - "tests/fixtures/reactive-projection.atto"
+      - "tests/reactive_signal_arena.cpp"
+      - "src/main/cpp/oreslang/runtime/SignalArena.hpp"
+      - 'src/main/cpp/oreslang/runtime/StaticReactiveGraph.hpp'
+      - 'tests/static_reactive_graph_test.cpp'
+      - '.github/workflows/static-reactive-graph.yml'
+permissions:
+  contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: static-reactive-graph-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        compiler: [g++, clang++]
+        optimization: [1, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and execute bounded graph
+        env:
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        run: |
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -pedantic -O"$OPT" -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie -Isrc/main/cpp tests/static_reactive_graph_test.cpp -o graph
+          ./graph
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -pedantic -O"$OPT" -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie -Isrc/main/cpp tests/reactive_signal_arena.cpp -o arena
+          ./arena
+      - name: Lower Atto to LLVM IR and execute the reactive guest
+        env:
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        run: |
+          set -eu
+          rustc --edition=2021 tools/reactive_llvm.rs -o rxc
+          src=tests/fixtures/reactive-main.atto
+          flags=(-O"$OPT" -fsanitize=address,undefined -fno-sanitize-recover=all)
+          "$CXX" -std=c++17 -Wall -Wextra -Werror "${flags[@]}" -Isrc/main/cpp -c runtime/reactive_guest.cpp -o bridge.o
+          run_guest() {
+            ./rxc > guest.ll
+            clang -O"$OPT" -c guest.ll -o guest.o
+            "$CXX" "${flags[@]}" -no-pie bridge.o guest.o -o guest
+            status=0
+            ./guest > actual 2> errors || status=$?
+            test "$status" = "$1"
+            if [ "$1" = 70 ]; then
+              test ! -s actual
+              grep -Fxq E_REACTIVE_NATIVE errors
+            else
+              test "$(cat actual)" = "$1"
+              test ! -s errors
+            fi
+          }
+          run_guest 42 < "$src"
+          multi=tests/fixtures/reactive-multi.atto
+          run_guest 42 < "$multi"
+          diamond=tests/fixtures/reactive-diamond.atto
+          run_guest 42 < "$diamond"
+          branch=tests/fixtures/reactive-branch.atto
+          run_guest 42 < "$branch"
+          run_guest 42 < tests/fixtures/reactive-text.atto
+          sed 's/return result/mode.set(0); return result/' "$branch" | run_guest 70
+          sed 's/count.set(3);/count.set(9223372036854775807); count.set(3);/' "$diamond" | run_guest 42
+          sed 's/count.set(3);/count.set(1400000000000000000);/' "$diamond" | run_guest 70
+          sed 's/return second/return first/' "$multi" | run_guest 14
+          sed 's/count.set(7);/count.set(7); second.set(11); count.set(7);/' "$multi" | run_guest 11
+          sed 's/count.set(7);/count.set(2000000000000000000);/' "$multi" | run_guest 70
+          sed '/writer.set/d; /count.update/d' "$src" | run_guest 20
+          sed 's/20/6/;s/n + 1/n + 3/;s/\* 2/* 5/' "$src" | run_guest 45
+          sed 's/count.update.*/result.set(7); writer.set(20);/' "$src" | run_guest 7
+          sed 's/\* 2/* 0/;s/writer.set(20);/result.set(7); writer.set(20);/' "$src" | run_guest 7
+          sed 's/20/9223372036854775807/' "$src" | run_guest 70
+          sed 's/\* 2/* 1/;s/20/9223372036854775807/' "$src" | run_guest 70
+          for change in 's/Computed<int>(||/Computed<int>(()/' 's/Effect(||/Effect(()/' 's/|| ->/|x| ->/' 's/10/1__0/' 's/10/10_/' 's/10/00000000000000000000000000000000000000000000000000000000000000001/' 's/reader.get/writer.get/' 's/writer.set/reader.set/' 's/result.set/count.set/' 's/n + 1/m + 1/' 's/<int>/<bool>/' 's/count.update/writer.update/' 's/result.get/sync.get/' 's/count/class/g'; do
+            status=0
+            sed "$change" "$src" | ./rxc > rejected.ll 2> errors || status=$?
+            test "$status" = 2 && test ! -s rejected.ll || exit 1
+            grep -q '^E_REACTIVE_INT:' errors
+          done
+          printf 'pub fnc main():int { const x = Signal<int>(1); // comment\342\200\250x.set(7);\nreturn x.get(); }' | run_guest 7
+          status=0
+          { printf '// hidden\0\n'; cat "$src"; } | ./rxc > rejected.ll 2> errors || status=$?
+          test "$status" = 2 && test ! -s rejected.ll || exit 1
+          grep -q '^E_REACTIVE_INT:' errors
+  hosted-guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the default hosted compiler and profile boundaries
+        run: |
+          set -eu
+          cargo build --offline --bin atto-llvm
+          src=tests/fixtures/reactive-main.atto
+          compiler=target/debug/atto-llvm
+          "$compiler" --check "$src"
+          "$compiler" "$src" -o native-guest
+          status=0
+          ./native-guest > output || status=$?
+          test "$status" = 42
+          test "$(cat output)" = 42
+          "$compiler" "$src" -o hosted.ll --emit-llvm
+          rustc --edition=2021 tools/reactive_llvm.rs -o rxc
+          ./rxc < "$src" > reference.ll
+          cmp hosted.ll reference.ll
+          for change in 's/Computed<int>(||/Computed<int>(()/' 's/Effect(||/Effect(()/' 's/writer.set/reader.set/'; do
+            sed "$change" "$src" > invalid.atto
+            if "$compiler" invalid.atto -o invalid.ll --emit-llvm 2>errors; then exit 1; fi
+            grep -q E_REACTIVE_INT errors
+            test ! -e invalid.ll
+          done
+          for flag in --effect-check=pure --freestanding-core; do
+            if "$compiler" "$src" -o invalid.ll --emit-llvm "$flag"; then exit 1; fi
+            test ! -e invalid.ll
+          done
+          printf 'pub fnc main(): int { /* Signal<int> */ return 11; }' > scalar.atto
+          "$compiler" scalar.atto -o scalar
+          status=0
+          ./scalar || status=$?
+          test "$status" = 11
+      - name: Compare hosted LLVM with the browser WebAssembly compiler
+        run: |
+          set -eu
+          cargo build --offline --manifest-path frontend/Cargo.toml --lib --target-dir "$PWD/target/reactive-api"
+          rustc --edition=2021 --extern atto_compiler=target/reactive-api/debug/libatto_compiler.rlib tests/reactive_wasm.rs -o rx-wasm
+          rustc --edition=2021 --extern atto_compiler=target/reactive-api/debug/libatto_compiler.rlib tools/reactive_java.rs -o rx-java
+          switch=tests/fixtures/reactive-switch.atto
+          pair() {
+            target/debug/atto-llvm "$1" -o rx-native
+            status=0
+            ./rx-native > observed || status=$?
+            test "$status" = "$2"
+            test "$(cat observed)" = "$2"
+            ./rx-java < "$1" > ReactiveGuest.java
+            java -m jdk.compiler/com.sun.tools.javac.Main ReactiveGuest.java
+            test "$(java -Xint ReactiveGuest)" = "$2"
+            ./rx-wasm "$1" observed.wasm
+            node -e '
+              const m = new WebAssembly.Module(require("fs").readFileSync("observed.wasm"));
+              const fn = new WebAssembly.Instance(m).exports.main;
+              if (fn() !== BigInt(process.argv[1]) || fn() !== BigInt(process.argv[1])) process.exit(1);
+            ' "$2"
+          }
+          pair tests/fixtures/reactive-main.atto 42
+          multi=tests/fixtures/reactive-multi.atto
+          pair "$multi" 42
+          diamond=tests/fixtures/reactive-diamond.atto
+          pair "$diamond" 42
+          branch=tests/fixtures/reactive-branch.atto
+          pair "$branch" 42
+          typed=tests/fixtures/reactive-text.atto
+          pair "$typed" 42
+          scopes=tests/fixtures/reactive-scope.atto
+          pair "$scopes" 42
+          loan=tests/fixtures/reactive-loan.atto
+          pair "$loan" 42
+          projection=tests/fixtures/reactive-projection.atto
+          pair "$projection" 42
+          sed 's/n + 21/n * 3/' "$projection" > triple.atto
+          pair triple.atto 63
+          sed 's/n + 21/n + 9223372036854775807/' "$projection" > overflow.atto
+          target/debug/atto-llvm overflow.atto -o rx-overflow
+          status=0
+          ./rx-overflow > overflow.out 2> overflow.err || status=$?
+          test "$status" = 70
+          test ! -s overflow.out
+          grep -Fx E_REACTIVE_NATIVE overflow.err
+          target/debug/atto-llvm "$loan" -o loan.ll --emit-llvm
+          for op in cell set equal; do
+            grep -F "call void @rx_text_$op(" loan.ll
+          done
+          sed '/writer.set/d' "$loan" > before.atto
+          pair before.atto 7
+          sed 's/return result/return other/' "$scopes" > sibling.atto
+          pair sibling.atto 12
+          sed 's/child.dispose()/parent.dispose()/' sibling.atto > ancestor.atto
+          pair ancestor.atto 4
+          sed 's/child.dispose()/sibling.dispose()/' "$scopes" > unrelated.atto
+          pair unrelated.atto 12
+          sed '/writer.set/d' "$typed" > initial-text.atto
+          pair initial-text.atto 7
+          sed 's/writer.set("listo ✓");/writer.set("listo ✓"); result.set(9); writer.set("listo ✓");/' "$typed" > repeated-text.atto
+          pair repeated-text.atto 9
+          branch_case() {
+            sed "s/return result/$1 return result/" "$branch" > branch-case.atto
+            pair branch-case.atto "$2"
+          }
+          branch_case 'result.set(9); primary.set(9223372036854775806);' 9
+          branch_case 'fallback.set(15);' 45
+          branch_case 'primary.set(11); mode.set(0);' 22
+          branch_case 'result.set(9); primary.set(21); mode.set(0);' 9
+          branch_case 'primary.set(21); mode.set(0); primary.set(22);' 44
+          branch_case 'sync.dispose(); mode.set(0);' 42
+          diamond_case() {
+            sed "$1" "$diamond" > variant.atto
+            pair variant.atto "$2"
+          }
+          diamond_case '/sync.dispose/d' 56
+          diamond_case 's/sync.dispose();/sync.dispose(); sync.dispose();/' 42
+          diamond_case 's/result.set(9);/result.set(9); sync.dispose();/' 9
+          diamond_case 's/count.update(|n| -> n + 3);/count.set(1);/' 9
+          diamond_case 's/count.set(3);/count.set(9223372036854775807); count.set(3);/' 42
+          diamond_case 's/count.set(8);/count.set(9223372036854775807);/' 42
+          diamond_case 's/return result.get/return total.get/' 56
+          sed 's/return second/return first/' "$multi" > first.atto
+          pair first.atto 14
+          sed 's/count.set(7);/count.set(7); first.set(9); second.set(11); count.set(7);/' "$multi" > equal.atto
+          pair equal.atto 11
+          sed 's/return second/return first/' equal.atto > first.atto
+          pair first.atto 9
+          sed 's/\* 3/* 0/;s/count.set(7);/second.set(11); count.set(7);/' "$multi" > cutoff.atto
+          pair cutoff.atto 11
+          sed 's/return second/return first/' cutoff.atto > first.atto
+          pair first.atto 14
+          printf 'pub fnc main(): int { // ignored\342\200\250const x = Signal<int>(42);\nreturn x.get(); }' > lines.atto
+          pair lines.atto 42
+          pair "$switch" 42
+          sed '/writer.set/d' "$switch" > active.atto
+          pair active.atto 80
+          sed 's/primary.set(80);/result.set(9); primary.set(80);/; /fallback.update/d' "$switch" > inactive.atto
+          pair inactive.atto 9
+          reject_graph() {
+            if target/debug/atto-llvm bad.atto -o bad.ll --emit-llvm 2> diag; then exit 1; fi
+            grep -q E_REACTIVE_INT diag
+            if ./rx-wasm bad.atto bad.wasm 2> diag; then exit 1; fi
+            grep -q E_REACTIVE_INT diag
+            if ./rx-java < bad.atto > rejected.java 2> diag; then exit 1; fi
+            grep -q E_REACTIVE_INT diag
+            test ! -s rejected.java
+            test ! -e bad.wasm
+            test ! -e bad.ll
+          }
+          for change in 's/return result/const late = leaf.child(); return result/' 's/parent: ReactiveScope/parent: Effect/' 's/sync: Effect/sync: ReactiveScope/' 's/child.dispose()/child.dispose(1)/' 's/return result/return child/'; do
+            sed "$change" "$scopes" > bad.atto
+            reject_graph
+          done
+          for change in 's/ReadSignal<string>/Signal<string>/' 's/WriteSignal<string>/ReadSignal<string>/' 's/ReadSignal<string>/ReadSignal<int>/' 's/sync: Effect/sync: Signal<int>/' 's/ready: Computed<bool>/ready: Signal<bool>/' 's/reader.get/writer.get/' 's/writer.set/reader.set/' 's/eq "listo ✓"/eq 0/' 's/return result.get/return reader.get/' 's/reader.get() eq "listo ✓"/status.set("listo ✓")/'; do
+            sed "$change" "$typed" > bad.atto
+            reject_graph
+          done
+          for change in 's/mode.set(1)/enabled.set(true)/' 's/primary.get()/enabled.get()/' 's/if enabled.get()/if left.get()/' 's/mode.read_only()/mode.write_only()/' 's/eq 0/eq true/'; do
+            sed "$change" "$branch" > bad.atto
+            reject_graph
+          done
+          for change in 's/sync.dispose/count.dispose/' 's/batch(||/batch(()/' 's/five.get/sync.get/' 's/sync.dispose()/sync.dispose(1)/'; do
+            sed "$change" "$diamond" > bad.atto
+            reject_graph
+          done
+          for change in 's/second.set/first.set/' 's/second.set/count.set/' 's/sixfold.get/doubled.get/' 's/doubled.get() \* 3/first.get() * 3/'; do
+            sed "$change" "$multi" > bad.atto
+            reject_graph
+          done
+          for change in 's/true/1/' 's/false/0/' 's/flag.get/primary.get/' 's/primary.get/flag.get/' 's/flag.get/writer.get/' 's/writer.set/flag.set/' 's/result.set/enabled.set/' 's/result.get/flag.get/'; do
+            sed "$change" "$switch" > bad.atto
+            reject_graph
+          done

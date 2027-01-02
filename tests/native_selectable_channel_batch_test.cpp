@@ -97,12 +97,12 @@ static void notification_and_failure() {
     bool armed = false;
     auto waiter = c.subscribe_readable(ThrowCopy(armed));
     armed = true;
-    bool caught = false;
-    try { (void)c.try_write_batch(std::array<std::int64_t, 2>{1, 2}); }
-    catch (const std::runtime_error&) { caught = true; }
-    assert(caught && c.size() == 0 && waiter.active());
+    // Target copies happen only at publication, after the batch is committed.
+    assert(c.try_write_batch(std::array<std::int64_t, 2>{1, 2}) == W::Written);
+    assert(c.size() == 2 && c.has_notification_failure() && !waiter.active());
     armed = false;
-    assert(waiter.close());
+    assert(!waiter.close());
+    assert(c.try_read() == 1 && c.try_read() == 2);
     assert(c.try_write(42));
     assert(c.try_read() == 42);
 }

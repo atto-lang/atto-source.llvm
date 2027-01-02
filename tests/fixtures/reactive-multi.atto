@@ -1,0 +1,11 @@
+pub fnc main(): int {
+    const count = Signal<int>(2);
+    const doubled = Computed<int>(|| -> count.get() * 2);
+    const sixfold = Computed<int>(|| -> doubled.get() * 3);
+    const first = Signal<int>(0);
+    const second = Signal<int>(0);
+    const left = Effect(|| -> { first.set(doubled.get()); });
+    const right = Effect(|| -> { second.set(sixfold.get()); });
+    count.set(7);
+    return second.get();
+}

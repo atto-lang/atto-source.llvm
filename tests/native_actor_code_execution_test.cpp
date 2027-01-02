@@ -26,8 +26,9 @@ static std::int64_t dispatch(Gate& gate, ActorHeapIdentity identity, std::int64_
 }
 static void one_actor(Gate::Kind kind) {
     const ActorHeapIdentity id{100, 900, 4};
-    std::atomic<int> reclaimed{0};
-    Gate gate(id, shape(kind), &compiled_version_one, [&] { ++reclaimed; }, 3);
+    // An aggregate count can hide reclaiming the wrong (still live) image.
+    std::atomic<int> first{0}, second{0}, third{0};
+    Gate gate(id, shape(kind), &compiled_version_one, [&] { ++first; }, 3);
     require(dispatch(gate, id, 7) == 18, "initial native AOT function not invoked");
 
     auto pinned_old_call = gate.pin(id);
@@ -42,8 +43,9 @@ static void one_actor(Gate::Kind kind) {
     require(gate.quiesced(release), "completed native callback not quiescent");
 
     auto next = gate.promote(release, shape(kind), &compiled_version_two,
-                             [&] { ++reclaimed; });
-    require(next.revision == 2 && reclaimed == 1, "new executable not atomically published");
+                             [&] { ++second; });
+    require(next.revision == 2 && first == 1 && second == 0,
+            "publication must reclaim only the first executable");
     require(dispatch(gate, id, 7) == 49, "new native function pointer not executed");
 
     // Parallel callbacks enter the same actor code generation while the
@@ -68,11 +70,18 @@ static void one_actor(Gate::Kind kind) {
     auto frozen = gate.freeze(id, 2);
     require(gate.quiesced(frozen), "completed native callbacks leaked pins");
     require(gate.promote(frozen, shape(kind), &compiled_version_three,
-                         [&] { ++reclaimed; }).revision == 3,
+                         [&] { ++third; }).revision == 3,
             "third compiled native revision could not publish");
+    require(first == 1 && second == 1 && third == 0,
+            "publication must leave the third executable live");
     require(dispatch(gate, id, 7) == 4, "third compiled native body did not execute");
+    auto final_call = gate.pin(id);
     gate.close();
-    require(reclaimed == 3, "native callback code generations leaked on close");
+    require(third == 0 && final_call.code()(7) == 4, "close retired a pinned executable");
+    final_call.close();
+    gate.close();
+    require(first == 1 && second == 1 && third == 1,
+            "each executable must be reclaimed exactly once after its last call");
 }
 int main() {
     one_actor(Gate::Kind::trusted_shared);

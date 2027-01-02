@@ -8,6 +8,11 @@ on:
       - '.github/workflows/continuation-identity-boundary.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: continuation-identity-boundary-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -24,7 +29,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='%H %T'
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = bcebf672c7c7c1bdc2a9dff5b96b51179c7f0ec5
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = 480dab87102aaf7ca422f80f017a2fcd294652a5
           test "$(git hash-object verification/formal/continuation-identity-u64-v1.smt2)" = 9e68959b90b31dc3d3657a3902df5397432c8718
           test "$(git hash-object verification/continuation_identity_boundary_test.cpp)" = 5b127bc36b2117a910c1c0f2957093088c78b0f8
           sudo apt-get update

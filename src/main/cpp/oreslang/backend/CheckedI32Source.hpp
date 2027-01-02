@@ -1,7 +1,9 @@
 #pragma once
 // Opt-in closed homogeneous i32 source profile. Bounded ASCII grammar;
 // no imports, calls, effects, mutation, general AST conversion or i64 alias.
+#include "oreslang/frontend/PrimitiveSpelling.hpp"
 #include "oreslang/backend/CheckedI32Lowering.hpp"
+#include "oreslang/backend/CheckedI32Interval.hpp"
 #include "oreslang/backend/CheckedI32Scale.hpp"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/raw_ostream.h"
@@ -25,7 +27,7 @@ class Compiler {
     std::size_t at=0;
     std::unordered_map<std::string,llvm::Value*> locals;
     static constexpr std::int64_t min=-2147483648LL, max=2147483647LL;
-    struct Interval {std::int64_t lo=min,hi=max;};
+    using Interval=checked_i32_interval::Interval;
     using Env=std::unordered_map<std::string,Interval>;
     using Path=std::optional<Env>;
     struct Scalar {llvm::Value* ir;Interval r;std::string name;};
@@ -89,31 +91,27 @@ class Compiler {
         }
         return {emit_checked_i32(b,module,op,a.ir,rhs.ir),r,{}};
     }
-    static bool possible(llvm::CmpInst::Predicate op,Interval a,Interval rhs) {
+    static checked_i32_interval::Compare interval_predicate(llvm::CmpInst::Predicate op) {
         using C=llvm::CmpInst;
+        using P=checked_i32_interval::Compare;
         switch(op) {
-            case C::ICMP_SLT:return a.lo<rhs.hi;
-            case C::ICMP_SLE:return a.lo<=rhs.hi;
-            case C::ICMP_SGT:return a.hi>rhs.lo;
-            case C::ICMP_SGE:return a.hi>=rhs.lo;
-            case C::ICMP_EQ:return a.lo<=rhs.hi&&rhs.lo<=a.hi;
-            case C::ICMP_NE:return !(a.lo==a.hi&&rhs.lo==rhs.hi&&a.lo==rhs.lo);
+            case C::ICMP_SLT:return P::Lt;
+            case C::ICMP_SLE:return P::Le;
+            case C::ICMP_SGT:return P::Gt;
+            case C::ICMP_SGE:return P::Ge;
+            case C::ICMP_EQ:return P::Eq;
+            case C::ICMP_NE:return P::Ne;
             default:throw std::runtime_error("invalid i32 predicate");
         }
     }
+    static bool possible(llvm::CmpInst::Predicate op,Interval a,Interval rhs) {
+        return checked_i32_interval::possible(interval_predicate(op),a,rhs);
+    }
     static Path restrict(Path p,const std::string& name,llvm::CmpInst::Predicate op,std::int64_t k) {
-        using C=llvm::CmpInst;
-        auto& r=p->at(name);
-        switch(op) {
-            case C::ICMP_SLT:r.hi=std::min(r.hi,k-1);break;
-            case C::ICMP_SLE:r.hi=std::min(r.hi,k);break;
-            case C::ICMP_SGT:r.lo=std::max(r.lo,k+1);break;
-            case C::ICMP_SGE:r.lo=std::max(r.lo,k);break;
-            case C::ICMP_EQ:r.lo=std::max(r.lo,k);r.hi=std::min(r.hi,k);break;
-            case C::ICMP_NE:if(r.lo==k)++r.lo;else if(r.hi==k)--r.hi;break;
-            default:throw std::runtime_error("invalid i32 predicate");
-        }
-        return r.lo>r.hi?Path{}:p;
+        auto r=checked_i32_interval::restrict(p->at(name),interval_predicate(op),k);
+        if(!r)return {};
+        p->at(name)=*r;
+        return p;
     }
     Path refine(llvm::CmpInst::Predicate op,const Scalar& a,const Scalar& rhs) const {
         if(!static_profile||!active)return active;
@@ -140,7 +138,7 @@ class Compiler {
             else if(std::string_view("(){};:=+-*<>").find(s[i])!=std::string_view::npos) ++i;
             else reject("unsupported token");
             if(tokens.size()==512) reject("token budget");
-            tokens.push_back(s.substr(start,i-start));
+            tokens.push_back(oreslang::frontend::canonical_primitive(s.substr(start,i-start)));
         }
     }
     std::string_view peek() const {return at<tokens.size()?tokens[at]:std::string_view{};}

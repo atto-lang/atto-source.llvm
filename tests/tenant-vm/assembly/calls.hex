@@ -1,0 +1,8 @@
+# message + square(message + 1)
+41544142 06 08 01  02
+01 00 01 01 00                 # square: one parameter
+  20 00 20 00 04
+ff
+00 00 01 00
+  43  43 0101000000 02  22 00  02
+ff

@@ -1,4 +1,4 @@
-define class Box as
+define class Crate as
   pub let int value = 0;
   pub let int other = 1;
 end

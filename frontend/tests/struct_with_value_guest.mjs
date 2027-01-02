@@ -127,6 +127,25 @@ const boxOwner = `define struct BoxValue {
 }`;
 const threeLevelMain = nestedMain.replace('    p.shift(10);', '    let b = BoxValue(r);\n    p.shift(10);').replace('stdio.println(copy.area());','stdio.println(b.area());').replace('stdio.println(snapshot.area());','stdio.println(b.area());');
 const positives = [
+    ['nested-shape-snapshot', nestedOwners + '\n' + nestedMain.replace('Rectangle(p, q)', 'Rectangle::make{p,Point::make{4,6}}'), '12\n8\n12\n'],
+    ['nested-shape-projection', nestedOwners + '\n' + boxOwner + `
+        pub fnc main():int {
+            const b=BoxValue::make{Rectangle::make{Point::make{1,2},Point::make{4,6}}};
+            return b.inner.bottom_right.y-b.inner.top_left.x;
+        }`, '', 5n],
+    ['named-adapter-reuse', `define struct Cell { int n; } with {
+        constructor(int n) { self.n=n; }
+        mtd diff(int x,int y):int { return self.n+x-y; }
+        mtd sum(int x,int y):int { return self.n+x+y; }
+    } pub fnc main():int {
+        const a=Cell::make(1);
+        ${Array.from({length:66},(_,i)=>'stdio.println(a.diff(y:1,x:'+i+'));').join('\n')}
+        return a.sum(y:1,x:40);
+    }`, Array.from({length:66},(_,i)=>i+'\n').join(''), 42n],
+    ['runtime-const-struct', decl + '\n' + main.replace('let p =', 'const p ='), '30\n200\nfalse\n'],
+    ['const-mut-struct', mutating + '\n' + mutationMain.replace('let mut p =', 'const mut p ='), '40\n30\n34\n'],
+    ['shape-vs-constructor', decl.replace('self.x = x;', 'self.x = x + 1;') +
+        '\npub fnc main():int { const a=Point::make{40,2}; const b=Point::make(a.x,a.y); return b.x-a.x; }', '', 1n],
     ['nested-nominal-value-copy', nestedOwners + '\n' + nestedMain, '12\n8\n12\n'],
     ['nested-three-level', nestedOwners + '\n' + boxOwner + '\n' + threeLevelMain, '12\n8\n12\n'],
     ['nested-forward-owner', rectangle + '\n' + direct(mutating) + '\n' + nestedMain, '12\n8\n12\n'],
@@ -160,6 +179,9 @@ const positives = [
     ['origin', decl + '\n' + main.replace('10, 20', '0, 0'), '0\n0\ntrue\n'],
 ];
 const negatives = [
+    ['nested-shape-wrong-owner', nestedOwners+'\n'+secondOwner+'\n'+nestedMain.replace('Rectangle(p, q)', 'Rectangle::make{p,Offset::make{4,6}}'), /E_TYPE/],
+    ['nested-shape-wrong-leaf', nestedOwners+'\n'+nestedMain.replace('Rectangle(p, q)', 'Rectangle::make{p,Point::make{false,6}}'), /E_TYPE/],
+    ['nested-shape-wrong-arity', nestedOwners+'\n'+nestedMain.replace('Rectangle(p, q)', 'Rectangle::make{p,Point::make{4}}'), /E_ARITY/],
     ['mixed-brace-fi-delimiter', mixedDelimiter + '\n' + main, /E_SYNTAX/],
     ['nested-mutual-cycle', direct(decl).replace('int x;', 'Rectangle x;') + '\n' + rectangle + '\n' + nestedMain, /E_STRUCT_LAYOUT_CYCLE/],
     ['nested-slot-budget', nestedOwners + '\n' + Array.from({length:4}, (_,i)=>'define struct Wide'+i+' { '+Array.from({length:3},(_,j)=>(i===0?'Rectangle':'Wide'+(i-1))+' f'+j+';').join(' ')+' } with { constructor() {} }').join('\n') + '\n' + nestedMain, /E_SOURCE_LIMIT/],
@@ -209,7 +231,9 @@ const negatives = [
 
     ['wrong-owner-annotation', decl + '\n' + main.replace('let p =', 'let Other p =')],
     ['scalar-annotation-on-struct', decl + '\n' + main.replace('let p =', 'let int p =')],
-    ['runtime-const-struct', decl + '\n' + main.replace('let p =', 'const p =')],
+    ['const-no-write', mutating + '\n' + mutationMain.replace('let mut p =', 'const p ='), /E_BORROW_MUT_REQUIRED/],
+    ['shape-no-write', mutating + '\n' + mutationMain.replace('let mut p = Point(10, 20)', 'const p = Point::make{10, 20}'), /E_BORROW_MUT_REQUIRED/],
+    ['shape-unknown-field', decl + '\npub fnc main():int { const p=Point::make{1,2}; return p.z; }', /E_TYPE/],
     ['wrong-copy-annotation', decl + '\n' + main.replace('    stdio.println(p.sum());', '    let Other q = copy! p;\n    stdio.println(q.sum());')],
     ['unsupported-deep-copy', decl + '\n' + main.replace('    stdio.println(p.sum());', '    let q = copy!! p;\n    stdio.println(q.sum());')],
 
@@ -310,6 +334,80 @@ negatives.push(['delegation-unused-unresolved',delegationOwner('constructor(){co
 positives.push(['constructor-equal-join-after-prefix', decl.replace('self.x = x; self.y = y;', 'self.x = x; if y > 0 { self.y = y; } else { self.y = 0 - y; }') + '\n' + main, '30\n200\nfalse\n']);
 negatives.push(['constructor-disjoint-branch-init-then-fill', decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.y = y; } self.x = x; self.y = y;') + '\n' + main, /E_STRUCT_INIT/]);
 negatives.push(['constructor-missing-else-then-repeat', decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } self.x = x; self.y = y;') + '\n' + main, /E_STRUCT_INIT/]);
+positives.push(['virtual-make', decl+'\n'+main.replace('Point(10, 20)','Point::make(10, 20)'), '30\n200\nfalse\n']);
+for (const [id, expression, diagnostic] of [
+    ['wrong-kind', 'Point::new(10,20)', /E_TYPE/],
+    ['unknown', 'Missing::make(10,20)', /E_TYPE/],
+    ['arity', 'Point::make()', /E_ARITY/],
+    ['type', 'Point::make(true,20)', /E_TYPE/],
+    ['bare', 'Point::make', /E_SYNTAX/],
+]) {
+    negatives.push(['virtual-make-'+id, decl+'\n'+main.replace('Point(10, 20)',expression),diagnostic]);
+}
+const defaultValue = (params,args='') => `define struct Cell { int x; } with {
+    constructor(${params}) { self.x = x; }
+}
+pub fnc main():int { const cell=Cell::make(${args}); return cell.x; }`;
+for (const value of [-9223372036854775808n, 9223372036854775807n]) {
+    positives.push(['default-boundary-'+value, defaultValue('int x? ??= '+value), '', value]);
+}
+positives.push(['partial-suffix', `define struct Cell { int x; } with {
+    constructor(int x? ??= 9, int y? ??= 2) { self.x=x+y; }
+}
+pub fnc main():int { const cell=Cell::make(40); return cell.x; }`, '', 42n]);
+negatives.push(
+    ['wrong-default-even-if-supplied', defaultValue('int x? ??= false','42'), /E_TYPE/],
+    ['default-positive-overflow', defaultValue('int x? ??= 9223372036854775808'), /E_TYPE/],
+    ['required-after-default-absent', defaultValue('int x? ??= 40, int y','x:2'), /E_ARITY/],
+    ['positional-does-not-skip', defaultValue('int x? ??= 40, int y','2'), /E_ARITY/],
+    ['split-default-operator', defaultValue('int x? ? ?= 40'), /E_SYNTAX/],
+);
+positives.push(['nontrailing-all-supplied', defaultValue('int x? ??= 40, int y','40,2'), '', 40n]);
+const sparse = `define struct Cell { int n; } with {
+    constructor() { constructor(y:2); }
+    constructor(int x? ??= 40,int y){self.n=x+y;}
+    mtd sum(int x? ??= 10,int y,int z? ??= 20):int{return self.n+x+y+z;}
+}
+fnc main():int {const c=Cell::make();return c.sum(y:3);}`;
+positives.push(['nontrailing-delegation-and-method', sparse, '', 75n]);
+positives.push(['nontrailing-constructor', sparse.replace('Cell::make()', 'Cell::make(y:2)').replace('sum(y:3)', 'sum(z:1,y:2)'), '', 55n]);
+negatives.push(['nontrailing-required-method', sparse.replace('sum(y:3)', 'sum(3)'), /E_ARITY/]);
+const namedChain = `define struct Cell { int n; } with {
+    constructor() { constructor(y:2, x=4); }
+    constructor(int x, int y? ??= 0) { self.n=x*10+y; }
+    mut mtd change(int x, int y? ??= 2):void { self.n=x*10+y; }
+}
+fnc main():int {
+    val a=Cell::make();
+    stdio.println(a.n);
+    a.change(y=a.n-40, x:4);
+    return a.n;
+}`;
+positives.push(['named-delegation-mutation', namedChain, '42\n', 42n]);
+positives.push(['named-delegation-default', namedChain.replace('y:2, x=4','x=4')
+    .replace('y=a.n-40, x:4','x:4'), '40\n', 42n]);
+positives.push(['named-nested-widths', direct(decl) + `
+    define struct Row { Point value; int n; } with {
+        constructor(Point value,int n){ self.value=value; self.n=n; }
+    }
+    fnc main():int {const b=Row::make(n=2,value=Point::make{40,0}); return b.value.x+b.n; }
+`, '', 42n]);
+negatives.push(['named-duplicate-delegate', namedChain.replace('y:2, x=4','y:2, x=4, x:1'), /E_DUPLICATE/]);
+negatives.push(['named-positional-delegate', namedChain.replace('y:2, x=4','y:2, 4'), /E_SYNTAX/]);
+negatives.push(['named-duplicate-mutator', namedChain.replace('y=a.n-40','x=4'), /E_DUPLICATE/]);
+const hole = `define struct C { int x; } with {
+    constructor() { constructor(y:2); }
+    constructor(int x? ??= 40, int y) { self.x=x+y; }
+    mtd read(int first? ??= 0, int last):int { return self.x+first-last; }
+}
+fnc main():int { const c=C::make(); return c.read(last:0); }`;
+positives.push(['nontrailing-delegate',hole,'',42n]);
+positives.push(['nontrailing-explicit',hole.replace('C::make()','C::make(4,5)').replace('last:0','last:2,first:1'),'',8n]);
+negatives.push(['nontrailing-method-required',hole.replace('last:0','0'),/E_ARITY/]);
+const plainShape='define struct XY { int x; int y; } fnc main():int { const p=XY::make{40,2}; return p.x+p.y; }';
+positives.push(['fieldwise-only',plainShape,'',42n]);
+negatives.push(['fieldwise-no-default',plainShape.replace('{40,2}','{40}'),/E_ARITY/]);
+negatives.push(['fieldwise-no-ctor',plainShape.replace('{40,2}','(40,2)'),/E_ARITY/]);
 const fixtureIds = [...positives, ...negatives].map(([id]) => id);
 assert.equal(new Set(fixtureIds).size, fixtureIds.length, 'duplicate guest fixture ID');
 const attoc = process.env.ATTOC || './target/debug/attoc';
@@ -320,6 +418,36 @@ async function build(name, source) {
     return { result: spawnSync(attoc, [input, '-o', output], { encoding:'utf8', timeout:30_000 }), output };
 }
 try {
+    // A fieldless method result cannot distinguish a reused singleton from
+    // two live instances. Observe both writes and the order of evaluation.
+    const twoBoxes = `pub define class Box as
+        let int x = 0;
+        pub constructor(int n) { self.x = n; stdio.println(n); }
+        pub answer():int { return self.x; }
+    end
+    fnc mark(int n):int { stdio.println(n+100); return n; }
+    pub fnc main():int {
+        let a=Box::new(mark(40));
+        let b=Box::new(mark(2));
+        return a.answer()-b.answer();
+    }`;
+    const virtual = await build('two-boxes', twoBoxes);
+    const prefix = await build('prefix-boxes', twoBoxes.replaceAll('Box::new', 'new Box'));
+    for (const {result} of [virtual,prefix]) {
+        assert.ifError(result.error);
+        assert.equal(result.status,0,result.stderr);
+    }
+    const classBytes = await readFile(virtual.output);
+    assert.deepEqual(classBytes,await readFile(prefix.output));
+    let trace = '';
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(classBytes),{atto:{
+        print_i64: n => { trace += String(n); },
+        print_newline: () => { trace += '\n'; },
+    }});
+    assert.equal(instance.exports.main(),38n);
+    assert.equal(instance.exports.panic_code.value,0);
+    assert.equal(trace,'140\n40\n102\n2\n');
+    console.log('PASS virtual class argument order and independent storage');
     for (const [name, source, expected, expectedExit = 0n] of positives) {
         const { result, output } = await build(name, source);
         assert.ifError(result.error);

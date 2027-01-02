@@ -17,11 +17,36 @@ concurrency:
 
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@08944878aae73494c9464f62ad14d3efd80bd914
     with:
-      tool_revision: 'f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb'
+      tool_revision: '08944878aae73494c9464f62ad14d3efd80bd914'
       require_lock: true
+      compare_base: true
       profile_backend: 'llvm'
+  nominal-compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check the files copied from the Cranelift compiler
+        run: |
+          python3 frontend/nominal_shared/tools/check_upstream_delta.py
+          python3 tests/test_nominal_upstream_delta.py
+      - name: Install Rust and Clang
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal --no-self-update
+          sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev zlib1g-dev
+      - name: Test the shared nominal frontend
+        run: cargo +1.97.0 test --locked --manifest-path frontend/nominal_shared/Cargo.toml
+      - name: Build and test the nominal compiler
+        run: |
+          cargo +1.97.0 build --locked --manifest-path nominal-compiler/Cargo.toml --bins
+          cargo +1.97.0 test --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm --test nominal_inverted --test nominal_function_values --test nominal_held_calls --test nominal_arrow_borrows --test nominal_actor_sites --test shared_library_imports
+      - name: Run compiled HTTP guests against resetting and stalled clients
+        run: python3 tests/native_http_client_faults.py nominal-compiler/target/debug/atto-llvm
   llvm-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -115,6 +140,24 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
           UBSAN_OPTIONS=halt_on_error=1 \
             ./build/native-shared-symbol-image-sanitized
+      - name: Verify FSM native harness contracts even under Python optimization
+        run: python3 -O tests/test_fsm_native_harness_contract.py
+      - name: Validate 169 real scalar FSM guest outcomes and compiler rejection
+        run: |
+          python3 tests/native_fsm_scalar_guest.py \
+            --compiler "$(realpath build/oreslang-llvmc)" \
+            --clang "$(command -v clang)" \
+            --source-root .
+      - name: Verify pinned merged trace-oracle source Git identity
+        run: |
+          test "$(git hash-object tests/contracts/fsm_trace_v0.py)" = d39f833a794aeb34397765cc8436dc50156ea6ae
+      - name: Compare 1600 native scalar version/effect projections against shared oracle
+        run: |
+          python3 tests/native_fsm_extended_guest.py \
+            --compiler "$(realpath build/oreslang-llvmc)" \
+            --clang "$(command -v clang)" \
+            --source-root . \
+            --trace-oracle tests/contracts/fsm_trace_v0.py
       - name: Audit full CTest inventory before treating the suite as verified
         run: |
           set -euo pipefail

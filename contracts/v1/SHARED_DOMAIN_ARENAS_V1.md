@@ -1,6 +1,6 @@
 # Shared-domain arenas v1 — ownership, critical access, and quiescent retirement
 
-Status: **source-free contract only**. Applies to Java/GraalVM, LLVM, .NET, Wasm, and Forge. It defines the semantics required before Oreslang may expose `rt share`; it does not certify any backend runtime.
+Status: **source-free contract only**. Applies to Java/GraalVM, LLVM, .NET, Wasm, and Forge. It defines the semantics required before Oreslang may expose `share!`; it does not certify any backend runtime.
 
 ## Domain ownership and authority
 
@@ -22,8 +22,8 @@ Logical retirement seals new grants, critical leases, and pins immediately. Phys
 
 ## Backend honesty boundary
 
-LLVM currently has a trusted-host prototype. Java, .NET, Wasm, and Forge remain unsupported for host shared-domain arenas under this v1 contract. Guest `critical-read` / `critical-write` lowering and `rt share` remain unsupported on all five backends until source-level conformance exists. Exact-head native/runtime evidence remains pending everywhere.
+LLVM currently has a trusted-host prototype. Java, .NET, Wasm, and Forge remain unsupported for host shared-domain arenas under this v1 contract. Guest `critical-read` / `critical-write` lowering and `share!` remain unsupported on all five backends until source-level conformance exists. Exact-head native/runtime evidence remains pending everywhere.
 
 ## Promotion gates
 
-Before `rt share` can be marked implemented, each backend must prove compiled Oreslang source for domain ownership, wrong-domain and wrong-incarnation rejection, read/write rights, non-parking contention, suspension rejection, lifetime-pin quiescence, deterministic scrub/reuse, quota accounting, stale-generation rejection, cancellation, and exact-head backend execution. Source-free contract success alone never promotes runtime support.
+Before `share!` can be marked implemented, each backend must prove compiled Oreslang source for domain ownership, wrong-domain and wrong-incarnation rejection, read/write rights, non-parking contention, suspension rejection, lifetime-pin quiescence, deterministic scrub/reuse, quota accounting, stale-generation rejection, cancellation, and exact-head backend execution. Source-free contract success alone never promotes runtime support.

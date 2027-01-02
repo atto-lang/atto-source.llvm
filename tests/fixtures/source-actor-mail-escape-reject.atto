@@ -1,7 +1,7 @@
 define actor Worker as
   let int total = 0;
   receive(ActorMail<int> mail): void {
-    self.total = mail;
+    self.handle_state(critical-write |s| -> { s.total = mail; });
     return;
   }
 end

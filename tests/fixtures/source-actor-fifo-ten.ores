@@ -1,10 +1,10 @@
 // Executed native guest regression: order-sensitive FIFO and drain-before-STOP.
 // Rolling base-11 digest distinguishes permutations that share the same sum.
-define actor Worker as {
+define serial actor Worker as {
   let total: int = 0;
   pub fnc on_message(int n): int {
-    total = total * 11 + n;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = s.total * 11 + n; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 pub fnc main(): int {
@@ -19,6 +19,6 @@ pub fnc main(): int {
   worker.send(8);
   worker.send(9);
   worker.send(10);
-  stop worker;
+  stop! worker;
   return 43;
 }

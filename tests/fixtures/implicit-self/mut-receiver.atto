@@ -1,0 +1,15 @@
+define class ValueCell as
+  let int value = 40;
+  bump(mut self)(int extra): void {
+    self.value = self.value + extra;
+    return;
+  }
+  pub answer(mut self)(): int {
+    bump(2);
+    return self.value;
+  }
+end
+pub fnc main(): int {
+  let mut ValueCell box = new ValueCell();
+  return box.answer();
+}

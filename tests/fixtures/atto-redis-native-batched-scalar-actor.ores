@@ -1,0 +1,81 @@
+// Native LLVM source-to-AOT actor: 4 Redis-like scalar commands per mail.
+// This is actor-owned scalar state, NOT binary key/value Map or TCP.
+// All 12 logical commands execute in 3 native mailbox receives.
+//
+// 1353 => SET7 GET7 PING GET7 => digest 107207401207
+// 3435 => GET7 DEL1 GETnil PING => digest 207301200401
+// 2343 => SET9 GET9 DEL1 GETnil => digest 109209301200
+define serial actor NativeBatchedScalarRedis as {
+  let stored: int = 0;
+  let present: int = 0;
+  let previously_present: int = 0;
+  let digest: int = 0;
+  let remaining: int = 0;
+  let digit: int = 0;
+
+  pub fnc on_message(int batch): int {
+    self.handle_state(critical-write |s| -> {
+      s.remaining = batch;
+
+      s.digit = (s.remaining >= 5000) ? 5 : ((s.remaining >= 4000) ? 4 : ((s.remaining >= 3000) ? 3 : ((s.remaining >= 2000) ? 2 : ((s.remaining >= 1000) ? 1 : 0))));
+      s.remaining = s.remaining - s.digit * 1000;
+      s.previously_present = s.present;
+      s.stored = (s.digit eq 1) ? 7 : ((s.digit eq 2) ? 9 : s.stored);
+      s.present = (s.digit eq 1) ? 1 :
+        ((s.digit eq 2) ? 1 : ((s.digit eq 4) ? 0 : s.present));
+      s.digest = ((s.digit eq 1) ? 107 :
+        ((s.digit eq 2) ? 109 :
+        ((s.digit eq 3) ? ((s.present eq 1) ? 200 + s.stored : 200) :
+        ((s.digit eq 4) ? 300 + s.previously_present :
+        ((s.digit eq 5) ? 401 : 0)))));
+
+      s.digit = (s.remaining >= 500) ? 5 : ((s.remaining >= 400) ? 4 : ((s.remaining >= 300) ? 3 : ((s.remaining >= 200) ? 2 : ((s.remaining >= 100) ? 1 : 0))));
+      s.remaining = s.remaining - s.digit * 100;
+      s.previously_present = s.present;
+      s.stored = (s.digit eq 1) ? 7 : ((s.digit eq 2) ? 9 : s.stored);
+      s.present = (s.digit eq 1) ? 1 :
+        ((s.digit eq 2) ? 1 : ((s.digit eq 4) ? 0 : s.present));
+      s.digest = s.digest * 1000 + ((s.digit eq 1) ? 107 :
+        ((s.digit eq 2) ? 109 :
+        ((s.digit eq 3) ? ((s.present eq 1) ? 200 + s.stored : 200) :
+        ((s.digit eq 4) ? 300 + s.previously_present :
+        ((s.digit eq 5) ? 401 : 0)))));
+
+      s.digit = (s.remaining >= 50) ? 5 : ((s.remaining >= 40) ? 4 : ((s.remaining >= 30) ? 3 : ((s.remaining >= 20) ? 2 : ((s.remaining >= 10) ? 1 : 0))));
+      s.remaining = s.remaining - s.digit * 10;
+      s.previously_present = s.present;
+      s.stored = (s.digit eq 1) ? 7 : ((s.digit eq 2) ? 9 : s.stored);
+      s.present = (s.digit eq 1) ? 1 :
+        ((s.digit eq 2) ? 1 : ((s.digit eq 4) ? 0 : s.present));
+      s.digest = s.digest * 1000 + ((s.digit eq 1) ? 107 :
+        ((s.digit eq 2) ? 109 :
+        ((s.digit eq 3) ? ((s.present eq 1) ? 200 + s.stored : 200) :
+        ((s.digit eq 4) ? 300 + s.previously_present :
+        ((s.digit eq 5) ? 401 : 0)))));
+
+      s.digit = (s.remaining >= 5) ? 5 : ((s.remaining >= 4) ? 4 : ((s.remaining >= 3) ? 3 : ((s.remaining >= 2) ? 2 : ((s.remaining >= 1) ? 1 : 0))));
+      s.remaining = s.remaining - s.digit * 1;
+      s.previously_present = s.present;
+      s.stored = (s.digit eq 1) ? 7 : ((s.digit eq 2) ? 9 : s.stored);
+      s.present = (s.digit eq 1) ? 1 :
+        ((s.digit eq 2) ? 1 : ((s.digit eq 4) ? 0 : s.present));
+      s.digest = s.digest * 1000 + ((s.digit eq 1) ? 107 :
+        ((s.digit eq 2) ? 109 :
+        ((s.digit eq 3) ? ((s.present eq 1) ? 200 + s.stored : 200) :
+        ((s.digit eq 4) ? 300 + s.previously_present :
+        ((s.digit eq 5) ? 401 : 0)))));
+    });
+
+    return self.handle_state(critical-read |s| -> s.digest);
+  }
+}
+
+pub fnc main(): int {
+  const worker = spawn NativeBatchedScalarRedis();
+  await worker.get_ready();
+  worker.send(1353);
+  worker.send(3435);
+  worker.send(2343);
+  worker.graceful_stop();
+  return 43;
+}

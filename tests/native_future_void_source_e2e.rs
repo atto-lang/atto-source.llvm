@@ -87,7 +87,7 @@ fn main() {
         // precisely one compiler-generated call to the CONTROL await bridge.
         let await_calls = ir.lines().filter(|line|
             line.contains("call ") &&
-            line.contains("@oreslang_source_actor_await_ready(")).count();
+            line.contains("@oreslang_source_actor_await_ready_id(")).count();
         assert_eq!(await_calls, 1,
             "{name}: source HasFuture await must emit exactly one resume call");
         let ll = work.join(format!("ready-{index}.ll"));
@@ -106,6 +106,7 @@ fn main() {
             "NativeActorFuture.c", "SourceActorBootstrap.c",
             "NativeExecutionContextStore.c", "NativeContinuationStore.c",
             "NativeAwaitTraceBridge.c", "NativeLogicalTrace.c",
+            "NativeActorLogicalFramesV1.c",
         ] {
             link.arg(runtime.join(module));
         }

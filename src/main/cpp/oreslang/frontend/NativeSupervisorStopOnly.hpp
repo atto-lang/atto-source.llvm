@@ -124,7 +124,7 @@ public:
         for (const auto banned : {
             "self", "return", "end", "as", "define",
             "declare", "pub", "private", "await", "async",
-            "void", "Failure", "on_panic", "stop", "child",
+            "void", "Failure", "on_panic", "child",
             "actor", "isoactor", "supervisor", "class", "module",
             "namespace", "import", "from", "trait", "interface",
             "enum", "type", "struct", "fnc", "routine",

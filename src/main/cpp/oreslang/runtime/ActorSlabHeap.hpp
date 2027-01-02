@@ -30,6 +30,7 @@
 // checks stop accidents and forged words, not hostile native code in-process.
 
 #include "oreslang/runtime/ManagedRef.hpp"
+#include "oreslang/runtime/SlabMemoryPressureV1.hpp"
 
 #include <array>
 #include <atomic>
@@ -38,11 +39,25 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <utility>
 
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
 #include <unistd.h>
 #define ORES_SLAB_HEAP_HAS_MMAP 1
+#endif
+
+// Under AddressSanitizer a freed block is poisoned until it is handed out
+// again, so a stale pointer into it is reported as it would be with malloc.
+#if defined(__SANITIZE_ADDRESS__)
+#define ORES_SLAB_HEAP_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ORES_SLAB_HEAP_ASAN 1
+#endif
+#endif
+#if ORES_SLAB_HEAP_ASAN
+#include <sanitizer/asan_interface.h>
 #endif
 
 namespace oreslang::runtime {
@@ -62,7 +77,7 @@ inline std::uint64_t next_slab_issuer() noexcept {
 enum class SlabStatus : std::uint8_t {
     Ok,
     OutOfMemory,      // reservation exhausted
-    BudgetExceeded,   // committing more would exceed the actor budget
+    BudgetExceeded,   // committing more would exceed the actor budget or the shared one
     InvalidSize,
     InvalidAlignment, // > 64, or not a power of two
     InvalidRef,       // null, foreign, unallocated, interior or freed
@@ -70,6 +85,26 @@ enum class SlabStatus : std::uint8_t {
     HandleTableFull,  // no free handle slot (live or quarantined)
     CommitFailed,     // the OS refused to commit
     Retired,
+};
+
+// One limit for many heaps, each with its own owner. A heap is charged before
+// it commits memory, and gives the charge back once that memory is unmapped.
+class SlabSharedBudget final {
+    std::atomic<std::size_t> used_{0};
+    const std::size_t limit_;
+public:
+    explicit SlabSharedBudget(std::size_t limit) noexcept : limit_(limit) {}
+    std::size_t used() const noexcept { return used_.load(std::memory_order_relaxed); }
+    std::size_t limit() const noexcept { return limit_; }
+    // All of it, or nothing.
+    bool charge(std::size_t bytes) noexcept {
+        std::size_t used = used_.load(std::memory_order_relaxed);
+        do {
+            if (bytes > limit_ - used) return false; // used never passes limit_
+        } while (!used_.compare_exchange_weak(used, used + bytes, std::memory_order_relaxed));
+        return true;
+    }
+    void refund(std::size_t bytes) noexcept { used_.fetch_sub(bytes, std::memory_order_relaxed); }
 };
 
 struct ActorSlabHeapConfig final {
@@ -83,6 +118,14 @@ struct ActorSlabHeapConfig final {
     std::uint32_t handle_generation_bits = 0;
     // Independent cap for mixed-mode ownership bitmap payload only.
     std::size_t ownership_metadata_budget = static_cast<std::size_t>(-1);
+    // Freed pages always join the free run after them. This also joins them to
+    // the one before, so a block that keeps growing cannot strand its old
+    // copies. Off by default: it changes which offset a later allocation gets,
+    // and the golden fixtures pin those across backends.
+    bool merge_free_runs_backwards = false;
+    // Also charged for every commit of a heap with its own mapping. It must
+    // outlive the heap.
+    SlabSharedBudget* shared_budget = nullptr;
 };
 
 struct ActorSlabHeapStats final {
@@ -153,7 +196,23 @@ private:
     };
     static_assert(sizeof(PageHeader) == kHeaderBytes, "page header must be 64 bytes");
     static_assert(alignof(PageHeader) <= kHeaderBytes, "page header alignment");
-    // Large runs reuse the bitmap bytes: run length in pages.
+    static void poison(void* p, std::size_t bytes) noexcept {
+#if ORES_SLAB_HEAP_ASAN
+        __asan_poison_memory_region(p, bytes);
+#else
+        (void)p, (void)bytes;
+#endif
+    }
+    static void unpoison(void* p, std::size_t bytes) noexcept {
+#if ORES_SLAB_HEAP_ASAN
+        __asan_unpoison_memory_region(p, bytes);
+#else
+        (void)p, (void)bytes;
+#endif
+    }
+
+    // Large runs reuse the bitmap bytes: run length in pages. A free run also
+    // records its length in its last page, so the run after it can find it.
     static std::uint32_t& run_pages(PageHeader* h) noexcept {
         return *reinterpret_cast<std::uint32_t*>(h->bitmap);
     }
@@ -175,12 +234,17 @@ private:
     std::size_t granule_ = 0;
     std::size_t commit_alignment_ = kPageBytes;
     std::size_t committed_ = 0;
+    SlabSharedBudget* shared_ = nullptr;
     bool owns_mapping_ = false;
+    bool merge_backwards_ = false;
     bool retired_ = false;
     const std::uint64_t issuer_ = next_slab_issuer();
 
     std::uint32_t max_pages_ = 0;
-    std::unique_ptr<std::uint8_t[]> kinds_; // one byte per page, allocated once
+    // One byte per page. A heap with its own mapping grows this table as pages
+    // are carved (slow path); over a caller's buffer it is allocated once.
+    std::unique_ptr<std::uint8_t[]> kinds_;
+    std::uint32_t kinds_pages_ = 0;
     // Optional sidecar: one bit per possible block, only in mixed heaps.
     std::unique_ptr<std::uint8_t[]> handle_owned_;
     std::uint32_t high_water_pages_ = 0; // pages ever carved
@@ -224,13 +288,34 @@ private:
             target = budget_;
         }
 #if ORES_SLAB_HEAP_HAS_MMAP
-        if (owns_mapping_ && ::mprotect(base_ + committed_, target - committed_,
-                                        PROT_READ | PROT_WRITE) != 0)
-            return SlabStatus::CommitFailed;
+        if (owns_mapping_) {
+            if (shared_ && !shared_->charge(target - committed_)) {
+                // No room for a whole granule: only the pages needed now.
+                target = (end + commit_alignment_ - 1) / commit_alignment_ * commit_alignment_;
+                if (!shared_->charge(target - committed_)) return SlabStatus::BudgetExceeded;
+            }
+            if (::mprotect(base_ + committed_, target - committed_, PROT_READ | PROT_WRITE) != 0) {
+                if (shared_) shared_->refund(target - committed_);
+                return SlabStatus::CommitFailed;
+            }
+        }
 #endif
         committed_ = target;
         stats_.committed_bytes = committed_;
         return SlabStatus::Ok;
+    }
+
+    bool label_through(std::uint32_t pages) noexcept {
+        if (pages <= kinds_pages_) return true;
+        const std::uint32_t twice = kinds_pages_ > max_pages_ / 2 ? max_pages_ : kinds_pages_ * 2;
+        const std::uint32_t grown = pages > twice ? pages : twice;
+        std::unique_ptr<std::uint8_t[]> more(new (std::nothrow) std::uint8_t[grown]());
+        if (!more) return false;
+        std::memcpy(more.get(), kinds_.get(), kinds_pages_);
+        stats_.metadata_bytes += grown - kinds_pages_;
+        kinds_ = std::move(more);
+        kinds_pages_ = grown;
+        return true;
     }
 
     // Take `count` contiguous pages: first fit over free runs, then fresh.
@@ -241,14 +326,17 @@ private:
             const std::uint32_t have = run_pages(h);
             if (have >= count) {
                 unlink_free_run(first);
+                std::memset(&kinds_[first], kUnused, count);
                 if (have > count) push_free_run(first + count, have - count);
                 stats_.free_pages -= count;
+                for (std::uint32_t p = 0; p < count; ++p) unpoison(page(first + p), kPageBytes);
                 return {SlabStatus::Ok, first};
             }
             link = h->next;
         }
         if (count > max_pages_ - high_water_pages_) return {SlabStatus::OutOfMemory, 0};
         const std::uint32_t first = high_water_pages_;
+        if (!label_through(first + count)) return {SlabStatus::OutOfMemory, 0};
         const SlabStatus s = commit_through(page_offset(first + count));
         if (s != SlabStatus::Ok) return {s, 0};
         high_water_pages_ += count;
@@ -263,11 +351,21 @@ private:
             unlink_free_run(after);
             count += more;
         }
+        if (merge_backwards_ && first > 0 && (kinds_[first - 1] == kFree || kinds_[first - 1] == kFreeTail)) {
+            const std::uint32_t less = run_pages(page(first - 1));
+            first -= less;
+            unlink_free_run(first);
+            count += less;
+        }
         PageHeader* h = page(first);
+        unpoison(h, sizeof(PageHeader));
         std::memset(h, 0, sizeof(PageHeader));
         kinds_[first] = kFree;
         for (std::uint32_t p = 1; p < count; ++p) kinds_[first + p] = kFreeTail;
         run_pages(h) = count;
+        PageHeader* last = page(first + count - 1);
+        unpoison(last, sizeof(PageHeader));
+        run_pages(last) = count;
         h->next = free_runs_;
         h->prev = kNone;
         if (free_runs_ != kNone) page(free_runs_ - 1)->prev = first + 1;
@@ -360,6 +458,8 @@ private:
         base_ = base;
         reserve_ = reserve;
         budget_ = config.budget_bytes;
+        shared_ = config.shared_budget;
+        merge_backwards_ = config.merge_free_runs_backwards;
         if (owns_mapping_) {
             if (budget_ > reserve_) budget_ = reserve_;
             budget_ -= budget_ % commit_alignment_;
@@ -374,9 +474,11 @@ private:
             return;
         }
         // Construction-time host allocation (never on the fast path), counted.
-        kinds_.reset(new (std::nothrow) std::uint8_t[max_pages_]());
+        const auto first_commit = static_cast<std::uint32_t>(granule_ / kPageBytes);
+        kinds_pages_ = owns_mapping_ && first_commit < max_pages_ ? first_commit : max_pages_;
+        kinds_.reset(new (std::nothrow) std::uint8_t[kinds_pages_]());
         if (!kinds_) { retired_ = true; return; }
-        stats_.metadata_bytes += max_pages_;
+        stats_.metadata_bytes += kinds_pages_;
         if (config.handle_capacity == 0) return;
         // Page count times bitmap bytes is bounded by the reserved span.
         handle_owned_.reset(new (std::nothrow) std::uint8_t[std::size_t{max_pages_} * kBitmapBytes]());
@@ -472,8 +574,25 @@ public:
     BasicActorSlabHeap& operator=(const BasicActorSlabHeap&) = delete;
     ~BasicActorSlabHeap() { retire(); }
 
+    // Preflight deterministic caller-buffer table geometry without acquiring
+    // a pool lease or allocating metadata. Capacity zero is not scoped mode.
+    static constexpr bool scoped_handle_capacity_fits(
+            std::size_t bytes, std::uint32_t capacity) noexcept {
+        const auto reserve = bytes / kPageBytes * kPageBytes;
+        return capacity != 0 && capacity < (std::uint32_t{1} << 30)
+            && reserve >= kHeaderBytes && reserve <= Ref::max_addressable_span
+            && std::uint64_t{capacity} * sizeof(HandleEntry) + kHeaderBytes <= reserve;
+    }
+
     bool ok() const noexcept { return !retired_; }
     const ActorSlabHeapStats& stats() const noexcept { return stats_; }
+    // Single-owner snapshot: caller must synchronize against heap mutation.
+    std::optional<SlabMemoryPressureV1> slab_memory_pressure_v1() const noexcept {
+        if (stats_.reserved_bytes != reserve_ || stats_.committed_bytes != committed_)
+            return std::nullopt;
+        return checked_slab_memory_pressure_v1(retired_, stats_.live_block_bytes,
+            committed_, budget_, reserve_, stats_.live_objects);
+    }
     // Sidecar payload, excluding host allocator overhead; not process RSS.
     std::size_t ownership_metadata_bytes() const noexcept {
         return handle_owned_ ? std::size_t{max_pages_} * kBitmapBytes : 0;
@@ -515,6 +634,7 @@ public:
         std::uint32_t block;
         if (h->free_head != 0) {
             block = h->free_head - 1u;
+            unpoison(base_ + page_offset(index) + kHeaderBytes + block * size, size);
             std::uint16_t next;
             std::memcpy(&next, base_ + page_offset(index) + kHeaderBytes + block * size, sizeof(next));
             h->free_head = next;
@@ -546,6 +666,7 @@ private:
             for (std::uint32_t p = 0; p < l.block; ++p)
                 std::memset(base_ + page_offset(l.page + p) + (p == 0 ? kHeaderBytes : 0), 0,
                             p == 0 ? kPageBytes - kHeaderBytes : kPageBytes);
+            poison(base_ + page_offset(l.page), std::size_t{l.block} * kPageBytes);
             push_free_run(l.page, l.block);
             stats_.free_pages += l.block;
             stats_.live_pages -= l.block;
@@ -565,6 +686,7 @@ private:
         if (h->live == 0) {
             // Whole page free: give it back to every class, not just this one.
             if (!was_full) partial_remove(h->cls, l.page);
+            poison(block, size);
             push_free_run(l.page, 1);
             ++stats_.free_pages;
             --stats_.live_pages;
@@ -574,12 +696,18 @@ private:
         const std::uint16_t next = h->free_head;
         std::memcpy(block, &next, sizeof(next));
         h->free_head = static_cast<std::uint16_t>(l.block + 1);
+        poison(block, size);
         if (was_full) partial_push(h->cls, l.page);
         return SlabStatus::Ok;
     }
 
 public:
     // Checked dereference: `bytes` must fit inside the live block.
+    // The reference of a block that resolve() gave this address for. free() and
+    // resolve() still check that it is the start of a live block.
+    Ref reference(const void* data) const noexcept {
+        return encode(static_cast<std::size_t>(static_cast<const std::byte*>(data) - base_)).value;
+    }
     Result<void*> resolve(Ref ref, std::size_t bytes) const noexcept {
         const auto at = locate(ref);
         if (!at) return {at.status, nullptr};
@@ -670,16 +798,29 @@ public:
             PageHeader* h = page(first);
             const std::uint32_t pages = run_pages(h);
             link = h->next;
-            if (pages > 1) // keep the header page that carries the run links
-                ::madvise(base_ + page_offset(first + 1), std::size_t{pages - 1} * kPageBytes,
+            if (pages > 2) // keep the first and last page, which describe the run
+                ::madvise(base_ + page_offset(first + 1), std::size_t{pages - 2} * kPageBytes,
                           MADV_DONTNEED);
         }
 #endif
     }
 
+    // For a heap that is about to be replaced: what it has committed no longer
+    // counts against the shared limit, so the next one fits where this one
+    // did. Free pages go back to the OS now, the rest when it retires. Nothing
+    // more can be committed.
+    void yield_shared_budget() noexcept {
+        if (!shared_) return;
+        trim();
+        shared_->refund(committed_);
+        shared_ = nullptr;
+        budget_ = committed_;
+    }
+
     // Actor STOP / incarnation end: scrub and release everything. Idempotent.
     void retire() noexcept {
         if (base_ == nullptr) { retired_ = true; return; }
+        unpoison(base_, page_offset(high_water_pages_));
         if (!owns_mapping_ && committed_ != 0) {
             volatile std::byte* p = base_;
             // Only pages ever carved can hold data; never fault in the rest.
@@ -687,11 +828,15 @@ public:
             for (std::size_t i = 0; i < used; ++i) p[i] = std::byte{0};
         }
 #if ORES_SLAB_HEAP_HAS_MMAP
-        if (owns_mapping_) ::munmap(base_, reserve_); // pages vanish; nothing to scrub
+        if (owns_mapping_) {
+            ::munmap(base_, reserve_); // pages vanish; nothing to scrub
+            if (shared_) shared_->refund(committed_);
+        }
 #endif
         base_ = nullptr;
         handles_ = nullptr;
         kinds_.reset();
+        kinds_pages_ = 0;
         handle_owned_.reset();
         retired_ = true;
         committed_ = 0;

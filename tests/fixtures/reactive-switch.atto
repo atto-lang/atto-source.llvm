@@ -1,0 +1,19 @@
+pub fnc main(): int {
+    const enabled = Signal<bool>(true);
+    const flag = enabled.read_only();
+    const writer = enabled.write_only();
+    const primary = Signal<int>(12);
+    const fallback = Signal<int>(35);
+    const selected = Computed<int>(|| -> {
+        if flag.get() then
+            return primary.get();
+        fi
+        return fallback.get();
+    });
+    const result = Signal<int>(0);
+    const sync = Effect(|| -> { result.set(selected.get()); });
+    writer.set(false);
+    primary.set(80);
+    fallback.update(|n| -> n + 7);
+    return result.get();
+}

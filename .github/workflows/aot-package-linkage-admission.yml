@@ -11,6 +11,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: aot-package-linkage-admission-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   driver:
     runs-on: ubuntu-24.04
@@ -20,6 +25,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Install the LLD linker that the LTO checks use
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends lld
       - name: Verify exact source and execute host-linker admission
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

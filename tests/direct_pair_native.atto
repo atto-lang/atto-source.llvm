@@ -4,6 +4,6 @@ define struct Point as
 end
 
 fnc read_x(byval Point p): u64 { return p.x; }
-fnc read_y(u64 a, u64 b, u64 c, u64 d, u64 e, rebind byval borrow! Point p): u64 {
+fnc read_y(u64 a, u64 b, u64 c, u64 d, u64 e, rebind byval Point p): u64 {
     return p.y;
 }

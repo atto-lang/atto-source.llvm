@@ -402,6 +402,55 @@ static void test_host_socket_actor(void) {
     atomic_store(&wait_context, "compiled actor task");
 }
 
+extern void oreslang_actor_NoFrame_init(OresActorI64Heap*, uint64_t, uint64_t);
+extern int oreslang_actor_NoFrame_task_body(int64_t*);
+extern int64_t oreslang_actor_NoFrame_task_resume(int64_t);
+
+static void check_quota_failure(OresSourceActorId id, uint64_t completed) {
+    unsigned acquired = atomic_load(&pin_acquires);
+    unsigned released = atomic_load(&pin_releases);
+    assert(oreslang_source_actor_try_send_id(id, 99));
+    while (!receipt(id).stop_requested) poll();
+    OresSourceActorMessageReceipt r = receipt(id);
+    assert(r.processed_callbacks == completed + 1 && r.failed_messages == 1);
+    assert(r.successful_messages == completed && r.failure_code == ORES_SOURCE_ACTOR_FAILURE_FRAME);
+    assert(r.last_success_result == (completed ? 42 : 0));
+    assert(oreslang_source_actor_test_timer_arms(id) == 2 * completed);
+    assert(oreslang_source_actor_send_status_id(id, 1) == ORES_NATIVE_SEND_TERMINATED);
+    oreslang_source_actor_join_done_id(id);
+    assert(oreslang_source_actor_send_status_id(id, 1) == ORES_NATIVE_SEND_INVALID_REF);
+    assert(atomic_load(&pin_acquires) == acquired && atomic_load(&pin_releases) == released);
+}
+
+static void check_suspended_budget(void) {
+    OresSourceActorId peer = oreslang_source_actor_spawn_planned_task_id(
+        timed_plan.init, timed_plan.body, timed_plan.resume, 1, timed_plan.steps, timed_plan.count);
+    OresSourceActorId empty = oreslang_source_actor_spawn_task_id(
+        oreslang_actor_NoFrame_init, oreslang_actor_NoFrame_task_body,
+        oreslang_actor_NoFrame_task_resume, 1);
+    OresSourceActorId limited = oreslang_source_actor_spawn_planned_task_id(
+        timed_plan.init, timed_plan.body, timed_plan.resume, 1, timed_plan.steps, timed_plan.count);
+    check_quota_failure(empty, 0);
+    unsigned before = atomic_load(&pin_acquires);
+    for (unsigned i = 1; i <= 2; ++i) {
+        assert(oreslang_source_actor_try_send_id(limited, i));
+        while (receipt(limited).processed_callbacks < i) poll();
+        assert(receipt(limited).successful_messages == i);
+    }
+    assert(atomic_load(&pin_acquires) == before + 2);
+    check_quota_failure(limited, 2);
+    while (oreslang_source_actor_test_terminal_notices() < 2) poll();
+    assert(oreslang_source_actor_test_panic_notices() == 2);
+    assert(oreslang_source_actor_test_last_panic_code() == ORES_SOURCE_ACTOR_FAILURE_FRAME);
+    assert(oreslang_source_actor_try_send_id(peer, 3));
+    while (!receipt(peer).processed_callbacks) poll();
+    assert(receipt(peer).successful_messages == 1 && receipt(peer).last_success_result == 42);
+    oreslang_source_actor_stop_id(peer);
+    assert(oreslang_source_actor_test_stopped_notices() == 1);
+    assert(oreslang_source_actor_test_terminal_notices() == 3);
+    puts("SUSPENDED_FRAME_BUDGET_PASS frames=2 timers=4 denied_pins=0 peer=42");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     /* Exercise the actual compiler-driven spawn/send/stop entry as well. */
@@ -436,6 +485,7 @@ int main(void) {
     assert(!atomic_load(&parked_bodies) && !atomic_load(&parked_resumes));
     oreslang_source_actor_stop_id(timed);
     puts("compiled actor timer, cooperation and STOP verified");
+    check_suspended_budget();
 
     /* The parent WAKE has an active physical turn. Force STOP to win at
      * the READY authority check, then let cleanup claim the parked frame. */

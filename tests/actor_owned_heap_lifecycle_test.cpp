@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <atomic>
 #include <thread>
 #if defined(__unix__) || defined(__APPLE__)
 #include <signal.h>
@@ -52,7 +53,7 @@ extern "C" void __wrap_free(void* p) {
 }
 #endif /* !ORES_HEAP_NO_LINK_WRAP */
 
-enum Misuse { WRONG_OWNER, WRONG_EPOCH, FORGED_SLOT, DROP_LOANED, WRITE_LOANED, STALE_SLOT_REUSED, FOREIGN_SLOT, DOUBLE_LOAN_RELEASE, REENTER, CALL_AFTER_RETIRE, CROSS_CARRIER_TOKEN, NESTED_DIFFERENT_HEAP };
+enum Misuse { WRONG_OWNER, WRONG_EPOCH, FORGED_SLOT, DROP_LOANED, WRITE_LOANED, STALE_SLOT_REUSED, FOREIGN_SLOT, DOUBLE_LOAN_RELEASE, REENTER, CALL_AFTER_RETIRE, CROSS_CARRIER_TOKEN, NESTED_DIFFERENT_HEAP, FORGED_EXTERNAL_LEASE, FORGED_EXTERNAL_DOMAIN, EXTERNAL_AFTER_RETIRE };
 static void invalid_call(enum Misuse which, int foreign_ready_fd) {
     OresActorSlot foreign_slot = {0, 0, 0};
     if (which == FOREIGN_SLOT) {
@@ -125,6 +126,17 @@ static void invalid_call(enum Misuse which, int foreign_ready_fd) {
          * even if they have different domain IDs. */
         OresActorI64Heap* sibling = ores_actor_i64_heap_open(30, 8, 2);
         (void) ores_actor_i64_heap_enter(sibling, 30, 8);
+    } else if (which == FORGED_EXTERNAL_LEASE) {
+        OresActorExternalLease lease = ores_actor_i64_heap_external_acquire(heap, turn);
+        ++lease.generation;
+        ores_actor_i64_heap_external_release(heap, &lease);
+    } else if (which == FORGED_EXTERNAL_DOMAIN) {
+        OresActorExternalLease lease = ores_actor_i64_heap_external_acquire(heap, turn);
+        ++lease.domain;
+        ores_actor_i64_heap_external_release(heap, &lease);
+    } else if (which == EXTERNAL_AFTER_RETIRE) {
+        ores_actor_i64_heap_retire(heap);
+        (void) ores_actor_i64_heap_external_acquire(heap, turn);
     }
     /* None of these calls may finish normally. */
 }
@@ -271,6 +283,110 @@ int main(void) {
     CHECK(ores_actor_i64_heap_try_destroy(heap) == 0); /* outstanding loan */
     ores_actor_i64_heap_release(heap, shutdown_hold);
     CHECK(ores_actor_i64_heap_try_destroy(heap) == 1);
+
+    /* Lifetime-only external owners block physical free without carrying any
+     * slot/read authority. Release may happen on a callback carrier. */
+    OresActorI64Heap* external_heap = ores_actor_i64_heap_open(41, 2, 2);
+    OresActorTurn external_turn = ores_actor_i64_heap_enter(external_heap, 41, 2);
+    (void) ores_actor_i64_heap_new(external_heap, external_turn, 123);
+    OresActorExternalLease external =
+        ores_actor_i64_heap_external_acquire(external_heap, external_turn);
+    ores_actor_i64_heap_leave(external_heap, external_turn);
+    ores_actor_i64_heap_retire(external_heap);
+    CHECK(ores_actor_i64_heap_try_destroy(external_heap) == 0);
+    std::thread callback_release([&] {
+        ores_actor_i64_heap_external_release(external_heap, &external);
+        ores_actor_i64_heap_external_release(external_heap, &external);
+    });
+    callback_release.join();
+    CHECK(external.domain == 0 && external.index == 0 && external.generation == 0);
+    CHECK(ores_actor_i64_heap_try_destroy(external_heap) == 1);
+    external_heap = nullptr;
+    /* The consumed token can be retried after CONTROL has destroyed/cleared
+     * the heap pointer: release must return before touching heap storage. */
+    ores_actor_i64_heap_external_release(external_heap, &external);
+
+    /* Reusing a bounded lease slot must not let an old cleanup token release
+     * the newer generation occupying that slot. */
+    OresActorI64Heap* reused_heap = ores_actor_i64_heap_open(42, 3, 1);
+    OresActorTurn reused_turn = ores_actor_i64_heap_enter(reused_heap, 42, 3);
+    OresActorExternalLease old_lease =
+        ores_actor_i64_heap_external_acquire(reused_heap, reused_turn);
+    OresActorExternalLease stale_copy = old_lease;
+    ores_actor_i64_heap_external_release(reused_heap, &old_lease);
+    CHECK(old_lease.domain == 0 && old_lease.index == 0 && old_lease.generation == 0);
+    OresActorExternalLease current_lease =
+        ores_actor_i64_heap_external_acquire(reused_heap, reused_turn);
+    CHECK(current_lease.index == stale_copy.index);
+    CHECK(current_lease.generation > stale_copy.generation);
+    ores_actor_i64_heap_external_release(reused_heap, &stale_copy);
+    CHECK(stale_copy.domain == 0 && stale_copy.index == 0 && stale_copy.generation == 0);
+    ores_actor_i64_heap_leave(reused_heap, reused_turn);
+    ores_actor_i64_heap_retire(reused_heap);
+    CHECK(ores_actor_i64_heap_try_destroy(reused_heap) == 0);
+    ores_actor_i64_heap_external_release(reused_heap, &current_lease);
+    CHECK(current_lease.domain == 0 && current_lease.index == 0
+          && current_lease.generation == 0);
+    CHECK(ores_actor_i64_heap_try_destroy(reused_heap) == 1);
+
+    /* Retain the current routing integration's real three-way race:
+     * distinct completion owners can release concurrently with CONTROL's
+     * physical destruction loop. Generation-fenced tokens are independent,
+     * so a release from one carrier must never free memory still owned by
+     * the other carrier. Each caller ceases touching the heap after release. */
+    for (unsigned iteration = 0; iteration < 24; ++iteration) {
+        OresActorI64Heap* racing_heap =
+            ores_actor_i64_heap_open(600 + iteration, 1, 2);
+        OresActorTurn racing_turn =
+            ores_actor_i64_heap_enter(racing_heap, 600 + iteration, 1);
+        OresActorExternalLease completion_a =
+            ores_actor_i64_heap_external_acquire(racing_heap, racing_turn);
+        OresActorExternalLease completion_b =
+            ores_actor_i64_heap_external_acquire(racing_heap, racing_turn);
+        CHECK(completion_a.domain == completion_b.domain);
+        CHECK(completion_a.index != completion_b.index);
+        ores_actor_i64_heap_leave(racing_heap, racing_turn);
+        ores_actor_i64_heap_retire(racing_heap);
+        CHECK(ores_actor_i64_heap_try_destroy(racing_heap) == 0);
+
+        std::atomic<unsigned> ready{0};
+        std::atomic<bool> go{false};
+        std::atomic<bool> destroyed{false};
+        std::thread carrier_a([&] {
+            ready.fetch_add(1, std::memory_order_release);
+            while (!go.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            ores_actor_i64_heap_external_release(racing_heap, &completion_a);
+        });
+        std::thread carrier_b([&] {
+            ready.fetch_add(1, std::memory_order_release);
+            while (!go.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            ores_actor_i64_heap_external_release(racing_heap, &completion_b);
+        });
+        std::thread control([&] {
+            ready.fetch_add(1, std::memory_order_release);
+            while (!go.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            while (!ores_actor_i64_heap_try_destroy(racing_heap))
+                std::this_thread::yield();
+            destroyed.store(true, std::memory_order_release);
+        });
+        while (ready.load(std::memory_order_acquire) != 3)
+            std::this_thread::yield();
+        go.store(true, std::memory_order_release);
+        carrier_a.join();
+        carrier_b.join();
+        control.join();
+        CHECK(destroyed.load(std::memory_order_acquire));
+        CHECK(completion_a.domain == 0 && completion_a.index == 0
+              && completion_a.generation == 0);
+        CHECK(completion_b.domain == 0 && completion_b.index == 0
+              && completion_b.generation == 0);
+        racing_heap = nullptr;
+        ores_actor_i64_heap_external_release(racing_heap, &completion_a);
+        ores_actor_i64_heap_external_release(racing_heap, &completion_b);
+    }
 #if defined(__unix__) || defined(__APPLE__)
     CHECK(rejects(WRONG_OWNER));
     CHECK(rejects(WRONG_EPOCH));
@@ -284,12 +400,30 @@ int main(void) {
     CHECK(rejects(CALL_AFTER_RETIRE));
     CHECK(rejects(CROSS_CARRIER_TOKEN));
     CHECK(rejects(NESTED_DIFFERENT_HEAP));
+    CHECK(rejects(FORGED_EXTERNAL_LEASE));
+    CHECK(rejects(FORGED_EXTERNAL_DOMAIN));
+    CHECK(rejects(EXTERNAL_AFTER_RETIRE));
     CHECK(test_long_lived_source_actor_heap_churn() == 0);
 #if !defined(ORES_HEAP_NO_LINK_WRAP) /* Apple ld has no --wrap: no pre-free scrub evidence there */
     CHECK(tracked_heap_count == 0);
-    CHECK(scrubbed_physical_frees == 2);
+    CHECK(scrubbed_physical_frees == 28);
 #endif
-    puts("SOURCE_ACTOR_HEAP_HOST_LIFECYCLE_OK|churn=100000|churn_turns=1000|negative=12|scrubbed_heap_frees=2|atto_guest=NO");
+    puts("SOURCE_ACTOR_HEAP_HOST_LIFECYCLE_OK|churn=100000|churn_turns=1000|negative=15|scrubbed_heap_frees=28|atto_guest=NO");
 #endif
+    /* Domain authority must remain unique across repeated actor incarnation
+     * creation/destruction. This exercises the saturating CAS issuance path
+     * under ordinary operation; exhaustion itself is intentionally unreachable
+     * in a bounded regression. */
+    uint64_t previous_domain = 0;
+    for (uint64_t i = 0; i < 1024; ++i) {
+        OresActorI64Heap* probe = ores_actor_i64_heap_open(1000 + i, 1, 1);
+        OresActorTurn probe_turn = ores_actor_i64_heap_enter(probe, 1000 + i, 1);
+        CHECK(probe_turn.domain != 0);
+        CHECK(probe_turn.domain > previous_domain);
+        previous_domain = probe_turn.domain;
+        ores_actor_i64_heap_leave(probe, probe_turn);
+        ores_actor_i64_heap_retire(probe);
+        CHECK(ores_actor_i64_heap_try_destroy(probe) == 1);
+    }
     return 0;
 }

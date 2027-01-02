@@ -1,0 +1,74 @@
+// Gets one page and posts it to another server, through the service that its host starts for it. Where it cannot get it, it
+// posts the reason instead, so a host in any language can see at its own server what came of it. One at a time, as it
+// remembers only the last target.
+define class HttpHeader as
+  pub val String name;
+  pub val String value;
+end
+define class HttpCall as
+  pub val int id;
+  pub val String method;
+  pub val String url;
+  pub val Array<HttpHeader> headers;
+  pub val String body;
+end
+define enum HttpErrorKind {
+  permission_denied, invalid_request, not_resolved, transport, tls, timeout, invalid_utf8, resource_limit
+}
+define class HttpReply as
+  pub val int status;
+  pub val Array<HttpHeader> headers;
+  pub val String body;
+end
+define class HttpAnswer as
+  pub val int id;
+  pub val Result<HttpReply, HttpErrorKind> outcome;
+end
+define class Relay as
+  pub val String from;
+  pub val String to;
+end
+define actor Http as
+  receive(ActorMail<HttpCall> mail): void { }
+end
+fnc name_of(HttpErrorKind kind): String {
+  do match kind over
+    on permission_denied -> { return "permission_denied"; }
+    on invalid_request -> { return "invalid_request"; }
+    on not_resolved -> { return "not_resolved"; }
+    on transport -> { return "transport"; }
+    on tls -> { return "tls"; }
+    on timeout -> { return "timeout"; }
+    on invalid_utf8 -> { return "invalid_utf8"; }
+    on resource_limit -> { return "resource_limit"; }
+  end
+}
+define actor Relayer as
+  val ActorRef<Http> server;
+  let String target = "";
+  init(ActorRef<Http> server): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.server <- server; });
+  }
+  receive(ActorMail<Relay | HttpAnswer> mail): void using state.read, state.write {
+    val server = self.handle_state(critical-read |s| -> s.server);
+    do match mail.value over
+      on is Relay as val relay -> {
+        self.handle_state(critical-write |s| -> { set s.target <- relay.to; });
+        val Array<HttpHeader> none = new Array<HttpHeader>();
+        server.send(new HttpCall(1, "GET", relay.from, take! none, ""));
+      }
+      on is HttpAnswer as val answer -> {
+        if answer.id == 1 do
+          val to = self.handle_state(critical-read |s| -> s.target);
+          val Array<HttpHeader> headers = new Array<HttpHeader>();
+          headers.add(new HttpHeader("X-Relay", "atto"));
+          do match answer.outcome over
+            on Ok(reply) -> { server.send(new HttpCall(2, "POST", to, take! headers, to_string(reply.status) + " " + reply.body)); }
+            on Err(why) -> { server.send(new HttpCall(2, "POST", to, take! headers, name_of(why))); }
+          end
+        fi
+      }
+    end
+  }
+end
+pub fnc main(): int { return 0; }

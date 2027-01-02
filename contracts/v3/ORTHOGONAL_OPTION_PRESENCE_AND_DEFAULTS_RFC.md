@@ -5,10 +5,10 @@ Status: **proposed alternative**, 2026-10-19. Design-only. NOT an adopted gramma
 ## Recommended syntax: two independent postfix question marks
 
 ```oreslang
-pub fnc requiredOption(string? name): void { }    // name: Option<string>; caller MUST supply
+pub fnc required_option(string? name): void { }    // name: Option<string>; caller MUST supply
 pub fnc defaulted(@Default("anon") string name?): void { } // name: string; omitted -> "anon"
-pub fnc optionalOption(string? name?): void { }    // name: Option<string>; omitted -> None
-pub fnc optionalLong(Option<string> name?): void { } // equivalent to optionalOption
+pub fnc optional_option(string? name?): void { }    // name: Option<string>; omitted -> None
+pub fnc optional_long(Option<string> name?): void { } // equivalent to optional_option
 
 @DefaultArgVals(a: 5, b: "charlie")
 pub fnc run(int a?, string b?): void { }           // a: int, b: string
@@ -66,7 +66,7 @@ For a candidate callable signature:
 ```oreslang
 @DefaultArgVals(a: 5, b: "charlie")
 pub fnc f(int a?, string b?, bool c): void { }
-f(c: effectC(), b: effectB()); // effectC, then effectB; a=5
+f(c: effect_c(), b: effect_b()); // effect_c, then effect_b; a=5
 f(c: true, a: _, b: None);     // ERROR: b is string, not Option<string>
 ```
 

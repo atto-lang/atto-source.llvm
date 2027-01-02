@@ -9,6 +9,11 @@ on:
       - '.github/workflows/m5-llvm-async-mailbox.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: m5-llvm-async-mailbox-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   llvm-real-async-native-host:
     runs-on: ubuntu-24.04

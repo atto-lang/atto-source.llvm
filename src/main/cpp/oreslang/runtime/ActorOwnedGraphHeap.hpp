@@ -102,13 +102,14 @@ private:
 
     const ActorHeapIdentity owner_;
     const std::uint64_t heap_id_;
-    ActorHeapBorrowGate borrow_gate_;
+    mutable ActorHeapBorrowGate borrow_gate_;
     std::array<Slot, NodeCapacity> slots_{};
     std::size_t active_nodes_ = 0;
     std::size_t active_edges_ = 0;
     std::size_t oldest_ = NodeCapacity;
     std::size_t newest_ = NodeCapacity;
-    bool retired_ = false;
+    std::atomic<bool> retired_{false};
+    std::atomic<bool> retire_started_{false};
     bool dropping_ = false;
 
     void require_owner(ActorHeapIdentity requester) const {
@@ -121,6 +122,28 @@ private:
         require_owner(requester);
         if (borrow_gate_.sealed() || dropping_)
             throw std::logic_error("actor graph heap is retiring or executing destructor glue");
+    }
+
+    // Every payload or metadata read holds a shared admission lease, so
+    // retirement can never reclaim slots while one is in flight.
+    ActorHeapBorrowGate::Lease begin_read(ActorHeapIdentity actor) const {
+        auto loan = borrow_gate_.acquire(actor);
+        if (!loan)
+            throw std::logic_error("actor graph read conflicts with mutation or retirement");
+        require_open_access(actor);
+        return std::move(*loan);
+    }
+
+    // Admission is atomic against FFI/continuation borrow acquisition. The
+    // stack-only permission lasts through mutation and drop glue. Take it
+    // before inspecting retirement state, or a concurrent retire() could
+    // reclaim memory between the check and the mutation.
+    ActorHeapBorrowGate::Mutation begin_mutation(ActorHeapIdentity actor) {
+        auto admitted = borrow_gate_.try_mutation(actor);
+        if (!admitted)
+            throw std::logic_error("actor graph mutation conflicts with a live borrow or retirement");
+        require_open_access(actor);
+        return std::move(*admitted);
     }
 
     // Only trusted host buffers OUTSIDE this actor's private heap object may
@@ -236,25 +259,28 @@ public:
         return sizeof(LocalLinkRef);
     }
     ActorHeapIdentity owner() const noexcept { return owner_; }
-    bool retired() const noexcept { return retired_; }
+    bool retired() const noexcept { return retired_.load(std::memory_order_acquire); }
 
     /** Supervisor/FFI must hold a lease before any reference survives a turn. */
     std::optional<ActorHeapBorrowGate::Lease> borrow(ActorHeapIdentity actor) {
-        require_owner(actor);
-        return borrow_gate_.acquire(actor);
+        // Acquire first: checking the owner first races retire() when the
+        // caller does not already hold a lifetime lease.
+        auto pin = borrow_gate_.acquire(actor);
+        if (pin) require_owner(actor);
+        return pin;
     }
     std::size_t live_nodes(ActorHeapIdentity actor) const {
-        require_open_access(actor);
+        [[maybe_unused]] auto read = begin_read(actor);
         return active_nodes_;
     }
     std::size_t live_edges(ActorHeapIdentity actor) const {
-        require_open_access(actor);
+        [[maybe_unused]] auto read = begin_read(actor);
         return active_edges_;
     }
 
     std::optional<Handle> allocate(ActorHeapIdentity actor, const void* bytes,
                                    std::size_t length) {
-        require_open_access(actor);
+        [[maybe_unused]] auto mutation = begin_mutation(actor);
         if (length > NodeBytes || (length && bytes == nullptr))
             throw std::invalid_argument("invalid actor graph payload");
         require_external_span(bytes, length);
@@ -290,7 +316,7 @@ public:
                       "actor heap constructors must not throw");
         static_assert(std::is_nothrow_destructible<T>::value,
                       "actor heap drop glue must not throw");
-        require_open_access(actor);
+        [[maybe_unused]] auto mutation = begin_mutation(actor);
         for (std::size_t i = 0; i < NodeCapacity; ++i) {
             Slot& slot = slots_[i];
             if (slot.live || slot.generation == std::numeric_limits<std::uint64_t>::max())
@@ -313,7 +339,7 @@ public:
 
     std::size_t copy_out(ActorHeapIdentity actor, Handle id, void* destination,
                          std::size_t capacity) {
-        require_open_access(actor);
+        [[maybe_unused]] auto read = begin_read(actor);
         Slot& slot = require_node(id);
         if (slot.drop) throw std::logic_error("owned objects are not raw byte payloads");
         if (capacity < slot.length || (slot.length && destination == nullptr))
@@ -324,7 +350,7 @@ public:
     }
 
     void write(ActorHeapIdentity actor, Handle id, const void* bytes, std::size_t length) {
-        require_open_access(actor);
+        [[maybe_unused]] auto mutation = begin_mutation(actor);
         Slot& slot = require_node(id);
         if (slot.drop) throw std::logic_error("owned objects cannot be overwritten as bytes");
         if (length > NodeBytes || (length && !bytes))
@@ -336,7 +362,7 @@ public:
     }
 
     bool link(ActorHeapIdentity actor, Handle source, Handle target) {
-        require_open_access(actor);
+        [[maybe_unused]] auto mutation = begin_mutation(actor);
         Slot& from = require_node(source);
         (void)require_node(target);
         const LocalLinkRef local_target = local_link(target);
@@ -350,7 +376,7 @@ public:
     }
 
     bool is_linked(ActorHeapIdentity actor, Handle source, Handle target) {
-        require_open_access(actor);
+        [[maybe_unused]] auto read = begin_read(actor);
         Slot& from = require_node(source);
         // Querying a stale target is a capability error, not a valid
         // negative adjacency result: reject stale generations and slots.
@@ -365,7 +391,7 @@ public:
     // Invalidating a node also purges incoming non-owning edges, to avoid
     // dangling links consuming a bounded edge budget across slot reuse.
     void remove(ActorHeapIdentity actor, Handle id) {
-        require_open_access(actor);
+        [[maybe_unused]] auto mutation = begin_mutation(actor);
         Slot& deleted = require_node(id);
         if (deleted.generation == std::numeric_limits<std::uint64_t>::max())
             throw std::overflow_error("actor graph node generation exhausted");
@@ -404,11 +430,14 @@ public:
      * no new borrow may slip between the check and memory reclamation.
      */
     void retire(ActorHeapIdentity actor, const CarrierRetirementProof& proof) {
-        require_owner(actor);
-        if (proof.owner() != owner_)
+        if (actor != owner_ || proof.owner() != owner_)
             throw std::logic_error("retirement proof belongs to another actor generation");
         if (!borrow_gate_.seal_and_quiesced(actor))
-            throw std::logic_error("actor heap still has live borrow/FFI leases");
+            throw std::logic_error("actor heap still has live borrow/FFI/mutation leases");
+        bool expected = false;
+        if (!retire_started_.compare_exchange_strong(expected, true,
+                std::memory_order_acq_rel, std::memory_order_acquire))
+            throw std::logic_error("actor graph heap retirement already started");
         erase_all();
     }
 };

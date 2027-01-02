@@ -24,8 +24,6 @@ std::string change(std::string source, std::string_view before, std::string_view
 }
 }
 int main() {
-    // Exact shared FileSession sources from conformance #1851. Declaration-only
-    // preflight does not validate the remaining callable body or emit a guest.
     const auto fixture = [](const char* name) {
         const auto path = std::string(ATTO_PAR_FIXTURE_ROOT) + "/" + name + ".atto";
         std::ifstream in(path, std::ios::binary);
@@ -56,6 +54,13 @@ int main() {
     expect(fixture("file-session-header-mismatch"), "E_PROTOCOL_HEADER_MISMATCH");
     expect(fixture("file-session-terminal-outgoing"), "E_PROTOCOL_STATE");
     expect(fixture("file-session-foreign-target"), "E_PROTOCOL_STATE");
+    const auto client = fixture("file-session-static-valid");
+    expect(change(client, "return 0;", "spawn FileServer(); return 0;"), "E_PROTOCOL_CFG_UNSUPPORTED");
+    expect(change(client, "opened_result: OpenResult", "opened_result: ReadResult"), "E_PROTOCOL_REPLY_MISMATCH");
+    expect(change(client, "await opening?", "await opening"), "E_PROTOCOL_REPLY_REQUIRED");
+    expect(change(client, "closed.complete_protocol();", ""), "E_PROTOCOL_TERMINAL_INCOMPLETE");
+    expect(change(client, "closed.complete_protocol();", "closed.complete_protocol(); closed.complete_protocol();"), "E_PROTOCOL_AFFINE_HANDLE");
+    expect(change(client, "return 0;", "val another = await spawn FileServer(); return 0;"), "E_PROTOCOL_TERMINAL_INCOMPLETE");
     const std::string good = R"ATTO(define protocol FileSession
     sends OpenFile, ReadFile, CloseFile
     receives OpenResult, ReadResult, CloseResult
@@ -87,5 +92,5 @@ end
     expect(change(good, "sends OpenFile, ReadFile", "sends OpenFile,, ReadFile"), "E_PROTOCOL_SYNTAX");
     expect(change(good, "initial Unopened", "initial \"Unopened\""), "E_PROTOCOL_SYNTAX");
     (void)oreslang::parse_program("pub fnc main(): int { return 42; }");
-    std::cout << "PASS native declaration-only protocol preflight (16 protocol cases + scalar control); NOT guest protocol execution\n";
+    std::cout << "PASS native protocol declaration and session preflight; NOT guest protocol execution\n";
 }

@@ -1,0 +1,22 @@
+define actor Worker as
+  init { int seed; int step; }
+  let int total;
+  on_start(): void {
+    const data = self.take_init();
+    self.handle_state(critical-write |s| -> { s.total = data.seed - data.step; });
+    return;
+  }
+  receive(ActorMail<int> mail): void {
+    stdio.print(self.handle_state(critical-read |s| -> s.total + mail.value));
+    return;
+  }
+end
+fnc mark(int x): int { stdio.print(x); return x; }
+fnc calculate(int x): int { return x + 2; }
+pub fnc main(): int {
+  let int step = 2;
+  val a = spawn Worker() with { init { step = mark(step); seed = mark(calculate(42)); } };
+  step = 9;
+  a.send(0);
+  return 0;
+}

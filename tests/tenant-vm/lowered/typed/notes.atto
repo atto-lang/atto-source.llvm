@@ -1,0 +1,63 @@
+// Reaches files only through the service that its host starts for it.
+define class ReadText as
+  pub val int id;
+  pub val String path;
+end
+define class WriteText as
+  pub val int id;
+  pub val String path;
+  pub val String text;
+end
+define enum FsErrorKind { not_found, permission_denied, invalid_path, not_file, invalid_utf8, resource_limit, io_error }
+define class FileAnswer as
+  pub val int id;
+  pub val Result<String, FsErrorKind> outcome;
+end
+// The host does the work of these two. A guest that starts one itself gets an actor that does nothing.
+define actor Files as
+  receive(ActorMail<ReadText | WriteText> mail): void { }
+end
+define actor Report as
+  receive(ActorMail<String> mail): void { }
+end
+fnc name_of(FsErrorKind kind): String {
+  do match kind over
+    on not_found -> { return "not_found"; }
+    on permission_denied -> { return "permission_denied"; }
+    on invalid_path -> { return "invalid_path"; }
+    on not_file -> { return "not_file"; }
+    on invalid_utf8 -> { return "invalid_utf8"; }
+    on resource_limit -> { return "resource_limit"; }
+    on io_error -> { return "io_error"; }
+  end
+}
+// A String is a path to read, and a WriteText something to write. It reports what came of each.
+define actor Notes as
+  let int asked = 0;
+  val ActorRef<Files> files;
+  val ActorRef<Report> report;
+  init(ActorRef<Files> files, ActorRef<Report> report): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.files <- files; set s.report <- report; });
+  }
+  receive(ActorMail<String | WriteText | FileAnswer> mail): void using state.read, state.write {
+    val files = self.handle_state(critical-read |s| -> s.files);
+    val report = self.handle_state(critical-read |s| -> s.report);
+    do match mail.value over
+      on is String as val path -> {
+        val id = self.handle_state(critical-write |s| -> { s.asked += 1; return s.asked; });
+        files.send(new ReadText(id, path));
+      }
+      on is WriteText as val order -> {
+        val id = self.handle_state(critical-write |s| -> { s.asked += 1; return s.asked; });
+        files.send(new WriteText(id, order.path, order.text));
+      }
+      on is FileAnswer as val answer -> {
+        do match answer.outcome over
+          on Ok(text) -> { report.send(to_string(answer.id) + " ok " + text); }
+          on Err(why) -> { report.send(to_string(answer.id) + " " + name_of(why)); }
+        end
+      }
+    end
+  }
+end
+pub fnc main(): int { return 0; }

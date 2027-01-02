@@ -38,6 +38,10 @@ CASES = {
     """,
 }
 
+# Plain inheritance is refused by its own gate, without a sealed modifier.
+DIAGNOSTICS = {"from-parent-alias": "native class inheritance/virtual slots unsupported"}
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise ValueError("expected compiler executable path")
@@ -59,7 +63,8 @@ def main() -> None:
             unexpected_files = sorted(str(item.relative_to(case_dir))
                 for item in case_dir.rglob("*") if item.is_file() and item != path)
             if (result.returncode != 1 or result.stdout.strip() or unexpected_files
-                    or "native sealed/final/permits hierarchy unsupported" not in result.stderr):
+                    or DIAGNOSTICS.get(name, "native sealed/final/permits hierarchy unsupported")
+                    not in result.stderr):
                 raise AssertionError(
                     f"{name}: compiler must reject unimplemented sealed "
                     f"hierarchy semantics without emitting IR or files: rc={result.returncode}; "

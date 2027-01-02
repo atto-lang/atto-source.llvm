@@ -7,7 +7,8 @@ import tempfile
 
 HARNESS = Path(__file__).with_name("native_sealed_permits_fail_closed.py")
 
-DIAGNOSTIC = "native sealed/final/permits hierarchy unsupported"
+DIAGNOSTIC = ("native sealed/final/permits hierarchy unsupported; "
+              "native class inheritance/virtual slots unsupported")
 
 MOCKS = {
     "correct-failure": (f"print({DIAGNOSTIC!r}, file=sys.stderr)\nsys.exit(1)\n", True, ""),

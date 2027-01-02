@@ -1,0 +1,36 @@
+name: Actor worker receipt return
+on:
+  pull_request:
+    paths:
+      - 'runtime/actor_runtime.c'
+      - 'runtime/actor_ticket_v1.h'
+      - 'runtime/actor_send_result_v1.h'
+      - 'tests/actor_receipt_return.c'
+      - '.github/workflows/actor-receipt-return.yml'
+permissions:
+  contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-receipt-return-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Test worker admission and return
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          ulimit -c 0
+          for opt in 0 3; do
+            clang -std=c11 -O"$opt" -Wall -Wextra -Werror -pthread tests/actor_receipt_return.c -o "$RUNNER_TEMP/worker"
+            timeout 20 "$RUNNER_TEMP/worker"
+          done

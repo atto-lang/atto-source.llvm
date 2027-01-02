@@ -8,6 +8,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: wide-pool-ledger-parity-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -23,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           test "$(git hash-object verification/wide_pool_ledger_parity.cpp)" = 66b4ae5e177cdd7e63e3cb5951cd1105be845d79
           g++ -std=c++20 -O2 -g -fsanitize=undefined -fno-sanitize-recover=all -pthread -I src/main/cpp/oreslang/runtime verification/wide_pool_ledger_parity.cpp -o "$RUNNER_TEMP/wide-ledger-test" && "$RUNNER_TEMP/wide-ledger-test"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

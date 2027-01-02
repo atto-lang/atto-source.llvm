@@ -1,13 +1,13 @@
-define class Box as
+define class Crate as
   pub let int a = 4;
   pub let int b = 42;
 end
-fnc edit(borrow Box box): void {
+fnc edit(borrow Crate box): void {
   box.b = 55;
   return;
 }
 pub fnc main(): int {
-  let Box box = new Box();
+  let Crate box = new Crate();
   edit(rt borrow box);
   return box.b;
 }

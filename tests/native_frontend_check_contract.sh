@@ -52,7 +52,17 @@ test ! -s "$tmp/out"
 
 # Negative tests must reject through a normal compiler exit, NOT a crash.
 expect_reject 1 'oreslang-llvmc:' "$compiler" --check "$tmp/bad.atto"
-expect_reject 2 'typed throws/raises/panics' "$compiler" --analyze "$tmp/good.atto"
+# --analyze prints a versioned record. An unresolved effect closure must stay
+# inconclusive (exit 2) and must never emit LLVM IR.
+status=0
+"$compiler" --analyze "$tmp/good.atto" > "$tmp/out" 2> "$tmp/err" || status=$?
+test "$status" -eq 2
+grep -Fq 'ORES-ANALYZE-V0' "$tmp/out"
+grep -Fq 'status=inconclusive' "$tmp/out"
+if grep -Fq 'define ' "$tmp/out"; then
+  echo '--analyze emitted LLVM IR' >&2
+  exit 1
+fi
 expect_reject 2 '--check is frontend-only' "$compiler" --check --rt-check "$tmp/good.atto"
 expect_reject 2 '--check is frontend-only' "$compiler" --check --tree-shake "$tmp/good.atto"
 expect_reject 2 '--check is frontend-only' "$compiler" --check --constraint-descriptors "$tmp/good.atto"
@@ -61,8 +71,11 @@ expect_reject 2 'duplicate check option' "$compiler" --check --check "$tmp/good.
 # Reject executable exceptional syntax until typed unwind/cleanup lowering exists.
 for effect in throw raise panic; do
   printf 'fnc main(): int { %s 42; return 0; }\n' "$effect" > "$tmp/unsupported.atto"
-  expect_reject 1 'native exceptional-control boundary unsupported' \
-    "$compiler" --check "$tmp/unsupported.atto"
+  case "$effect" in
+    throw) reason='native exceptional-control boundary unsupported' ;;
+    *) reason="$effect requires owned non-null canonical std/error.Error" ;;
+  esac
+  expect_reject 1 "$reason" "$compiler" --check "$tmp/unsupported.atto"
 done
 
 # A declared signature cannot authorize an unproven transitive call.

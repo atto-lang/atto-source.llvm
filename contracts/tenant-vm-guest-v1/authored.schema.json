@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atto.tenant-vm-guest-v1.schema.json",
+  "$defs": {
+    "Sha256": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "Sha256",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "GuestMode": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "GuestMode",
+      "description": "bounds: every memory access is checked. guard: only the cage protects, for tests of the cage.",
+      "type": "string",
+      "enum": ["bounds", "guard"]
+    },
+    "GuestAdmission": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "GuestAdmission",
+      "description": "What the admitted WebAssembly module has.",
+      "type": "object",
+      "properties": {
+        "table_slots": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "functions": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "exports": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["table_slots", "functions", "exports"],
+      "unevaluatedProperties": false
+    },
+    "GuestKinds": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "GuestKinds",
+      "description": "Actor kinds are numbered in source order from 0. Both are empty for a module that was not compiled from .atto.",
+      "type": "object",
+      "properties": {
+        "actors": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "main": {
+          "description": "The kind that runs the program's main. It comes after the actors.",
+          "anyOf": [{ "type": "integer", "minimum": 0, "maximum": 4294967295 }, { "type": "null" }]
+        }
+      },
+      "required": ["actors", "main"],
+      "unevaluatedProperties": false
+    },
+    "GuestTools": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "GuestTools",
+      "type": "object",
+      "properties": { "clang": { "type": "string" }, "wasm2c": { "type": "string" } },
+      "required": ["clang", "wasm2c"],
+      "unevaluatedProperties": false
+    },
+    "GuestManifest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "GuestManifest",
+      "type": "object",
+      "properties": {
+        "schema": { "type": "string", "const": "ores-tenant-vm-guest-v1" },
+        "library": { "description": "In the same folder.", "type": "string", "enum": ["guest.so", "guest.dylib"] },
+        "sha256": { "description": "Of the library. A host loads exactly these bytes or nothing.", "$ref": "Sha256" },
+        "input": { "description": "Name of the source file, without its folder.", "type": "string", "pattern": "^[^/]+$" },
+        "input_sha256": { "$ref": "Sha256" },
+        "wasm_sha256": { "$ref": "Sha256" },
+        "mode": { "$ref": "GuestMode" },
+        "test_defines": {
+          "description": "Faults that were built in on purpose. Not empty means a test build, which must never serve a tenant.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "memory_bytes": {
+          "description": "Linear memory of one actor, in whole WebAssembly pages.",
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 268435456,
+          "multipleOf": 65536
+        },
+        "scratch_bytes": { "description": "Input and output of one turn.", "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "admission": { "$ref": "GuestAdmission" },
+        "kinds": { "$ref": "GuestKinds" },
+        "tools": { "$ref": "GuestTools" }
+      },
+      "required": [
+        "schema", "library", "sha256", "input", "input_sha256", "wasm_sha256", "mode", "test_defines", "memory_bytes",
+        "scratch_bytes", "admission", "kinds", "tools"
+      ],
+      "unevaluatedProperties": false
+    },
+    "ActorWire": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "ActorWire",
+      "description": "A type that crosses the boundary of an actor.",
+      "type": "object",
+      "properties": {
+        "type": { "description": "The type written out in full, so equal names mean equal types in any build.", "type": "string", "minLength": 1 },
+        "schema": { "description": "atto.type.v1. and the SHA-256 of `type`.", "type": "string", "pattern": "^atto\\.type\\.v1\\.[0-9a-f]{64}$" },
+        "shape": {
+          "description": "I int, B bool, S String, N nothing, T[..] the parts of an object in order, A[x] array, O[x] Option, R[x,y] Result.",
+          "type": "string",
+          "pattern": "^[IBSNTAOR\\[\\],]+$"
+        }
+      },
+      "required": ["type", "schema", "shape"],
+      "unevaluatedProperties": false
+    },
+    "ActorMessage": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "ActorMessage",
+      "type": "object",
+      "properties": {
+        "message": { "$ref": "ActorWire" },
+        "reply": { "description": "null for an actor that answers nothing.", "anyOf": [{ "$ref": "ActorWire" }, { "type": "null" }] }
+      },
+      "required": ["message", "reply"],
+      "unevaluatedProperties": false
+    },
+    "TypedActor": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "TypedActor",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "init": {
+          "description": "What has to be its first message, or null if it starts without arguments.",
+          "anyOf": [{ "$ref": "ActorWire" }, { "type": "null" }]
+        },
+        "receives": { "type": "array", "minItems": 1, "items": { "$ref": "ActorMessage" } }
+      },
+      "required": ["name", "init", "receives"],
+      "unevaluatedProperties": false
+    },
+    "TypedActors": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "TypedActors",
+      "description": "actors.json, beside the manifest of a guest whose actors take typed messages.",
+      "type": "object",
+      "properties": {
+        "schema": { "type": "string", "const": "atto-tenant-vm-actors-v1" },
+        "library_sha256": {
+          "description": "The library it is about. Another value than in the manifest means the file is left from another build.",
+          "$ref": "Sha256"
+        },
+        "state_bytes": {
+          "description": "The most that an actor can keep between two messages.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512000
+        },
+        "actors": { "description": "In the order of their kinds, from 0.", "type": "array", "minItems": 1, "items": { "$ref": "TypedActor" } },
+        "main": {
+          "description": "What main replies. Its kind comes after the actors. null if there is none to run.",
+          "anyOf": [{ "$ref": "ActorWire" }, { "type": "null" }]
+        }
+      },
+      "required": ["schema", "library_sha256", "state_bytes", "actors", "main"],
+      "unevaluatedProperties": false
+    }
+  }
+}

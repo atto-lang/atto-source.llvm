@@ -31,6 +31,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: pointer-int-native-aot-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   pointer-int-native-aot:
     runs-on: ubuntu-24.04
@@ -49,15 +54,21 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.cpp)" = d98605299097d661fcd11a5d2f92033cd04de6e8
-          test "$(git hash-object src/main/cpp/oreslang/frontend/PointerIntSyntax.hpp)" = 63921f51d49d4f5b8779b7833ff1a5ad066ba456
-          test "$(git hash-object src/main/cpp/oreslang/types/PointerIntHIR.hpp)" = 3ecee944fb0cb5b3139950d431ba78a09907a219
-          test "$(git hash-object src/main/cpp/oreslang/types/PointerIntOwnership.hpp)" = 591ea792e175f34ea0819cfc2d59ee7b069df7ca
-          test "$(git hash-object src/main/cpp/oreslang/backend/PointerIntCodegen.hpp)" = 9ccf8cafcddc4f659461830c995a210df502751e
-          test "$(git hash-object tests/pointer_int_hir_admission.cpp)" = 1f1c7fadf8c3adaba5c12299fa9a1b5fc9870ade
+          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.cpp)" = 30dd32049eb5ed8b67520241d1e68e4ef0062d33
+          test "$(git hash-object src/main/cpp/oreslang/frontend/PointerIntSyntax.hpp)" = 7b253dcefac3fbf557bef261f72a7a4a42e6e82b
+          test "$(git hash-object src/main/cpp/oreslang/types/PointerIntHIR.hpp)" = 71a2a127c84cb1c660ca60b8ad825eb5d21795ce
+          test "$(git hash-object src/main/cpp/oreslang/types/PointerIntOwnership.hpp)" = 94c24e918944021f2bd4d6c4c64ca7fa6864f39d
+          test "$(git hash-object src/main/cpp/oreslang/backend/PointerIntCodegen.hpp)" = 5508448ba38d93220159aac77900cda082756e81
+          test "$(git hash-object tests/pointer_int_hir_admission.cpp)" = d53c3cbc3d33e11a62456b1745bf0af4ac8888cf
+          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.cpp)" = 30dd32049eb5ed8b67520241d1e68e4ef0062d33
+          test "$(git hash-object src/main/cpp/oreslang/frontend/PointerIntSyntax.hpp)" = 7b253dcefac3fbf557bef261f72a7a4a42e6e82b
+          test "$(git hash-object src/main/cpp/oreslang/types/PointerIntHIR.hpp)" = 71a2a127c84cb1c660ca60b8ad825eb5d21795ce
+          test "$(git hash-object src/main/cpp/oreslang/types/PointerIntOwnership.hpp)" = 94c24e918944021f2bd4d6c4c64ca7fa6864f39d
+          test "$(git hash-object src/main/cpp/oreslang/backend/PointerIntCodegen.hpp)" = 5508448ba38d93220159aac77900cda082756e81
+          test "$(git hash-object tests/pointer_int_hir_admission.cpp)" = d53c3cbc3d33e11a62456b1745bf0af4ac8888cf
           test ! -e src/main/cpp/oreslang/frontend/PointerIntAot.hpp
           test "$(git hash-object tests/pointer_int_native_e2e.py)" = e9f104ba81e6bcc4e4e88f088cebd24e1ebba0a7
-          test "$(git hash-object src/main/cpp/oreslang/main.cpp)" = cd0a3501a3f6a06b537a005e04e3287ea7c5f32b
+          test "$(git hash-object src/main/cpp/oreslang/main.cpp)" = b2d9142dc6506e5f0a3a9c60927ea91169362750
           git rev-parse HEAD HEAD^{tree}
           git status --porcelain
       - name: Install LLVM18 and Clang18 real native toolchain

@@ -138,7 +138,72 @@ static void test_exact_snapshots_generation_reuse_and_leases(void) {
     REQUIRE(ores_actor_i64_heap_try_destroy(heap));
 }
 
+static void denied(OresActorI64Heap* heap, OresActorTurn turn, OresActorSlot slot) {
+    int64_t out = -991;
+    REQUIRE(!ores_actor_i64_heap_try_read(heap, turn, slot, &out));
+    REQUIRE(out == -991);
+    REQUIRE(!ores_actor_i64_heap_try_write(heap, turn, slot, 666));
+}
+
+static void test_checked_access(void) {
+    OresActorI64Heap* a = ores_actor_i64_heap_open(41, 1, 1);
+    OresActorI64Heap* b = ores_actor_i64_heap_open(42, 1, 2);
+    OresActorTurn ta = ores_actor_i64_heap_enter(a, 41, 1);
+    OresActorSlot sa = ores_actor_i64_heap_new(a, ta, 17);
+    ores_actor_i64_heap_leave(a, ta);
+    REQUIRE(ores_actor_i64_heap_trace_enable(b, 8));
+    OresActorTurn tb = ores_actor_i64_heap_enter(b, 42, 1);
+    OresActorSlot sb = ores_actor_i64_heap_new(b, tb, 21);
+    REQUIRE(sa.index == sb.index && sa.generation == sb.generation);
+    denied(a, ta, sa);
+    denied(b, tb, sa);
+    denied(b, ta, sb);
+    denied(b, tb, (OresActorSlot){tb.domain, UINT64_MAX, 1});
+    REQUIRE(!ores_actor_i64_heap_try_read(b, tb, sb, NULL));
+    int64_t out;
+    REQUIRE(ores_actor_i64_heap_try_read(b, tb, sb, &out) && out == 21);
+    OresActorLoan loan = ores_actor_i64_heap_borrow(b, tb, sb);
+    ores_actor_i64_heap_leave(b, tb);
+    OresActorTurn next = ores_actor_i64_heap_enter(b, 42, 1);
+    denied(b, tb, sb);
+    REQUIRE(!ores_actor_i64_heap_try_write(b, next, sb, 88));
+    ores_actor_i64_heap_release(b, loan);
+    REQUIRE(ores_actor_i64_heap_try_write(b, next, sb, 42));
+    REQUIRE(ores_actor_i64_heap_read(b, next, sb) == 42);
+    ores_actor_i64_heap_drop(b, next, sb);
+    OresActorSlot replacement = ores_actor_i64_heap_new(b, next, 73);
+    REQUIRE(replacement.index == sb.index && replacement.generation != sb.generation);
+    denied(b, next, sb);
+    REQUIRE(ores_actor_i64_heap_try_read(b, next, replacement, &out) && out == 73);
+    ores_actor_i64_heap_leave(b, next);
+    OresActorHeapAccessSummary summary = {0};
+    OresActorHeapAccessEvent events[8];
+    REQUIRE(ores_actor_i64_heap_trace_snapshot(b, events, 8, &summary));
+    REQUIRE(summary.stored == 7 && !summary.dropped);
+    REQUIRE(events[2].kind == ORES_ACTOR_HEAP_ACCESS_WRITE);
+    ores_actor_i64_heap_retire(b);
+    REQUIRE(ores_actor_i64_heap_try_destroy(b));
+
+    ta = ores_actor_i64_heap_enter(a, 41, 1);
+    REQUIRE(ores_actor_i64_heap_try_read(a, ta, sa, &out) && out == 17);
+    ores_actor_i64_heap_retire(a);
+    denied(a, ta, sa);
+    ores_actor_i64_heap_leave(a, ta);
+    REQUIRE(ores_actor_i64_heap_try_destroy(a));
+
+    a = ores_actor_i64_heap_open(41, 2, 1);
+    ta = ores_actor_i64_heap_enter(a, 41, 2);
+    ores_actor_i64_heap_field_init(a, ta.domain, ta.epoch, 0, 99);
+    denied(a, ta, sa);
+    REQUIRE(!ores_actor_i64_heap_try_write(a, ta, (OresActorSlot){ta.domain, 0, 1}, 77));
+    REQUIRE(ores_actor_i64_heap_field_read(a, ta.domain, ta.epoch, 0) == 99);
+    ores_actor_i64_heap_leave(a, ta);
+    ores_actor_i64_heap_retire(a);
+    REQUIRE(ores_actor_i64_heap_try_destroy(a));
+}
+
 int main(void) {
+    test_checked_access();
     test_late_activation_is_permanently_closed();
     test_exact_snapshots_generation_reuse_and_leases();
     test_bounded_successful_accesses();

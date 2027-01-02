@@ -1,4 +1,4 @@
-# Mutate an isolated HEADER COPY and compile the unchanged 54-case tests.
+# Mutate an isolated HEADER COPY and compile the unchanged 55-case tests.
 # A compile failure, signal/crash or unrelated test failure is NOT a kill.
 cmake_minimum_required(VERSION 3.20)
 if(NOT DEFINED ORIGINAL_HEADER OR NOT DEFINED TEST_SOURCE OR
@@ -17,10 +17,10 @@ execute_process(
     ERROR_VARIABLE baseline_err
     TIMEOUT 90)
 set(baseline_receipt
-    "OWNERSHIP_DATAFLOW_V1|positive=15|negative=39|attempted=54|failed=0|result=PASS")
+    "OWNERSHIP_DATAFLOW_V1|positive=16|negative=39|attempted=55|failed=0|result=PASS")
 string(FIND "${baseline_out}" "${baseline_receipt}" baseline_pos)
 if(NOT "${baseline_status}" STREQUAL "0" OR baseline_pos EQUAL -1)
-    message(FATAL_ERROR "baseline 54-case suite is not green: ${baseline_status}\n${baseline_out}\n${baseline_err}")
+    message(FATAL_ERROR "baseline 55-case suite is not green: ${baseline_status}\n${baseline_out}\n${baseline_err}")
 endif()
 file(READ "${ORIGINAL_HEADER}" original)
 file(MAKE_DIRECTORY "${WORK_DIR}")
@@ -80,10 +80,10 @@ foreach(mutant IN LISTS mutants)
     string(REGEX MATCH
         "OWNERSHIP_CFG\\|case=${expected_case}\\|kind=(positive|negative)\\|result=FAIL"
         expected_failure "${mutant_out}")
-    # Require complete, explicitly failing 54-case output; crashes,
+    # Require complete, explicitly failing 55-case output; crashes,
     # timeouts, partial suites, and unrelated failures are not mutant kills.
     string(REGEX MATCH
-        "OWNERSHIP_DATAFLOW_V1\\|positive=15\\|negative=39\\|attempted=54\\|failed=[1-9][0-9]*\\|result=FAIL"
+        "OWNERSHIP_DATAFLOW_V1\\|positive=16\\|negative=39\\|attempted=55\\|failed=[1-9][0-9]*\\|result=FAIL"
         aggregate_failure "${mutant_out}")
     if(NOT "${mutant_status}" MATCHES "^[1-9][0-9]*$" OR
        expected_failure STREQUAL "" OR

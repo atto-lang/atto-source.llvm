@@ -95,7 +95,7 @@ def check(compiler, clang):
             ir_file = work / "borrow-v2.ll"
             ir_file.write_bytes(compiled.stdout)
             binary = work / "borrow-v2"
-            linked = run([str(clang), "-O1", "-x", "ir", str(ir_file), "-o", str(binary)])
+            linked = run([str(clang), "-O1", "-Wno-override-module", "-x", "ir", str(ir_file), "-o", str(binary)])
             if linked.returncode or linked.stderr:
                 raise RuntimeError(name + ": cannot link real LLVM guest")
             before = hashlib.sha256(binary.read_bytes()).hexdigest()

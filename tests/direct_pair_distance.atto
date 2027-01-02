@@ -1,0 +1,16 @@
+define struct Point as
+    u64 x;
+    u64 y;
+end
+
+fnc distance_squared(byval Point p): u64 {
+    return p.x * p.x + p.y * p.y;
+}
+
+fnc calculate(Point p): u64 {
+    return distance_squared(p);
+}
+
+fnc weighted(u64 weight, byval Point p): u64 {
+    return p.x + p.y * weight + p.x;
+}

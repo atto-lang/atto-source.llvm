@@ -71,7 +71,7 @@ syntax reject before native code emission. The dedicated
 ambient shadow-file canary.
 
 **Limits:** this is not a generic import graph and does not yet implement
-`define pub module`, nested public modules, imported classes, cross-unit
+nested public modules, imported classes, cross-unit
 cycles, alias import of non-function values, or any network operation. Those
 features must continue to fail explicitly. `--freestanding-core` still rejects
 hosted HTTP imports. The prior 46-case same-unit HTTP policy canary is

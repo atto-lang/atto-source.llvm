@@ -18,12 +18,18 @@ for flag in ("--target=wasm32", "--does-not-exist"):
     invalid = subprocess.run([compiler, flag, flag, source], capture_output=True, text=True)
     assert invalid.returncode != 0 and not invalid.stdout
 
-# Named target profiles do not authorize unimplemented native cross-target ABIs.
+# Hosted Linux cross targets are admitted; native_cross_target_matrix.rs covers them.
 for target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
                "i686-unknown-linux-gnu", "armv7-unknown-linux-gnueabihf"):
+    cross = subprocess.run([compiler, "--target=" + target, source], capture_output=True, text=True)
+    assert cross.returncode == 0, cross.stderr
+    assert f'target triple = "{target}"' in cross.stdout
+
+# Named target profiles do not authorize unimplemented native cross-target ABIs.
+for target in ("riscv64-unknown-linux-gnu", "powerpc64le-unknown-linux-gnu"):
     rejected = subprocess.run([compiler, "--target=" + target, source], capture_output=True, text=True)
     assert rejected.returncode != 0 and not rejected.stdout
-    assert "no certified IR/ABI lowering" in rejected.stderr
+    assert "unknown target triple" in rejected.stderr
 
 canonical = subprocess.run([compiler, "--target=wasm32-unknown-unknown", source],
                            capture_output=True, text=True)

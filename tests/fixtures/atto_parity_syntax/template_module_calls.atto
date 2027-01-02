@@ -1,0 +1,18 @@
+// A `${...}` in a template string can call the modules of its file.
+define module Labels as
+  pub fnc size(bool large): string { if large do return "large"; fi return "small"; }
+end
+
+define module user.store {
+  pub fnc name(int id): string { if id == 1 do return "Ada"; fi return "Lin"; }
+}
+
+fnc other(int user): string { if user == 7 do return "seven"; fi return "none"; }
+
+fnc main(): int {
+  stdio.stdout.println(`one=${Labels.size(true)}`);
+  stdio.stdout.println(`dotted=${user.store.name(1)} plain=${other(7)}`);
+  stdio.stdout.println(`nested=${`<${user.store.name(2)}>`}`);
+  stdio.stdout.println(@|pipe=${user.store.name(1)}|);
+  return 42;
+}

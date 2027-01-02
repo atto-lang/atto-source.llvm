@@ -15,7 +15,11 @@ MODULES = (
     "event_manager",
     "registry",
 )
-DIAGNOSTIC = "native module imports unsupported until typed module/linker lowering"
+# otp/* is not a resolvable path form; std/otp/* is outside the closed registry.
+DIAGNOSTICS = {
+    "otp/": "native imports require relative ./ or ../",
+    "std/otp/": "unknown compiler-owned atto.std module 'std/otp/",
+}
 
 
 def require(condition, detail):
@@ -64,7 +68,9 @@ def main():
                     import_path + ": unsupported import must exit exactly 1")
             require(not result.stdout,
                     import_path + ": compiler emitted LLVM IR after rejected import")
-            require(DIAGNOSTIC in result.stderr,
+            diagnostic = next(text for prefix, text in DIAGNOSTICS.items()
+                              if import_path.startswith(prefix))
+            require(diagnostic in result.stderr,
                     import_path + ": explicit import diagnostic missing: " + result.stderr)
 
     print("OTP_STDLIB_NATIVE_FAIL_CLOSED_16_PASS")

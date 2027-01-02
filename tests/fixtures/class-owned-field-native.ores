@@ -1,7 +1,7 @@
-define class Box as
+define class Crate as
   pub let int value = 42;
 end
 pub fnc main(): int {
-  let Box b = new Box();
+  let Crate b = new Crate();
   return b.value;
 }

@@ -1,8 +1,8 @@
 // Atto hot deploy v1 fixture: stable image, statically linked into the host.
-define actor Counter as {
+define serial actor Counter as {
     let total: int = 0;
     pub fnc on_message(int amount): int {
-        total = total + amount;
-        return total;
+        self.handle_state(critical-write |s| -> { s.total = s.total + amount; });
+        return self.handle_state(critical-read |s| -> s.total);
     }
 }

@@ -1,12 +1,8 @@
 name: Actor execution ledger exact-head
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - src/main/cpp/oreslang/main.cpp
-      - src/main/cpp/oreslang/frontend/**
-      - src/main/cpp/oreslang/types/**
-      - src/main/cpp/oreslang/backend/**
-      - src/main/cpp/oreslang/runtime/**
       - src/main/cpp/oreslang/runtime/ActorExecutionLedger.hpp
       - src/main/cpp/oreslang/runtime/ActorLedgerLeaseAdapter.hpp
       - src/main/cpp/oreslang/runtime/NativeActorScheduler.c
@@ -29,12 +25,19 @@ on:
       - tests/fixtures/native-retained-guest-steps.atto
       - tests/fixtures/source-actor-suspend-method-reject.ores
       - docs/ACTOR_EXECUTION_LEDGER_V1.md
-      - CMakeLists.txt
       - .github/workflows/actor-execution-ledger-exact-head.yml
+      - tests/source_actor_await_trace_runtime_test.c
+  schedule:
+    - cron: 15 0 * * *
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-execution-ledger-exact-head-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   actor-ledger-contract:
@@ -54,7 +57,7 @@ jobs:
           tree="$(git rev-parse 'HEAD^{tree}')"
           echo "EXACT_HEAD=$head EXACT_TREE=$tree"
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            test "$head" = "${{ github.event.pull_request.head.sha }}"
+            test "$head" = "${{ github.event.pull_request.head.sha || github.sha }}"
           fi
           # Fail if the checked-out compiler or actor source was changed by
           # checkout hooks or generated files before the immutable blob audit.
@@ -88,6 +91,7 @@ jobs:
             src/main/cpp/oreslang/runtime/NativeContinuationStore.c \
             src/main/cpp/oreslang/runtime/NativeAwaitTraceBridge.c \
             src/main/cpp/oreslang/runtime/NativeLogicalTrace.c \
+            src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.c \
             tests/native_actor_compiled_guest_ledger_bridge_test.c \
             tests/rust-harness/src/retained_guest.rs \
             tests/fixtures/native-retained-guest-steps.atto \
@@ -189,8 +193,10 @@ jobs:
               src/main/cpp/oreslang/runtime/NativeContinuationStore.c \
               src/main/cpp/oreslang/runtime/NativeAwaitTraceBridge.c \
               src/main/cpp/oreslang/runtime/NativeLogicalTrace.c \
+              src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.c \
               -o "build/actor-ledger-gate/source-trace-$tool"
             "build/actor-ledger-gate/source-trace-$tool"
+          done
 
       - name: Real native scheduler DATA/WAKE bridge under GCC and Clang
         shell: bash
@@ -344,7 +350,7 @@ jobs:
           echo "EXACT_GUEST_TREE=$(git rev-parse 'HEAD^{tree}')"
           test -z "$(git status --porcelain --untracked-files=all)"
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+            test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           fi
           for path in \
               tests/fixtures/native-retained-guest-steps.atto \

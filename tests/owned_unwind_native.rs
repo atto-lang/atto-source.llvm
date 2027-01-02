@@ -13,7 +13,7 @@ fn source_to_native_and_negative_admission(){
   run(Command::new(cli).arg(&src).arg("-o").arg(&ir).arg("--owned-unwind-v1"));
   let expected=fs::read(&ir).unwrap();
   for a in ["susp","⧖","∂"]{fs::write(&src,source.replace("suspends",a)).unwrap();run(Command::new(cli).arg(&src).arg("-o").arg(&ir).arg("--owned-unwind-v1"));assert_eq!(fs::read(&ir).unwrap(),expected);}
-  for bad in [source.replace("take! ",""),source.replace("take! Future","take!Future"),source.replace("take! Future","take ! Future"),source.replace("suspends ",""),source.replace("Future<int>","Future<bool>"),format!("{source} pub fnc main():int{{return 0;}}")]{
+  for bad in [source.replace("rebind ",""),source.replace("rebind Future","take! Future"),source.replace("rebind Future","rebind ! Future"),source.replace("suspends ",""),source.replace("Future<int>","Future<bool>"),format!("{source} pub fnc main():int{{return 0;}}")]{
    fs::write(&src,bad).unwrap();let p=Command::new(cli).arg(&src).arg("-o").arg(&ir).arg("--owned-unwind-v1").output().unwrap();assert!(!p.status.success());assert_eq!(fs::read(&ir).unwrap(),expected);
   }
   let exe=dir.join("guest");

@@ -4,10 +4,10 @@ fnc boxed(int n): int {
     const cell: owned int = n * n;
     return cell * n;
 }
-define actor Fragile as {
+define serial actor Fragile as {
     let total: int = 0;
     pub fnc on_message(int amount): int {
-        total = total + boxed(amount);
-        return total;
+        self.handle_state(critical-write |s| -> { s.total = s.total + boxed(amount); });
+        return self.handle_state(critical-read |s| -> s.total);
     }
 }

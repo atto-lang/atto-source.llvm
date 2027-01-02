@@ -3,6 +3,6 @@ import module http_reply as reply from "./source-http-response-helper-module.att
 define actor Reply receives String as
   susp receive(ActorMail<String> mail) -> void {
     val request = http.claim(mail.value);
-    await reply.text(mut forged, 200, "hello");
+    await reply.text(borrow! forged, 200, "hello");
   }
 end

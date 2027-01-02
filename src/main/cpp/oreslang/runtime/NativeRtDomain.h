@@ -111,7 +111,8 @@ int ores_rt_domain_stop(OresRtDomain* domain);
 int ores_rt_domain_stop_timed(OresRtDomain* domain, uint64_t timeout_ns);
 /* After stop: messages that were accepted but never ran. Nonzero only if
  * external senders kept sending during stop (a caller contract violation),
- * so the loss is reported instead of silent. */
+ * so the loss is reported instead of silent. Exact once those senders have
+ * returned from their last send. */
 uint64_t ores_rt_domain_undelivered(OresRtDomain* domain);
 int ores_rt_domain_core_stats(OresRtDomain* domain, uint32_t core,
                               OresRtCoreStats* out);

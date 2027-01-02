@@ -35,6 +35,13 @@ int oreslang_source_actor_frame_invoke_string_handle(
     OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
     OresActorTurn heap_turn, OresSourceActorMessage receive,
     int64_t region_handle, int64_t* out);
+/* Resume a validated compiler segment on its retained DATA receipt and WAKE. */
+int oreslang_source_actor_frame_invoke_http_resume(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+    OresNativeWakeTicket wake, OresNativeRetainedDataTicket retained,
+    OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
+    OresActorTurn turn, OresSourceActorMessage resume, int64_t pc, int64_t* out);
+
 /* Generated callbacks for the capture-free, actor-owned Task<int> profile.
  * A producer reports checked arithmetic failure with 0 and no result. */
 typedef int (*OresSourceActorTaskBody)(int64_t* result);
@@ -167,7 +174,8 @@ enum {
     ATTO_ACTOR_CODE_UNSUPPORTED = 3,   /* e.g. suspending Task<int> receiver profile */
     ATTO_ACTOR_CODE_SHAPE_MISMATCH = 4,
     ATTO_ACTOR_CODE_EXHAUSTED = 5,
-    ATTO_ACTOR_CODE_MIGRATION_PENDING = 6 /* an unadopted schema migration is pending */
+    ATTO_ACTOR_CODE_MIGRATION_PENDING = 6, /* an unadopted schema migration is pending */
+    ATTO_ACTOR_CODE_MIGRATION_FAILED = 7   /* the last migration failed; settle it first */
 };
 
 /* Non-null lease objects are exclusive one-shot transfers and must not be
@@ -215,9 +223,26 @@ int atto_source_actor_publish_migration_budgeted_v1(
  * would stage (atto_actor_heap_migrate_staged_bytes_v1); 0 if unknown. */
 uint64_t atto_source_actor_migration_staged_bytes_v1(
     OresSourceActorId actor, uint64_t new_slots, uint64_t new_fields);
+/* Turns run by the image the actor currently executes. A turn the previous
+ * image finished after a newer route was published is never included. */
+typedef struct AttoActorCodeEvidenceV1 {
+    uint64_t published, adopted;   /* generations */
+    uint64_t succeeded, failed;    /* turns since `adopted` was adopted */
+    int route_failure;             /* as atto_source_actor_route_failure_v1 */
+    int stopped;                   /* crashed, stopping or being joined */
+} AttoActorCodeEvidenceV1;
+/* Returns 1, or 0 for an unknown/stale (already joined) ID. */
+int atto_source_actor_code_evidence_v1(OresSourceActorId actor, AttoActorCodeEvidenceV1* out);
 /* 0 = last migrating adoption succeeded (or none), >0 = heap status of the
  * failed one, -1 = unknown/stale ID. */
 int atto_source_actor_route_failure_v1(OresSourceActorId actor);
+/* After a failed migration the actor still runs the code and state it had
+ * before, but publishers may already count on the new layout, and slot counts
+ * alone cannot tell the two apart (a renamed field keeps the count). Every
+ * publication is refused with MIGRATION_FAILED until the publisher calls this
+ * to confirm that it knows the old schema is live. Returns 1 if there was
+ * such a failure, which admits one publication; otherwise 0. */
+int atto_source_actor_settle_failed_migration_v1(OresSourceActorId actor);
 /* Old-heap field values around the last migrating adoption that reached the
  * migrator: `before` = the values the migrator was given; `after` = the old
  * heap re-read after a refusal (valid only then). Returns 1 if recorded and
@@ -295,6 +320,18 @@ uint64_t oreslang_source_actor_test_io_arms(OresSourceActorId actor);
  * ACCEPTED is zero and promises admission only, never handler completion. */
 OresNativeSendStatus oreslang_source_actor_send_status_id(
     OresSourceActorId identity, int64_t payload);
+/* Trusted host ABI for compiler-emitted transition-only actors.
+ * Admission copies the caller's frame and reserves space for its receipt. */
+enum { ORES_SOURCE_PROTOCOL_RECEIPT_SIZE = 34 };
+OresSourceActorId oreslang_source_actor_spawn_protocol_id(
+    const uint8_t* plan, uint64_t length);
+uint64_t oreslang_source_actor_encode_protocol_data(const uint8_t* digest,
+    uint64_t tag, const int64_t* fields, uint64_t count, uint8_t* out, uint64_t capacity);
+int oreslang_source_actor_try_send_protocol_id(
+    OresSourceActorId id, const uint8_t* bytes, uint64_t length);
+int oreslang_source_actor_try_pop_protocol_receipt_id(
+    OresSourceActorId id, uint8_t* out, uint64_t capacity);
+int oreslang_source_actor_complete_protocol_send_id(OresSourceActorId id, int admitted);
 
 /* Returns 1 on admitted message, 0 for invalid/revoked/closed/full.
  * The compiler can use the fail-stop variant until Result lowering exists. */
@@ -309,6 +346,9 @@ void oreslang_source_actor_request_stop_id(OresSourceActorId actor);
  * This consumes the ID's lifetime: all subsequent operations fail closed. */
 void oreslang_source_actor_join_done_id(OresSourceActorId actor);
 void oreslang_source_actor_stop_id(OresSourceActorId actor);
+/* Trusted outer-main ABI for a READY synchronous scalar actor. Fence new
+ * admission, drain accepted DATA on its carrier, then join physical DONE. */
+void oreslang_source_actor_graceful_stop_id(OresSourceActorId actor);
 /* Same root CONTROL Future/continuation lifecycle as the legacy await API,
  * but the callback's argument is the original minted by-value actor ID.
  * No C void* -> i64 conversion occurs anywhere in the checked ABI. */
@@ -386,7 +426,7 @@ int oreslang_source_actor_await_ready_checked(
 
 /*
  * Restricted compiler-generated terminal await slice:
- *   stop actor;
+ *   stop! actor;
  *   await actor.get_done();
  *
  * The stop request has already been admitted before this call. The trusted

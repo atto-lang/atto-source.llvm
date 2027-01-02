@@ -1,23 +1,19 @@
-# LLVM native Atto core slice, iter, cmp
+# core
 
-The compiler-owned import registry maps `atto.core/{slice,iter,cmp}` to
-the immutable embedded source in `core/{slice,iter,cmp}.atto`.
-The `core/*` shorthand and an explicit `.atto` suffix resolve to the same (never `ores.*`)
-unit identity. Included `Generated*Atto.inc` raw-string snapshots have
-Git-blob SHA-1 comments verified byte-for-byte by
-`tests/check_atto_core_modules.py`.
+`perf_policy.atto` is a pinned copy from
+[atto-common-source](https://github.com/atto-lang/atto-common-source). Change it there;
+`vendor/atto-stdlib/lock.json` names the version. `range.atto`, `types.atto`, `slice.atto`
+and `iter.atto` belong to this compiler.
 
-The **compiler-admitted first tier** is intentionally scalar-only:
-checked ranges/index metadata, pure cursor positions with explicit -1
-exhaustion, deterministic comparisons, min/max and bound checks.
-It allocates no memory, but does **not** create a lifetime-safe
-`Slice<T>` or a generic lazy iterator.
+`slice.atto` has only the four number checks of the shared file. The sealed AOT profile
+refuses a module in which any function uses arrays or `Option`, also when the program does
+not call that function. The nominal compiler has the complete shared `slice`.
 
-Full `Array<int>` and higher-order callback APIs are preserved as
-experimental `.atto` source under `core/experimental/`, not
-advertised as compiled guest functionality. They must wait for checked
-Array/Option/borrow/callback MIR and AOT execution. The native source
-graph positive tests in `tests/native_module_imports.py` and
-`tests/core_library_sources_test.cpp` only count as proven after exact
-PR-head compiler and guest execution, not merely passing source
-snapshot checks.
+`stdlib/LIBRARIES.txt` lists the files that are built into the compiler. Programs import
+them as `atto.core/<name>` or `core/<name>`.
+
+The shared `iter` takes functions as parameters. The C++ compiler does not accept those
+yet, so `iter.atto` has only the functions that work with positions. The nominal compiler
+runs the shared `iter`.
+
+There is no general `Slice<T>`, `Iterator<T>` or `Ordering` yet.

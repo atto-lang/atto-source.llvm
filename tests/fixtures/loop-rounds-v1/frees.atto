@@ -1,0 +1,51 @@
+// Each loop makes far more text or objects than one call may hold at a time.
+define interface Named as name(): String; end
+define class Point implements Named as
+  pub int x;
+  pub int y;
+  constructor(int x, int y) { self.x = x; self.y = y; }
+  pub name(): String { return "p" + to_string(self.x); }
+end
+define actor Sink as
+  susp receive(ActorMail<String> mail): void { }
+end
+define actor Work as
+  susp receive(ActorMail<int> mail): void {
+    let String last = "start"; let String two = last; let String joined = ""; let int i = 0;
+    while i < mail.value do
+      val here = "r" + to_string(i);
+      if i == 3 { set two <- here; }
+      if i == 4 { i++; continue; }
+      let int j = 0;
+      while j < 3 do set last <- here + "." + to_string(j); j++; done
+      if Integer.rem(i, 50000) == 0 { set joined <- joined + last + ","; await process.sleep_async(1); }
+      i++;
+    done
+    stdio.println("work " + last + " " + two + " " + joined);
+  }
+end
+fnc sum_of(Point p): int { val q = new Point(p.y, p.x); return q.x + q.y; }
+fnc find(int n): String {
+  let int i = 0; let String t = "";
+  while true do val s = "f" + to_string(i); if i == n { return s + " after " + t; } set t <- s; i++; done
+  return t;
+}
+pub fnc main(): int {
+  val sink = spawn Sink(); let int sent = 0;
+  for (let int i = 0; i < 150000; i++) do sink.send("m" + to_string(i)); sent++; done
+  stdio.println("sent " + to_string(sent));
+  let int total = 0; let int i = 0;
+  while i < 150000 do
+    val p = new Point(i, 1); val Named named = new Point(1, 2);
+    if named.name() == "p1" { total = total + sum_of(p) - i; }
+    i++;
+  done
+  stdio.println("total " + to_string(total));
+  stdio.println("find " + find(150000));
+  let String a = "a"; let String b = "b"; let String was = "";
+  let int k = 0;
+  while k < 150001 do set was <- a; set a <- b; set b <- was; val noise = to_string(k); k++; done
+  stdio.println("swapped " + a + b);
+  val work = spawn Work(); work.send(200001);
+  return 0;
+}

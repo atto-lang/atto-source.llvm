@@ -2,27 +2,42 @@ name: Native actor heaps on 32-bit and 64-bit hosts
 # Atto must run on 64-bit and 32-bit machines while keeping 32-bit heaps
 # everywhere. These jobs build and run the native actor heap runtime and the
 # checked ref32 LLVM lowering on real i686 and ARMv7 code, not just 64-bit.
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/native-heap-pointer-width.yml
+      - tests/dop_layout_test.cpp
+      - tests/managed_ref_llvm_e2e.rs
+      - tests/managed_ref_llvm_e2e_harness.cpp
+      - tests/managed_ref_llvm_lowering_test.cpp
+      - tests/native_heap_pointer_width_gate.rs
   pull_request:
     paths:
-      - '.github/workflows/native-heap-pointer-width.yml'
-      - 'src/main/cpp/oreslang/runtime/**'
-      - 'src/main/cpp/oreslang/types/ManagedRefLayoutPlan.hpp'
-      - 'src/main/cpp/oreslang/backend/ManagedRefLowering.hpp'
-      - 'tests/native_heap_pointer_width_gate.rs'
-      - 'tests/managed_ref_llvm_lowering_test.cpp'
-      - 'tests/managed_ref_llvm_e2e.rs'
-      - 'tests/managed_ref_llvm_e2e_harness.cpp'
-      - 'tests/actor_*_test.c*'
-      - 'tests/managed_ref*_test.cpp'
-      - 'tests/native_actor_*_test.cpp'
-      - 'tests/dop_layout_test.cpp'
-  push:
-    branches: [main]
+      - .github/workflows/native-heap-pointer-width.yml
+      - src/main/cpp/oreslang/types/ManagedRefLayoutPlan.hpp
+      - src/main/cpp/oreslang/backend/ManagedRefLowering.hpp
+      - tests/native_heap_pointer_width_gate.rs
+      - tests/managed_ref_llvm_lowering_test.cpp
+      - tests/managed_ref_llvm_e2e.rs
+      - tests/managed_ref_llvm_e2e_harness.cpp
+      - tests/actor_*_test.c*
+      - tests/managed_ref*_test.cpp
+      - tests/native_actor_*_test.cpp
+      - tests/dop_layout_test.cpp
+  schedule:
+    - cron: 39 2 * * *
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-heap-pointer-width-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   heap-runtime:

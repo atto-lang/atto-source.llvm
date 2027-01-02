@@ -67,8 +67,8 @@ if(NOT branch_diagnostic MATCHES "branch-scoped class owners|class is non-Copy; 
   message(FATAL_ERROR "actor-region-v1 branch-owner negative returned unexpected diagnostic: ${branch_diagnostic}")
 endif()
 
-# Class-typed parameters and returns would transfer an owner across the
-# root frame. The initial profile has no ABI for that transfer and must reject.
+# Class-typed parameters pass a loan or an owner across the root frame. The
+# initial profile has no ABI for either and must reject.
 set(parameter_negative "${CMAKE_CURRENT_BINARY_DIR}/actor-region-v1-class-parameter.atto")
 file(WRITE "${parameter_negative}"
 "define class Point as\n  pub final int x: 20;\nend\nfnc read(Point value): int { return value.x; }\npub fnc main(): int {\n  let Point point = new Point();\n  return read(point);\n}\n")
@@ -79,10 +79,27 @@ execute_process(
 if(parameter_status STREQUAL "0" OR NOT parameter_ir STREQUAL "")
   message(FATAL_ERROR "actor-region-v1 accepted a class-valued helper parameter or emitted partial IR")
 endif()
-# Main's ownership checker rejects a by-value class parameter before the
-# profile gate; the profile itself says "class-valued parameters and returns".
-if(NOT parameter_diagnostic MATCHES "class-valued parameters and returns|by-value class parameter 'value' requires exclusive borrow")
+# A class parameter without a word is a read loan, so ownership checking accepts
+# it and the profile gate rejects the borrowed parameter.
+if(NOT parameter_diagnostic MATCHES "sealed scalar AOT rejects non-scalar or borrowed parameter ABI")
   message(FATAL_ERROR "actor-region-v1 class-parameter negative returned unexpected diagnostic: ${parameter_diagnostic}")
+endif()
+
+# A correctly spelled take! transfer still needs a class-valued parameter ABI
+# in this restricted single-root-frame profile. Do not conflate that boundary
+# with the missing ownership marker rejected above.
+set(explicit_owner_negative "${CMAKE_CURRENT_BINARY_DIR}/actor-region-v1-explicit-owner-parameter.atto")
+file(WRITE "${explicit_owner_negative}"
+"define class Point as\n  pub final int x: 20;\nend\nfnc read(rebind Point value): int { return value.x; }\npub fnc main(): int {\n  let Point point = new Point();\n  return read(take! point);\n}\n")
+execute_process(
+  COMMAND "${COMPILER}" --aot-profile=actor-region-v1 "${explicit_owner_negative}"
+  RESULT_VARIABLE explicit_owner_status OUTPUT_VARIABLE explicit_owner_ir
+  ERROR_VARIABLE explicit_owner_diagnostic TIMEOUT 30)
+if(explicit_owner_status STREQUAL "0" OR NOT explicit_owner_ir STREQUAL "")
+  message(FATAL_ERROR "actor-region-v1 accepted a transferred class parameter or emitted partial IR")
+endif()
+if(NOT explicit_owner_diagnostic MATCHES "sealed scalar AOT rejects non-scalar or borrowed parameter ABI|class-valued parameters and returns")
+  message(FATAL_ERROR "actor-region-v1 explicit-owner parameter negative returned unexpected diagnostic: ${explicit_owner_diagnostic}")
 endif()
 
 set(return_negative "${CMAKE_CURRENT_BINARY_DIR}/actor-region-v1-class-return.atto")
@@ -100,4 +117,4 @@ if(NOT return_diagnostic MATCHES "class-valued parameters and returns|sealed sca
   message(FATAL_ERROR "actor-region-v1 class-return negative returned unexpected diagnostic: ${return_diagnostic}")
 endif()
 
-message(STATUS "actor-region-v1 compiler IR: alloc/read/write/drop + helper, branch, parameter and return rejection PASS (NOT guest execution)")
+message(STATUS "actor-region-v1 compiler IR: alloc/read/write/drop + helper, branch, implicit/explicit owner parameter and return rejection PASS (NOT guest execution)")

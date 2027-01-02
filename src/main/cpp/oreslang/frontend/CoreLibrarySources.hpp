@@ -316,8 +316,10 @@ inline CoreClosureRequirements infer_core_closure_requirements(
         add(CoreProviderRequirement::Executor);
         add(CoreProviderRequirement::Mailbox);
         add(CoreProviderRequirement::TrustedControl);
-        for (const auto& actor : program.actors)
+        for (const auto& actor : program.actors) {
             inspect_function(actor.on_message);
+            if (actor.on_start) inspect_function(*actor.on_start);
+        }
     }
 
     return requirements;

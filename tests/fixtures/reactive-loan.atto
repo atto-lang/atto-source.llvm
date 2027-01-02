@@ -1,0 +1,18 @@
+pub fnc main(): int {
+    const status: Signal<string> = Signal<string>("waiting");
+    const reader: ReadSignal<string> = status.read_only();
+    const writer: WriteSignal<string> = status.write_only();
+    const ready: Computed<bool> = Computed<bool>(|| -> reader.with_read(|s| -> s eq "listo ✓"));
+    const yes = Signal<int>(42);
+    const no = Signal<int>(7);
+    const selected = Computed<int>(|| -> {
+        if ready.get() then
+            return yes.get();
+        fi
+        return no.get();
+    });
+    const result = Signal<int>(0);
+    const sync: Effect = Effect(|| -> { result.set(selected.get()); });
+    writer.set("listo ✓");
+    return result.get();
+}

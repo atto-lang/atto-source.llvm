@@ -1,0 +1,48 @@
+// An operation that fails with nothing to handle it still runs every pending
+// defer, innermost first, before the program fails. `run` selects one case.
+fnc say(int n): void {
+    stdio.println(n);
+    return;
+}
+fnc fail_add(int n): void {
+    stdio.println(n);
+    stdio.println(n + 9223372036854775807);
+    return;
+}
+fnc add(int a, int b): int {
+    defer 1 |> (|int x| -> || -> { say(x); });
+    defer 2 |> (|int x| -> || -> { say(x); });
+    return a + b;
+}
+fnc remainder(int a, int b): int {
+    defer 3 |> (|int x| -> || -> { say(x); });
+    return Integer.rem(a, b);
+}
+fnc shift(int a, int b): int {
+    defer 4 |> (|int x| -> || -> { say(x); });
+    return a <<< b;
+}
+fnc nested(int depth): int {
+    defer depth |> (|int x| -> || -> { say(x); });
+    if (depth eq 0) { return add(9223372036854775807, 1); }
+    return nested(depth - 1) + 1;
+}
+fnc failing_cleanup(int n): int {
+    defer 5 |> (|int x| -> || -> { say(x); });
+    defer 6 |> (|int x| -> || -> { fail_add(x); });
+    defer 7 |> (|int x| -> || -> { say(x); });
+    return n;
+}
+fnc selected(): int { return SELECTED; }
+pub fnc main(): int {
+    defer 100 |> (|int x| -> || -> { say(x); });
+    const which = selected();
+    // Frames that have returned must not be visited again.
+    stdio.println(add(20, 22));
+    if (which eq 1) { return add(9223372036854775807, 1); }
+    if (which eq 2) { return remainder(1, which - 2); }
+    if (which eq 3) { return shift(1, 61 + which); }
+    if (which eq 4) { return nested(12); }
+    if (which eq 5) { return failing_cleanup(9); }
+    return 42;
+}

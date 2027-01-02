@@ -5,6 +5,17 @@
 > `critical` marking; a verified serial actor cannot waive it. Dated sections
 > below that describe a serial "waiver" of the `critical` marker for writes are
 > historical and superseded by this rule.
+>
+> **Update (2026-12-31):** every actor reads and writes its state only through
+> `handle_state`, serial actors included, whether a field is plain or declared in
+> `state { ... }`. A runtime may skip the lock for a serial actor; the source looks
+> the same. The native compiler accepts `define serial actor` for mailbox actors;
+> `define serial http actor` is still refused. The same holds for a `receive` that
+> answers HTTP requests: see `examples/native-http/worker.atto` and
+> `serial_worker.atto`.
+>
+> The older `on_message(int): int` handler takes the same guards, and refuses
+> direct field access in every actor.
 
 **Normative syntax as of October 12, 2026.** This branch originated under
 an older experimental grammar. The archived prototype below is not a

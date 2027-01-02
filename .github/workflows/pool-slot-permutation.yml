@@ -5,6 +5,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: pool-slot-permutation-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   actual:
     runs-on: ubuntu-24.04
@@ -18,6 +23,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git hash-object verification/pool-slot-permutation-v1.cpp)" = c8c062abecd2d80fd05cc498ba51d71cdb24ba33
-          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src/main/cpp/oreslang/runtime verification/pool-slot-permutation-v1.cpp -o "$RUNNER_TEMP/pool-slots"
           "$RUNNER_TEMP/pool-slots"

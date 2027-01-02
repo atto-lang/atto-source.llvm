@@ -57,6 +57,11 @@ typedef struct {
 
 typedef struct OresNativeVM OresNativeVM;
 OresNativeVM* ores_native_vm_open(const OresNativeVMConfig* config);
+/* Trusted native adapter view of a VM-owned scheduler. Borrowed pointer;
+ * the VM remains the sole lifetime owner and closes every domain. This does
+ * not grant guest authority or start a CONTROL or reactor thread. */
+OresNativeActorScheduler* ores_native_vm_host_scheduler(
+    OresNativeVM* vm, enum OresNativeVMDomain domain);
 /* Opt-in wake-capable VM construction for continuation/NIO runtimes. Existing
  * ores_native_vm_open() remains wake-free and ABI-compatible. */
 OresNativeVM* ores_native_vm_open_with_wakes(

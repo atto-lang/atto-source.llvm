@@ -7,7 +7,7 @@ on:
       - 'stdlib/policy/alloc/scoped_arena.atto'
       - 'stdlib/policy/std/arena_advice.atto'
       - 'contracts/atto-llvm-arena-cleanup-v1.json'
-      - 'tests/test_atto_arena_source_v1.py'
+      - 'tools/repo-policy/tests/arena_source_v1.rs'
       - '.github/workflows/atto-arena-source-v1.yml'
   push:
     paths:
@@ -16,15 +16,23 @@ on:
       - 'stdlib/policy/alloc/scoped_arena.atto'
       - 'stdlib/policy/std/arena_advice.atto'
       - 'contracts/atto-llvm-arena-cleanup-v1.json'
-      - 'tests/test_atto_arena_source_v1.py'
+      - 'tools/repo-policy/tests/arena_source_v1.rs'
       - '.github/workflows/atto-arena-source-v1.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-arena-source-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   arena-source-policy-only:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - name: Run independent source-byte and policy-oracle checks (NOT guest)
-        run: python3 -m unittest discover -s tests -p test_atto_arena_source_v1.py -v
+        run: cargo test --manifest-path tools/repo-policy/Cargo.toml --test arena_source_v1

@@ -19,7 +19,7 @@ const policy='core/perf_policy.atto';
 const source=readFileSync(join(root,policy),'utf8');
 const blob=checked('git',['rev-parse','HEAD:'+policy]);
 assert.equal(checked('git',['hash-object',policy]),blob);
-const declared=source.replace(/^[\s\S]*?define module core as\s*/,'').replace(/\s*end\s*$/,'');
+const declared=source.replace(/^[\s\S]*?define module perf_policy as\s*/,'').replace(/\s*end\s*$/,'');
 assert.notEqual(declared,source);
 const funcs=new Map([...declared.matchAll(/^[ \t]*pub fnc ([a-z_]+)\([^\n]*\{\n[\s\S]*?^[ \t]*\}/gm)].map(m=>[m[1],m[0]]));
 assert.equal(funcs.size,5);

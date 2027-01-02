@@ -12,7 +12,8 @@ namespace oreslang {
 inline std::pair<std::string, std::string> native_place(const Expression& expression) {
     if (expression.kind == Expression::Kind::Variable) return {expression.name, {}};
     if (expression.kind != Expression::Kind::Field || !expression.left)
-        throw std::runtime_error("native projection requires a named owner");
+        throw std::runtime_error("native projection requires a named owner at byte " +
+            std::to_string(expression.offset) + " expression '" + expression.name + "'");
     auto place = native_place(*expression.left);
     place.second += (place.second.empty() ? "" : ".") + expression.name;
     return place;

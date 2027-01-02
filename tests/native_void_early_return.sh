@@ -43,8 +43,7 @@ for source in "$fixtures"/run-*.atto; do
     "$clang" "-O$opt" -w -x ir "$ir" -x c -std=c11 -I "$root/src/main/cpp" \
       "$string_runtime" -pthread -o "$binary"
     status=0
-    # Native stdio admits pipes and sockets, not a redirected regular file;
-    # with pipefail the pipeline status is the guest status (cat exits 0).
+    # With pipefail the pipeline status is the guest status (cat exits 0).
     "$binary" 2>"$tmp/$name-O$opt.stderr" | cat >"$tmp/$name-O$opt.stdout" || status=$?
     actual_stdout="$(paste -sd'|' - <"$tmp/$name-O$opt.stdout")"
     if [[ "$status" -ne "$expected_status" || "$actual_stdout" != "$expected_stdout" ]]; then

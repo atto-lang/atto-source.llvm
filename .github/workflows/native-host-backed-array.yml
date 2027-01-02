@@ -7,6 +7,11 @@ on:
     paths: ['src/sequence_index_guest.rs','src/main.rs','src/main/cpp/oreslang/runtime/MultiPool*','verification/growing-array-host-backed*','.github/workflows/native-host-backed-array.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-host-backed-array-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -24,8 +29,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object 'src/sequence_index_guest.rs')" = 5e7a9d66cbb9b16f196ba3cb72d52e819b7fdb66
-          test "$(git hash-object 'src/main.rs')" = 37fb3a49edc53f55afc15cc32bd5f52802d1be2d
-          test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp')" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object 'src/main.rs')" = b6075535a53bd51047c0dc1d89204075e46fa115
+          test "$(git hash-object 'src/main.rs')" = b6075535a53bd51047c0dc1d89204075e46fa115
+          test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp')" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp')" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
           test "$(git hash-object 'verification/growing-array-host-backed-driver.cpp')" = f590597b3fe49b9f20064b60f2ec64cead4f13ad
           test "$(git hash-object 'verification/growing-array-host-backed-v1.atto')" = 5920a3c1a3822cb42422e77bc42318474df51a91

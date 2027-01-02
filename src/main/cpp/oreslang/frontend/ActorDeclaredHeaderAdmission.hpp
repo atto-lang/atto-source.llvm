@@ -1,6 +1,7 @@
 #pragma once
 // Declaration-header shape checks on already authenticated, in-memory Atto
 // source bytes. NOT the production typed parser or a guest-codegen authority.
+#include "PrimitiveSpelling.hpp"
 #include "oreslang/frontend/ActorSourceSetAdmission.hpp"
 #include <cctype>
 #include <initializer_list>
@@ -108,7 +109,8 @@ private:
     void push(std::string_view token) {
         if (tokens_.size() >= 32768u)
             reject("header lexer token budget exceeded");
-        tokens_.emplace_back(token);
+        tokens_.emplace_back(oreslang::frontend::canonical_primitive_after(
+            tokens_.empty() ? std::string_view{} : std::string_view(tokens_.back()), token));
     }
     [[noreturn]] static void reject(const char* reason) {
         throw std::runtime_error(std::string("ACTOR_DECL_HEADER_REJECT: ") + reason);

@@ -67,7 +67,7 @@ def main():
     assert compiled.stdout.startswith("; ModuleID"), "not LLVM IR"
     for symbol in ("oreslang_actor_Counter_init",
                    "oreslang_actor_Counter_on_message",
-                   "ores_actor_i64_heap_field_write"):
+                   "call i32 @ores_actor_i64_heap_field_try_write"):
         assert symbol in compiled.stdout, ("missing executable actor field codegen", symbol)
 
     with tempfile.TemporaryDirectory(prefix="atto-native-counter-four-") as folder:
@@ -80,6 +80,7 @@ def main():
         cmd = [opts.clang, *flags,
                "-x", "ir", str(ll),
                "-x", "c", str(harness), str(native / "ActorOwnedI64Heap.c"),
+               str(native / "SourceActorDirectFrames.c"),
                "-std=c11", "-pthread", "-I", str(include), "-o", str(exe)]
         linked = run(cmd)
         assert linked.returncode == 0, (cmd, linked.stderr)
@@ -105,6 +106,7 @@ def main():
             "NativeActorFuture.c", "SourceActorBootstrap.c",
             "NativeExecutionContextStore.c", "NativeContinuationStore.c",
             "NativeAwaitTraceBridge.c", "NativeLogicalTrace.c",
+            "NativeActorLogicalFramesV1.c",
         ]
         command = [opts.clang, *flags,
                    "-x", "ir", str(linked_ll), "-x", "c",
@@ -127,7 +129,10 @@ def main():
                 parsed[key] = int(value)
             assert set(parsed) == {
                 "constructor_on_worker", "released", "ready",
-                "accepted", "processed", "abandoned", "last"}, parsed
+                "accepted", "processed", "abandoned", "last",
+                "successful", "failed", "failure_code"}, parsed
+            assert parsed["successful"] == parsed["processed"], parsed
+            assert parsed["failed"] == 0 and parsed["failure_code"] == 0, parsed
             assert parsed["released"] == 1, parsed
             messages = ([1, 2, 3, 4], [7, 8])[i]
             assert parsed["accepted"] == len(messages), parsed

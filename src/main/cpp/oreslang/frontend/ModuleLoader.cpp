@@ -1,8 +1,12 @@
+#include "oreslang/frontend/ArraySignatures.hpp"
 #include "oreslang/frontend/ModuleLoader.hpp"
 #include "oreslang/frontend/CoreLibrarySources.hpp"
 #include "oreslang/frontend/ImportPathVariables.hpp"
 #include "oreslang/frontend/ProjectRootImport.hpp"
 #include "oreslang/frontend/PathPackageGraph.hpp"
+#include "oreslang/frontend/ScalarExtensionMethods.hpp"
+#include "ImportCycleWarnings.hpp"
+#include <iostream>
 #include <cstdlib>
 #include "oreslang/types/NativeSumTypes.hpp"
 #include <filesystem>
@@ -34,14 +38,26 @@ struct Unit {
     std::unordered_map<std::string, std::pair<std::size_t, std::string>> class_imports;
     // local name -> (unit index, pub function name) from `import fnc`.
     std::unordered_map<std::string, std::pair<std::size_t, std::string>> function_imports;
+    // `import extension`, active in this file only.
+    struct ExtensionImport {
+        std::string local_name;
+        std::size_t unit;
+        std::string method;
+        std::size_t offset;
+    };
+    std::vector<ExtensionImport> extension_imports;
     // Declaration identities stay immutable while ASTs are moved/qualified.
     std::unordered_map<std::string, std::unordered_map<std::size_t, bool>> functions;
     std::unordered_map<std::string, const HttpResponseForwarder*> http_response_forwarders;
     std::unordered_set<std::string> classes;
     std::unordered_map<std::string, bool> class_exports;
     std::unordered_map<std::string, bool> constructor_exports;
+    // Declared inside another unit's file, so nothing outside that file sees it.
+    bool inline_module = false;
 };
+struct InlineUnit { std::string name; Program program; };
 class Loader {
+    frontend::ImportEdges import_edges;
     std::vector<std::unique_ptr<Unit>> units;
     std::size_t bytes = 0, read_bytes = 0, edges = 0;
     std::unordered_map<std::string, std::size_t> paths;
@@ -106,7 +122,7 @@ public:
                 if (!index) {
                     if (fn.name!="main") fail(unit, "stable local scalar consumer requires main");
                     for (const auto& imp:p.imports)
-                        if (imp.selected_class || imp.selected_function)
+                        if (imp.selected_class || imp.selected_function || imp.selected_extension)
                             fail(unit, "stable local scalar profile requires direct module imports");
                     continue;
                 }
@@ -116,7 +132,8 @@ public:
                 unit.prefix=p.module+".";
             }
         }
-        if (units.front()->program.imports.empty()) {
+        for (std::size_t index = 0; index < units.size(); ++index) lower_extension_calls(index);
+        if (units.size() == 1) {
             auto root = std::move(units.front()->program);
             root.foreign_i64_granted = foreign_i64_granted;
             resolve_and_validate_program(root);
@@ -131,28 +148,32 @@ public:
         Program linked;
         linked.module = units.front()->program.module;
         linked.namespace_name = units.front()->program.namespace_name;
+        linked.linked_units = units.size();
         for (std::size_t index = 0; index < units.size(); ++index) {
             auto& unit = *units[index];
             // The current linker transports ordinary scalar/class/actor
             // declarations only. An inverted owner must never disappear
             // while imported source units are combined.
+            if (unit.program.protocol_guest)
+                fail(unit, "E_PROTOCOL_GUEST: a protocol guest main requires standalone source");
             if (!unit.program.inverted_structs.empty() || unit.program.inverted_main)
                 fail(unit, "DOP_INVERTED_CROSS_UNIT_UNSUPPORTED: linked inverted owner needs checked schema/owner identity");
             // A file-scoped `use namespace foo;` header is source metadata,
             // NOT `import namespace`, package federation, or a module wrapper.
-            // Admit it only for already-supported explicit file function imports.
-            // Nominal classes, actor state and type/package ownership still need
-            // verified namespace v2 linkage and must fail closed here.
+            // Admit it only for already-supported explicit file imports: functions,
+            // and the classes and structs of an imported file, whose identity is
+            // the file they are declared in. Actor state and type/package ownership
+            // still need verified namespace v2 linkage and must fail closed here.
             if (!unit.package_namespace && !unit.program.namespace_name.empty() &&
                     (!unit.program.module.empty() ||
-                     !unit.program.classes.empty() ||
+                     (index == 0 && !unit.program.classes.empty()) ||
                      !unit.program.actors.empty() ||
                      !unit.program.sum_types.empty() ||
                      !unit.program.contracts.empty() ||
                      !unit.program.conforms.empty() ||
                      !unit.program.type_only_declarations.empty() ||
                      !unit.program.type_constraint_descriptors.empty())) {
-                fail(unit, "NAMESPACE_FUNCTION_ONLY: linked source namespace supports only plain top-level fnc declarations");
+                fail(unit, "NAMESPACE_FUNCTION_ONLY: linked source namespace supports only plain top-level fnc, class and struct declarations");
             }
             if (!unit.program.type_only_declarations.empty() ||
                     !unit.program.type_constraint_descriptors.empty()) {
@@ -166,11 +187,20 @@ public:
             if (unit.functions.count("init")) fail(unit, "native module init hook requires initialization lowering");
             if (!unit.program.cooperative_loops.empty())
                 fail(unit, "native linked suspend functions require module continuation lowering");
-            if (index && !unit.program.actors.empty())
+            if (index && std::any_of(unit.program.actors.begin(), unit.program.actors.end(),
+                    [&](const ActorDecl& actor) {
+                        return unit.program.module.empty() || actor.ingress != ActorIngress::MailString ||
+                               !actor.claims_http_exchange || !actor.http_response;
+                    }))
                 fail(unit, "native imported actor declarations require typed module actor placement lowering");
             for (const auto& forwarder : unit.program.http_response_forwarders)
                 binding_name(unit, forwarder.name);
-            for (const auto& type : unit.program.sum_types) {
+            for (const auto& source_type : unit.program.sum_types) {
+                auto type = source_type;
+                if (!type.value_class.empty()) {
+                    type.value_class = class_type(unit, type.value_class);
+                    type.name = native_sum_name(type.kind, type.value_type, type.error_type, type.trap_error, type.value_class);
+                }
                 try { merge_native_sum_descriptor(linked.sum_types, type); }
                 catch (const std::runtime_error& error) { fail(unit, error.what()); }
             }
@@ -179,7 +209,7 @@ public:
                 fn.name = unit.prefix + fn.name;
                 // Keep public source members inside the linked unit. The
                 // separately selected stable scalar profile retains its ABI.
-                fn.native_internal = index && (!fn.exported ||
+                fn.native_internal = index && (!fn.exported || unit.inline_module ||
                     (unit.program.module_exported && !stable_local_scalar_modules));
                 linked.functions.push_back(std::move(fn));
             }
@@ -188,10 +218,14 @@ public:
                 for (const auto& name : cls.constructor_parameters) binding_name(unit, name);
                 for (auto& field : cls.fields) {
                     if (!field.class_name.empty()) field.class_name = class_type(unit, field.class_name);
+                    if (!field.shared_class.empty()) field.shared_class = class_type(unit, field.shared_class);
+                    if (!field.sum_type.empty()) field.sum_type = sum_type(unit, field.sum_type);
                     if (!field.array_record_class.empty()) field.array_record_class = class_type(unit, field.array_record_class);
                     expression(unit, field.initializer_expression.get());
                 }
                 cls.name = unit.prefix + cls.name;
+                if (!cls.constructor_check.empty())
+                    cls.constructor_check = unit.prefix + cls.constructor_check;
                 linked.classes.push_back(std::move(cls));
             }
             // Root actors may call statically imported scalar helpers. Their
@@ -201,6 +235,16 @@ public:
                 for (auto& field : actor.fields) {
                     binding_name(unit, field.name);
                     expression(unit, field.initializer.get());
+                }
+                std::function<void(ActorStateAction&)> qualify_state_action = [&](ActorStateAction& action) {
+                    expression(unit, action.expression.get());
+                    for (auto& child : action.then_actions) qualify_state_action(child);
+                    for (auto& child : action.else_actions) qualify_state_action(child);
+                };
+                for (auto& guard : actor.state_guards) {
+                    if (!guard.result_binding.empty()) binding_name(unit, guard.result_binding);
+                    for (auto& action : guard.actions) qualify_state_action(action);
+                    expression(unit, guard.result.get());
                 }
                 for (auto& header : actor.http_header_writes) {
                     expression(unit, header.name.get());
@@ -213,15 +257,142 @@ public:
                     expression(unit, actor.http_response->body.get());
                 }
                 qualify_function(unit, actor.on_message);
+                if (actor.http_response && !unit.program.module.empty())
+                    actor.qualified_http_name = unit.program.module + "." + actor.name;
+                if (index) actor.name = unit.prefix + actor.name;
+                if (actor.on_start) qualify_function(unit, *actor.on_start);
                 linked.actors.push_back(std::move(actor));
             }
         }
         resolve_and_validate_program(linked);
+        for (const auto& warning : frontend::import_cycle_warnings(import_edges))
+            std::cerr << warning << '\n';
         return linked;
     }
 private:
     [[noreturn]] static void fail(const Unit& unit, const std::string& reason) {
         throw std::runtime_error(unit.path.string() + ": " + reason);
+    }
+    // The class that `name` means in `unit`, or null. Visibility and
+    // construction rights are checked by class_type.
+    const ClassDecl* class_declaration(const Unit& unit, const std::string& name) const {
+        const auto find = [](const Unit& target, const std::string& wanted) -> const ClassDecl* {
+            for (const auto& cls : target.program.classes)
+                if (cls.name == wanted) return &cls;
+            return nullptr;
+        };
+        const auto imported = unit.class_imports.find(name);
+        if (imported != unit.class_imports.end())
+            return find(*units[imported->second.first], imported->second.second);
+        if (const auto* own = find(unit, name)) return own;
+        const auto dot = name.rfind('.');
+        const auto dependency = dot == std::string::npos
+            ? unit.dependencies.end() : unit.dependencies.find(name.substr(0, dot));
+        return dependency == unit.dependencies.end()
+            ? nullptr : find(*units[dependency->second], name.substr(dot + 1));
+    }
+    // Every file is loaded, so imported declarations can type a receiver.
+    void lower_extension_calls(std::size_t index) {
+        auto& unit = *units[index];
+        if (!unit.program.scalar_extensions.deferred) return;
+        scalar_extensions::Imports visible;
+        const auto see_class = [&](const Unit& target, const std::string& local, const std::string& name) {
+            for (const auto& cls : target.program.classes)
+                if (cls.name == name) visible.classes.emplace(local, &cls);
+            for (const auto& fn : target.program.functions)
+                if (fn.method_owner == name && fn.name.rfind(name + ".", 0) == 0)
+                    visible.functions[local + fn.name.substr(name.size())].push_back(&fn);
+        };
+        const auto see_function = [&](const Unit& target, const std::string& local, const std::string& name) {
+            for (const auto& fn : target.program.functions)
+                if (fn.name == name && fn.method_owner.empty()) visible.functions[local].push_back(&fn);
+            for (const auto& sum : target.program.sum_types)
+                if (sum.value_class.empty()) visible.sums.push_back(sum);
+        };
+        std::unordered_map<const void*, const Unit*> declared_in;
+        for (const auto& other : units) {
+            for (const auto& cls : other->program.classes) declared_in.emplace(&cls, other.get());
+            for (const auto& fn : other->program.functions) {
+                declared_in.emplace(&fn, other.get());
+                if (fn.method_owner.empty()) continue;
+                if (const auto* cls = class_declaration(*other, fn.method_owner))
+                    visible.methods[cls].push_back(&fn);
+            }
+        }
+        // Files with the same `use namespace` header own each other's types.
+        for (const auto& [name, extension] : unit.program.scalar_extensions.declared) {
+            const auto& self = scalar_extensions::declaration(unit.program, name)->parameters.front();
+            const auto* cls = self.class_name.empty() ? nullptr : class_declaration(unit, self.class_name);
+            if (cls && !unit.program.namespace_name.empty() &&
+                    declared_in.at(cls)->program.namespace_name == unit.program.namespace_name)
+                fail(unit, "E_EXTENSION_OWNED: " + std::string(cls->is_struct ? "struct" : "class") + " '" +
+                     self.class_name + "' is declared in this file's own namespace '" +
+                     unit.program.namespace_name + "' at byte " + std::to_string(extension.offset));
+        }
+        visible.foreign_class = [&](const void* declaration, const std::string& name) {
+            const auto found = declared_in.find(declaration);
+            return found == declared_in.end() ? nullptr : class_declaration(*found->second, name);
+        };
+        for (const auto& [local, source] : unit.function_imports)
+            see_function(*units[source.first], local, source.second);
+        for (const auto& [local, source] : unit.class_imports)
+            see_class(*units[source.first], local, source.second);
+        for (const auto& [local, dependency] : unit.dependencies) {
+            const auto& target = *units[dependency];
+            for (const auto& [name, arities] : target.functions) see_function(target, local + "." + name, name);
+            for (const auto& [name, extension] : target.program.scalar_extensions.declared)
+                see_function(target, local + "." + name, scalar_extensions::function_name(name));
+            for (const auto& name : target.classes) see_class(target, local + "." + name, name);
+        }
+        for (const auto& imported : unit.extension_imports) {
+            const auto method = scalar_extensions::function_name(imported.method);
+            // Source cannot spell this name, so it only links the lowered call.
+            const auto call_name = "$import" + std::to_string(imported.unit) + method;
+            const auto& source = *units[imported.unit];
+            const auto* fn = scalar_extensions::declaration(source.program, imported.method);
+            visible.extensions[imported.local_name].push_back(
+                {call_name, fn, class_declaration(source, fn->parameters.front().class_name), imported.offset});
+            unit.function_imports.emplace(call_name, std::make_pair(imported.unit, method));
+        }
+        try {
+            scalar_extensions::CallLowering(unit.program, unit.program.sum_types, std::move(visible)).run();
+        } catch (const std::exception& error) {
+            if (index == 0) throw;
+            fail(unit, error.what());
+        }
+        unit.program.scalar_extensions.deferred = false;
+    }
+    void import_extension(Unit& current, const ModuleImport& imported, std::size_t selected) {
+        const auto& target = *units[selected];
+        const auto& name = imported.selected_module;
+        const auto reject = [&](const std::string& reason) {
+            fail(current, reason + " at byte " + std::to_string(imported.offset));
+        };
+        const auto found = target.program.scalar_extensions.declared.find(name);
+        if (found == target.program.scalar_extensions.declared.end()) {
+            if (target.functions.count(name) || target.classes.count(name))
+                reject("E_IMPORT_KIND: '" + name + "' is not an extension method");
+            reject("E_UNBOUND: imported file declares no extension method '" + name + "'");
+        }
+        if (!found->second.exported) reject("E_PRIVATE: extension method '" + name + "' is not pub");
+        const auto receiver = [&](std::size_t unit, const std::string& method) -> const Parameter& {
+            return scalar_extensions::declaration(units[unit]->program, method)->parameters.front();
+        };
+        const auto& self = receiver(selected, name);
+        current.extension_imports.push_back({imported.local_name, selected, name, imported.offset});
+        // Class receivers are compared once every file is loaded.
+        if (!self.class_name.empty()) return;
+        // Checked again for the local name, which may be an alias.
+        const auto shadowing = scalar_extensions::shadowing_error(self.scalar_type, imported.local_name);
+        if (!shadowing.empty()) reject(shadowing);
+        for (std::size_t i = 0; i + 1 < current.extension_imports.size(); ++i) {
+            const auto& other = current.extension_imports[i];
+            const auto& formal = receiver(other.unit, other.method);
+            if (other.local_name == imported.local_name && formal.class_name.empty() &&
+                    formal.scalar_type == self.scalar_type)
+                reject("E_DUPLICATE: extension method '" + imported.local_name + "' on " +
+                       scalar_extensions::type_name(self.scalar_type) + " is imported twice");
+        }
     }
     static bool same_file(SourceIdentity left, SourceIdentity right) {
         return left.valid && right.valid && left.device == right.device && left.inode == right.inode;
@@ -237,32 +408,58 @@ private:
         require_valid_source_utf8(text);
         if (text.find("// ores:") != std::string::npos)
             throw std::runtime_error(path.string() + ": native target admission unsupported: ores environment headers require compiler verification");
-        const auto index = units.size();
         auto unit = std::make_unique<Unit>();
         unit->path = std::move(path); unit->identity = identity;
-        unit->prefix = index ? "__ores_module_" + std::to_string(index) + "." : "";
         unit->compiler_owned_library = compiler_owned_library;
         if (package_graph && !compiler_owned_library) {
             package_graph->require_source(unit->path);
-            if (index) unit->package_namespace = package_graph->namespace_for(unit->path);
+            if (!units.empty()) unit->package_namespace = package_graph->namespace_for(unit->path);
         }
         unit->compiler_library_tier = compiler_library_tier;
         unit->admitted_core_provider_bits = admitted_core_provider_bits;
         // Compiler-owned core sources are not guest-authored and retain
         // their existing syntactic contract; project sources share the
         // selected version across the resolved import graph.
-        try { unit->program = parse_unresolved_program(
-            text, owned, scalar_loop, false,
-            unit->compiler_owned_library ? 0 : language_version,
-            /*relative_import_unit=*/index != 0, unit->package_namespace.has_value()); }
-        catch (const std::exception& error) {
-            // Preserve historical diagnostics for a standalone entry unit.
-            if (!index) throw;
-            fail(*unit, error.what());
+        InlineModules inline_modules;
+        std::vector<InlineUnit> inline_units;
+        const bool admits_inline = !compiler_owned_library && !owned && !scalar_loop &&
+            !stable_local_scalar_modules;
+        for (;;) {
+            try { unit->program = parse_unresolved_program(
+                text, owned, scalar_loop, false,
+                unit->compiler_owned_library ? 0 : language_version,
+                /*relative_import_unit=*/!units.empty(),
+                /*legacy_source=*/unit->path.extension() == ".ores",
+                unit->package_namespace.has_value(),
+                admits_inline ? &inline_modules : nullptr); }
+            catch (const std::exception& error) {
+                // Preserve historical diagnostics for a standalone entry unit.
+                if (units.empty()) throw;
+                fail(*unit, error.what());
+            }
+            if (!inline_modules.leading) break;
+            const auto name = unit->program.module;
+            if (std::find(inline_modules.bound.begin(), inline_modules.bound.end(), name) !=
+                    inline_modules.bound.end())
+                fail(*unit, "duplicate module '" + name + "'");
+            if (units.size() + inline_units.size() + 1 >= max_units)
+                throw std::runtime_error("native import graph exceeds 128 source files");
+            inline_units.push_back({name, std::move(unit->program)});
+            inline_modules.bound.push_back(name);
+            // Blank the module but keep its line breaks, so later errors still
+            // point at the right byte and line of the file.
+            for (auto at = inline_modules.leading->begin; at < inline_modules.leading->end; ++at)
+                if (text[at] != '\n' && text[at] != '\r') text[at] = ' ';
         }
         if (unit->package_namespace &&
                 (unit->program.namespace_name != *unit->package_namespace || !unit->program.module_exported))
             fail(*unit, "E_PACKAGE_NAMESPACE: exported module requires its declared namespace and public module");
+        return admit(std::move(unit), depth, std::move(inline_units));
+    }
+    std::size_t admit(std::unique_ptr<Unit> unit, std::size_t depth,
+                      std::vector<InlineUnit> inline_units) {
+        const auto index = units.size();
+        unit->prefix = index ? "__ores_module_" + std::to_string(index) + "." : "";
         if (unit->compiler_owned_library) {
             unit->core_closure =
                 frontend::infer_core_closure_requirements(unit->program);
@@ -278,6 +475,9 @@ private:
             auto& arities = unit->functions[fn.name];
             arities.emplace(fn.parameters.size(), fn.exported);
         }
+        for (const auto& [name, extension] : unit->program.scalar_extensions.declared)
+            for (auto& arity : unit->functions.at(scalar_extensions::function_name(name)))
+                arity.second = extension.exported;
         for (const auto& forwarder : unit->program.http_response_forwarders) {
             if (unit->functions.count(forwarder.name) ||
                     !unit->http_response_forwarders.emplace(forwarder.name, &forwarder).second)
@@ -292,9 +492,20 @@ private:
             unit->classes.insert(cls.name); unit->class_exports.emplace(cls.name, cls.exported);
             unit->constructor_exports.emplace(cls.name, !cls.explicit_constructor || cls.constructor_exported);
         }
-        paths.emplace(unit->path.string(), index);
+        if (!unit->inline_module) paths.emplace(unit->path.string(), index);
         units.push_back(std::move(unit));
         auto& current = *units[index];
+        for (std::size_t at = 0; at < inline_units.size(); ++at) {
+            auto part = std::make_unique<Unit>();
+            part->path = current.path;
+            part->inline_module = true;
+            part->program = std::move(inline_units[at].program);
+            // A module can use the modules above it in the file.
+            for (std::size_t above = 0; above < at; ++above)
+                part->dependencies.emplace(inline_units[above].name,
+                                           current.dependencies.at(inline_units[above].name));
+            current.dependencies.emplace(inline_units[at].name, admit(std::move(part), depth, {}));
+        }
         if (!current.program.imports.empty() && scalar_loop)
             fail(current, "experimental scalar-loop compilation does not admit module imports");
         for (const auto& imported : current.program.imports) {
@@ -536,10 +747,23 @@ private:
             if (imported.package_selector &&
                     (!selected_namespace || target.program.namespace_name != *selected_namespace || !target.program.module_exported))
                 fail(current, "E_PACKAGE_NAMESPACE: selected module's physical source does not own the exported namespace");
-            if (target.program.module_exported && (imported.selected_function || imported.selected_class))
+            if (target.program.module_exported &&
+                    (imported.selected_function || imported.selected_class || imported.selected_extension))
                 fail(current, "public module members require a qualified module import");
+            if (!current.compiler_owned_library && !target.compiler_owned_library)
+                import_edges[current.path.generic_string()].insert(target.path.generic_string());
+            if (imported.selected_extension) {
+                import_extension(current, imported, selected);
+                continue;
+            }
             if (imported.selected_function) {
                 const auto found = target.functions.find(imported.selected_module);
+                const auto extension = target.program.scalar_extensions.declared.find(imported.selected_module);
+                if (extension != target.program.scalar_extensions.declared.end() && extension->second.exported)
+                    fail(current, "E_IMPORT_KIND: '" + imported.selected_module +
+                        "' is an extension method; use 'import extension " + imported.selected_module + "'");
+                if (found == target.functions.end() && target.classes.count(imported.selected_module))
+                    fail(current, "E_IMPORT_KIND: '" + imported.selected_module + "' is not a function");
                 bool exported = false;
                 if (found != target.functions.end())
                     for (const auto& arity : found->second) exported = exported || arity.second;
@@ -551,10 +775,34 @@ private:
                 continue;
             }
             if (imported.selected_class) {
+                const auto& name = imported.selected_module;
+                const auto declared = std::find_if(target.program.classes.begin(), target.program.classes.end(),
+                    [&](const ClassDecl& cls) { return cls.name == name; });
+                const bool is_struct = declared != target.program.classes.end() && declared->is_struct;
+                if (imported.selected_struct != is_struct && declared != target.program.classes.end())
+                    fail(current, "E_IMPORT_KIND: '" + name + "' is a " + (is_struct ? "struct" : "class") +
+                        "; use 'import " + (is_struct ? "type " : "class ") + name + "'");
+                if (imported.selected_struct && !is_struct)
+                    fail(current, (target.functions.count(name) ? "E_IMPORT_KIND: '" + name + "' is not a struct"
+                        : "E_UNBOUND: imported file declares no struct '" + name + "'"));
+                if (is_struct && !declared->exported)
+                    fail(current, "E_PRIVATE: struct '" + name + "' is not pub");
                 const auto cls = target.class_exports.find(imported.selected_module);
                 if (cls == target.class_exports.end() || !cls->second)
                     fail(current, "unknown or private imported class '" + imported.selected_module + "'");
                 current.class_imports.emplace(imported.local_name, std::make_pair(selected, imported.selected_module));
+            } else if (imported.namespace_file) {
+                // A file without a `use namespace` header takes the selected name.
+                const auto reject = [&](const std::string& reason) {
+                    fail(current, reason + " at byte " + std::to_string(imported.offset));
+                };
+                if (!target.program.module.empty())
+                    reject("E_IMPORT_KIND: imported file declares module '" + target.program.module +
+                           "', not a namespace; use 'import module " + target.program.module + "'");
+                if (!target.program.namespace_name.empty() &&
+                        target.program.namespace_name != imported.selected_module)
+                    reject("E_UNBOUND: imported file declares namespace '" + target.program.namespace_name +
+                           "', not '" + imported.selected_module + "'");
             } else if (target.program.module != imported.selected_module)
                 fail(current, "imported file does not declare selected module '" + imported.selected_module + "'");
             if (!imported.selected_class)
@@ -570,10 +818,19 @@ private:
         }
         return index;
     }
+    // A module name may itself contain dots, so its longest binding owns the member.
+    static std::size_t module_dot(const Unit& unit, const std::string& name) {
+        for (auto dot = name.rfind('.'); dot != std::string::npos && dot != 0; dot = name.rfind('.', dot - 1))
+            if (unit.dependencies.count(name.substr(0, dot))) return dot;
+        return name.find('.');
+    }
     static void binding_name(const Unit& unit, const std::string& name) {
         if (unit.dependencies.count(name) || unit.class_imports.count(name) || unit.function_imports.count(name))
             fail(unit, "native module import binding cannot be shadowed: '" + name + "'");
     }
+    // Set only during qualification of a method body. Preserve lexical
+    // families until the receiver resolver checks scope, arity and loans.
+    std::unordered_set<std::string> lexical_methods;
     void resolve_http_response_forwarder(const Unit& unit, ActorHttpResponse& response) {
         if (response.forwarder.empty()) return;
         const auto dot = response.forwarder.find('.');
@@ -595,6 +852,11 @@ private:
         expression(unit, expr->condition.get(), lexical_names); expression(unit, expr->condition_lhs.get(), lexical_names); expression(unit, expr->condition_rhs.get(), lexical_names);
         expression(unit, expr->when_true.get(), lexical_names); expression(unit, expr->when_false.get(), lexical_names);
         for (auto& arg : expr->arguments) expression(unit, arg.get(), lexical_names);
+        if (expr->kind == Expression::Kind::ArrayConstruct) {
+            if (expr->name != "int" && expr->name != "String")
+                expr->name = class_type(unit, expr->name);
+            return;
+        }
         if (expr->kind == Expression::Kind::RecordConstruct) {
             expr->name = class_type(unit, expr->name, true);
             return;
@@ -613,8 +875,9 @@ private:
                     expr->left->name = class_type(unit, receiver);
             }
         }
-        if (expr->kind != Expression::Kind::Call) return;
-        const auto dot = expr->name.find('.');
+        if (expr->kind != Expression::Kind::Call || lexical_methods.count(expr->name) ||
+                expr->name == array_signatures::kCodepoints || expr->name.rfind(array_signatures::kLiteral, 0) == 0) return; // made by ArraySignatures.hpp
+        const auto dot = module_dot(unit, expr->name);
         const Unit* target = &unit;
         std::string member = expr->name;
         bool external = false;
@@ -628,12 +891,28 @@ private:
                 target = units[imported->second.first].get(); member = imported->second.second; external = true;
             }
         }
-        const auto function = target->functions.find(member);
+        auto function = target->functions.find(member);
+        // `Module.name(receiver, args)` also calls an extension.
+        if (dot != std::string::npos && function == target->functions.end()) {
+            const auto extension = target->functions.find(scalar_extensions::function_name(member));
+            if (extension != target->functions.end()) { function = extension; member = extension->first; }
+        }
+        if (!external && member == "to_string" && expr->arguments.size() == 1 &&
+                (function == target->functions.end() || !function->second.count(1))) {
+            if (std::any_of(expr->argument_names.begin(), expr->argument_names.end(),
+                            [](const std::string& name) { return !name.empty(); }))
+                fail(unit, "native to_string requires one positional argument");
+            expr->kind = Expression::Kind::ArrayCall;
+            expr->left = std::move(expr->arguments.front());
+            expr->arguments.clear(); expr->argument_names.clear();
+            return;
+        }
         if (function == target->functions.end() || !function->second.count(expr->arguments.size()))
-            fail(unit, "unknown function or wrong call arity '" + expr->name +
+            fail(unit, std::string(external && function == target->functions.end() ? "E_UNBOUND: " : "") +
+                "unknown function or wrong call arity '" + expr->name +
                 (function == target->functions.end() ? "': unknown function" : "': call arity mismatch"));
         if (external && !function->second.at(expr->arguments.size()))
-            fail(unit, "imported function is private: '" + expr->name + "'");
+            fail(unit, "E_PRIVATE: imported function is private: '" + expr->name + "'");
         expr->name = target->prefix + member;
     }
     std::string class_type(const Unit& unit, const std::string& name, bool constructing = false) {
@@ -645,7 +924,7 @@ private:
             return target.prefix + imported->second.second;
         }
         if (unit.classes.count(name)) return unit.prefix + name;
-        const auto dot = name.find('.');
+        const auto dot = module_dot(unit, name);
         if (dot == std::string::npos) return name;
         const auto dependency = unit.dependencies.find(name.substr(0, dot));
         if (dependency == unit.dependencies.end()) fail(unit, "unknown module in class type");
@@ -657,10 +936,19 @@ private:
             fail(unit, "private imported constructor is not accessible");
         return target.prefix + member->first;
     }
+    std::string sum_type(const Unit& unit, const std::string& name) {
+        const auto found = std::find_if(unit.program.sum_types.begin(), unit.program.sum_types.end(),
+            [&](const NativeSumType& type) { return type.name == name; });
+        if (found == unit.program.sum_types.end() || found->value_class.empty()) return name;
+        return native_sum_name(found->kind, found->value_type, found->error_type, found->trap_error,
+            class_type(unit, found->value_class));
+    }
     void local(const Unit& unit, LocalBinding& binding,
                const std::unordered_set<std::string>& lexical_names) {
         binding_name(unit, binding.name);
         if (!binding.class_name.empty()) binding.class_name = class_type(unit, binding.class_name, binding.new_class);
+        if (!binding.shared_class.empty()) binding.shared_class = class_type(unit, binding.shared_class);
+        if (!binding.sum_type.empty()) binding.sum_type = sum_type(unit, binding.sum_type);
         if (!binding.array_record_class.empty()) binding.array_record_class = class_type(unit, binding.array_record_class);
         expression(unit, binding.initializer.get(), lexical_names);
         for (auto& arg : binding.constructor_arguments) expression(unit, arg.get(), lexical_names);
@@ -690,10 +978,19 @@ private:
         std::unordered_set<std::string> lexical_names;
         for (const auto& parameter : fn.parameters) lexical_names.insert(parameter.name);
         if (!fn.return_class.empty()) fn.return_class = class_type(unit, fn.return_class);
-        if (!fn.method_owner.empty()) fn.method_owner = class_type(unit, fn.method_owner);
+        if (!fn.return_sum.empty()) fn.return_sum = sum_type(unit, fn.return_sum);
+        if (!fn.method_owner.empty()) {
+            for (const auto& cls : unit.program.classes)
+                if (cls.name == fn.method_owner)
+                    for (const auto& method : cls.methods) if (!method.static_member) lexical_methods.insert(method.name);
+            fn.method_owner = class_type(unit, fn.method_owner);
+        }
         for (auto& parameter : fn.parameters) {
             binding_name(unit, parameter.name);
             if (!parameter.class_name.empty()) parameter.class_name = class_type(unit, parameter.class_name);
+            if (!parameter.shared_class.empty()) parameter.shared_class = class_type(unit, parameter.shared_class);
+            if (!parameter.array_record_class.empty()) parameter.array_record_class = class_type(unit, parameter.array_record_class);
+            if (!parameter.sum_type.empty()) parameter.sum_type = sum_type(unit, parameter.sum_type);
         }
         for (auto& binding : fn.locals) {
             local(unit, binding, lexical_names);
@@ -711,6 +1008,7 @@ private:
         for (const auto& spawn : fn.actor_spawns) binding_name(unit, spawn.name);
         if (!fn.catch_binding.empty()) binding_name(unit, fn.catch_binding);
         expression(unit, fn.caught_throw_value.get(), lexical_names); expression(unit, fn.result.get(), lexical_names);
+        lexical_methods.clear();
     }
 };
 } // namespace

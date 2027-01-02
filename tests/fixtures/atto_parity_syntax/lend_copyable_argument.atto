@@ -1,0 +1,20 @@
+define class Cell as pub let int n = 5; end
+
+fnc number(int p): int { return p; }
+fnc size(String p): int { return p.length; }
+fnc has(Option<int> p): int { if p.is_some() do return 1; fi return 0; }
+fnc worked(Result<int, String> p): int { if p.is_ok() do return 1; fi return 0; }
+
+pub fnc main(): int {
+  val int n = 20;
+  val text = "abc";
+  val Option<int> some = Some(1);
+  val Result<int, String> ok = Ok(1);
+  val box = new Cell();
+  val int a = number(borrow! n) + number(borrow! box.n);
+  val b = size(borrow! text) + size(text);
+  val c = has(borrow! some) + has(some);
+  val d = worked(borrow! ok) + worked(p: borrow! ok);
+  stdio.println(a + b + c + d);
+  return 0;
+}

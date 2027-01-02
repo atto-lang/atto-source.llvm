@@ -4,7 +4,7 @@
   "modules": [
     "core/range",
     "core/cell",
-    "core/contracts",
+    "alloc/contracts",
     "core/num"
   ],
   "integer_width": 64,
@@ -28,7 +28,7 @@
     }
   },
   "contracts": {
-    "failure": "rt fail;trappable;never optimized out",
+    "failure": "throw! new Error;trappable;never optimized out",
     "eval": "single guest argument evaluation"
   },
   "fixtures": {

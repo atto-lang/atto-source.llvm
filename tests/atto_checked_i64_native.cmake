@@ -216,7 +216,7 @@ foreach(i RANGE 0 49)
       else()
         # Native traps must be observed: a generic nonzero exit or compiler
         # rejection cannot be mistaken for a real checked-overflow guest trap.
-        if(NOT "${observed}" MATCHES "^(Illegal instruction|Trace/breakpoint trap|Abort trap)$")
+        if(NOT "${observed}" MATCHES "^(Illegal instruction|Trace/breakpoint trap|Abort trap|SIGTRAP)$")
           message(FATAL_ERROR "overflow native guest did not trap ${id} ${opt}: ${observed}")
         endif()
         set(native_observed "\"overflow-trap\"")

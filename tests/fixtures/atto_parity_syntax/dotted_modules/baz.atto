@@ -1,0 +1,4 @@
+define module foo.bar.baz as
+  pub fnc twice(int n): int { return scale(n, 2); }
+  fnc scale(int n, int by): int { return n * by; }
+end

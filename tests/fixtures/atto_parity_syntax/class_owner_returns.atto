@@ -1,0 +1,52 @@
+define pub class Bag as
+  let mut Array<int> data = new Array<int>();
+  let int n = 0;
+  pub push(mut self)(int v): void { self.data.add(v); self.n = self.n + 1; return; }
+  pub size(): int { return self.data.size; }
+end
+define pub class Slot as
+  pub final int index;
+  pub final int generation;
+  pub constructor(int i, int g) { if i < -1 do throw! new Error("slot"); fi self.index = i; self.generation = g; }
+end
+fnc bag(int n): Bag { let mut Bag b = new Bag(); for (let int i = 0; i < n; set i <- i + 1) do b.push(i); done return b; }
+fnc choose(int n): Bag {
+  let mut Bag spare = bag(9);
+  if n == 0 do return new Bag(); fi
+  if n == 1 do return take! spare; fi
+  for (let int i = 0; i < 10; set i <- i + 1) do
+    let mut Bag local = bag(i);
+    if i == n do return local; fi
+    if i == 7 do
+      let mut Bag inner = bag(20);
+      inner.push(1);
+      return take! inner;
+    fi
+  done
+  return spare;
+}
+fnc find(int k): Slot {
+  if k < 0 do return new Slot(-1, 0); fi
+  for (let int i = 0; i < 5; set i <- i + 1) do
+    if i == k do return new Slot(i, i * 2); fi
+  done
+  return new Slot(-1, 1);
+}
+pub fnc main(): int {
+  let Bag a = choose(0);
+  let Bag b = choose(1);
+  let Bag c = choose(3);
+  let Bag d = choose(100);
+  if a.size() != 0 || b.size() != 9 || c.size() != 3 || d.size() != 21 do return 1; fi
+  let Slot s = find(3);
+  let Slot t = find(-4);
+  let Slot u = find(9);
+  if s.index != 3 || s.generation != 6 || t.index != -1 || t.generation != 0 || u.generation != 1 do return 2; fi
+  let int all = 0;
+  for (let int i = 0; i < 3000; set i <- i + 1) do
+    let Bag x = choose(Integer.rem(i, 12));
+    set all <- all + x.size();
+  done
+  if all != 30000 do stdio.println(all); return 3; fi
+  return 42;
+}

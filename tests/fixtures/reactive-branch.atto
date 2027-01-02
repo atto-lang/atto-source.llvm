@@ -1,0 +1,23 @@
+pub fnc main(): int {
+    const mode = Signal<int>(0);
+    const reader = mode.read_only();
+    const enabled = Computed<bool>(|| -> reader.get() eq 0);
+    const primary = Signal<int>(10);
+    const fallback = Signal<int>(9223372036854775807);
+    const left = Computed<int>(|| -> primary.get() * 2);
+    const right = Computed<int>(|| -> fallback.get() * 3);
+    const selected = Computed<int>(|| -> {
+        if enabled.get() then
+            return left.get();
+        fi
+        return right.get();
+    });
+    const result = Signal<int>(0);
+    const sync = Effect(|| -> { result.set(selected.get()); });
+    batch(|| -> {
+        primary.set(9223372036854775807);
+        mode.set(1);
+        fallback.set(14);
+    });
+    return result.get();
+}

@@ -9,7 +9,7 @@ or allocation-domain transfer implementation.
 - `rt borrow x` creates a scoped read-only loan; no allocation or object copy.
 - `rt mut borrow x` creates an exclusive scoped mutable loan. Borrow conflicts,
   owner capability, escape, cancellation and suspension rules still apply.
-- `rt share x` shares only values already approved by the existing copyable
+- `share! x` shares only values already approved by the existing copyable
   handle rules. It does not turn move-only object graphs into aliases.
 - `rt mut share x` retains a **builtin `SharedMutex<T>` handle only**.
   This operation neither clones `T` nor yields a `borrow mut T`.

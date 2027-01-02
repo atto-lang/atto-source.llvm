@@ -6,6 +6,8 @@
 //! This is a subset compiler: every construct outside the admitted subset is
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod machine_v1;
 pub mod ast;
 /// Pure bounded typed-IR DATA send-effect closure, shared with peer frontend.
 pub mod actor_send_effect_graph;
@@ -15,17 +17,25 @@ pub mod check;
 /// Staged typed V2 call planning; not yet connected to executable lowering.
 pub mod call_presence_v2;
 pub mod diag;
+pub mod event_sourced;
 pub mod directed_pipe;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
+pub mod primitive_spelling;
+pub mod regex_pattern_v1;
+pub mod reactive_plan;
 /// Declaration-only architecture metadata preview; not executable admission.
 pub mod architecture_metadata_v1;
 pub mod parser;
+/// File-local modules, plain or dotted, flattened before parsing.
+pub mod module_lower;
+mod module_names;
 mod contextual_ir;
 mod contextual_specialization;
 mod struct_value_guest;
 pub mod constructor_delegation_rank;
+pub mod constructor_resources;
 mod array_slot_guest;
 mod native_scalar_c;
 mod physical_layout;
@@ -71,6 +81,12 @@ pub fn compile_physical_placement_c(source:&str)->Result<String,Diagnostic>{
     physical_placement::compile(source)
 }
 
+/// The checked program that [`compile`] lowers to Wasm, for other backends.
+/// Warnings go to stderr, as in [`compile`].
+pub fn check_source(source: &str) -> Result<check::TProgram, Diagnostic> {
+    check_observed(source, false, false, publish_binding_warnings)
+}
+
 fn publish_binding_warnings(warnings: &[Diagnostic]) {
     for warning in warnings {
         eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col, warning.code, warning.message);
@@ -78,6 +94,49 @@ fn publish_binding_warnings(warnings: &[Diagnostic]) {
 }
 
 fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8>, Diagnostic> {
+    compile_observed(source, native_c, isolated, publish_binding_warnings)
+}
+
+/// Compile the selected Wasm profile, delivering only committed parser warnings.
+pub fn compile_with_warnings(source: &str, isolated: bool, observe: impl FnMut(&[Diagnostic]))
+    -> Result<Vec<u8>, Diagnostic>
+{
+    compile_observed(source, false, isolated, observe)
+}
+
+fn check_struct_tokens(toks: Vec<lexer::Token>) -> Result<check::TProgram, Diagnostic> {
+    let pos = toks[0].pos;
+    let program = struct_value_guest::lower(toks)?;
+    let typed = check::check(&program)?;
+    if typed.heap || typed.strings || !typed.actors.is_empty()
+        || !typed.generators.is_empty() || !typed.globals.is_empty() {
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+            "scalar struct lowering must not allocate or use actor/generator/global state"));
+    }
+    Ok(typed)
+}
+
+fn compile_observed(source: &str, native_c: bool, isolated: bool, observe: impl FnMut(&[Diagnostic]))
+    -> Result<Vec<u8>, Diagnostic>
+{
+    let typed = check_observed(source, native_c, isolated, observe)?;
+    if native_c { return native_scalar_c::emit(&typed).map(String::into_bytes); }
+    let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };
+    if bytes.len() > wasm::MAX_OUTPUT {
+        return Err(Diagnostic::new(
+            Pos { line: 1, col: 1 },
+            "E_OUTPUT_LIMIT",
+            "generated module exceeds 1 MiB",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Parse and check `source` for one profile. `native_c` admits only attached
+/// scalar structs.
+fn check_observed(source: &str, native_c: bool, isolated: bool, mut observe: impl FnMut(&[Diagnostic]))
+    -> Result<check::TProgram, Diagnostic>
+{
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -85,26 +144,39 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes"),
         ));
     }
-    let toks = lexer::lex(source)?;
+    let toks = reactive_plan::lex_for_dispatch(source)?;
+    if reactive_plan::uses_signals(&toks) {
+        if native_c || isolated { return Err(Diagnostic::new(toks[0].pos, "E_REACTIVE_PROFILE", "browser profile required")); }
+        let scalar = reactive_plan::scalar_body(source).map_err(|e| Diagnostic::new(toks[0].pos, "E_REACTIVE_INT", e))?;
+        return check_source(&scalar);
+    }
     if contextual_specialization::present(&toks) && (native_c || isolated) {
         return Err(Diagnostic::new(toks[0].pos, "E_CONTEXT_PROFILE", "contextual specialization is only implemented in the browser Wasm frontend profile"));
     }
     if contextual_specialization::present(&toks) {
-        let typed = contextual_specialization::checked_program(toks)?;
-        let bytes = wasm::emit(&typed);
-        if bytes.len() > wasm::MAX_OUTPUT {
-            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
-        }
-        return Ok(bytes);
+        return contextual_specialization::checked_program(toks);
     }
+    parser::Parser::check_named_stage_profile(&toks)?;
     if let Some(pos) = directed_pipe::unlowered_pos(&toks) {
         return Err(Diagnostic::new(pos, "E_UNSUPPORTED_CONTINUOUS_PIPE",
             "typed pipe/rpipe DATA graph is planned but no guest transport or PipeHandle exists"));
     }
+    let toks = module_lower::lower(toks)?;
     // Attached nominal struct syntax has its own target AST. Never route it
     // through identity-bearing class or structural shape lowering. Locate
     // top-level declaration headers using lexer tokens, not source text.
     let mut depth = 0usize;
+    // An attachment may precede its owner. An as/end owner may have no
+    // brace body at all, so do not wait for a closing brace to route it.
+    let word = |i: usize| match toks.get(i).map(|t| &t.tok) {
+        Some(lexer::Tok::Ident(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let member = if word(1) == Some("pub") { 2 } else { 1 };
+    if word(0) == Some("define") && ((word(1) == Some("struct") && word(3) == Some("as"))
+        || (matches!(word(member), Some("constructor" | "mtd")) && word(member + 1) == Some("on"))) {
+        return check_struct_tokens(toks);
+    }
     let mut pending_struct = None;
     for (i, token) in toks.iter().enumerate() {
         if depth == 0 && (matches!(toks.get(i..i.saturating_add(5)),
@@ -118,7 +190,7 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
                 Some([lexer::Token { tok: lexer::Tok::Ident(a), .. },
                       lexer::Token { tok: lexer::Tok::Ident(b), .. },
                       lexer::Token { tok: lexer::Tok::Ident(_), .. },
-                      lexer::Token { tok: lexer::Tok::LBrace, .. }])
+                      lexer::Token { tok: lexer::Tok::LBrace | lexer::Tok::Lt, .. }])
                     if a == "define" && b == "struct")) {
             pending_struct = Some(i);
         }
@@ -128,26 +200,13 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     if let Some(start) = pending_struct.take() {
-                        if matches!(toks.get(i+1).map(|t| &t.tok),
+                        if start == 0 || matches!(toks.get(i+1).map(|t| &t.tok),
                             Some(lexer::Tok::Ident(w)) if w == "with") {
                             if start != 0 {
                                 return Err(Diagnostic::new(toks[start].pos, "E_UNSUPPORTED",
                                     "attached struct execution requires leading file-local declarations"));
                             }
-                            let program = struct_value_guest::lower(toks.clone())?;
-                            let typed = check::check(&program)?;
-                            if typed.heap || typed.strings || !typed.actors.is_empty()
-                                || !typed.generators.is_empty() || !typed.globals.is_empty() {
-                                return Err(Diagnostic::new(toks[start].pos, "E_UNSUPPORTED",
-                                    "scalar struct lowering must not allocate or use actor/generator/global state"));
-                            }
-                            if native_c { return native_scalar_c::emit(&typed).map(String::into_bytes); }
-                            let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };
-                            if bytes.len() > wasm::MAX_OUTPUT {
-                                return Err(Diagnostic::new(toks[start].pos, "E_OUTPUT_LIMIT",
-                                    "generated module exceeds 1 MiB"));
-                            }
-                            return Ok(bytes);
+                            return check_struct_tokens(toks);
                         }
                     }
                 }
@@ -202,10 +261,10 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
     // mtd() names may try the full executable grammar first.
     let fixed_array = array_slot_guest::selected(&toks);
     let ordinary = if target && !explicit_target && !attached_actor_state {
-        let mut parser = parser::Parser::new(toks.clone());
+        let mut parser = parser::Parser::with_deferred_finals(toks.clone());
         if fixed_array { parser.enable_fixed_array_slots(); }
         let result = parser.parse_program().ok();
-        if result.is_some() { publish_binding_warnings(parser.warnings()); }
+        if result.is_some() { observe(parser.warnings()); }
         result
     } else { None };
     let program = if let Some(program) = ordinary {
@@ -220,26 +279,17 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
         return Err(Diagnostic::new(toks[0].pos, "E_UNSUPPORTED",
             "namespace-scoped actor declarations and mtd methods are syntax-only, not browser-lowered"));
     } else {
-        let mut parser = parser::Parser::new(toks);
+        let mut parser = parser::Parser::with_deferred_finals(toks);
         if fixed_array { parser.enable_fixed_array_slots(); }
         let result = parser.parse_program();
-        publish_binding_warnings(parser.warnings());
+        observe(parser.warnings());
         result?
     };
     let program = if fixed_array {
         if isolated { return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "fixed Array requires the ordinary browser guest heap")); }
         array_slot_guest::lower(program)?
     } else { program };
-    let typed = check::check(&program)?;
-    let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };
-    if bytes.len() > wasm::MAX_OUTPUT {
-        return Err(Diagnostic::new(
-            Pos { line: 1, col: 1 },
-            "E_OUTPUT_LIMIT",
-            "generated module exceeds 1 MiB",
-        ));
-    }
-    Ok(bytes)
+    check::check(&program)
 }
 
 /// Browser host ABI (`atto-playground` compiler contract v2). One instance is

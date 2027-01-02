@@ -1,0 +1,37 @@
+// Appended to stdlib/core/deploy_upgrade.atto of atto-common-source. Prints the
+// answers of upgrade_wait and upgrade_send in the form and order of
+// contracts/v1/hot-deploy/upgrade-wait-vectors-v1.txt.
+// The build of these tests takes only programs with an actor.
+define actor Unused as
+  receive(ActorMail<int> mail): void { }
+end
+fnc time_at(int index, int third): int {
+  if index == 0 do return -1; fi
+  if index == 1 do return 0; fi
+  if index == 2 do return 1; fi
+  if index == 3 do return third; fi
+  return 5;
+}
+pub susp fnc main(): int {
+  for (let int old_mail = -1; old_mail <= 2; set old_mail <- old_mail + 1) do
+    for (let int running = -1; running <= 2; set running <- running + 1) do
+      for (let int at = 0; at < 5; set at <- at + 1) do
+        for (let int until = 0; until < 4; set until <- until + 1) do
+          for (let int cancel = 0; cancel <= 1; set cancel <- cancel + 1) do
+            val elapsed = time_at(at, 4);
+            val limit = time_at(until, 5);
+            val answer = upgrade_wait(old_mail, running, elapsed, limit, cancel == 1);
+            stdio.println("wait " + to_string(old_mail) + " " + to_string(running) + " " + to_string(elapsed) + " " + to_string(limit) + " " + to_string(cancel) + " " + to_string(answer));
+          done
+        done
+      done
+    done
+  done
+  for (let int old_reads = 0; old_reads <= 1; set old_reads <- old_reads + 1) do
+    for (let int new_reads = 0; new_reads <= 1; set new_reads <- new_reads + 1) do
+      val answer = upgrade_send(old_reads == 1, new_reads == 1);
+      stdio.println("send " + to_string(old_reads) + " " + to_string(new_reads) + " " + to_string(answer));
+    done
+  done
+  return 0;
+}

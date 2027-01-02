@@ -9,6 +9,9 @@ description = "Checked AttoLang scalar frontend and direct LLVM IR native AOT bo
 [dependencies]
 atto-compiler-browser = { path = "frontend" }
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(atto_nominal_graph)"] }
+
 [[bin]]
 name = "atto-llvm"
 path = "src/main.rs"

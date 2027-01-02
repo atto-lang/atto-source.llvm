@@ -9,6 +9,11 @@ on:
       - '.github/workflows/llvm-cfg-receipt-budget.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: llvm-cfg-receipt-budget-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   budget:
     runs-on: ubuntu-24.04
@@ -28,7 +33,7 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/cpp/oreslang/backend/IndexCfgReceiptBudgetV1.hpp)" = e347c9e838b17da658137cb36af5004ef5aad73b
           test "$(git hash-object tests/index_cfg_receipt_budget_v1_test.cpp)" = 2e6aa0c75e33bb9b8e957e8d1cc188d37b526190
-          test "$(git hash-object src/main/cpp/oreslang/backend/LlvmCodegen.cpp)" = 2c8a1cbfdffb2a8ec2673ae78d424e62e43c7a6a
+          test "$(git hash-object src/main/cpp/oreslang/backend/LlvmCodegen.cpp)" = 78cc25ef1f9be841cb4d1576d1bbb4bb7f9fbf98
           test "$(git hash-object src/main/cpp/oreslang/frontend/IndexUnitPathV1.hpp)" = 88946647348be25494717a82b9da50ef7e621941
           c++ --version
           c++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/main/cpp/oreslang/backend tests/index_cfg_receipt_budget_v1_test.cpp -o "$RUNNER_TEMP/budget-opt"

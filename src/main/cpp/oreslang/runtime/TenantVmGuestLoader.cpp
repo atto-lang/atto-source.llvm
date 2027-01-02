@@ -1,5 +1,7 @@
 #include "oreslang/runtime/TenantVmGuestLoader.hpp"
+#include "oreslang/runtime/AttoElfWholeV1.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdint>
@@ -9,6 +11,7 @@
 #include <dlfcn.h>
 #include <climits>
 #include <fcntl.h>
+#include <iterator>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -176,7 +179,11 @@ LoadedGuest load_guest_library_checked(const std::string& path, const std::strin
     // The callback is invoked BEFORE any code is mapped or its module exports
     // resolved, and its result is not a guest bearer capability.
     if (verifier && !verifier(bytes.data(), bytes.size(), context)) {
-        out.error = "guest library signed admission rejected";
+        out.error = "guest library failed its admission check";
+        return out;
+    }
+    if (atto_elf_is_cut_short_v1(bytes.data(), bytes.size())) {
+        out.error = "guest library is cut short";
         return out;
     }
     std::string name;
@@ -199,7 +206,20 @@ LoadedGuest load_guest_library_checked(const std::string& path, const std::strin
         out.error = "guest library was built for another ABI version";
         return out;
     }
+    const auto* contract = static_cast<const AttoVmGuestContract*>(dlsym(handle, ATTO_VM_GUEST_CONTRACT_SYMBOL));
+    if (contract) {
+        if (dladdr(contract, &where) == 0 || !where.dli_fname || name != where.dli_fname) {
+            out.error = "guest library resolved to something other than the verified bytes";
+            return out;
+        }
+        if (contract->version != ATTO_VM_CONTRACT_VERSION) contract = nullptr; // it runs, and cannot be upgraded
+        else if (contract->kind_count != module->kind_count || !contract->kinds) {
+            out.error = "guest library has a contract that does not fit its module";
+            return out;
+        }
+    }
     out.module = module;
+    out.contract = contract;
     out.owner = owner;
     return out;
 }
@@ -208,6 +228,24 @@ LoadedGuest load_guest_library(const std::string& path, const std::string& expec
     // Backward-compatible ABI-v4 loader. It does NOT grant privileged I/O,
     // which must instead pass the mandatory signed admission and v5 gates.
     return load_guest_library_checked(path, expected, nullptr, nullptr);
+}
+
+namespace {
+// The library must hold the mark once, followed by the key. Two marks could disagree, so they are refused.
+bool carries_key(const std::uint8_t* bytes, std::size_t count, void* context) noexcept {
+    static constexpr std::uint8_t kMark[16] = {'A', 'T', 'T', 'O', '-', 'A', 'R', 'T', 'I', 'F', 'A', 'C', 'T', '-', '1', 0};
+    const auto& key = *static_cast<const GuestArtifactKey*>(context);
+    const std::uint8_t* const end = bytes + count;
+    const std::uint8_t* const at = std::search(bytes, end, std::begin(kMark), std::end(kMark));
+    if (static_cast<std::size_t>(end - at) < sizeof kMark + key.size()) return false;
+    if (std::search(at + 1, end, std::begin(kMark), std::end(kMark)) != end) return false;
+    return std::equal(key.begin(), key.end(), at + sizeof kMark);
+}
+} // namespace
+
+LoadedGuest load_guest_library_with_key(const std::string& path, const std::string& expected, const GuestArtifactKey& key) {
+    GuestArtifactKey wanted = key;
+    return load_guest_library_checked(path, expected, &carries_key, &wanted);
 }
 
 } // namespace oreslang::runtime::vm

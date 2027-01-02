@@ -48,7 +48,7 @@ def main():
         }, 42),
         ('private-class-storage', {
             'main.ores': 'import module Boxes from "./boxes"; pub fnc main():int{return Boxes.answer();}',
-            'boxes.ores': 'define module Boxes as define class LocalBox as pub let int value=42; end fnc read(borrow LocalBox b):int{return b.value;} pub fnc answer():int{let LocalBox b=new LocalBox();return read(rt borrow b);} end',
+            'boxes.ores': 'define module Boxes as define class Crate as pub let int value=42; end fnc read(borrow Crate b):int{return b.value;} pub fnc answer():int{let Crate b=new Crate();return read(rt borrow b);} end',
         }, 42),
         ('borrow-across-module', {
             'main.ores': 'import module Math from "./math"; pub fnc main():int{val n:int=40;return Math.add(rt borrow n);}',
@@ -202,8 +202,8 @@ def main():
         ('package-alias-required', "import pkg 'advanced-math'; pub fnc main():int{return 0;}", library, 'package namespace import requires explicit as alias'),
 
         ('namespace-pinned-unlinked', 'import namespace billing as pay from "checkout"; pub fnc main():int{return pay.answer();}', library, 'NAMESPACE_RUNTIME_BACKEND_UNSUPPORTED'),
-        ('namespace-traversal-selector', 'import namespace billing as pay from "../other"; pub fnc main():int{return 0;}', library, 'invalid native namespace package alias'),
-        ('namespace-empty-selector', 'import namespace billing as pay from ""; pub fnc main():int{return 0;}', library, 'namespace package selector'),
+        ('namespace-traversal-selector', 'import namespace billing as pay from "../other"; pub fnc main():int{return 0;}', library, 'cannot resolve native import'),
+        ('namespace-empty-selector', 'import namespace billing as pay from ""; pub fnc main():int{return 0;}', library, 'native namespace package selector is empty'),
         ('namespace-duplicate-local-alias', 'import namespace billing as pay from "+/"; import namespace other as pay from "checkout"; pub fnc main():int{return 0;}', library, 'duplicate imported namespace binding'),
         ('namespace-module-alias-collision', 'import module Lib as pay from "./lib"; import namespace billing as pay from "+/"; pub fnc main():int{return 0;}', library, 'duplicate imported namespace binding'),
         ('private-export', 'import module Lib from "./lib"; pub fnc main():int{return Lib.secret();}', library, 'imported function is private'),
@@ -387,6 +387,7 @@ def main():
             (directory/'lib.ores').write_text('define module Lib as pub fnc answer():int{return 7;} end')
             if project_root:
                 (directory/'.ores.pkg.toml').write_text('schema_version = "1"\n')
+            # Like Java, an extensionless import prefers .atto over a legacy .ores twin.
             result = run([a.compiler, str(directory/'main.atto')])
             if result.returncode or not result.stdout:
                 raise AssertionError((name, result.returncode, result.stderr))
@@ -426,12 +427,13 @@ def main():
             passed += 1
 
         if hasattr(os, 'link'):
-            directory = root/'atto-hardlink-ambiguous-twins'; directory.mkdir()
+            directory = root/'atto-hardlink-twins'; directory.mkdir()
             (directory/'main.atto').write_text(
                 'import module Lib from "./lib"; pub fnc main():int{return Lib.answer();}')
             (directory/'lib.atto').write_text(
                 'define module Lib as pub fnc answer():int{return 42;} end')
             os.link(directory/'lib.atto', directory/'lib.ores')
+            # As in Java, the .atto entry wins over its legacy .ores twin.
             result = run([a.compiler, str(directory/'main.atto')])
             if result.returncode or not result.stdout:
                 raise AssertionError(('atto hardlink canonical selection', result.returncode, result.stderr))

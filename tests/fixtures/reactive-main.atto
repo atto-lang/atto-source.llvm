@@ -1,0 +1,22 @@
+pub fnc main(): int {
+    const count = Signal<int>(10);
+
+    const reader = count.read_only();
+    const writer = count.write_only();
+
+    const doubled = Computed<int>(|| ->
+        reader.get() * 2
+    );
+
+    const result = Signal<int>(0);
+
+    const sync = Effect(|| -> {
+        result.set(doubled.get());
+    });
+
+    writer.set(20);
+
+    count.update(|n| -> n + 1);
+
+    return result.get();
+}

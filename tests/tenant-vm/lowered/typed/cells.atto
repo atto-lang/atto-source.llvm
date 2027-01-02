@@ -1,0 +1,34 @@
+// Gives back what it got, like echo.atto. The cases of Event share the places of their fields in a message.
+define enum Colour { Red, Green, Blue }
+define enum Place { Nowhere, At { x: int, name: String }, Near { name: String, sure: bool } }
+define enum Event {
+  Quiet,
+  Move { by: int, sure: bool },
+  Note { text: String },
+  Both { why: String, place: Place, times: int, colour: Colour, text: String }
+}
+define class Seen implements UnaryRequest<Seen> as
+  pub val Event event;
+  pub val int number;
+end
+fnc same_place(Place value): Place {
+  do match value over
+    on Nowhere -> { return Place.Nowhere; }
+    on At { x, name } -> { return Place.At { x: x, name: name }; }
+    on Near { name, sure } -> { return Place.Near { name: name, sure: sure }; }
+  end
+}
+fnc same_event(Event value): Event {
+  do match value over
+    on Quiet -> { return Event.Quiet; }
+    on Move { by, sure } -> { return Event.Move { by: by, sure: sure }; }
+    on Note { text } -> { return Event.Note { text: text }; }
+    on Both { why, place, times, colour, text } -> {
+      return Event.Both { why: why, place: same_place(place), times: times, colour: colour, text: text };
+    }
+  end
+}
+define unary actor Echo receives Seen sends Seen as
+  receive(ActorMail<Seen> mail): Seen { return new Seen(same_event(mail.value.event), mail.value.number); }
+end
+pub fnc main(): int { return 0; }

@@ -82,7 +82,7 @@ define module slice as
     if !valid_window(offset, 0, length); do return false; fi
     if count == 0; do return true; fi
     if offset >= length; do return false; fi
-    return count - 1 <= (length - 1 - offset) / stride;
+    return count - 1 <= Integer.div_trunc(length - 1 - offset, stride);
   }
 
   // Source candidate only: LLVM Array<int>.get_copy()
@@ -136,7 +136,7 @@ define module slice as
     if stride == -9223372036854775808; do
       return count == 1;
     fi
-    return count - 1 <= offset / -stride;
+    return count - 1 <= Integer.div_trunc(offset, -stride);
   }
 
 end

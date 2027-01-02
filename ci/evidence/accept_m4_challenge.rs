@@ -109,7 +109,7 @@ fn main(){
             return Err("wrong producer or exact head".into())
         }
         let tree=cmd(&["git","rev-parse","HEAD^{tree}"])?;
-        let fixture=cmd(&["sha256sum","fixtures/m4/shared_actor_counter.atto"])?;
+        let fixture=cmd(&["sha256sum","fixtures/m4/shared_actor_counter_v2.atto"])?;
         let fixture=fixture.split_whitespace().next().ok_or("missing fixture digest")?;
         if !sha(&tree,40)||!sha(fixture,64){return Err("invalid source hashes".into())}
         let now=SystemTime::now().duration_since(UNIX_EPOCH)

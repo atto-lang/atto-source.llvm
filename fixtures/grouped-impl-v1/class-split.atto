@@ -1,0 +1,24 @@
+// expect-exit: 20
+// Concrete class mtd calls compile through the same checked instance-method path.
+define class Counter as
+    int value: 10;
+end
+
+impl Counter as
+pub mtd get_value() -> int ::
+    self.value
+end
+
+end
+
+impl Counter as
+pub mtd double_value() -> int ::
+    self.get_value() * 2
+end
+
+end
+
+pub fnc main(): int {
+    val counter = new Counter();
+    return counter.double_value();
+}

@@ -125,13 +125,25 @@ for candidate in direct hardlink symlink; do
     if "$root/scripts/compile-aot.sh" "$source" "$output" > "$tmp/alias-$candidate.out" 2> "$tmp/alias-$candidate.err"; then
         echo "no-GC auditor $candidate alias was accepted" >&2; exit 1
     fi
-    expected='must not alias'
-    if [[ "$candidate" == symlink ]]; then expected='E_ARTIFACT_PUBLICATION: output must be absent or a regular non-symlink file'; fi
-    grep -Fq "$expected" "$tmp/alias-$candidate.err" || {
+    # A symlink to the auditor gets this message too: the driver compares identities
+    # before it refuses symlinks in general.
+    grep -Fq 'must not alias' "$tmp/alias-$candidate.err" || {
         echo "auditor $candidate alias rejected for wrong reason" >&2; exit 1;
     }
     [[ "$(sha256sum "$ORES_NO_GC_IR_AUDIT" | cut -d' ' -f1)" == "$auditor_sha" ]] || {
         echo "no-GC auditor changed via $candidate output alias" >&2; exit 1;
     }
 done
+# A symlink to any other file is refused as well, and its target stays unchanged.
+printf 'unrelated\n' > "$tmp/unrelated"
+ln -s -- "$tmp/unrelated" "$tmp/bin/unrelated-symlink"
+if "$root/scripts/compile-aot.sh" "$source" "$tmp/bin/unrelated-symlink" > "$tmp/symlink.out" 2> "$tmp/symlink.err"; then
+    echo 'symlink output was accepted' >&2; exit 1
+fi
+grep -Fq 'E_ARTIFACT_PUBLICATION: output must be absent or a regular non-symlink file' "$tmp/symlink.err" || {
+    echo 'symlink output rejected for wrong reason' >&2; exit 1;
+}
+[[ -L "$tmp/bin/unrelated-symlink" && "$(cat "$tmp/unrelated")" == unrelated ]] || {
+    echo 'refused symlink output was changed' >&2; exit 1;
+}
 printf '%s\n' 'HOST-PIPELINE-PASS|clang_o0=1|clang_o2=1|default_o2=1|invalid_settings=4|synthetic_auditor_checks=1|auditor_negative=1|auditor_alias_denials=3|guest_compiler=NOT_EXECUTED'

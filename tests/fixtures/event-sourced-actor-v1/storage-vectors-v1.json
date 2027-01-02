@@ -1,0 +1,182 @@
+{
+  "format": "atto-event-sourced-storage-v1",
+  "note": "int values, versions and epochs are decimal strings. Bytes are hex. Produced by the Java runtime; tests/event-sourced-storage-v1.test.mjs recomputes them from the specification.",
+  "schema": [
+    "CREATE TABLE command_v2_event_digests(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(tenant,actor,slot,version))",
+    "CREATE TABLE command_v2_event_types(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,schema INTEGER NOT NULL,type TEXT NOT NULL,PRIMARY KEY(tenant,actor,slot,schema))",
+    "CREATE TABLE command_v2_events(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,op_id TEXT NOT NULL,schema INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,version))",
+    "CREATE TABLE command_v2_heads(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(tenant,actor,slot))",
+    "CREATE TABLE command_v2_receipt_proofs(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op_id TEXT NOT NULL,events_digest TEXT NOT NULL,result_digest TEXT NOT NULL,PRIMARY KEY(tenant,actor,slot,op_id))",
+    "CREATE TABLE command_v2_receipts(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op_id TEXT NOT NULL,command_hash TEXT NOT NULL,first_version INTEGER NOT NULL,last_version INTEGER NOT NULL,event_count INTEGER NOT NULL,result_bytes BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,op_id))",
+    "CREATE TABLE fences(tenant TEXT NOT NULL,actor TEXT NOT NULL,epoch INTEGER NOT NULL,PRIMARY KEY(tenant,actor))",
+    "CREATE TRIGGER command_v2_event_digest_no_delete BEFORE DELETE ON command_v2_event_digests BEGIN SELECT RAISE(ABORT,'IMMUTABLE_EVENT_DIGEST'); END",
+    "CREATE TRIGGER command_v2_event_digest_no_update BEFORE UPDATE ON command_v2_event_digests BEGIN SELECT RAISE(ABORT,'IMMUTABLE_EVENT_DIGEST'); END",
+    "CREATE TRIGGER command_v2_event_type_no_delete BEFORE DELETE ON command_v2_event_types BEGIN SELECT RAISE(ABORT,'IMMUTABLE_EVENT_TYPE'); END",
+    "CREATE TRIGGER command_v2_event_type_no_update BEFORE UPDATE ON command_v2_event_types BEGIN SELECT RAISE(ABORT,'IMMUTABLE_EVENT_TYPE'); END",
+    "CREATE TRIGGER command_v2_immutable_delete BEFORE DELETE ON command_v2_receipts BEGIN SELECT RAISE(ABORT,'IMMUTABLE_COMMAND_RECEIPT'); END",
+    "CREATE TRIGGER command_v2_immutable_update BEFORE UPDATE ON command_v2_receipts BEGIN SELECT RAISE(ABORT,'IMMUTABLE_COMMAND_RECEIPT'); END",
+    "CREATE TRIGGER command_v2_receipt_proof_no_delete BEFORE DELETE ON command_v2_receipt_proofs BEGIN SELECT RAISE(ABORT,'IMMUTABLE_COMMAND_PROOF'); END",
+    "CREATE TRIGGER command_v2_receipt_proof_no_update BEFORE UPDATE ON command_v2_receipt_proofs BEGIN SELECT RAISE(ABORT,'IMMUTABLE_COMMAND_PROOF'); END"
+  ],
+  "values": [
+    {"type": "int", "value": "0", "encoding": "0000000000000000", "identity": "0000000000000000"},
+    {"type": "int", "value": "-1", "encoding": "ffffffffffffffff", "identity": "ffffffffffffffff"},
+    {"type": "int", "value": "-9223372036854775808", "encoding": "8000000000000000", "identity": "8000000000000000"},
+    {"type": "int", "value": "9223372036854775807", "encoding": "7fffffffffffffff", "identity": "7fffffffffffffff"},
+    {"type": "bool", "value": false, "encoding": "00", "identity": "00000004626f6f6c00"},
+    {"type": "bool", "value": true, "encoding": "01", "identity": "00000004626f6f6c01"},
+    {"type": "string", "value": "", "encoding": "00000000", "identity": "00000006737472696e6700000000"},
+    {"type": "string", "value": "a\u0000b", "encoding": "00000003610062", "identity": "00000006737472696e6700000003610062"},
+    {"type": "string", "value": "Zo\u00eb \ud83d\ude80", "encoding": "000000095a6fc3ab20f09f9a80", "identity": "00000006737472696e67000000095a6fc3ab20f09f9a80"},
+    {"type": "record\nbalance:int,closed:bool,owner:string\n", "value": {"fields": {"balance": "1050", "closed": true, "owner": "Ada"}}, "encoding": "000000000000041a0100000003416461", "identity": "0000002e7265636f7264207b62616c616e63653a696e742c636c6f7365643a626f6f6c2c6f776e65723a737472696e672c7d000000000000041a0100000003416461"},
+    {"type": "enum\nDeposited{amount:int}\nClosed{}\nRenamed{first:string,last:string}\n", "value": {"case": "Deposited", "fields": {"amount": "300"}}, "encoding": "00000001000000000000012c", "identity": "0000001b656e756d204465706f73697465647b616d6f756e743a696e742c7d000000000000012c"},
+    {"type": "enum\nDeposited{amount:int}\nClosed{}\nRenamed{first:string,last:string}\n", "value": {"case": "Closed", "fields": {}}, "encoding": "00000002", "identity": "0000000d656e756d20436c6f7365647b7d"},
+    {"type": "enum\nDeposited{amount:int}\nClosed{}\nRenamed{first:string,last:string}\n", "value": {"case": "Renamed", "fields": {"first": "Ada", "last": ""}}, "encoding": "000000030000000341646100000000", "identity": "00000027656e756d2052656e616d65647b66697273743a737472696e672c6c6173743a737472696e672c7d0000000341646100000000"}
+  ],
+  "invalid_bytes": [
+    {"type": "int", "bytes": "", "error": "CORRUPT_VALUE"},
+    {"type": "int", "bytes": "00000000000000", "error": "CORRUPT_VALUE"},
+    {"type": "int", "bytes": "000000000000000000", "error": "CORRUPT_VALUE"},
+    {"type": "bool", "bytes": "", "error": "CORRUPT_VALUE"},
+    {"type": "bool", "bytes": "02", "error": "CORRUPT_VALUE"},
+    {"type": "string", "bytes": "0000000261", "error": "CORRUPT_VALUE"},
+    {"type": "string", "bytes": "ffffffff", "error": "CORRUPT_VALUE"},
+    {"type": "string", "bytes": "00000001ff", "error": "CORRUPT_VALUE"},
+    {"type": "string", "bytes": "00000003eda080", "error": "CORRUPT_VALUE"},
+    {"type": "string", "bytes": "00000002c080", "error": "CORRUPT_VALUE"},
+    {"type": "string", "bytes": "000000016161", "error": "CORRUPT_VALUE"},
+    {"type": "record\nbalance:int,closed:bool,owner:string\n", "bytes": "000000000000041a01", "error": "CORRUPT_VALUE"},
+    {"type": "enum\nDeposited{amount:int}\nClosed{}\nRenamed{first:string,last:string}\n", "bytes": "00000000", "error": "UNKNOWN_CASE"},
+    {"type": "enum\nDeposited{amount:int}\nClosed{}\nRenamed{first:string,last:string}\n", "bytes": "00000004", "error": "UNKNOWN_CASE"},
+    {"type": "enum\nDeposited{amount:int}\nClosed{}\nRenamed{first:string,last:string}\n", "bytes": "0000000200", "error": "CORRUPT_VALUE"},
+    {"type": "enum\nDeposited{amount:int}\nClosed{}\nRenamed{first:string,last:string}\n", "bytes": "00000001", "error": "CORRUPT_VALUE"},
+    {"type": "enum\nDeposited{amount:int}\nClosed{}\nRenamed{first:string,last:string}\n", "bytes": "ffffffff", "error": "UNKNOWN_CASE"}
+  ],
+  "invalid_types": [
+    "",
+    "float",
+    "int\n",
+    "record\n\n",
+    "record\na:int",
+    "record\na:int,a:int\n",
+    "record\na:int,\n",
+    "record\na:record\n",
+    "record\n1a:int\n",
+    "enum\n",
+    "enum\nA\n",
+    "enum\nA{}\nA{}\n",
+    "enum\nA{}",
+    "enum\nA{ x:int}\n"
+  ],
+  "field_order": {"declared": ["line:string", "line1:int", "line_2:bool", "Line:int", "linex:int", "l:int"], "type": "record\nLine:int,l:int,line1:int,line:string,line_2:bool,linex:int\n"},
+  "type_changes": [
+    {"from": "int", "to": "int", "allowed": true},
+    {"from": "int", "to": "string", "allowed": false},
+    {"from": "record\nbalance:int,closed:bool,owner:string\n", "to": "record\nbalance:int,closed:bool,owner:string\n", "allowed": true},
+    {"from": "record\nbalance:int,closed:bool,owner:string\n", "to": "record\nbalance:int,closed:bool,owner:string,x:int\n", "allowed": false},
+    {"from": "enum\nA{x:int}\n", "to": "enum\nA{x:int}\nB{}\n", "allowed": true},
+    {"from": "enum\nA{x:int}\nB{}\n", "to": "enum\nA{x:int}\n", "allowed": false},
+    {"from": "enum\nA{x:int}\n", "to": "enum\nB{}\nA{x:int}\n", "allowed": false},
+    {"from": "enum\nA{x:int}\n", "to": "enum\nA{x:int,y:int}\n", "allowed": false},
+    {"from": "enum\nA{x:int}\n", "to": "enum\nA2{x:int}\n", "allowed": false}
+  ],
+  "streams": [
+    {
+      "name": "bank account with two owners",
+      "tenant": "tenant-a",
+      "actor": "account-42",
+      "slot": "BankAccount.account",
+      "state_type": "record\nbalance:int,closed:bool,owner:string\n",
+      "command_type": "enum\nOpen{owner:string}\nDeposit{amount:int}\nWithdraw{amount:int}\nClose{}\n",
+      "owners": [{"epoch": "1", "event_type": "enum\nOpened{owner:string}\nDeposited{amount:int}\nWithdrawn{amount:int}\nClosed{}\n", "replay_rules": "1111111111111111111111111111111111111111111111111111111111111111"}, {"epoch": "7", "event_type": "enum\nOpened{owner:string}\nDeposited{amount:int}\nWithdrawn{amount:int}\nClosed{}\n", "replay_rules": "1111111111111111111111111111111111111111111111111111111111111111"}],
+      "operations": [
+        {"epoch": "1", "operation_id": "op-1", "command": {"case": "Open", "fields": {"owner": "Zo\u00eb"}}, "status": "COMMITTED", "duplicate": false, "version": "1", "state": {"fields": {"balance": "0", "closed": false, "owner": "Zo\u00eb"}}},
+        {"epoch": "1", "operation_id": "op-2", "command": {"case": "Deposit", "fields": {"amount": "1000"}}, "status": "COMMITTED", "duplicate": false, "version": "2", "state": {"fields": {"balance": "1000", "closed": false, "owner": "Zo\u00eb"}}},
+        {"epoch": "1", "operation_id": "op-3", "command": {"case": "Withdraw", "fields": {"amount": "5000"}}, "status": "REFUSED", "duplicate": false, "version": "0", "state": null},
+        {"epoch": "1", "operation_id": "op-2", "command": {"case": "Deposit", "fields": {"amount": "1000"}}, "status": "COMMITTED", "duplicate": true, "version": "2", "state": {"fields": {"balance": "1000", "closed": false, "owner": "Zo\u00eb"}}},
+        {"epoch": "1", "operation_id": "op-2", "command": {"case": "Deposit", "fields": {"amount": "1001"}}, "status": "CONFLICT", "duplicate": false, "version": "0", "state": null},
+        {"epoch": "7", "operation_id": "op-4", "command": {"case": "Close", "fields": {}}, "status": "COMMITTED", "duplicate": false, "version": "4", "state": {"fields": {"balance": "0", "closed": true, "owner": "Zo\u00eb"}}},
+        {"epoch": "7", "operation_id": "op-1", "command": {"case": "Open", "fields": {"owner": "Zo\u00eb"}}, "status": "COMMITTED", "duplicate": true, "version": "1", "state": {"fields": {"balance": "0", "closed": false, "owner": "Zo\u00eb"}}}
+      ],
+      "rows": {
+        "command_v2_event_digests": [
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "version": "1", "digest": "1a45d78e7b2a22b3e8b9f4781fe5a51292f53419658521e4b614f2191f2a32b4"},
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "version": "2", "digest": "a10331ce7f8760a9cc9507d2f18c570857966e26cfe67a123dfd956f950e8bf7"},
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "version": "3", "digest": "86f8db6fea3ed946a89126b99ab64be7db61964bf7f468f14f636016690ebe66"},
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "version": "4", "digest": "9aa8b970b86640f417051e8585a7bd3d45c53606afa6eab13b4951e74057020c"}
+        ],
+        "command_v2_event_types": [
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "schema": "1", "type": "enum\nOpened{owner:string}\nDeposited{amount:int}\nWithdrawn{amount:int}\nClosed{}\n"}
+        ],
+        "command_v2_events": [
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "version": "1", "op_id": "op-1", "schema": "1", "payload": {"blob": "00000001000000045a6fc3ab"}},
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "version": "2", "op_id": "op-2", "schema": "1", "payload": {"blob": "0000000200000000000003e8"}},
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "version": "3", "op_id": "op-4", "schema": "1", "payload": {"blob": "0000000300000000000003e8"}},
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "version": "4", "op_id": "op-4", "schema": "1", "payload": {"blob": "00000004"}}
+        ],
+        "command_v2_heads": [
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "version": "4"}
+        ],
+        "command_v2_receipt_proofs": [
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "op_id": "op-1", "events_digest": "fdc256f09509d0ad1d21650dc1ee2ef479e70011f1ad05d182aec329c9a75b34", "result_digest": "72f123fa99803b95ea2a7750592c01e0bfdb53e673c33888ac8dcb1e3bc28a3e"},
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "op_id": "op-2", "events_digest": "1dfb563680df56be97fb294e2917d04a721c2ad16e3132bda08bd7fe40ebf143", "result_digest": "ba32c75097860c1679b5c71588b6b0f45bb65f9b53e45c446600467000effbe7"},
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "op_id": "op-4", "events_digest": "0dea535597a10058babd81a01edb72af12f3f5b3db75e0b86f72b81f1982ac0e", "result_digest": "bd27278fa6507e067519d285a5560db161e5a922eec2879efc26eab04ae240ac"}
+        ],
+        "command_v2_receipts": [
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "op_id": "op-1", "command_hash": "d44afc197506e9b18845502448cad330ac3f6da35c2b0c9950d63a52e55d6bd5", "first_version": "1", "last_version": "1", "event_count": "1", "result_bytes": {"blob": "000000000000000000000000045a6fc3abdfb214b12c5368ae0748f34e514d1401653503483565e48f9b4f08009d8139e71111111111111111111111111111111111111111111111111111111111111111"}},
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "op_id": "op-2", "command_hash": "8d9b14dcb8d49a92c09f7072d4aa25890dc1d027255d2766c7bc89ab4da226f2", "first_version": "2", "last_version": "2", "event_count": "1", "result_bytes": {"blob": "00000000000003e800000000045a6fc3abdfb214b12c5368ae0748f34e514d1401653503483565e48f9b4f08009d8139e71111111111111111111111111111111111111111111111111111111111111111"}},
+          {"tenant": "tenant-a", "actor": "account-42", "slot": "BankAccount.account", "op_id": "op-4", "command_hash": "77a21f20c57342df096a0b698fd0d5a99601eeebed5794da49295c7900044710", "first_version": "3", "last_version": "4", "event_count": "2", "result_bytes": {"blob": "000000000000000001000000045a6fc3abdfb214b12c5368ae0748f34e514d1401653503483565e48f9b4f08009d8139e71111111111111111111111111111111111111111111111111111111111111111"}}
+        ],
+        "fences": [
+          {"tenant": "tenant-a", "actor": "account-42", "epoch": "7"}
+        ]
+      }
+    },
+    {
+      "name": "event type gains a case",
+      "tenant": "tenant-a",
+      "actor": "counter-1",
+      "slot": "Counter.total",
+      "state_type": "int",
+      "command_type": "int",
+      "owners": [{"epoch": "1", "event_type": "enum\nAdded{amount:int}\n", "replay_rules": "1111111111111111111111111111111111111111111111111111111111111111"}, {"epoch": "2", "event_type": "enum\nAdded{amount:int}\nReset{}\n", "replay_rules": "2222222222222222222222222222222222222222222222222222222222222222"}],
+      "operations": [
+        {"epoch": "1", "operation_id": "add-5", "command": "5", "status": "COMMITTED", "duplicate": false, "version": "1", "state": "5"},
+        {"epoch": "2", "operation_id": "reset", "command": "0", "status": "COMMITTED", "duplicate": false, "version": "2", "state": "0"},
+        {"epoch": "2", "operation_id": "add-2", "command": "2", "status": "COMMITTED", "duplicate": false, "version": "3", "state": "2"}
+      ],
+      "rows": {
+        "command_v2_event_digests": [
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "version": "1", "digest": "6738bd3b5df1e4792dcc55dd1bcf76ecaed9f091665474a3404a27a3581f396e"},
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "version": "2", "digest": "9582d138c149e0d80be9237b207692ff2a0e5896903d312f828e505914c47b08"},
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "version": "3", "digest": "81e96a473cf0bcd10077f6feb024385e4d1f1a5c8787318f56d035892c78ff69"}
+        ],
+        "command_v2_event_types": [
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "schema": "1", "type": "enum\nAdded{amount:int}\n"},
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "schema": "2", "type": "enum\nAdded{amount:int}\nReset{}\n"}
+        ],
+        "command_v2_events": [
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "version": "1", "op_id": "add-5", "schema": "1", "payload": {"blob": "000000010000000000000005"}},
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "version": "2", "op_id": "reset", "schema": "2", "payload": {"blob": "00000002"}},
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "version": "3", "op_id": "add-2", "schema": "2", "payload": {"blob": "000000010000000000000002"}}
+        ],
+        "command_v2_heads": [
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "version": "3"}
+        ],
+        "command_v2_receipt_proofs": [
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "op_id": "add-5", "events_digest": "b8576969d25143f6cfd479d883f5ba0a43ee198cd2e34ab388e6e048f4b1db0d", "result_digest": "54ee94561242c0d572686e1b8c78ca305c109369859c5e8265aa26dc7acacde9"},
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "op_id": "reset", "events_digest": "c3708e99799cd0f099df07a9f21ba49f3d0db2c283890db362b9ebb2e6e6f776", "result_digest": "26a43eae70cf1f12e9e735e61e3731303993b41411905fb506f1faf75fc79ded"},
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "op_id": "add-2", "events_digest": "53282bf5935e53fbe0cf75549998affe8ef1a45a9ddc1d04c666bff176822caf", "result_digest": "eda6ec01cc592c56c7b69a477b34171fa29ebaeb960ab1369ba78f225cd940dc"}
+        ],
+        "command_v2_receipts": [
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "op_id": "add-5", "command_hash": "5dee4dd60ff8d0ba9900fe91e90e0dcf65f0570d42c431f727d0300dd70dc431", "first_version": "1", "last_version": "1", "event_count": "1", "result_bytes": {"blob": "00000000000000056da88c34ba124c41f977db66a4fc5c1a951708d285c81bb0d47c3206f4c27ca81111111111111111111111111111111111111111111111111111111111111111"}},
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "op_id": "reset", "command_hash": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc", "first_version": "2", "last_version": "2", "event_count": "1", "result_bytes": {"blob": "00000000000000006da88c34ba124c41f977db66a4fc5c1a951708d285c81bb0d47c3206f4c27ca82222222222222222222222222222222222222222222222222222222222222222"}},
+          {"tenant": "tenant-a", "actor": "counter-1", "slot": "Counter.total", "op_id": "add-2", "command_hash": "cd04a4754498e06db5a13c5f371f1f04ff6d2470f24aa9bd886540e5dce77f70", "first_version": "3", "last_version": "3", "event_count": "1", "result_bytes": {"blob": "00000000000000026da88c34ba124c41f977db66a4fc5c1a951708d285c81bb0d47c3206f4c27ca82222222222222222222222222222222222222222222222222222222222222222"}}
+        ],
+        "fences": [
+          {"tenant": "tenant-a", "actor": "counter-1", "epoch": "2"}
+        ]
+      }
+    }
+  ]
+}

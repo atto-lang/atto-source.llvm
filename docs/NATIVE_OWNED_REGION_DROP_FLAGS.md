@@ -37,8 +37,8 @@ slot reaches a distinct exit.
 
 This initial mechanism applies to a *primitive i64 moved by value*.
 It does not implement nontrivial class destructors, source-level class
-members with owning pointers, branch-local class constructors, general
-object ABI moves, typed exception unwinding, cancellation, or pinned
+members with owning pointers, branch-local constructors of classes that
+own arrays, general object ABI moves, typed exception unwinding, cancellation, or pinned
 continuation ownership. Those require per-field destructor functions,
 partial-init rollback, effect-aware CFG edges and frame-state flags,
 not simply more `llvm.lifetime.end` markers.

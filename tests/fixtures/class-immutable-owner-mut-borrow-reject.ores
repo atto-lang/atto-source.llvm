@@ -1,12 +1,12 @@
-define class Box as
+define class Crate as
   pub let int value = 1;
 end
-fnc mutate(borrow mut Box b): void {
+fnc mutate(borrow mut Crate b): void {
   b.value = 42;
   return;
 }
 pub fnc main(): int {
-  let Box b = new Box();
+  let Crate b = new Crate();
   mutate(rt mut borrow b);
   return b.value;
 }

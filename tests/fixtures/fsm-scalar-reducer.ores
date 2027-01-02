@@ -1,0 +1,89 @@
+// Bounded scalar-only flat FSM reducer, intentionally not an FSM keyword.
+// Scalar projection tests below cover versions/effect identifiers but NOT\n// transactional version commits, effect outboxes, ECS or state loans.
+// 0=idle, 1=running, 2=done; events 0=start,1=tick,2=finish,3=reset.
+// -1=Rejected (distinct from accepted self-transition to state 1).
+fnc tick_state(int ticks): int {
+    if (ticks eq 0) { return 1; } fi
+    if (ticks eq 1) { return 1; } fi
+    if (ticks eq 2) { return 1; } fi
+    return -1;
+}
+fnc finish_state(int ticks): int {
+    if (ticks eq 2) { return 2; } fi
+    if (ticks eq 3) { return 2; } fi
+    return -1;
+}
+fnc start_state(int ticks): int {
+    if (ticks eq 0) { return 1; } fi
+    if (ticks eq 1) { return 1; } fi
+    if (ticks eq 2) { return 1; } fi
+    if (ticks eq 3) { return 1; } fi
+    return -1;
+}
+fnc reset_state(int ticks): int {
+    if (ticks eq 0) { return 0; } fi
+    if (ticks eq 1) { return 0; } fi
+    if (ticks eq 2) { return 0; } fi
+    if (ticks eq 3) { return 0; } fi
+    return -1;
+}
+// Native frontend permits a sequence of guarded early returns followed by
+// one terminal return. Dispatch through named helpers rather than placing
+// nested conditional branches after the first return guard.
+fnc idle_transition(int event, int ticks): int {
+    if (event eq 0) { return start_state(ticks); } fi
+    return -1;
+}
+fnc running_transition(int event, int ticks): int {
+    if (event eq 1) { return tick_state(ticks); } fi
+    if (event eq 2) { return finish_state(ticks); } fi
+    return -1;
+}
+fnc done_transition(int event, int ticks): int {
+    if (event eq 3) { return reset_state(ticks); } fi
+    return -1;
+}
+fnc step_state(int state, int event, int ticks): int {
+     // Match both coordinates separately. Packing with state*10+event
+    // aliases out-of-domain inputs (e.g. state 0, event 11 -> 1,1).
+    if (state eq 0) { return idle_transition(event, ticks); } fi
+    if (state eq 1) { return running_transition(event, ticks); } fi
+    if (state eq 2) { return done_transition(event, ticks); } fi
+    return -1;
+}
+
+ // Bounded scalar projectors for independent native guest trace checks.
+ // Signed -1 is an intentionally special u32-max version boundary witness.
+ // These values are pure projections, NOT a storage transaction or outbox.
+fnc project_state(int state, int event, int ticks, int version): int {
+    const result: int = step_state(state, event, ticks);
+    if (version eq -1) { return state; } fi
+    if (result eq -1) { return state; } fi
+    return result;
+}
+fnc project_version(int state, int event, int ticks, int version): int {
+    const result: int = step_state(state, event, ticks);
+    // Exit-status projector: encode the u32-max sentinel as 255; the native
+    // C main adapter deliberately rejects direct negative guest return values.
+    if (version eq -1) { return 255; } fi
+    if (result eq -1) { return version; } fi
+    return version + 1;
+}
+fnc project_ticks(int state, int event, int ticks, int version): int {
+    const result: int = step_state(state, event, ticks);
+    if (version eq -1) { return ticks; } fi
+    if (result eq -1) { return ticks; } fi
+    if (state eq 0) { return 0; } fi
+    if (state eq 2) { return 0; } fi
+    if (event eq 1) { return ticks + 1; } fi
+    return ticks;
+}
+fnc project_effect(int state, int event, int ticks, int version): int {
+    const result: int = step_state(state, event, ticks);
+    if (version eq -1) { return 0; } fi
+    if (result eq -1) { return 0; } fi
+    if (state eq 0) { return 1; } fi
+    if (state eq 2) { return 4; } fi
+    if (event eq 1) { return 2; } fi
+    return 3;
+}

@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 COUNTER = '''pub define class Counter as
@@ -21,9 +22,35 @@ def main():
     p.add_argument('--compiler',required=True)
     p.add_argument('--clang',required=True)
     p.add_argument('--sanitize',action='store_true')
+    p.add_argument('--opt-levels', nargs='+', choices=('O0', 'O1', 'O2'), default=('O0', 'O2'),
+                   help='Native Clang optimization levels; default verifies both O0 and O2')
     p.add_argument('--java-command',nargs='+')
     a=p.parse_args()
     positives=[
+        # A class parameter without a word is a read loan; the caller keeps the owner.
+        ('plain-class-parameter', {'main.atto': '''define class ValueCell as pub let int value=7;
+          pub sum(ValueCell other):int{return self.value+other.value;}end
+          fnc read(ValueCell other):int{return other.value;}
+          fnc twice(other: ValueCell):int{return read(other)+read(borrow! other);}
+          fnc both(ValueCell left, ValueCell right):int{return left.value+right.value;}
+          pub fnc main():int{let ValueCell c=new ValueCell();return twice(c)+both(c,c)+c.sum(c);}'''}),
+        # `borrow!` of a copyable value into a plain parameter reads it.
+        ('plain-copyable-parameter', {'main.atto': '''define class ValueCell as pub let int value=7;end
+          fnc read(int n):int{return n;}
+          fnc pick(bool b):int{if b do return 1;fi return 0;}
+          pub fnc main():int{let ValueCell c=new ValueCell();val int n=17;val b=true;
+            val int a=read(borrow! n)+read(borrow! c.value);return a+read(n: borrow! n)+pick(borrow! b);}'''}),
+        ('canonical-field-set-arrow', {'main.atto': 'define class Flag as pub let int count=2; end pub fnc main():int{val Flag f=new Flag();set f.count <- f.count+40;return f.count;}'}),
+        ('canonical-mut-parameter-reloan', {'main.atto': """
+          define class Budget as pub let int remaining=40;end
+          fnc change(mut Budget b):void{set b.remaining <- b.remaining+1;return;}
+          fnc forward(mut Budget b):void{change(b);change(b);return;}
+          pub fnc main():int{val Budget b=new Budget();forward(borrow! b);return b.remaining;}
+        """}),
+        ('canonical-val-mut-field', {'main.atto': """
+          define class Holder as pub val mut int fixed=42; end
+          pub fnc main():int{val Holder h=new Holder();return h.fixed;}
+        """}),
         ('private-field-read', {'main.ores':COUNTER+'pub fnc main():int{let Counter c=new Counter();return c.read()+2;}'}),
         ('mutable-receiver', {'main.ores':COUNTER+'pub fnc main():int{let mut Counter c=new Counter();c.add(2);return c.read();}'}),
         ('private-self-call', {'main.ores':'''define class ValueCell as let int value=42;
@@ -128,8 +155,48 @@ def main():
           pub static fnc answer():int{return 42;}end
           pub fnc answer():int{return Counter.answer();}end'''}),
     ])
+    positives.append(('single-body-typed', {'main.atto':'''pub define class ValueCell as
+  final int value;
+  pub initialize(int start):void {self.value=start;}
+  pub read():int{return self.value;}
+end
+pub fnc main():int{let ValueCell v=new ValueCell(42);return v.read();}
+'''}))
+    positives.append(('single-body-assigned', {'main.atto':'''pub define class ValueCell as
+  let int value;
+  pub constructor(int start) {self.value=start;}
+  pub read():int{return self.value;}
+end
+pub fnc main():int{let ValueCell v=new ValueCell(42);return v.read();}
+'''}))
+    linked_main='import module Lib from "./lib";pub fnc main():int{let Lib.ValueCell v=new Lib.ValueCell();return v.answer();}'
+    linked_class="""pub define class ValueCell as let int value=40;
+        read():int{return self.value;} pub answer():int{return read()+2;} end"""
+    for label,outer in [('local-only',''),('over-free','fnc read():int{return 97;}')]:
+        positives.append(('imported-implicit-'+label, {
+            'main.ores':linked_main,
+            'lib.ores':'define module Lib as '+outer+linked_class+' end'}))
     java_unsupported={'imported-public-class','imported-nominal-identities','imported-data-only-class'}
+    # New guest fixtures use .atto; both the native LLVM compiler and the
+    # Java reference can run these through the existing differential harness.
+    implicit_self = Path(__file__).resolve().parent / 'fixtures' / 'implicit-self'
+    for case in ('private-helper', 'arity', 'mut-receiver',
+                 'family-over-free', 'scoped-shadow-does-not-leak',
+                 'sibling-branch-shadow', 'index-binder-does-not-leak'):
+        positives.append(('implicit-' + case, {
+            'main.atto': (implicit_self / (case + '.atto')).read_text()
+        }))
     negatives=[
+        ('canonical-mut-owner-missing-request',
+         'define class Budget as pub let int remaining=40;end fnc change(mut Budget b):void{set b.remaining <- 42;return;} pub fnc main():int{val Budget b=new Budget();change(b);return b.remaining;}',
+         {}, 'borrowed argument requires explicit'),
+        ('canonical-mut-readonly-upgrade',
+         'define class Budget as pub let int remaining=40;end fnc change(mut Budget b):void{set b.remaining <- 42;return;} fnc forward(Budget b):void{change(borrow! b);return;} pub fnc main():int{return 0;}',
+         {}, 'cannot mutably reborrow shared parameter'),
+        ('canonical-mut-double-loan',
+         'define class Budget as pub let int remaining=40;end fnc change(mut Budget a, mut Budget b):void{set a.remaining <- b.remaining;return;} pub fnc main():int{val Budget b=new Budget();change(borrow! b, borrow! b);return b.remaining;}',
+         {}, 'active native borrow'),
+        ('canonical-private-field-set-arrow', 'define class Flag as let int count=2;end pub fnc main():int{val Flag f=new Flag();set f.count <- 42;return 0;}',{},'private class field'),
         ('public-constructor-private-class', 'define class ValueCell as let int value=42;pub constructor(){return;}end pub fnc main():int{return 0;}',{},'public constructor requires a public class'),
         ('field-method-collision', 'define class ValueCell as let int read=42;pub read():int{return 42;}end pub fnc main():int{return 0;}',{},'field/method name collision'),
         ('split-arrow-not-an-operator', 'define class ValueCell as let int value=42;pub read() - > int{return self.value;}end pub fnc main():int{return 0;}',{},"expected '->'"),
@@ -137,7 +204,7 @@ def main():
         ('private-method', '''define class ValueCell as let int value=42;hidden():int{return self.value;}end
           pub fnc main():int{let ValueCell b=new ValueCell();return b.hidden();}''',{},'private instance method'),
         ('readonly-write', '''define class ValueCell as let int value=42;
-          pub write():void{self.value=2;return;}end pub fnc main():int{return 0;}''',{},'shared class borrow'),
+          pub write(self):void{self.value=2;return;}end pub fnc main():int{return 0;}''',{},'shared class borrow'),
         ('immutable-owner-mut-method', COUNTER+'pub fnc main():int{let Counter c=new Counter();c.add(2);return c.read();}',{},'immut'),
         ('shared-receiver-escalation', COUNTER+'''fnc bad(borrow Counter c):int{c.add(2);return 0;}
           pub fnc main():int{return 0;}''',{},'mutably reborrow shared'),
@@ -201,8 +268,22 @@ def main():
           pub fnc main():int{let B.ValueCell b=new B.ValueCell();return read(rt borrow b);}''',
           {'a.ores':'define module A as pub define class ValueCell as let int value=42;pub read():int{return self.value;}end end',
            'b.ores':'define module B as pub define class ValueCell as let int value=42;pub read():int{return self.value;}end end'},'borrowed argument type mismatch'),
-        ('byvalue-class-method-argument', '''define class ValueCell as let int value=42;
-          pub read(ValueCell other):int{return 1;}end pub fnc main():int{return 0;}''',{},'by-value class parameter'),
+        ('plain-class-parameter-write', '''define class ValueCell as pub let int value=42;end
+          fnc change(ValueCell other):int{set other.value <- 1;return other.value;}
+          pub fnc main():int{let mut ValueCell c=new ValueCell();return change(c);}''',{},'cannot mutate through shared class borrow'),
+        ('plain-class-parameter-escalation', '''define class ValueCell as pub let int value=42;end
+          fnc change(mut ValueCell other):void{set other.value <- 1;}
+          fnc pass(ValueCell other):int{change(borrow! other);return other.value;}
+          pub fnc main():int{let mut ValueCell c=new ValueCell();return pass(c);}''',{},'cannot mutably reborrow shared parameter'),
+        ('plain-class-parameter-transfer', '''define class ValueCell as pub let int value=42;end
+          fnc read(ValueCell other):int{return other.value;}
+          pub fnc main():int{let ValueCell c=new ValueCell();return read(take! c);}''',{},'only reads its value; declare it rebind or mut'),
+        ('plain-copyable-parameter-exclusive', '''fnc read(int n):int{return n;}
+          pub fnc main():int{let int n=1;return read(borrow! mut n);}''',{},'may only be passed to a borrowed parameter'),
+        ('plain-class-parameter-after-move', '''define class ValueCell as pub final int value=42;end
+          fnc consume(rebind ValueCell other):int{return other.value;}
+          fnc read(ValueCell other):int{return other.value;}
+          pub fnc main():int{let ValueCell c=new ValueCell();let int first=consume(take! c);return first+read(c);}''',{},'borrow of moved class'),
         ('static-no-instance-receiver', '''define class ValueCell as let int value=42;
           pub static fnc read():int{return 1;}end
           pub fnc main():int{let ValueCell cell=new ValueCell();return cell.read();}''',{},'unknown method'),
@@ -231,22 +312,77 @@ def main():
           pub fnc main():int{return 0;}''',{},'NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED: native class inheritance requires originating-slot authority and vtable lowering; no IR emitted'),
         ('escaped-bound-method', COUNTER+'pub fnc main():int{let Counter c=new Counter();return c.read;}',{},'unknown class field'),
     ]
+    negatives.extend([
+        ('imported-wrong-arity',linked_main,{'lib.ores':'define module Lib as fnc read():int{return 40;} '+
+             linked_class.replace('read():int','read(int n):int')+' end'},'wrong implicit call arity'),
+        ('implicit-double-constructor-body', '''pub define class ValueCell as
+  final int value;
+  pub initialize(int start):void {self.value=start;} {return;}
+  pub read():int{return self.value;}
+end
+pub fnc main():int{let ValueCell v=new ValueCell(42);return v.read();}
+''', {},
+         'native scalar constructor must be the last class member'),
+        ('implicit-readonly-self-cannot-mutate',
+         (implicit_self / 'mut-receiver.atto').read_text().replace('answer(mut self)()', 'answer(self)'), {},
+         "cannot mutably reborrow shared parameter 'self'"),
+        ('implicit-wrong-arity-no-free-fallback',
+         (implicit_self / 'wrong-arity-no-free-fallback.atto').read_text(), {},
+         'wrong implicit call arity'),
+        ('implicit-shadowed-parameter',
+         (implicit_self / 'shadowed-parameter.atto').read_text(), {},
+         'unqualified method call is shadowed'),
+        ('implicit-scoped-shadow-in-branch',
+         (implicit_self / 'scoped-shadow-in-branch.atto').read_text(), {},
+         'unqualified method call is shadowed'),
+        ('implicit-nested-branch-shadow',
+         (implicit_self / 'nested-branch-shadow.atto').read_text(), {},
+         'unqualified method call is shadowed'),
+        ('implicit-index-binder-shadows-in-loop',
+         (implicit_self / 'index-binder-shadows-in-loop.atto').read_text(), {},
+         'unqualified method call is shadowed'),
+        ('implicit-sealed-actor-missing-canonical-receive',
+         (implicit_self / 'sealed-actor-not-ready.atto').read_text(), {},
+         'an actor needs one receive(ActorMail<int>) handler'),
+    ])
+    # This must be a real compiler/linker/guest suite, not source-only matching.
+    # Normalize and deduplicate optimization levels before invoking any tools.
+    levels=tuple(dict.fromkeys(a.opt_levels))
+    assert levels, 'at least one Clang optimization mode must execute'
     passed=compared=0
+    linked_and_executed=0
     with tempfile.TemporaryDirectory(prefix='ores-native-method-') as temporary:
         root=Path(temporary)
         for name,files in positives:
             directory=root/name;directory.mkdir()
             for path,source in files.items():(directory/path).write_text(source)
-            source=directory/'main.ores'
+            source=directory/('main.atto' if 'main.atto' in files else 'main.ores')
             result=run([a.compiler,str(source)])
             if result.returncode:raise AssertionError((name,result.stderr))
+            if not result.stdout.strip():
+                raise AssertionError(('empty compiler output', name, result.stderr))
             (directory/'main.ll').write_text(result.stdout)
-            command=[a.clang,'-O1',str(directory/'main.ll'),'-o',str(directory/'main')]
-            if a.sanitize:command[1:1]=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
-            linked=run(command)
-            if linked.returncode:raise AssertionError((name,linked.stderr))
-            ran=run([str(directory/'main')])
-            if ran.returncode!=42:raise AssertionError((name,ran.returncode,ran.stderr))
+            for level in levels:
+                executable=directory/('main-'+level+('-san' if a.sanitize else ''))
+                command=[a.clang,'-'+level,str(directory/'main.ll'),'-o',str(executable)]
+                if a.sanitize:
+                    command[1:1]=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
+                linked=run(command)
+                if linked.returncode:
+                    raise AssertionError(('clang link',name,level,linked.returncode,linked.stderr))
+                # ASan/UBSan must be fatal; do not count a sanitizer report
+                # followed by an apparent successful exit as an execution pass.
+                guest_env=os.environ.copy()
+                if a.sanitize:
+                    # LeakSanitizer is unsupported by Apple ASan; keep fatal
+                    # ASan/UBSan enabled, and retain leak detection elsewhere.
+                    leaks = 0 if sys.platform == 'darwin' else 1
+                    guest_env['ASAN_OPTIONS']=f'detect_leaks={leaks}:halt_on_error=1:abort_on_error=1'
+                    guest_env['UBSAN_OPTIONS']='halt_on_error=1:abort_on_error=1'
+                ran=run([str(executable)],env=guest_env)
+                if ran.returncode!=42 or ('AddressSanitizer' in ran.stderr or 'runtime error:' in ran.stderr):
+                    raise AssertionError(('native guest',name,level,ran.returncode,ran.stderr))
+                linked_and_executed+=1
             if a.java_command and name not in java_unsupported:
                 reference=run([*a.java_command,str(source)])
                 if reference.returncode!=42:raise AssertionError(('Java differential',name,reference.returncode,reference.stderr))
@@ -254,17 +390,18 @@ def main():
             passed+=1
         for name,source,dependencies,diagnostic in negatives:
             directory=root/name;directory.mkdir()
-            (directory/'main.ores').write_text(source)
+            guest_name='main.atto' if name.startswith('implicit-') else 'main.ores'
+            (directory/guest_name).write_text(source)
             for path,text in dependencies.items():(directory/path).write_text(text)
-            result=run([a.compiler,str(directory/'main.ores')])
-            # A parser crash, kill, timeout, or warning-only failure is not
-            # compiler-owned rejection evidence. Match the native frontend's
-            # documented diagnostic prefix and exact nonzero error exit.
+            result=run([a.compiler,str(directory/guest_name)])
             if (result.returncode != 1 or result.stdout or
                     not result.stderr.startswith('oreslang-llvmc: ') or
                     diagnostic not in result.stderr):
                 raise AssertionError((name,diagnostic,result.returncode,result.stdout[:80],result.stderr))
             passed+=1
-    print(f'PASS native class methods: {passed} cases, Java differential={compared}, sanitized={a.sanitize}; qualified imported construction is native-only (current Java runtime rejects it)')
+    expected_native=len(positives)*len(levels)
+    if linked_and_executed!=expected_native or not passed or not negatives:
+        raise AssertionError(('incomplete native execution',linked_and_executed,expected_native,passed))
+    print(f'PASS native class methods: {passed} cases, {linked_and_executed} linked/executed native guests, levels={list(levels)}, Java differential={compared}, sanitized={a.sanitize}; qualified imported construction is native-only (current Java runtime rejects it)')
 
 if __name__=='__main__':main()

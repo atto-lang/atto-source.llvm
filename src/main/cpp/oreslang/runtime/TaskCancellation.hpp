@@ -509,8 +509,12 @@ private:
     static void dispatch_prepared(DispatchQueue& prepared) {
         static thread_local bool draining = false;
         static thread_local DispatchQueue queue;
+        // list::splice only relinks nodes, but the standard does not require it
+        // to be marked noexcept: libstdc++ declares it, libc++ does not.
+#if defined(__GLIBCXX__)
         static_assert(noexcept(queue.splice(queue.end(), prepared)),
                       "committing prepared callbacks must not allocate");
+#endif
         queue.splice(queue.end(), prepared);
         if (draining) return;
         draining = true;
@@ -538,8 +542,6 @@ private:
     // Registration ids are monotonic; ordered maps preserve deterministic
     // same-authority hook delivery and match Java's LinkedHashSet contract.
     std::uint64_t last_registration_id_ = 0;
-    std::map<std::uint64_t, std::shared_ptr<Registration>> revokers_;
-    std::map<std::uint64_t, std::shared_ptr<Registration>> observers_;
     RegistrationMap revokers_;
     RegistrationMap observers_;
     std::vector<std::shared_ptr<Registration>> upstream_links_;

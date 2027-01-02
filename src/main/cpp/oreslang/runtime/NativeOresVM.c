@@ -137,6 +137,11 @@ failed:
     return NULL;
 }
 
+OresNativeActorScheduler* ores_native_vm_host_scheduler(
+        OresNativeVM* vm, enum OresNativeVMDomain domain) {
+    return vm && valid_domain(domain) ? vm->schedulers[domain] : NULL;
+}
+
 OresNativeVM* ores_native_vm_open(const OresNativeVMConfig* config) {
     return open_vm_internal(config, NULL, NULL);
 }

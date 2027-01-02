@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Compile-time actor upgrade check (atto-cbc21 HU02, HU03), three parts:
 #   1. header verdict == real runtime staging verdict (ASan/UBSan);
-#   2. the compiler on real .atto fixtures: a refused upgrade names the field,
-#      exits non-zero and leaves neither IR nor a manifest;
+#   2. the compiler on real .atto fixtures, in both actor forms (on_message and
+#      receive(ActorMail<int>)): a refused upgrade names the field, exits
+#      non-zero and leaves neither IR nor a manifest;
 #   3. modes that would skip the check refuse the options.
 #
 # Env: ATTOLANG_LLVMC built oreslang-llvmc; CC / CXX sanitizing compilers
@@ -10,7 +11,6 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 llvmc="${ATTOLANG_LLVMC:?set ATTOLANG_LLVMC to the built oreslang-llvmc}"
-fx="$root/tests/fixtures/atto-hot-deploy"
 rt="$root/src/main/cpp/oreslang/runtime"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 case "$(uname -s)" in
@@ -35,12 +35,6 @@ done
 grep -qx ATTO_ACTOR_STATE_MANIFEST_V1_PASS "$work/manifest.out"
 
 compile() { "$llvmc" --target=host "$@"; }
-for v in v1 v2 v4-schema v5-renamed v7-nonconstant; do
-  compile "--actor-state-manifest=$work/$v.manifest" "$fx/counter-$v.atto" >"$work/$v.ll"
-  # The options change nothing about the emitted image.
-  compile "$fx/counter-$v.atto" | cmp - "$work/$v.ll"
-done
-
 accept() { # from to
   compile "--upgrade-from=$work/$1.manifest" "$fx/counter-$2.atto" | cmp - "$work/$2.ll" ||
     fail "$1 -> $2 should be accepted"
@@ -55,12 +49,21 @@ refuse() { # hu from to expected-diagnostic
   test ! -e "$manifest" || fail "$2 -> $3 wrote a manifest"
   echo "ATTO_UPGRADE_CHECK_REFUSED hu=$1 from=$2 to=$3 diagnostic=\"$4\""
 }
-accept v1 v1
-accept v1 v2
-accept v1 v4-schema
-refuse HU02 v1 v5-renamed "E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'total' was removed or renamed"
-refuse HU02 v4-schema v1 "E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'seen' was removed or renamed"
-refuse HU03 v1 v7-nonconstant "E_UPGRADE_FIELD_UNSOURCED: actor Counter: new field 'seen'"
+for form in atto-hot-deploy atto-hot-deploy-receive; do
+  fx="$root/tests/fixtures/$form"
+  for v in v1 v2 v4-schema v5-renamed v7-nonconstant; do
+    compile "--actor-state-manifest=$work/$v.manifest" "$fx/counter-$v.atto" >"$work/$v.ll"
+    # The options change nothing about the emitted image.
+    compile "$fx/counter-$v.atto" | cmp - "$work/$v.ll"
+  done
+  accept v1 v1
+  accept v1 v2
+  accept v1 v4-schema
+  refuse HU02 v1 v5-renamed "E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'total' was removed or renamed"
+  refuse HU02 v4-schema v1 "E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'seen' was removed or renamed"
+  refuse HU03 v1 v7-nonconstant "E_UPGRADE_FIELD_UNSOURCED: actor Counter: new field 'seen'"
+  echo "ATTO_UPGRADE_CHECK_FORM_PASS form=$form"
+done
 
 # A manifest that is missing or edited refuses the build as well.
 sed 's/field total/field sum/' "$work/v1.manifest" >"$work/edited.manifest"

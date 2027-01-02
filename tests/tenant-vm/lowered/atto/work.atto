@@ -3,10 +3,10 @@ fnc triangle(int n, int total): int {
   if (n eq 0) { return total; } fi
   return triangle(n - 1, total + n);
 }
-define actor Worker as {
+define serial actor Worker as {
   let turns: int = 0;
   pub fnc on_message(int n): int {
-    turns = turns + 1;
+    self.handle_state(critical-write |s| -> { s.turns = s.turns + 1; });
     return triangle(n, 0);
   }
 }

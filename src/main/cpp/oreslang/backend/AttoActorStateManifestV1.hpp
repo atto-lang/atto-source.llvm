@@ -9,8 +9,9 @@
 // would be refused at staging produces no artifact:
 //   - a field with the same name and type is carried;
 //   - a new field takes its compile-time constant initializer;
-//   - a removed, renamed or retyped field needs an explicit migrator and is
-//     refused. A rename is never inferred from spelling (atto-spec #684).
+//   - a removed, renamed or retyped field needs an `upgrade from` block that
+//     names all previous fields, and is refused without one. A rename is never
+//     inferred from spelling (atto-spec #684).
 //
 // The manifest is a compatibility record, NOT authority: anyone can write one,
 // and nothing here proves that it describes the image that is really running.
@@ -55,6 +56,9 @@ struct ActorState {
     std::string protocol; // canonical DATA protocol
     std::string control;  // canonical parent CONTROL contract
     std::vector<FieldState> fields;
+    /// Headers of this version's `upgrade from` blocks. Not in the manifest: a
+    /// version is asked what it accepts only while it is being compiled.
+    std::vector<std::vector<std::string>> upgrades_from;
 };
 
 using Manifest = std::vector<ActorState>;
@@ -91,9 +95,11 @@ inline Manifest describe(const std::vector<ActorDecl>& actors) {
             f.name = field.name;
             f.type = field.scalar_type;
             f.is_mutable = field.field_mutable;
-            f.has_constant = image::constant_initializer(field.initializer.get(), f.constant);
+            f.has_constant = image::upgrade_initializer(actor, field, f.constant);
             a.fields.push_back(std::move(f));
         }
+        for (const auto& block : actor.migrations)
+            if (!block.reverse) a.upgrades_from.push_back(block.header);
         out.push_back(std::move(a));
     }
     return out;
@@ -238,15 +244,27 @@ inline std::vector<std::string> refusals(const ActorState& from, const ActorStat
         return std::find_if(a.fields.begin(), a.fields.end(),
                             [&](const FieldState& f) { return f.name == name; });
     };
+    // A block that names exactly the previous fields answers for all of them;
+    // the parser has already checked it. Header fields are int.
+    const auto covers = [&](const std::vector<std::string>& header) {
+        return header.size() == from.fields.size() &&
+               std::all_of(header.begin(), header.end(), [&](const std::string& name) {
+                   const auto old = find(from, name);
+                   return old != from.fields.end() && old->type == ScalarType::I64;
+               });
+    };
+    if (std::any_of(to.upgrades_from.begin(), to.upgrades_from.end(), covers)) return out;
+    const std::string migrator = to.upgrades_from.empty() ? ", which needs an explicit migrator"
+        : ", and no 'upgrade from' block names exactly the previous fields";
     for (const auto& old : from.fields) {
         const auto now = find(to, old.name);
         if (now == to.fields.end())
             refuse("E_UPGRADE_MIGRATE_MISSING", "field '" + old.name +
-                   "' was removed or renamed, which needs an explicit migrator");
+                   "' was removed or renamed" + migrator);
         else if (now->type != old.type)
             refuse("E_UPGRADE_MIGRATE_MISSING", "field '" + old.name + "' changed type from " +
                    image::scalar_name(old.type) + " to " + image::scalar_name(now->type) +
-                   ", which needs an explicit migrator");
+                   migrator);
     }
     for (const auto& now : to.fields)
         if (!now.has_constant && find(from, now.name) == from.fields.end())

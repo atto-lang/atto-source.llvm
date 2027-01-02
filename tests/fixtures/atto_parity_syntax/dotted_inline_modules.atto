@@ -1,0 +1,14 @@
+define module foo.bar.baz {
+  pub fnc twice(int n): int { return n * 2; }
+}
+
+define module foo as
+  pub fnc one(): int { return 1; }
+end
+
+fnc shadow(int bar): int { return bar + foo.one(); }
+
+fnc main(): int {
+  stdio.stdout.println(foo.bar.baz.twice(20));
+  return foo.bar.baz.twice(20) + shadow(1);
+}

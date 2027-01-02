@@ -12,6 +12,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-library-embed-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   source-embed:
     runs-on: ubuntu-24.04
@@ -37,9 +42,8 @@ jobs:
           test "$(git hash-object stdlib/numeric.atto)" = "5ced991f1d49b3c2a60fdd72b9003c0a4d18cd72"
           test "$(git hash-object stdlib/alloc/int_buffer.atto)" = "25b3d4bc06a0c859aacadaf0795414027a076bdc"
           test "$(git hash-object stdlib/alloc/int_buffer_bundle.atto)" = "07c7083e099a18f1db7097f9639efc677070eb95"
-          test "$(git hash-object stdlib/policy/alloc/bitset.atto)" = "dc7618c14a28b416ae7c3e96b5db0b0fc47bf314"
-          test "$(git hash-object stdlib/policy/alloc/linked_list.atto)" = "f70cb1ac77efcef1734a526055655bfb2b1169bd"
-          test "$(git hash-object stdlib/policy/alloc/map.atto)" = "3aeb43f429b33e66bf5145a0444a6f686dff3969"
+          test "$(git hash-object stdlib/policy/alloc/bitset.atto)" = "99941f9887ee457520c8ff7f59f4cc8ca5efc286"
+          test "$(git hash-object stdlib/policy/alloc/linked_list.atto)" = "ac1e2882e473c9c52f1391ef0e50f45a6897d76d"
       - name: Execute Rust generator tests and immutable checks
         run: |
           set -euo pipefail

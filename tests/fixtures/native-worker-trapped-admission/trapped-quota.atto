@@ -1,0 +1,29 @@
+define serial actor Sink receives String emits String as
+  susp receive(ActorMail<String> mail): void {
+    await emit(mail.value);
+  }
+end
+
+susp fnc admit_two(): int {
+  val first = spawn Sink() under workers;
+  val second = spawn Sink() under workers;
+  stop! second;
+  stop! first;
+  await second.get_done();
+  await first.get_done();
+  return 0;
+}
+
+pub susp fnc main(): int {
+  val child = task<int> {
+    val trapped = trap! await admit_two();
+    if !trapped.is_err() do return 1; fi
+    return 42;
+  };
+  val result = await child.get_ready();
+  if result neq 42 do return 3; fi
+  val successor = spawn Sink() under workers;
+  stop! successor;
+  await successor.get_done();
+  return 0;
+}

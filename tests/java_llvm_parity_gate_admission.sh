@@ -87,7 +87,8 @@ for kind in llvm java; do
   git -C "$temp/$kind" add tests/fixtures/native-class-string/main.ores
   git -C "$temp/$kind" -c user.name=ParityAdmission -c user.email=parity@invalid.example commit -qm symlink-fixture
 done
-expect_rejected "committed external fixture symlinks" 65 "expected regular tracked guest source fixture" "$launcher"
+# The whole-tree mode inventory runs before the fixture check, so it reports them first.
+expect_rejected "committed external fixture symlinks" 65 "unverified tracked file mode" "$launcher"
 
 # git status can report a clean checkout when assume-unchanged hides a
 # modified tracked fixture. The gate must reject that index state regardless.

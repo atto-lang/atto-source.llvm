@@ -1,0 +1,9 @@
+define class ValueCell as
+  let int value = 40;
+  private_read(): int { return self.value; }
+  pub answer(): int { return private_read() + 2; }
+end
+pub fnc main(): int {
+  let ValueCell box = new ValueCell();
+  return box.answer();
+}

@@ -29,7 +29,7 @@ done
 for case_name in directional-value-mixed-reject directional-actor-rpipe-reject; do
     diagnostic=E_VALUE_PIPE_DIRECTION
     if [[ "$case_name" == directional-actor-rpipe-reject ]]; then
-        diagnostic=E_ACTOR_PIPE_BACKEND_UNSUPPORTED
+        diagnostic=NATIVE_ACTOR_PIPE_UNSUPPORTED
     fi
     if "$compiler" --target=host "$fixtures/$case_name.atto" >"$tmp/negative.ll" 2>"$tmp/negative.err"; then
         echo "unsafe directional pipeline $case_name compiled unexpectedly" >&2

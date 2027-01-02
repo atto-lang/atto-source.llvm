@@ -1,0 +1,76 @@
+// Array<int> as a parameter and as a result. main returns 42.
+define module numbers as
+  fnc at(Array<int> values, int index): int { return values.get(index); }
+
+  // A plain parameter is a shared loan too.
+  pub fnc total(Array<int> values): int {
+    let int sum = 0;
+    for (const value of values) { set sum <- sum + value; }
+    return sum;
+  }
+
+  pub fnc last(Array<int> values): int { return at(borrow! values, values.size - 1); }
+
+  pub fnc fill(mut Array<int> values, int count): void {
+    for (let int i = 0; i < count; set i <- i + 1) do values.add(i); done
+  }
+
+  pub fnc copy_or(Array<int> values, int index, int other): int {
+    return values.get_copy(index).unwrap_or(other);
+  }
+
+  // Both ways out move the array to the caller.
+  pub fnc upto(int count, bool short): Array<int> {
+    let mut Array<int> made = new Array<int>();
+    made.add(0);
+    if short do return made; fi
+    fill(borrow! mut made, count);
+    return take! made;
+  }
+end
+
+fnc shrink(mut Array<int> values, int left): int {
+  if left == 0 do return values.size; fi
+  values.add(left);
+  return shrink(borrow! mut values, left - 1);
+}
+
+// A class lends one of its own arrays.
+define class Pair as
+  let mut Array<int> left = new Array<int>();
+  let mut Array<int> right = new Array<int>();
+  pub fill(mut self)(int count): void {
+    numbers.fill(borrow! mut self.left, count);
+    numbers.fill(borrow! mut self.right, count + 1);
+  }
+  pub sum(): int { return numbers.total(borrow! self.left) + numbers.total(self.right); }
+end
+
+pub fnc main(): int {
+  let mut Array<int> values = new Array<int>();
+  numbers.fill(borrow! mut values, 60000);
+  if numbers.total(values) != 1799970000 || numbers.last(borrow! values) != 59999 || values.size != 60000 do return 1; fi
+  if numbers.copy_or(borrow! values, 7, -1) != 7 || numbers.copy_or(values, 60000, -1) != -1 do return 2; fi
+
+  let brief = numbers.upto(5, true);
+  let Array<int> longer = numbers.upto(5, false);
+  let mut Array<int> grown = numbers.upto(2, false);
+  grown.add(40);
+  if brief.size != 1 || longer.size != 6 || numbers.total(longer) != 10 || numbers.total(borrow! grown) != 41 do return 3; fi
+  if shrink(borrow! mut grown, 5) != 9 do return 4; fi
+
+  // Each pass has its own array, dropped at the end of the pass.
+  let int seen = 0;
+  for (let int i = 0; i < 1000; set i <- i + 1) do
+    let mut Array<int> pass = new Array<int>();
+    numbers.fill(borrow! mut pass, 3);
+    let Array<int> result = numbers.upto(i, true);
+    set seen <- seen + numbers.total(pass) + result.size;
+  done
+  if seen != 4000 do return 5; fi
+
+  let mut Pair pair = new Pair();
+  pair.fill(4);
+  if pair.sum() != 16 do return 6; fi
+  return 42;
+}

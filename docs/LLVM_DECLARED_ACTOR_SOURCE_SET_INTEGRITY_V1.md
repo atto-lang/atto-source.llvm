@@ -7,7 +7,7 @@ hook, lower critical loans, generate LLVM actor IR or execute guest actors.
 ## Compiler command
 
     oreslang-llvmc --verify-actor-source-set-only \
-      --expected-source-set-git-sha=e4fd0afea3d21e6fed54f9943abbf0851550e028 \
+      --expected-source-set-git-sha=66a87f1c9c365da34ed04d961d2b23e5817d6f7d \
       /path/to/materialized-counter/actor-source-set.v1
 
 An independently trusted caller supplies the **exact manifest Git blob

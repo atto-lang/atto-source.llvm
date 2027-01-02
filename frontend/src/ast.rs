@@ -92,12 +92,14 @@ pub struct ActorInterfaceMethod {
 /// Who may assign a field after its initializer ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldMode {
+    /// Integer field with no default. Only the checked constructor may initialize it.
+    DeferredFinal,
     /// `name: T = e`, `final ...`, `val`/`const` fields: never reassigned.
     Final,
     /// Class `T name: e`, `mut T name = e`, `let T name = e`: the constructor
     /// may assign it; methods see a read-only `self` (Java ownership rule).
     Constructor,
-    /// Actor `let T name = e`: mailbox-owned state any actor method may assign.
+    /// Actor `let T name = e`: mailbox-owned state, assigned only inside `handle_state(critical-write ...)`.
     ActorState,
 }
 
@@ -233,9 +235,13 @@ pub enum Stmt {
     Assign {
         name: String,
         value: Expr,
+        /// Written `set name <- value`. The arrow transfers a named source,
+        /// so the checker must not lower one as an ordinary alias.
+        arrow: bool,
         pos: Pos,
     },
-    /// `target.field = value`; only `self.field` is admitted by the checker.
+    /// `target.field = value`: `self.field` in a class, `s.field` in an actor's
+    /// `critical-write` guard.
     FieldAssign {
         target: Expr,
         field: String,
@@ -303,6 +309,8 @@ pub enum Pattern {
     Bool(bool),
     /// lower-case name: binds the subject
     Bind(String),
+    /// Whole-subject alias for the copied-scalar match profile.
+    Alias { inner: Box<Pattern>, name: String, ty: Option<Type>, rebind: bool },
     /// `Enum.Variant` (oreslang-source.llvm v1 enum design spelling)
     Variant(String, String),
     /// Tagged built-in ADT variant, optionally binding the payload.
@@ -331,7 +339,10 @@ pub enum BinOp {
     Add,
     Sub,
     Mul,
+    /// `/`: always a `float`, even on two ints
     Div,
+    /// `Integer.div_trunc(a, b)`: whole-number division, truncating toward zero
+    DivTrunc,
     Eq,
     Ne,
     Lt,
@@ -351,6 +362,7 @@ impl BinOp {
             BinOp::Sub => "-",
             BinOp::Mul => "*",
             BinOp::Div => "/",
+            BinOp::DivTrunc => "Integer.div_trunc",
             BinOp::Eq => "eq",
             BinOp::Ne => "neq",
             BinOp::Lt => "<",
@@ -384,6 +396,16 @@ pub enum ExprKind {
     InlineTask {
         declared: Option<Type>,
         prelude: Vec<Stmt>,
+        result: Option<Box<Expr>>,
+    },
+    /// `self.handle_state(critical-read |s| -> s.f)`, or the same with
+    /// `critical-write` and a braced body: the only way an actor reaches its
+    /// fields. `state` names the loan inside the guard; a final `return v;`
+    /// or `^ v;` of a braced body becomes `result`.
+    HandleState {
+        write: bool,
+        state: String,
+        body: Vec<Stmt>,
         result: Option<Box<Expr>>,
     },
     /// Postfix `?`: unwrap Ok/Some or propagate Err/None from the caller.

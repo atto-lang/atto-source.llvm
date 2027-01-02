@@ -32,9 +32,9 @@ int main() {
         return 2;
     // Newly embedded alloc modules are exactly the same units under the
     // canonical and historical import spellings, not duplicated runtime code.
-    // bitset/linked_list/map are unregistered source candidates
+    // bitset/linked_list are unregistered source candidates
     // (stdlib/policy/alloc) until classes lower natively.
-    for (const auto* path : {"bitset", "linked_list", "map"}) {
+    for (const auto* path : {"bitset", "linked_list"}) {
         const std::string name(path);
         assert(find_alloc_library_source("atto.alloc/" + name) == nullptr);
         assert(find_alloc_library_source("alloc/" + name) == nullptr);

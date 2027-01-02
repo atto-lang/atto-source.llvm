@@ -1,0 +1,42 @@
+{
+  "schema": "atto-tenant-vm-actors-v1",
+  "library_sha256": "9f65b5d83baa3f3124613718d74e5541a0961ca4abbf053dca3cfda051e7cc3a",
+  "state_bytes": 16384,
+  "actors": [
+    {
+      "name": "Printer",
+      "init": null,
+      "receives": [
+        {"message": {"type": "class Line{val text:String;val total:int;}", "schema": "atto.type.v1.c6cf02d07c8a9979852d426e6d65388bc4489978eafbcc47b1206d991014ec03", "shape": "T[S,I]"},
+         "reply": null}
+      ]
+    },
+    {
+      "name": "Guard",
+      "init": null,
+      "receives": [
+        {"message": {"type": "class Ask{val to:ActorRef<Printer>;val fail:bool;}", "schema": "atto.type.v1.06ef7b99272985b28f843b1f6e6d29e98a340c6c47aeb45dd15d8fddf045dbc5", "shape": "T[I,B]"},
+         "reply": null}
+      ]
+    },
+    {
+      "name": "Clerk",
+      "init": {"type": "init Clerk(ActorRef<Printer>,String)", "schema": "atto.type.v1.0f45ca760cba42db50d741ccbda7dcaca94b6367c390f37591377c4eafff3e0b", "shape": "T[I,S]"},
+      "receives": [
+        {"message": {"type": "enum Job{Write{text:String;times:int;},Forget{},Fail{}}", "schema": "atto.type.v1.dc8ffb3e3df0479dc97bb6a390604875678e4749049ed4d9c925c06e6b291a35", "shape": "T[I,S,I]"},
+         "reply": null}
+      ]
+    },
+    {
+      "name": "Boss",
+      "init": null,
+      "receives": [
+        {"message": {"type": "int", "schema": "atto.type.v1.6da88c34ba124c41f977db66a4fc5c1a951708d285c81bb0d47c3206f4c27ca8", "shape": "I"},
+         "reply": null},
+        {"message": {"type": "String", "schema": "atto.type.v1.b2ef230e7f4f315a28cdcc863028da31f7110f3209feb76e76fed0f37b3d8580", "shape": "S"},
+         "reply": null}
+      ]
+    }
+  ],
+  "main": {"type": "int", "schema": "atto.type.v1.6da88c34ba124c41f977db66a4fc5c1a951708d285c81bb0d47c3206f4c27ca8", "shape": "I"}
+}

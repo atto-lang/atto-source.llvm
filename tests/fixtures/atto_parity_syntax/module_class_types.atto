@@ -1,0 +1,17 @@
+define pub module region as
+  define pub class Region as
+    final int owner;
+    pub constructor(int owner) {
+      if !ok(owner) do throw! new Error("region: owner"); fi
+      self.owner = owner;
+    }
+    pub id(): int { return self.owner; }
+  end
+  fnc ok(int n): bool { return n > 0; }
+  pub fnc open(int n): Region { return new Region(n); }
+end
+pub fnc main(): int {
+  val region.Region a = region.open(40);
+  val region.Region b = new region.Region(2);
+  return a.id() + b.id();
+}

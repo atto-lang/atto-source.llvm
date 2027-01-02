@@ -276,9 +276,8 @@ def main():
                                          "v2_" + label + "_" + target, source, target)
                 failures.extend(rejected_compiler_outcome(
                     result, emitted, "v2/" + label + "/" + target))
-            for label, source in NEGATIVE_CASES.items():
             for label, source in corpus_allowed.items():
-                result, emitted = invoke(args.compiler, directory, label + "_" + target, source, target)
+                result, emitted = invoke(args.compiler, directory, "corpus_" + label + "_" + target, source, target)
                 if result.returncode or any(signature not in result.stdout for signature in main_signatures):
                     failures.append(label + "/" + target + " failed admitted scalar control: "
                                     + result.stderr[:350])

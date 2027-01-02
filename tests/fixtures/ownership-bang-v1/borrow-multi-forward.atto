@@ -1,26 +1,26 @@
 define class Data as
   pub let int value = 0;
 end
-fnc set_value(borrow! mut Data data, int value) -> int {
+fnc set_value(mut Data data, int value) -> int {
   data.value = value;
   return data.value;
 }
-fnc difference(borrow! Data a, borrow! Data b) -> int {
+fnc difference(Data a, Data b) -> int {
   return a.value - b.value;
 }
-fnc forward_two(borrow! Data a, borrow! Data b) -> int {
+fnc forward_two(Data a, Data b) -> int {
   return difference(a, b);
 }
-fnc swapped(borrow! Data a, borrow! Data b) -> int {
+fnc swapped(Data a, Data b) -> int {
   return difference(b, a);
 }
-fnc duplicated(borrow! Data a, borrow! Data b) -> int {
+fnc duplicated(Data a, Data b) -> int {
   return difference(a, a);
 }
-fnc sum_six(borrow! Data a, borrow! Data b, borrow! Data c, borrow! Data d, borrow! Data e, borrow! Data f) -> int {
+fnc sum_six(Data a, Data b, Data c, Data d, Data e, Data f) -> int {
   return a.value + b.value + c.value + d.value + e.value + f.value;
 }
-fnc forward_six(borrow! Data a, borrow! Data b, borrow! Data c, borrow! Data d, borrow! Data e, borrow! Data f) -> int {
+fnc forward_six(Data a, Data b, Data c, Data d, Data e, Data f) -> int {
   return sum_six(a, b, c, d, e, f);
 }
 pub fnc main() -> int {

@@ -19,7 +19,7 @@ The CTest target native_actor_shared_payload_real_scheduler compiles the real Na
 
 Outstanding security and language gates:
 
-1. Compiled AttoLang source-to-MIR/LLVM lowering, typed immutable Bytes, and compile-time rt share / rt take authorization, with negative alias tests.
+1. Compiled AttoLang source-to-MIR/LLVM lowering, typed immutable Bytes, and compile-time share! / rt take authorization, with negative alias tests.
 2. Separate handle/capability namespaces: untrusted guest code must NEVER manufacture this host ticket or enter this bridge through a raw u64 scalar route. Do not enable guest access before a typed, authenticated source lowering and mailbox envelope are in place.
 3. Cross-domain, cross-isolate, and cross-node messages require safe serialization or authorized copying: no raw pointers.
 4. Shared-domain and tenant aggregate accounting; memory pressure and deletion on cancellation/restart; bounded I/O pins until nonblocking completion.

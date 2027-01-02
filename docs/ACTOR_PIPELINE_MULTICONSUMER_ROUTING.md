@@ -101,7 +101,7 @@ define transform pipe actor Dispatcher as
 
   async receive_forward(ActorMail<Event> mail): void {
     // Broadcast one immutable event to every connected consumer:
-    const batch = await self.forward_all(rt share mail.value);
+    const batch = await self.forward_all(share! mail.value);
     // Partial failure remains visible in batch.per_target.
 
     // Spread *other* messages deterministically:

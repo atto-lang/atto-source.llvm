@@ -3,25 +3,30 @@
 #include <string>
 
 // Experimental, deliberately narrow. Input is an already checked read loan
-// of {u64,u64} at offsets 0,8, alignment 8, with a scalar return.
+// of two to eight complete integer eightbytes, aligned to 8, with a scalar return.
 // Only a prefix of u64 operands and one or two final Pairs are representable here.
 namespace atto::direct_pair {
 enum class Target { sysv64, ms64, unknown };
 
 class Plan {
     unsigned prefix_;
-    explicit Plan(unsigned n) : prefix_(n) {}
+    unsigned words_;
+    Plan(unsigned n, unsigned words) : prefix_(n), words_(words) {}
 public:
-    static Plan classify(Target target, unsigned prefix) {
+    static Plan classify(Target target, unsigned prefix, unsigned words=2) {
         if (target != Target::sysv64)
             throw std::invalid_argument("byval Pair: indirect or unverified ABI");
         if (prefix > 9)
             throw std::invalid_argument("byval Pair: unsupported prefix");
-        return Plan(prefix);
+        if (words<2 || words>8)
+            throw std::invalid_argument("byval: unsupported integer layout");
+        return Plan(prefix,words);
     }
-    bool stack() const { return prefix_ > 4; }
+    // More than two integer eightbytes classifies the whole argument
+    // as MEMORY even when the register bank is empty.
+    bool stack() const { return words_>2 || prefix_ > 4; }
 
-    bool second_stack() const { return prefix_ > 2; }
+    bool second_stack() const { return words_>2 || prefix_ > 2; }
 
     static std::string pair_operand(bool indirect_ir, bool live) {
         if (indirect_ir)

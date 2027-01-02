@@ -4,8 +4,8 @@
   "source_paths": [
     {
       "path": "stdlib/policy/alloc/arena_lifecycle.atto",
-      "sha256": "31c3e37f31c2fc8230d2fb6a3501e1e7e8ff616698df9abcd98d1e57494a2e45",
-      "bytes": 1469
+      "sha256": "6524664ceecad25ff5d61569ef207950b413be4f7712f59dc5e666faf79ce804",
+      "bytes": 1459
     },
     {
       "path": "stdlib/policy/alloc/scoped_arena.atto",
@@ -14,8 +14,8 @@
     },
     {
       "path": "stdlib/policy/core/arena_limits.atto",
-      "sha256": "47e103b22fb2729fa4ec6fe4f226305a123e647d10dbe1ba30462c0e509b10e6",
-      "bytes": 1228
+      "sha256": "27586381eb9a0c3a36dd71ebb6157e3c52728804cd2d04702e5136ea00965b45",
+      "bytes": 1439
     },
     {
       "path": "stdlib/policy/std/arena_advice.atto",

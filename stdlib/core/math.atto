@@ -1,23 +1,24 @@
-// LLVM backend-owned freestanding Atto core math; guest source only.
-// No host Math calls, heap, OS or unsafe signed abs(MIN) conversion.
+// Total integer comparisons (core layer). No operation here can overflow.
 define module math as
-  pub fnc min_int(int left, int right): int {
-    if left < right; do return left; fi
-    return right;
+  pub fnc min_int(int a, int b): int {
+    if a < b do return a; fi
+    return b;
   }
-  pub fnc max_int(int left, int right): int {
-    if left > right; do return left; fi
-    return right;
+
+  pub fnc max_int(int a, int b): int {
+    if a > b do return a; fi
+    return b;
   }
-  pub fnc signum_int(int value): int {
-    if value < 0; do return -1; fi
-    if value > 0; do return 1; fi
+
+  pub fnc signum_int(int n): int {
+    if n < 0 do return -1; fi
+    if n > 0 do return 1; fi
     return 0;
   }
-  pub fnc contains_closed_int(int value, int lower, int upper): bool {
-    if lower > upper; do return false; fi
-    return value >= lower && value <= upper;
+
+  // Inverted bounds contain nothing.
+  pub fnc contains_closed_int(int n, int lo, int hi): bool {
+    if lo > hi do return false; fi
+    return n >= lo && n <= hi;
   }
-  // A fallible clamp needs typed Result lowering; never silently clamp
-  // invalid bounds or coerce signed minimum to an unrepresentable abs.
 end

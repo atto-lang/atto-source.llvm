@@ -1,0 +1,16 @@
+pub fnc main(): int {
+    const count = Signal<int>(1);
+    const twice = Computed<int>(|| -> count.get() * 2);
+    const five = Computed<int>(|| -> count.get() * 5);
+    const total = Computed<int>(|| -> twice.get() + five.get());
+    const result = Signal<int>(0);
+    const sync = Effect(|| -> { result.set(total.get()); });
+    batch(|| -> {
+        count.set(3);
+        batch(|| -> { count.update(|n| -> n + 3); });
+        result.set(9);
+    });
+    sync.dispose();
+    count.set(8);
+    return result.get();
+}

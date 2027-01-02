@@ -1,5 +1,5 @@
 pub fnc quotient(int a, int b): int {
-  return a / b;
+  return Integer.div_trunc(a, b);
 }
 
 pub fnc main(): int {

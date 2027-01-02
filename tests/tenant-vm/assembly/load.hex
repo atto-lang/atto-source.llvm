@@ -1,0 +1,6 @@
+# Keeps 7 at offset 252 and answers the word at the offset in the message. The memory ends at 256.
+41544142 06 08 01  01
+00 00 01 00
+01fc000000 0107000000 31
+43 30
+ff

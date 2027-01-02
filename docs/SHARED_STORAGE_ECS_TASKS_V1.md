@@ -24,7 +24,7 @@ Do not conflate a `Task<T>` (a scheduled computation) with an `ActorRef<T>` (mai
 - `actor/*`: messaging, supervision, actor-memory domains and optional host ownership of worlds; this layer must not silently redefine core ECS/Arc semantics.
 - `std/*`: OS/network/clock services only where required by the selected target profile.
 
-`rt share` remains the explicit authority boundary for share-domain publication. It is NOT an unrestricted conversion from private actor pointers to cross-actor mutable storage. `Arc<T>` is a *lifetime and immutable-alias mechanism*, not a transport permit and not a lock.
+`share!` remains the explicit authority boundary for share-domain publication. It is NOT an unrestricted conversion from private actor pointers to cross-actor mutable storage. `Arc<T>` is a *lifetime and immutable-alias mechanism*, not a transport permit and not a lock.
 
 ## Arc-equivalent ownership rules
 
@@ -84,7 +84,7 @@ world.apply(commands);
 | One function / same owner | Scoped `rt borrow` views, no copy |
 | Two Tasks, immutable data in same allocation domain | Clone `Arc` handles, no payload copy |
 | Two Tasks, writable disjoint columns/partitions | Scoped exclusive field/partition loans, no payload copy |
-| Two actors, same approved shared allocation/trust domain | Immutable `rt share`/Arc handle with explicit admission and lifetime proof only |
+| Two actors, same approved shared allocation/trust domain | Immutable `share!`/Arc handle with explicit admission and lifetime proof only |
 | Actor-private arena to another actor | Move ownership on successful send if the storage policy permits; otherwise explicitly promote/copy; never leak private pointers |
 | Different process / isolate / trust tenant / GPU device | Serialization, copy, or *explicitly* mapped validated shared-memory/device handle with lifetime fences; no implicit zero-copy assumption |
 

@@ -7,18 +7,14 @@ import sys
 import tempfile
 
 CASES = {
-    # Enum/pattern declaration kinds are reserved; not executable source support yet.
-    "enum-function": (
-        "pub fnc enum(): int { return 42; }",
-        "expected non-keyword identifier",
-    ),
+    # As in Java, enum and pattern are contextual names, not reserved words.
     "pattern-nominal": (
         "define class pattern as val int value;end pub fnc main():int{return 0;}",
         "contextual pattern keyword cannot declare a native nominal type",
     ),
     "enum-parameter": (
         "pub fnc main(int enum): int { return 42; }",
-        "expected non-keyword identifier",
+        "native main() must have zero arguments",
     ),
     "pattern-parameter": (
         "pub fnc main(int pattern): int { return 42; }",
@@ -80,17 +76,13 @@ CASES = {
         "pub fnc over(): int { return 42; }",
         "expected non-keyword identifier",
     ),
-    "structural-function": (
-        "pub fnc structural(): int { return 42; }",
-        "expected non-keyword identifier",
-    ),
     "over-parameter": (
         "pub fnc main(int over): int { return 42; }",
         "expected non-keyword identifier",
     ),
     "structural-parameter": (
         "pub fnc main(int structural): int { return 42; }",
-        "expected non-keyword identifier",
+        "native main() must have zero arguments",
     ),
     "over-expression": (
         "pub fnc main(int value): int { return over; }",
@@ -98,7 +90,7 @@ CASES = {
     ),
     "structural-expression": (
         "pub fnc main(int value): int { return structural; }",
-        "expected int expression",
+        "unknown parameter 'structural'",
     ),
     # Exceptional controls must fail closed without emitting LLVM IR.
     "throw-function": (
@@ -131,11 +123,11 @@ CASES = {
     ),
     "raise-statement": (
         "pub fnc main(): int { raise 42; return 0; }",
-        "native exceptional-control boundary unsupported",
+        "raise requires owned non-null canonical std/error.Error",
     ),
     "panic-statement": (
         "pub fnc main(): int { panic 42; return 0; }",
-        "native exceptional-control boundary unsupported",
+        "panic requires owned non-null canonical std/error.Error",
     ),
     "throw-statement": (
         "pub fnc main(): int { throw 42; return 0; }",
@@ -147,11 +139,11 @@ CASES = {
     ),
     "task-discard-block": (
         "pub fnc main(): int { do nb { return 7; }; return 0; }",
-        "native Task block lowering unsupported",
+        "native async/channel/select boundary unsupported",
     ),
     "task-valued-block": (
         "pub fnc main(): int { return nb { return 7; }; }",
-        "native Task block lowering unsupported",
+        "native async/channel/select boundary unsupported",
     ),
     "suspends-task-declaration-still-not-lowered": (
         "suspends fnc worker(): int { return task { return 7; }; }",
@@ -159,7 +151,7 @@ CASES = {
     ),
     "suspends-lambda-inside-task-still-not-lowered": (
         "pub fnc main(): int { return task { return (suspends |int n| -> n)(5); }; }",
-        "native Task block lowering unsupported",
+        "native execution task lowering unsupported",
     ),
     "suspends-lambda-caller-local-no-implicit-task": (
         "pub fnc main(): int { return (suspends |int a| -> a + 1)(5); }",
@@ -191,15 +183,15 @@ CASES = {
     ),
     "task-new-spelling": (
         "pub fnc main(): int { return task { return 7; }; }",
-        "native Task block lowering unsupported",
+        "native execution task lowering unsupported",
     ),
     "task-discard-new-spelling": (
         "pub fnc main(): int { do task { return 7; }; return 0; }",
-        "native Task block lowering unsupported",
+        "native async/channel/select boundary unsupported",
     ),
     "nb-task-alias-native-not-lowered": (
         "pub fnc main(): int { return nb task { return 7; }; }",
-        "native Task block lowering unsupported",
+        "native async/channel/select boundary unsupported",
     ),
     "recover-statement": (
         "pub fnc main(): int { recover 42; return 0; }",
@@ -313,7 +305,7 @@ CASES.update({
     "native-template-comment-overdepth": (
         "pub fnc main(): int { return `test ${42 " +
         "/*" * 129 + "unsafe" + "*/" * 129 + "}`; }",
-        "native template block comment nesting exceeds 128",
+        "native template block comment nesting limit exceeded (128)",
     ),
 })
 

@@ -6,6 +6,11 @@ on:
     paths: ['runtime/actor_runtime.c', 'runtime/actor_ticket_v1.h', 'tests/native_actor_ticket_v1.c', 'tests/native_actor_mailbox_stress.c', '.github/workflows/native-actor-ticket-host-v1.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-actor-ticket-host-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   gcc-clang:
     runs-on: ubuntu-24.04

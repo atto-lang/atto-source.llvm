@@ -1,0 +1,94 @@
+// A constructor may check its arguments, assign fields, then run statements on
+// the built object. Arguments are evaluated once, before the checks.
+define pub class Ring as
+  let mut Array<int> data = new Array<int>();
+  final int limit;
+  let int used = 0;
+
+  pub constructor(int capacity) {
+    if capacity < 1 || capacity > 100 do
+      throw! new Error("ring: bad capacity");
+    fi
+    self.limit = capacity;
+    for (let int i = 0; i < capacity; set i <- i + 1) do
+      if i == 50 do return; fi
+      self.data.add(i);
+    done
+    self.used = self.data.size;
+  }
+
+  pub total(): int {
+    let int sum = 0;
+    for (let int i = 0; i < self.data.size; set i <- i + 1) do
+      set sum <- sum + self.data.get(i);
+    done
+    return sum + self.limit * 1000 + self.used * 100;
+  }
+end
+
+// Checks only: no statement needs the object.
+define pub class Region as
+  final int owner;
+  final int twice;
+  final int epoch;
+
+  pub constructor(int owner, int start) {
+    if owner <= 0 do throw! new Error("region: invalid owner"); fi
+    if start < 0 do throw! new Error("region: invalid epoch"); fi
+    self.owner = owner;
+    self.twice = owner + owner;
+    self.epoch = start;
+  }
+
+  pub sum(): int { return self.owner + self.twice + self.epoch; }
+end
+
+// A literal default is replaced by the constructor's own assignment.
+define pub class Counter as
+  let int count = 1;
+
+  pub constructor(int start) {
+    if start < 0 do throw! new Error("counter: negative"); fi
+    self.count = start;
+  }
+
+  pub next(mut self)(): int { self.count = self.count + 1; return self.count; }
+end
+
+fnc noisy(int value): int {
+  stdio.stdout.write(value);
+  return value;
+}
+fnc make(int n): Ring { return new Ring(n); }
+// Outside the start of a function the object is built where the code stands.
+fnc pick(int n): Region {
+  if n > 3 do return new Region(noisy(7), noisy(8)); fi
+  return new Region(1, 2);
+}
+fnc later(int n): int {
+  let int sum = 0;
+  for (let int i = 1; i <= n; set i <- i + 1) do
+    val Region each = new Region(i, 0);
+    set sum <- sum + each.sum();
+  done
+  return sum;
+}
+
+pub fnc main(): int {
+  let mut Ring first = new Ring(noisy(4));
+  let mut Ring made = take! make(3);
+  let mut Ring early = new Ring(60);
+  val Region region = new Region(noisy(5), noisy(6));
+  let mut Counter counter = new Counter(8);
+  if counter.next() != 9 || counter.next() != 10 do return 8; fi
+  if first.total() != 4406 do return 1; fi
+  if made.total() != 3303 do return 2; fi
+  if early.total() != 61225 do return 3; fi
+  if region.sum() != 21 do return 4; fi
+  val Region chosen = pick(4);
+  if chosen.sum() != 29 do return 5; fi
+  val Region low = pick(1);
+  if low.sum() != 5 do return 6; fi
+  if later(4) != 30 do return 7; fi
+  return 42;
+}

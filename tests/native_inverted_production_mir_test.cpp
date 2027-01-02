@@ -40,11 +40,11 @@ Program make_source() {
     body.capacity = 3;
     using Kind = InvertedSourceOperation::Kind;
     body.operations = {
-        InvertedSourceOperation{Kind::Push, 0, "", {{11, 100}}, 0},
-        InvertedSourceOperation{Kind::Push, 0, "", {{20, 101}}, 0},
-        InvertedSourceOperation{Kind::WriteField, 1, "x", {}, 42},
-        InvertedSourceOperation{Kind::EraseSwap, 0, "", {}, 0},
-        InvertedSourceOperation{Kind::ReturnRead, 0, "x", {}, 0}
+        InvertedSourceOperation{Kind::Push, 0, "", {{11, 100}}, 0, {}, {}},
+        InvertedSourceOperation{Kind::Push, 0, "", {{20, 101}}, 0, {}, {}},
+        InvertedSourceOperation{Kind::WriteField, 1, "x", {}, 42, {}, {}},
+        InvertedSourceOperation{Kind::EraseSwap, 0, "", {}, 0, {}, {}},
+        InvertedSourceOperation{Kind::ReturnRead, 0, "x", {}, 0, {}, {}}
     };
     p.inverted_main = std::move(body);
     return p;
@@ -203,7 +203,7 @@ int main() {
     {
         auto forged = make_source();
         forged.inverted_main->operations.push_back(
-            InvertedSourceOperation{InvertedSourceOperation::Kind::Push, 0, "", {{1, 2}}, 0});
+            InvertedSourceOperation{InvertedSourceOperation::Kind::Push, 0, "", {{1, 2}}, 0, {}, {}});
         reject([&]{ (void)verify_production_inverted_i64(forged); },
                "terminal read must be last");
     }

@@ -1,0 +1,16 @@
+// A name that starts a dotted path is free in every other callable.
+define module foo.bar { pub fnc one(): int { return 1; } }
+
+define class Counter as
+  let int count = 40;
+  pub plus(mut self)(int foo) -> int { return self.count + foo; }
+  pub path(mut self)() -> int { return foo.bar.one(); }
+end
+
+fnc foo(): int { return 0; }
+
+fnc main(): int {
+  val c = new Counter();
+  stdio.stdout.println(c.plus(1));
+  return c.plus(1) + c.path() + foo();
+}

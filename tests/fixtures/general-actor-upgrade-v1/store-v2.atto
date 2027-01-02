@@ -1,0 +1,65 @@
+// The next version of the store. It renames title, turns a bool into text,
+// moves level behind other cells, keeps two new fields and drops none of the
+// old values silently. Its upgrade fails for a store whose count is 13, and
+// its downgrade for one whose total is 77. Step and Level get other numbers
+// than in the running program.
+define enum Mood { Calm, Loud { by: int } }
+define enum Step { Add { by: int }, Slow { ms: int }, Fail, Show, Label { text: String } }
+define enum Level { Low, High { by: int, why: String } }
+define actor Log as
+  receive(ActorMail<String> mail): void { stdio.println(mail.value); }
+end
+define actor Store as
+  let int total = 0;
+  let String door = "?";
+  let Mood mood = Mood.Calm;
+  let Level level = Level.Low;
+  let String label = "";
+  let String note = "new";
+  let int seen = 40;
+  val ActorRef<Log> log;
+
+  upgrade from (int count, Level level, String title, bool open, ActorRef<Log> log) as |old, s| -> {
+    s.label = old.title + "+";
+    s.total = old.count * 10 + Integer.div_trunc(0, old.count - 13);
+    s.door = if old.open then "open" else "shut" fi;
+    s.mood = match old.level over on Level.Low -> Mood.Calm, on Level.High { by, why } -> Mood.Loud { by: by } end;
+  }
+  downgrade to (ActorRef<Log> log, String title, int count, bool open, Level level) as |cur, s| -> {
+    s.title = cur.label;
+    s.count = Integer.div_trunc(cur.total, 10) + Integer.div_trunc(0, cur.total - 77);
+    s.open = cur.door eq "open";
+    drop! cur.mood;
+    drop! cur.note;
+    drop! cur.seen;
+  }
+
+  init(ActorRef<Log> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- log; });
+  }
+  on_start(): void { stdio.println("on_start v2"); }
+  susp receive(ActorMail<Step> mail): void using state.read, state.write {
+    do match mail.value over
+      on Add { by } -> {
+        self.handle_state(critical-write |s| -> { set s.total <- s.total + by; set s.seen <- s.seen + 1; });
+      }
+      on Slow { ms } -> { await process.sleep_async(ms); }
+      on Fail -> { panic! new Error("asked to fail"); }
+      on Show -> { }
+      on Label { text } -> { self.handle_state(critical-write |s| -> { set s.label <- text; }); }
+    end
+    val log = self.handle_state(critical-read |s| -> s.log);
+    val label = self.handle_state(critical-read |s| -> s.label);
+    val total = self.handle_state(critical-read |s| -> s.total);
+    val door = self.handle_state(critical-read |s| -> s.door);
+    val mood = self.handle_state(critical-read |s| -> s.mood);
+    val level = self.handle_state(critical-read |s| -> s.level);
+    val note = self.handle_state(critical-read |s| -> s.note);
+    val seen = self.handle_state(critical-read |s| -> s.seen);
+    val loud = match mood over on Mood.Calm -> "calm", on Mood.Loud { by } -> "loud" + to_string(by) end;
+    val high = match level over on Level.Low -> "low", on Level.High { by, why } -> why + to_string(by) end;
+    log.send("v2 " + label + " " + to_string(total) + " " + door + " " + loud + " " + high + " " + note + " " + to_string(seen));
+  }
+  tear_down(): void { stdio.println("tear_down v2"); }
+end
+pub fnc main(): int { return 0; }

@@ -1,13 +1,22 @@
 name: LLVM scalar identity wrapper elimination
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'src/main/cpp/**'
-      - 'verification/scalar-identity-wrapper-v1.py'
-      - 'verification/scalar-identity-wrapper-v1.smt2'
-      - '.github/workflows/scalar-identity-wrapper-v1.yml'
+      - verification/scalar-identity-wrapper-v1.py
+      - verification/scalar-identity-wrapper-v1.smt2
+      - .github/workflows/scalar-identity-wrapper-v1.yml
+  schedule:
+    - cron: 48 3 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: scalar-identity-wrapper-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -15,12 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: sudo apt-get update -qq && sudo apt-get install -y llvm-dev clang z3
       - name: Replay exact abstract SMT proof
         env:
-          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
@@ -31,7 +40,7 @@ jobs:
           printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/solver.log"
       - name: Verify exact candidate and execute native differential
         env:
-          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"

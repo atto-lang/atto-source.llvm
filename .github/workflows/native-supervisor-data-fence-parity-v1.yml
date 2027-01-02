@@ -10,6 +10,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-supervisor-data-fence-parity-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native-real-components:
     runs-on: ubuntu-24.04
@@ -33,7 +38,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           test "$(git hash-object tests/native_preallocated_supervisor_races_test.cpp)" = 5237e706ccb7cf63f10360a931ac4a482ff9caa1
-          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorGroupLifecycle.hpp)" = 066f23a0d4c2e17c5369e81e829f4daf14e980f5
+          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorGroupLifecycle.hpp)" = 69f048a1ce9d786469460f19f03203557fd23323
           test "$(git hash-object src/main/cpp/oreslang/runtime/PriorityActorInbox.hpp)" = 848a0cbc6f31a274056a09482ea5cf74162b17bb
       - name: Build and run actual bound native supervisor inbox test
         shell: bash

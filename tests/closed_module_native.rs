@@ -14,6 +14,9 @@ fn file_local_modules_lower_real_qualified_calls_and_reject_escape() {
         ("define module Billing as pub fnc identity(int v): int { return v; } end pub fnc main(): int { return Billing.identity(42); }", 42),
         ("define module A as pub fnc f(int v): int { return v + 1; } end define module B as pub fnc f(int v): int { return v * 2; } end pub fnc main(): int { return A.f(B.f(20)) + 1; }", 42),
         ("define pub module A as fnc hidden(): int { return 3; } pub fnc f(): int { return 42; } end pub fnc main(): int { return A.f(); }", 42),
+        ("define module A.b as fnc one(): int { return 1; } pub fnc f(int v): int { if v > 0 { return v + one(); } return 0; } end pub fnc main(): int { return A.b.f(41); }", 42),
+        ("define module A.b { pub fnc f(): int { return 40; } } define module A { pub fnc b(): int { return 2; } } pub fnc main(): int { return A.b.f() + A.b(); }", 42),
+        ("fnc extra(): int { return 2; } define module A { pub fnc f(): int { return 40; } } pub fnc main(): int { return A.f() + extra(); }", 42),
     ];
     for (i, (source, expected)) in cases.iter().enumerate() {
         let file = format!("positive{i}.atto");
@@ -27,6 +30,9 @@ fn file_local_modules_lower_real_qualified_calls_and_reject_escape() {
         assert_eq!(Command::new(root.join(&exe)).status().unwrap().code(), Some(*expected));
     }
     let negatives = [
+        "define module A.b { fnc f(): int { return 42; } } pub fnc main(): int { return A.b.f(); }",
+        "define module A.b { pub fnc f(): int { return 42; } } pub fnc main(): int { const A = 1; return A.b.f(); }",
+        "define module A.b as pub fnc f(): int { return 42; } } pub fnc main(): int { return A.b.f(); }",
         "define module A as fnc f(): int { return 42; } end pub fnc main(): int { return A.f(); }",
         "define module A as pub fnc f(): int { return 42; } end pub fnc main(): int { return f(); }",
         "define module A as pub fnc f(): int { return true; } end pub fnc main(): int { return 42; }",
@@ -36,7 +42,6 @@ fn file_local_modules_lower_real_qualified_calls_and_reject_escape() {
         "define module A as pub fnc f(): int { return 42; } end pub fnc main(): int { return B.f(); }",
         "define module A as pub fnc f(int x): int { return x; } end pub fnc main(): int { return A.f(true); }",
         "define module A as pub let int v = 42; end pub fnc main(): int { return 42; }",
-        "define module A as pub fnc f(): int { return 42; } end pub fnc main(): int { return 42; } pub fnc extra(): int { return 0; }",
     ];
     for (i, source) in negatives.iter().enumerate() {
         let file = format!("negative{i}.atto");

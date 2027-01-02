@@ -1,0 +1,11 @@
+{
+  "schema": "atto-tenant-vm-actors-v1",
+  "library_sha256": "5376e918186d82fffdb5c9aef1f9b2320a20ed1d5fe493df055c1e2675e44ea9",
+  "state_bytes": 16384,
+  "actors": [],
+  "main": {
+    "type": "int",
+    "schema": "atto.type.v1.6da88c34ba124c41f977db66a4fc5c1a951708d285c81bb0d47c3206f4c27ca8",
+    "shape": "I"
+  }
+}

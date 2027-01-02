@@ -1,11 +1,11 @@
-define class Box as
+define class Crate as
   pub let int a = 4;
   pub let int b = 42;
 end
-fnc inspect(borrow mut Box one, borrow Box two): int {
+fnc inspect(borrow mut Crate one, borrow Crate two): int {
   return one.b;
 }
 pub fnc main(): int {
-  let mut Box box = new Box();
+  let mut Crate box = new Crate();
   return inspect(rt mut borrow box, rt borrow box);
 }

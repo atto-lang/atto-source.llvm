@@ -1,9 +1,22 @@
 name: shared-reactor-soa-host
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   push:
-    branches: ["feat/shared-reactor-soa-*"]
+    branches:
+      - feat/shared-reactor-soa-*
+    paths:
+      - .github/workflows/shared-reactor-soa-host.yml
+      - tests/shared_reactor_pool_test.cpp
+      - tests/shared_worker_layout_benchmark.cpp
   pull_request:
+    paths:
+      - .github/workflows/shared-reactor-soa-host.yml
+      - tests/shared_reactor_pool_test.cpp
+      - tests/shared_worker_layout_benchmark.cpp
+  schedule:
+    - cron: 6 4 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:

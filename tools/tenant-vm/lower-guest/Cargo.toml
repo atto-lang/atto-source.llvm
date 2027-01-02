@@ -1,0 +1,18 @@
+[package]
+name = "atto-lower-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Lowers tenant source or Wasm to a guest library for an in-process tenant VM."
+
+# Its own workspace, and no dependencies on purpose: this tool is the security boundary for tenant code.
+[workspace]
+[dependencies]
+
+[[bin]]
+name = "atto-lower-guest"
+path = "src/main.rs"
+
+[[bin]]
+name = "admission-test"
+path = "src/admission_test.rs"

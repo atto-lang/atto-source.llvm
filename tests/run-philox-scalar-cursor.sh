@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-test "$(git hash-object tests/fixtures/philox-cursor-normal.atto)" = 95bc76b45cb4ce0552d670eca590f28af246b537
-test "$(git hash-object tests/fixtures/philox-cursor-carry.atto)" = c9ead8ece9190793320144240af0dfcf5fb7380b
-test "$(git hash-object tests/fixtures/philox-cursor-terminal.atto)" = d4a308d9d14e9accc2c42287b2d2b64570d4cb0a
+test "$(git hash-object tests/fixtures/philox-cursor-normal.atto)" = 34baaa6132cf3708eb8403e70c006f52450d61a6
+test "$(git hash-object tests/fixtures/philox-cursor-carry.atto)" = bd4435cc0eca0ee964c0bd4ac2b64dda2d295e0b
+test "$(git hash-object tests/fixtures/philox-cursor-terminal.atto)" = 3e41737563409f86c46977faec8617e3a8ca2462
 work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/philox-cursor.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 sudo apt-get update -qq

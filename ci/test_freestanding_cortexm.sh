@@ -33,7 +33,7 @@ if "$compiler" tests/freestanding/pass-42.atto -o "$work/hosted-fallback.exe" \
   exit 1
 fi
 test ! -e "$work/hosted-fallback.exe"
-grep -q 'usage:' "$work/deny-profile-mode.log"
+grep -q 'E_ARGS: --freestanding-core requires --emit-llvm' "$work/deny-profile-mode.log"
 
 arch=(-target armv7m-none-eabi -mcpu=cortex-m3 -mthumb)
 no_runtime=(-ffreestanding -fno-builtin -fno-stack-protector -fno-exceptions

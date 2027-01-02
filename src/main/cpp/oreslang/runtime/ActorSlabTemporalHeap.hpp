@@ -50,7 +50,6 @@ class ActorSlabTemporalHeap final {
         // All state changes linearize under mutex. Payload accesses use leases.
         void reclaim(Slot& s) noexcept {
             if (s.phase != Phase::draining || s.readers || s.writer) std::terminate();
-            if (slab.free_handle(s.word) != SlabStatus::Ok) {
             if (slab.free_scoped_handle(s.scoped) != SlabStatus::Ok) {
                 s.phase = Phase::quarantined;
                 poisoned = true; open = false;
@@ -215,11 +214,6 @@ public:
     ~ActorSlabTemporalHeap() { stop(); }
     std::optional<Handle> allocate(std::size_t bytes, std::size_t align = 8) {
         std::lock_guard guard(state_->mutex);
-        if (!state_->open) return {};
-        auto h = state_->slab.allocate_handle(bytes, align);
-        if (!h) return {};
-        auto i = state_->index(h.value);
-        auto ref = state_->slab.resolve_handle(h.value);
         return allocate_locked(bytes, align, {});
     }
     // Trusted host byte source; exclusive caller access, no typed move/drop.
@@ -248,10 +242,6 @@ private:
             state_->poisoned = true; state_->stop(); return {};
         }
         auto& s = state_->slots[*i];
-        s.word = h.value; s.phase = Phase::live;
-        s.data = static_cast<std::byte*>(p.value); s.extent = bytes;
-        return Handle(state_, h.value);
-    }
         if (!input.empty()) std::memcpy(p.value, input.data(), input.size());
         s.word = word; s.scoped = h.value; s.phase = Phase::live;
         s.data = static_cast<std::byte*>(p.value); s.extent = bytes;
@@ -285,6 +275,34 @@ public:
         return true;
     }
     void stop() noexcept { std::lock_guard guard(state_->mutex); state_->stop(); }
+    // Host-only coherent snapshot of a single owned slab. The slab's live
+    // block bytes include draining allocations until the final lease reclaims
+    // them. Requested extents are not rounded allocator block charges.
+    enum class MemoryPhase { open, draining, retired, poisoned };
+    struct MemorySnapshotV1 {
+        MemoryPhase phase;
+        std::optional<SlabMemoryPressureV1> pressure;
+        std::size_t live_slots, draining_slots;
+    };
+    MemorySnapshotV1 memory_snapshot_v1() const {
+        std::lock_guard guard(state_->mutex);
+        if (state_->poisoned)
+            return {MemoryPhase::poisoned, std::nullopt, 0, 0};
+        if (!state_->slab.ok())
+            return {MemoryPhase::retired, std::nullopt, 0, 0};
+        std::size_t live = 0, draining = 0;
+        for (const auto& s : state_->slots) {
+            live += s.phase == Phase::live;
+            draining += s.phase == Phase::draining;
+        }
+        auto pressure = state_->slab.slab_memory_pressure_v1();
+        // Both populations are disjoint subsets of the fixed slot vector.
+        if (!pressure || pressure->live_objects != live + draining
+                || (!state_->open && live != 0))
+            return {MemoryPhase::poisoned, std::nullopt, 0, 0};
+        return {state_->open ? MemoryPhase::open : MemoryPhase::draining,
+                pressure, live, draining};
+    }
     Stats stats() const {
         std::lock_guard guard(state_->mutex);
         Stats out{state_->open, state_->poisoned, 0, 0, 0,

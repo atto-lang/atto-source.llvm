@@ -26,9 +26,9 @@ connect("localhost", 7777, None, false);
 pub fnc optional(Option<string> label): void { }
 optional(); // label is typed Option<string>.None, not an Option type object
 
-pub fnc mustSupply(required Option<string> credential): void { }
-mustSupply(None); // valid
-mustSupply();     // error
+pub fnc must_supply(required Option<string> credential): void { }
+must_supply(None); // valid
+must_supply();     // error
 
 pub fnc nick(@Default("anon") string? nickname): void { }
 nick();           // nickname : Option<string> = Some("anon")

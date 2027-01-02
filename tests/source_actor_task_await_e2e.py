@@ -26,8 +26,10 @@ def check_socket_admission(compiler, fixture, scratch):
     candidate = scratch / "socket-admission.atto"
     cases = (
         (hosted_actor, ["--target=wasm32"], "NATIVE_HOST_SOCKET_TARGET_UNSUPPORTED"),
-        (source.replace("suspends fnc on_message(NioConnection", "fnc on_message(NioConnection"),
+        (source.replace("suspends fnc on_message(mut NioConnection", "fnc on_message(mut NioConnection"),
          [], "NATIVE_HOST_SOCKET_SUSPENDS_REQUIRED"),
+        (source.replace("mut NioConnection", "NioConnection"), [], "E_MUTABILITY"),
+        (source.replace("mut NioConnection", "rebind NioConnection"), [], "expected 'int'"),
         (source.replace("  worker.send(19);",
                         "  const reader: ActorRef<TcpReader> = spawn TcpReader();\n  worker.send(19);"),
          [], "NATIVE_HOST_SOCKET_SPAWN_DENIED"),
@@ -131,6 +133,8 @@ def main():
             "-o", str(guest),
         ])
         output = run([str(guest)])
+        assert output.stdout.count("SUSPENDED_FRAME_BUDGET_PASS frames=2 timers=4 denied_pins=0 peer=42") == 1
+        assert "runtime error:" not in output.stderr, output.stderr
         assert "COMPILED_TASK_ROLLBACK_PASS stages=6" in output.stdout
         assert output.stdout.count("COMPILED_TASK_COHORT_REUSE_PASS actors=24 pins=48") == 1
         aggregate = re.findall(

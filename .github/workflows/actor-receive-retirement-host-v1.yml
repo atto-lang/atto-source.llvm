@@ -1,0 +1,58 @@
+name: Actor receive and native retirement host-only exact-head
+
+on:
+  pull_request:
+    paths:
+      - 'CMakeLists.txt'
+      - 'src/main/cpp/oreslang/runtime/NativeActorReceiveFence.hpp'
+      - 'src/main/cpp/oreslang/runtime/NativeActorRetirementBarrier.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorGroupLifecycle.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorResourceRegistry.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c'
+      - 'tests/native_actor_retirement_barrier_test.cpp'
+      - 'tests/actor_group_lifecycle_test.cpp'
+      - 'tests/actor_resource_registry_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/LogicalMutex.hpp'
+      - 'scripts/test-native-actor-retirement-host-v1.sh'
+      - '.github/workflows/actor-receive-retirement-host-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'CMakeLists.txt'
+      - 'src/main/cpp/oreslang/runtime/NativeActorReceiveFence.hpp'
+      - 'src/main/cpp/oreslang/runtime/NativeActorRetirementBarrier.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorGroupLifecycle.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorResourceRegistry.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c'
+      - 'tests/native_actor_retirement_barrier_test.cpp'
+      - 'tests/actor_group_lifecycle_test.cpp'
+      - 'tests/actor_resource_registry_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/LogicalMutex.hpp'
+      - 'scripts/test-native-actor-retirement-host-v1.sh'
+      - '.github/workflows/actor-receive-retirement-host-v1.yml'
+
+permissions:
+  contents: read
+
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-receive-retirement-host-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  native-host-retirement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Same-repository read-only checkout only. No cross-organization
+      # secrets, private code export, synthetic results, or fallback marker.
+      - name: Checkout exact source head without persistent credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check out source revision and execute real Clang/GCC sanitizers
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          bash scripts/test-native-actor-retirement-host-v1.sh

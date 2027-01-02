@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -17,6 +18,7 @@ typedef struct OresActorI64Heap OresActorI64Heap;
 typedef struct { uint64_t domain, epoch; } OresActorTurn;
 typedef struct { uint64_t domain, index, generation; } OresActorSlot;
 typedef struct { uint64_t domain, nonce, index, generation; } OresActorLoan;
+typedef struct { uint64_t domain, index, generation; } OresActorExternalLease;
 
 /* HOST ONLY, experimental, scalar-i64 actor heap access evidence v1.
  * This records only operations through this heap ABI. It does NOT certify
@@ -75,6 +77,14 @@ int ores_actor_i64_heap_matches_turn(OresActorI64Heap* heap, OresActorTurn turn,
 void ores_actor_i64_heap_leave(OresActorI64Heap* heap, OresActorTurn turn);
 OresActorSlot ores_actor_i64_heap_new(OresActorI64Heap* heap,
                                        OresActorTurn turn, int64_t value);
+/* Nonblocking host ABI for live, scheduler-owned heap pointers. Return 1
+ * on success or 0 on denial or contention, leaving output and payload intact
+ * on failure. The caller supplies private writable output storage. Neither
+ * heap destruction races nor arbitrary native pointers are supported. */
+int ores_actor_i64_heap_try_read(OresActorI64Heap* heap, OresActorTurn turn,
+                                 OresActorSlot slot, int64_t* out);
+int ores_actor_i64_heap_try_write(OresActorI64Heap* heap, OresActorTurn turn,
+                                  OresActorSlot slot, int64_t value);
 int64_t ores_actor_i64_heap_read(OresActorI64Heap* heap,
                                   OresActorTurn turn, OresActorSlot slot);
 void ores_actor_i64_heap_write(OresActorI64Heap* heap,
@@ -85,6 +95,10 @@ void ores_actor_i64_heap_drop(OresActorI64Heap* heap,
 /* Compiler-owned actor-handler temporary ABI: the compiler allocates a
  * three-word token on the native stack and drops it before handler exit.
  * Tokens may not escape across await, FFI, or an actor turn boundary. */
+/* On denial or exhaustion the output is unchanged. Only drop a token
+ * after successful issuance. The caller owns failed-turn cleanup. */
+int ores_actor_i64_heap_scoped_try_new(OresActorI64Heap* heap,
+    uint64_t domain, uint64_t epoch, int64_t value, uint64_t token[3]);
 void ores_actor_i64_heap_scoped_new(OresActorI64Heap* heap,
     uint64_t domain, uint64_t epoch, int64_t value, uint64_t token[3]);
 void ores_actor_i64_heap_scoped_drop(OresActorI64Heap* heap,
@@ -96,11 +110,33 @@ void ores_actor_i64_heap_scoped_drop(OresActorI64Heap* heap,
 OresActorLoan ores_actor_i64_heap_borrow(OresActorI64Heap* heap,
                                           OresActorTurn turn, OresActorSlot slot);
 void ores_actor_i64_heap_release(OresActorI64Heap* heap, OresActorLoan loan);
+/* Lifetime-only authority for an admitted continuation/FFI/I/O callback.
+ * It carries no slot index or memory dereference capability. Release may run
+ * on any native carrier. The scheduler owns one mutable token per callback:
+ * successful/stale release consumes it by zeroing the token, so retrying that
+ * same token is safe even after CONTROL has destroyed the heap. Do not clone a
+ * token into independently live owners; copied stale tokens are only supported
+ * for replay/ABA rejection while the heap is still alive. */
+OresActorExternalLease ores_actor_i64_heap_external_acquire(
+    OresActorI64Heap* heap, OresActorTurn turn);
+void ores_actor_i64_heap_external_release(
+    OresActorI64Heap* heap, OresActorExternalLease* lease);
 /* Compiler-emitted, serial actor field ABI. Only admitted turns may access
  * fixed-layout owned fields. Field initialization is single-use. */
+/* Trusted constructor ABI. writable must be 0 or 1. A denied operation
+ * leaves the field unchanged and returns zero before the caller panics. */
+int ores_actor_i64_heap_field_try_init(OresActorI64Heap* heap,
+    uint64_t domain, uint64_t epoch, uint64_t index, int64_t initial, int writable);
 void ores_actor_i64_heap_field_init(OresActorI64Heap* heap,
                                     uint64_t domain, uint64_t epoch,
                                     uint64_t index, int64_t initial);
+/* For live runtime-owned heaps. Return zero on denied field access without
+ * changing output, payload or access evidence. The caller must unwind the
+ * failed turn. As in strict access, internal lock exhaustion is fatal. */
+int ores_actor_i64_heap_field_try_read(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, int64_t* out);
+int ores_actor_i64_heap_field_try_write(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, int64_t value);
 int64_t ores_actor_i64_heap_field_read(OresActorI64Heap* heap,
                                        uint64_t domain, uint64_t epoch,
                                        uint64_t index);
@@ -112,10 +148,31 @@ void ores_actor_i64_heap_field_init_mutable(OresActorI64Heap* heap,
 void ores_actor_i64_heap_field_write(OresActorI64Heap* heap,
                                      uint64_t domain, uint64_t epoch,
                                      uint64_t index, int64_t value);
+/* Runtime-private byte field backing. A view belongs to the presently
+ * admitted carrier and must be copied before field mutation/turn exit.
+ * No source-visible pointer or String-region handle is stored. */
+int ores_actor_heap_bytes_field_try_init(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, const char* bytes, size_t size, int writable);
+int ores_actor_heap_bytes_field_try_write(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, const char* bytes, size_t size);
+int ores_actor_heap_bytes_field_try_view(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, const char** bytes, size_t* size);
+/* Compiler-owned String fields. High-level reads copy into the current
+ * invocation's String region; init and write copy into actor-owned storage. */
+int ores_actor_i64_heap_string_field_try_init(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, int64_t handle, int writable);
+int ores_actor_i64_heap_string_field_try_write(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, int64_t handle);
+int ores_actor_i64_heap_string_field_try_read(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, int64_t* out);
+int ores_actor_i64_heap_is_current(OresActorI64Heap* heap, OresActorTurn turn);
+int ores_actor_i64_heap_unique_id(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, int64_t* out);
 void ores_actor_i64_heap_retire(OresActorI64Heap* heap);
-/* Returns zero while a turn or loan is outstanding; returns one and frees
- * native memory after quiescence. Never call with an invalidated heap pointer.
- * The supervisor is responsible for fencing stale wakeups/callback holders. */
+/* Returns zero while a turn, read loan, or external lifetime lease is
+ * outstanding; returns one and frees native memory after quiescence. Never
+ * call with an invalidated heap pointer. The supervisor is responsible for
+ * dropping its heap pointer after successful destroy and fencing stale users. */
 int ores_actor_i64_heap_try_destroy(OresActorI64Heap* heap);
 
 /* Hot upgrade, memory side (v1). Code-route publication, descriptors and

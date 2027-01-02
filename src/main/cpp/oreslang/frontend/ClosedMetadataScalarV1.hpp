@@ -2,6 +2,7 @@
 // Experimental bounded scalar metadata source profile. No runtime captures,
 // effects, variadics, receiver or general source admission. All output names
 // are compiler-owned and the result must enter the existing checked compiler.
+#include "PrimitiveSpelling.hpp"
 #include "MetadataPlanV1.hpp"
 #include <algorithm>
 #include <charconv>
@@ -47,7 +48,7 @@ inline std::vector<Token> lex(std::string_view s){
         else if(digit(c)){kind=TokenKind::integer;while(i<s.size()&&(digit(s[i])||s[i]=='_'))++i;}
         else if(s.substr(begin,2)=="::"||s.substr(begin,2)=="->"||s.substr(begin,2)=="?=")++i;
         else if(std::string_view("@(){},;=+-*?").find(c)==std::string_view::npos)deny();
-        out.push_back({kind,s.substr(begin,i-begin)});
+        out.push_back({kind,oreslang::frontend::canonical_primitive(s.substr(begin,i-begin))});
         if(out.size()>4096)deny();
     }
     out.push_back({TokenKind::end,{}});return out;

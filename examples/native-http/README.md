@@ -146,3 +146,55 @@ means parsed request to admitted callback start; it excludes incomplete-header
 network wait. Native telemetry records aggregates in memory and exports after
 drain; it is not yet oreslang-otel or OTLP. Read this workload difference before
 comparing numbers with the full JVM Spin application.
+
+## Complete source HTTP carrier topology experiment
+
+Complete compiler-emitted HTTP source graphs use
+`scripts/build-native-source-http.sh`. The default source-hosted configuration
+keeps root, transport and shared actors on one lazy carrier pool and isolated
+actors on a separate coarse trusted-private pool of the same size. The legacy
+single-actor examples above keep their established topology.
+
+The experimental split mode prestarts three independently sized VM pools. MAIN
+owns source-root callbacks, admission, HTTP transport and readiness/timer
+polling. SHARED owns ordinary actor DATA and retained WAKE turns and its local
+supervisor. TRUSTED_PRIVATE owns isolated actor DATA and retained WAKE turns and
+its local supervisor. The isolated pool serves multiple actor incarnations,
+each retaining its separate execution and heap identity. Domains poll their
+own registered resources on their own carriers, including outbound client
+readiness. No separate reactor, timer, mailbox or supervisor thread is created.
+
+Specify all three trusted environment counts, each from 1–64 with a combined
+limit of 64. The positional launcher carrier count must match
+`ATTO_CONTROL_CARRIERS`. Partial split settings and a simultaneous legacy
+`ATTO_ROOT_CARRIERS` are rejected. The optional `ATTO_SCHEDULER_RECEIPT` is a fresh
+absolute host output path, exclusively created before source admission. For
+example, with the linked full Spin mixed source:
+
+```sh
+ATTO_CONTROL_CARRIERS=2 ATTO_SHARED_CARRIERS=3 ATTO_ISOLATED_CARRIERS=4 \
+  ATTO_SCHEDULER_RECEIPT=/tmp/spin-split-receipt.json \
+  build/native-spin-mixed/native-http-server 0 512 2 --allow-net=127.0.0.1:0
+```
+
+The receipt records configured and started carrier counts, domain identities,
+thread-lifetime identities plus OS thread IDs (Linux/macOS), physical dispatch
+classes, peak concurrent physical turns, readiness and timer activity, completed
+and abandoned admissions and final watch/timer counts. Metrics are collected
+only when a receipt is requested. Successful retirement requires every admitted
+receipt settled and zero remaining watches or timers. Guest stdout/stderr keeps
+its source-owned output contract. This remains a coarse trusted-private domain
+profile; it does not implement per-actor schedulers or hardware isolation.
+
+These counts are an explicit configuration under control-loop decision D7. The
+default ceiling of `clamp(cpus, 2, 10)` carriers per pool does not apply to them,
+so a count above 10 is accepted; it is not a recommended size.
+
+The receipt file is claimed when the server starts. If startup fails, or the
+run ends with an error before the whole receipt is written, the server removes
+that file again, so the same path can be used for the next launch. A process
+which is killed or aborts cannot do this and may leave an empty file.
+
+CTest runs `native_http_carrier_topology` with a small handwritten C guest. Run
+`python3 tests/native_http_carrier_topology.py --server PATH` against an actual linked Spin mixed guest to verify asymmetric configurations,
+per-domain dispatch, receipt settlement and denied launcher settings.

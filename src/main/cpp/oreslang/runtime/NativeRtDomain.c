@@ -100,7 +100,6 @@ struct OresRtDomain {
     _Atomic int accepting;       /* sends allowed */
     _Atomic int stop;            /* carriers exit (set only once quiescent) */
     int started, stopped;
-    uint64_t undelivered;        /* accepted but never run (set by stop) */
     pthread_mutex_t start_mutex;
     pthread_cond_t start_cond;
     uint32_t checked_in;
@@ -560,16 +559,19 @@ int ores_rt_domain_stop_timed(OresRtDomain* d, uint64_t timeout_ns) {
     stop_and_join(d, d->cores);
     d->stopped = 1;
     /* A sender that ignored the "stop external senders first" contract can
-     * slip a message in between the quiescence check and closing. It was
-     * counted as accepted but no carrier is left to run it: report it. */
-    uint64_t processed, accepted;
-    totals(d, &processed, &accepted);
-    d->undelivered = accepted - processed;
+     * slip a message in between the quiescence check and closing, or even
+     * after this returns if it passed the accepting check before we closed.
+     * ores_rt_domain_undelivered() counts those when it is called. */
     return 1;
 }
 
 uint64_t ores_rt_domain_undelivered(OresRtDomain* d) {
-    return d && d->stopped ? d->undelivered : 0;
+    if (!d || !d->stopped) return 0;
+    /* No carrier is left, so processed is final. Accepted is final once the
+     * late senders have returned. */
+    uint64_t processed, accepted;
+    totals(d, &processed, &accepted);
+    return accepted - processed;
 }
 
 int ores_rt_domain_core_stats(OresRtDomain* d, uint32_t core, OresRtCoreStats* out) {

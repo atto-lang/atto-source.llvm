@@ -18,6 +18,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: llvm-actor-source-set-integrity-only-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   compiler-source-set-integrity-only:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -38,11 +43,11 @@ jobs:
           [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --quiet
-          test "$(git hash-object contracts/actor-counter-identical-source-v1/actor-source-set.v1)" = e4fd0afea3d21e6fed54f9943abbf0851550e028
-          test "$(git hash-object contracts/actor-counter-identical-source-v1/corpus.json)" = 7b2bd1aaae0ec0d8503dccd49e9902d604722538
+          test "$(git hash-object contracts/actor-counter-identical-source-v1/actor-source-set.v1)" = 66a87f1c9c365da34ed04d961d2b23e5817d6f7d
+          test "$(git hash-object contracts/actor-counter-identical-source-v1/corpus.json)" = 526595b444aaf761dc75c44ad9b39a08d45341aa
           echo "RECEIPT source_head=$EXPECTED_HEAD"
           echo "RECEIPT source_tree=$(git rev-parse 'HEAD^{tree}')"
-          echo "RECEIPT source_set_manifest=e4fd0afea3d21e6fed54f9943abbf0851550e028"
+          echo "RECEIPT source_set_manifest=66a87f1c9c365da34ed04d961d2b23e5817d6f7d"
       - name: Provision LLVM18 / Clang and Node
         shell: bash
         run: |

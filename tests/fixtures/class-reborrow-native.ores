@@ -1,14 +1,14 @@
-define class Box as
+define class Crate as
   pub let int value = 0;
 end
-fnc inspect(borrow Box b): int {
+fnc inspect(borrow Crate b): int {
   return b.value;
 }
-fnc outer(borrow mut Box b): int {
+fnc outer(borrow mut Crate b): int {
   return inspect(rt borrow b);
 }
 pub fnc main(): int {
-  let mut Box b = new Box();
+  let mut Crate b = new Crate();
   b.value = 42;
   return outer(rt mut borrow b);
 }

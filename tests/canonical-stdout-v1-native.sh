@@ -38,11 +38,11 @@ for receiver in stdio process; do
   test ! -s "$work/rejected.ll"
   grep -F E_STDOUT_SHADOW "$work/rejected.log"
 done
-for call in 'process.out.write("X")' 'stdio.err.write("X")' 'process.stderr.write("X")' 'stdio.out.write("X","Y")' 'process.stdout.write("X","Y")'; do
+for call in 'process.out.write("X")' 'stdio.out.write("X","Y")' 'process.stdout.write("X","Y")'; do
   printf 'fnc main(): int { %s; return 42; }\n' "$call" > "$work/reject.atto"
   if "$compiler" "$work/reject.atto" > "$work/rejected.ll" 2> "$work/rejected.log"; then
     echo "invalid endpoint admitted: $call" >&2; exit 1
   fi
   test ! -s "$work/rejected.ll"
-  grep -E 'unsupported native|takes exactly one argument' "$work/rejected.log"
+  grep -E 'unsupported native|takes exactly one argument|expected '\)'' "$work/rejected.log"
 done

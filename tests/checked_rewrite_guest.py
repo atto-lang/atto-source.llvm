@@ -109,7 +109,7 @@ def main():
                     obs = run([str(exe), name, str(x)], root)
                     label = f"O{opt}/{name}/{x}"
                     if want is None:
-                        require(obs.returncode == -signal.SIGILL and not obs.stdout, label + " expected checked trap")
+                        require(obs.returncode in (-signal.SIGILL, -signal.SIGTRAP) and not obs.stdout, label + " expected checked trap")
                         traps += 1
                     else:
                         require(obs.returncode == 0 and obs.stdout == f"{want}\n".encode() and not obs.stderr,

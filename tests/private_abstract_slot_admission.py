@@ -41,7 +41,7 @@ pub fnc main(): int { return 0; }
 """, ACTOR_DIAG),
     "actor-unsupported-mail-payload": ("""define actor Worker as
   let state: int = 0;
-  receive(ActorMail<String> mail): void { return; }
+  receive(ActorMail<bool> mail): void { return; }
 end
 pub fnc main(): int { return 0; }
 """, "NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED"),

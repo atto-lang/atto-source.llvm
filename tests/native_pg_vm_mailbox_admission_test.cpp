@@ -1,6 +1,7 @@
 #include "oreslang/runtime/NativePgBroadcast.hpp"
 #include "oreslang/runtime/NativeOresVM.h"
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <stdexcept>
@@ -75,6 +76,11 @@ int main() {
     const auto stopped = native_pg_try_broadcast(groups, 50, 2, send);
     check(stopped.rejected == 1 && stopped.accepted == 1);
     check(groups.retire_actor(101, a.generation));
+    // B holds two messages and its mailbox capacity is two. Wait until its
+    // carrier has drained them, so the next send is not a capacity race.
+    for (int spins = 0; spins < 10000 && state.received.load() < 2; ++spins)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(state.received.load() == 2);
     const auto only_b = native_pg_try_broadcast(groups, 50, 2, send);
     check(only_b.snapshot_members == 1 && only_b.accepted == 1);
     check(!groups.retire_actor(101, a.generation));

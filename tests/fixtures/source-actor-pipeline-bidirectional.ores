@@ -14,8 +14,8 @@ end
 
 define actor Source<messages=PipeMessages> as
     let count: int = 0;
-    receive(Message m) {
-        do match m over {
+    receive(ActorMail<PipeMessages> m) {
+        do match m.value over {
             on Signal.Data as n {
                 count = count + n;
                 self.forward(Signal.Data(count));
@@ -30,8 +30,8 @@ end
 
 define actor Transform<messages=PipeMessages> as
     let value: int = 0;
-    receive(Message m) {
-        do match m over {
+    receive(ActorMail<PipeMessages> m) {
+        do match m.value over {
             on Signal.Data as n {
                 value = n * 2;
                 self.forward(Signal.Data(value));
@@ -47,8 +47,8 @@ end
 
 define actor Sink<messages=PipeMessages> as
     let value: int = 0;
-    receive(Message m) {
-        do match m over {
+    receive(ActorMail<PipeMessages> m) {
+        do match m.value over {
             on Signal.Data as n {
                 value = n + 3;
                 self.backward(Signal.Result(value));
@@ -68,8 +68,8 @@ pub fnc main(): int {
     pipeline(source, transform, sink);
     source.send(Signal.Data(5));
     expect_pipeline(source, 19);
-    stop sink;
-    stop transform;
-    stop source;
+    stop! sink;
+    stop! transform;
+    stop! source;
     return 43;
 }

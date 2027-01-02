@@ -278,11 +278,10 @@ def compile_and_run(root, name, source, expected, compiler, clang, sanitize):
     src.write_text(source, encoding="utf-8")
     produced = execute([compiler, "--tree-shake", str(src)])
     if "define class" in source:
-        # Main's conservative tree shaker deliberately rejects classes until
-        # constructor roots are modeled. Still execute the unshaken program.
-        assert produced.returncode != 0 and not produced.stdout, name
-        assert "rejects class declarations until class initializer roots are modeled" in produced.stderr, (name, produced.stderr)
-        produced = execute([compiler, str(src)])
+        # Class programs keep every declaration until constructor roots are
+        # modeled, so shaking must leave the emitted IR unchanged.
+        unshaken = execute([compiler, str(src)])
+        assert unshaken.returncode == 0 and unshaken.stdout == produced.stdout, (name, unshaken.stderr)
     assert produced.returncode == 0 and produced.stdout, (name, produced.stderr)
 
     ll = root / (name + ".ll")

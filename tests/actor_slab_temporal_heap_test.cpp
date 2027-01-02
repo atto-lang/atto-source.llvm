@@ -15,7 +15,6 @@ static ActorSlabHeapConfig config(unsigned n = 2, unsigned bits = 3) {
     c.handle_capacity = n; c.handle_generation_bits = bits; return c;
 }
 static constexpr std::array<std::byte, 1> payload{std::byte{42}};
-int main() {
 
 static void nested_matrix(){
     unsigned cases=0, denied=0, unwound=0;
@@ -214,6 +213,5 @@ int main() {
         CHECK(!c.acquire(*q,Mode::read) && c.stats().slab_live == 0 && !c.stats().poisoned);
     }
     CHECK(acquired + rejected == 300);
-    std::printf("ACTOR_SLAB_TEMPORAL_PASS races=300 acquired=%u rejected=%u\n",acquired,rejected);
     std::printf("ACTOR_SLAB_TEMPORAL_PASS races=300 dual_reader_stop=100 nested_stop_unwind=128 acquired=%u rejected=%u\n",acquired,rejected);
 }

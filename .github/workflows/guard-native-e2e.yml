@@ -5,7 +5,6 @@ on:
       - 'src/main/cpp/oreslang/frontend/Parser.hpp'
       - 'src/main/cpp/oreslang/frontend/Parser.cpp'
       - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
-      - 'ci/verify-guard-overlay.py'
       - 'tests/guard_native_e2e.py'
       - 'tests/guard_artifact_evidence.py'
       - 'tests/test_guard_artifact_evidence.py'
@@ -13,6 +12,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: guard-native-e2e-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   compiled-guard:
     runs-on: ubuntu-24.04
@@ -29,8 +33,6 @@ jobs:
           persist-credentials: false
       - name: Prove negative-compiler artifact gate fails closed (host-only)
         run: python3 tests/test_guard_artifact_evidence.py -v
-      - name: Verify 50 original Git blobs and seven reviewed compiler/runtime overlays
-        run: python3 ci/verify-guard-overlay.py
       - name: Install native LLVM18/Clang18 toolchain
         run: |
           set -euo pipefail

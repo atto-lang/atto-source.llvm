@@ -7,6 +7,11 @@ on:
     paths: ['src/main/cpp/oreslang/runtime/ContinuationBackingV1.hpp','src/main/cpp/oreslang/runtime/MultiPool*','verification/continuation_backing_v1.cpp','.github/workflows/continuation-backing-native.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: continuation-backing-native-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   backing:
     runs-on: ubuntu-24.04
@@ -25,7 +30,7 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object 'src/main/cpp/oreslang/runtime/ContinuationBackingV1.hpp')" = 40fb215f6630dd183422660f2aa6c212113081f9
           test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp')" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
-          test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp')" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp')" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           test "$(git hash-object 'verification/continuation_backing_v1.cpp')" = def601e68f3d880204953ce1d56f5d92615f8667
           for c in g++ clang++; do
            for opt in 0 2; do

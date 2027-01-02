@@ -73,5 +73,9 @@ pub routine main(): int {
   val PathPattern bad_wildcard = new PathPattern("bad", misplaced);
   val Array<PathSegment> repeated = new Array<PathSegment>();repeated.add(new PathSegment(0, "same"));repeated.add(new PathSegment(0, "same"));
   val PathPattern good_repeated = new PathPattern("/same/same", repeated);
-  return empty_path.is_valid() && good.is_valid() && !bad_kind.is_valid() && !bad_negative.is_valid() && !bad_name.is_valid() && !bad_duplicate.is_valid() && !bad_wildcard.is_valid() && good_repeated.is_valid() ? 0 : 1;
+  if empty_path.is_valid() && good.is_valid() && !bad_kind.is_valid() && !bad_negative.is_valid() && !bad_name.is_valid() && !bad_duplicate.is_valid() && !bad_wildcard.is_valid() && good_repeated.is_valid() do
+    return 0;
+  else
+    return 1;
+  fi
 }

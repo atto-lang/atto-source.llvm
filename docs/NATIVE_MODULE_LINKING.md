@@ -36,6 +36,37 @@ function or class import cannot select a member from a public wrapper.
 The linked members use internal native symbols in ordinary hosted programs.
 Existing relative-import source that uses the legacy wrapper continues to work.
 
+`import namespace ints from "./ints.atto";` binds the public view of one relative
+source file, so `ints.double(4)` calls its `pub fnc double`. An extension method is
+called the same way, with the receiver first: `ints.is_even(n)`. The import does not
+make `n.is_even()` available; only `import extension` does. If the file has a
+`use namespace` header, the selected name must match it. A mixed list can name the
+namespace too: `import (extension [a, b as c], namespace ints) from "./ints.atto";`.
+An extension method can also have a class or struct receiver, if the file gets the
+type with `import class` or `import type`. `(Point self)` lends the object for reading. `(mut self: Point)`
+lends it for writing and needs a writable receiver; the qualified call is
+`geo.grow(borrow! p, 1)`. The body sees only public members. Enum, record and
+`geo.Point` receivers are not supported yet.
+
+`import type Point from "./shapes.atto";` imports a struct. `import type` accepts only
+structs and `import class` only classes. An imported file with a `use namespace` header
+may declare classes and structs; the entry file may not yet. A file cannot extend a type
+of its own `use namespace` namespace (`E_EXTENSION_OWNED`). Files without a header are
+still compared one by one, not by folder.
+
+```atto
+define pub struct Point as int x; int y; end
+val p = Point{y: 2, x: 40};
+```
+
+A struct has 1 to 16 `int`, `bool` or `string` fields, all public. It is stored like a class:
+it is never copied implicitly, `take!` moves it, and `new Point(...)` is rejected. Each
+field needs a value. Computed values must follow the declaration order, so that they run in
+the order they are written. Generic structs and fields of other types are not supported yet.
+
+Package selectors, `+` project-root paths and the `ns` and default spellings are not
+linked for namespaces yet.
+
 Synchronous hosted String code can use `replace_literal(needle, replacement)`.
 The operation replaces disjoint byte spans in the original Unicode text, including
 embedded NUL, and keeps the result in the caller's String region. An empty needle

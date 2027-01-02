@@ -1,0 +1,16 @@
+# What compiled .atto actors have to answer, whichever backend hosts them. README.md says how to run them.
+# Columns are separated by one tab. guest: a file in ../lowered/atto. kind: index of the actor; the program's main
+# comes after its actors. messages: sent in order to one actor, each an integer, or empty, or bytes:N for N zero bytes.
+# answers: one for each message, the integer that came back or the status. end: why the tenant ended after a shutdown.
+#name	guest	kind	deadline_ms	messages	answers	end
+state-survives-turns	counter	0	2000	5 7 -2 0	5 12 10 10	None
+wrong-message-shape	counter	0	2000	4 bytes:3 empty 4	4 GuestError GuestError 8	None
+another-program	doubler	0	2000	0 0 0 0	2 4 8 16	None
+helper-function	work	0	2000	10 1000 100000	55 500500 5000050000	None
+two-fields-together	pair	0	2000	1 50 1000	0 0 0	None
+main-runs-once	fleet	2	2000	empty empty	43 GuestError	None
+second-actor-type	fleet	1	2000	100 200 300	100 300 600	None
+restart-keeps-state	fleet	0	2000	1 2 9 3 4	1 2 ActorRestarted 3 4	None
+worker-fails-program-goes-on	misordered	1	2000	empty	43	None
+endless-turn	spin	0	100	1 1 1 1 1	ActorRestarted ActorRestarted ActorRestarted ActorTerminated ActorTerminated	None
+endless-recursion	recurse	0	500	1 1	ActorRestarted ActorRestarted	None

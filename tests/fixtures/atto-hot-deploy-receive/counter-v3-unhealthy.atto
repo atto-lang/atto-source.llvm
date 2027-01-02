@@ -1,0 +1,10 @@
+// Compatible but unhealthy: keeps the write, then replies with a negative total.
+define actor Counter as
+  let int total = 0;
+
+  receive(ActorMail<int> mail): void {
+    self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
+    self.send(self.handle_state(critical-read |s| -> 0 - s.total));
+    return;
+  }
+end

@@ -7,7 +7,7 @@
     "stdlib/policy/alloc/capacity_plan.atto",
     "stdlib/policy/std/stream_watermarks.atto"
   ],
-  "capacity_floor": 4,
+  "capacity_floor": 8,
   "cases": [
     {
       "fn": "can_fit_bytes",
@@ -79,7 +79,7 @@
         1,
         20
       ],
-      "expected": 4
+      "expected": 8
     },
     {
       "fn": "next_capacity",

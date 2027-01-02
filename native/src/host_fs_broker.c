@@ -2,19 +2,28 @@
 #include "atto/host_fs_broker.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/openat2.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/random.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <linux/openat2.h>
+#include <sys/random.h>
+#include <sys/syscall.h>
+#elif defined(__APPLE__)
+#ifndef O_RESOLVE_BENEATH
+#error "needs a macOS SDK with O_RESOLVE_BENEATH"
+#endif
+#else
+#error "needs a kernel that keeps path resolution beneath a folder"
+#endif
 
-/* This implementation targets Linux openat2/renameat, NOT portable UNIX.
+/* This implementation targets Linux openat2 and the macOS O_RESOLVE_BENEATH,
+ * NOT portable UNIX: the kernel has to do the confinement, in one step.
  * Resolve policy closes symlinks, magic links and bind/mount traversal.
  * It does not sandbox native code that can directly issue syscalls. */
 static int valid_rel(const char *text) {
@@ -34,8 +43,34 @@ static int valid_rel(const char *text) {
     }
     return 1;
 }
+/* A scope is a path or "*", or several of these, one per line. */
+static size_t line_length(const char *text) { return strcspn(text, "\n"); }
 static int valid_scope(const char *text) {
-    return text == NULL || (strcmp(text, "*") == 0) || valid_rel(text);
+    char line[ATTO_FS_SCOPE_LIMIT];
+    if (!text) return 1;
+    if (strnlen(text, ATTO_FS_SCOPE_LIMIT) >= ATTO_FS_SCOPE_LIMIT) return 0;
+    for (;; ++text) {
+        const size_t n = line_length(text);
+        memcpy(line, text, n);
+        line[n] = '\0';
+        if (strcmp(line, "*") != 0 && !valid_rel(line)) return 0;
+        text += n;
+        if (!*text) return 1;
+    }
+}
+static int ascii(const char *text) {
+    for (; *text; ++text) if ((unsigned char)*text >= 128) return 0;
+    return 1;
+}
+/* macOS finds a file under other spellings of its name too: other case, other
+ * composition of accents, and letters that fold to an ASCII one. */
+#if defined(__APPLE__)
+enum { NAMES_FOLD = 1 };
+#else
+enum { NAMES_FOLD = 0 };
+#endif
+static int valid_deny(const char *text) {
+    return valid_scope(text) && (!NAMES_FOLD || !text || ascii(text));
 }
 static void copy_scope(char dest[ATTO_FS_SCOPE_LIMIT], const char *source) {
     if (!source) { dest[0] = '\0'; return; }
@@ -43,9 +78,31 @@ static void copy_scope(char dest[ATTO_FS_SCOPE_LIMIT], const char *source) {
 }
 static int matches(const char *scope, const char *path) {
     if (scope[0] == '\0') return 0;
-    if (strcmp(scope, "*") == 0) return 1;
-    const size_t n = strlen(scope);
-    return strlen(path) >= n && strncmp(scope, path, n) == 0 && (path[n] == '/' || path[n] == '\0');
+    for (;; ++scope) {
+        const size_t n = line_length(scope);
+        if (n == 1 && *scope == '*') return 1;
+        if (strlen(path) >= n && strncmp(scope, path, n) == 0 && (path[n] == '/' || path[n] == '\0')) return 1;
+        scope += n;
+        if (!*scope) return 0;
+    }
+}
+/* Errs on the side of denying, as the file system may not tell apart what an
+ * exact comparison does. */
+static int denies(const char *scope, const char *path) {
+    if (scope[0] == '\0') return 0;
+    if (NAMES_FOLD && !ascii(path)) return 1;
+    for (;; ++scope) {
+        const size_t n = line_length(scope);
+        if (n == 1 && *scope == '*') return 1;
+        size_t same = 0;
+        for (; same < n; ++same) {
+            const unsigned char a = (unsigned char)scope[same], b = (unsigned char)path[same];
+            if ((a >= 'A' && a <= 'Z' ? a + 32 : a) != (b >= 'A' && b <= 'Z' ? b + 32 : b)) break;
+        }
+        if (same == n && (path[n] == '/' || path[n] == '\0')) return 1;
+        scope += n;
+        if (!*scope) return 0;
+    }
 }
 static int authorized(atto_fs_broker *b, uint64_t tenant, uint64_t generation,
                       const char *path, int write) {
@@ -56,7 +113,7 @@ static int authorized(atto_fs_broker *b, uint64_t tenant, uint64_t generation,
         for (uint32_t i = 0; i < ATTO_FS_POLICY_LAYER_COUNT; ++i) {
             const char *allow = write ? b->write_allow_layers[i] : b->read_allow_layers[i];
             const char *deny = write ? b->write_deny_layers[i] : b->read_deny_layers[i];
-            if (!matches(allow, path) || matches(deny, path)) return -EACCES;
+            if (!matches(allow, path) || denies(deny, path)) return -EACCES;
         }
         return 0;
     }
@@ -64,18 +121,48 @@ static int authorized(atto_fs_broker *b, uint64_t tenant, uint64_t generation,
      * sufficient guest permission manifest. The guest bridge rejects it. */
     const char *allow = write ? b->write_scope : b->read_scope;
     const char *deny = write ? b->deny_write_scope : b->deny_read_scope;
-    if (!matches(allow, path) || matches(deny, path)) return -EACCES;
+    if (!matches(allow, path) || denies(deny, path)) return -EACCES;
     return 0;
+}
+#if defined(__APPLE__)
+static int same_device(int root_fd, int fd) {
+    struct stat root, st;
+    return fstat(root_fd, &root) == 0 && fstat(fd, &st) == 0 && root.st_dev == st.st_dev;
+}
+static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
+    const int fd = openat(root_fd, path, flags | O_CLOEXEC | O_RESOLVE_BENEATH | O_NOFOLLOW_ANY, mode);
+    if (fd < 0) return errno == ENOTCAPABLE ? -EXDEV : -errno;
+    if (!same_device(root_fd, fd)) { (void)close(fd); return -EXDEV; }
+    return fd;
+}
+/* A kernel that does not know a flag of open ignores it, so ask for what it must refuse. */
+static int confines(int root_fd) {
+    const int fd = openat(root_fd, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_RESOLVE_BENEATH);
+    if (fd < 0) return errno == ENOTCAPABLE;
+    (void)close(fd);
+    return 0;
+}
+static int random_bytes(unsigned char *out, size_t length) {
+    arc4random_buf(out, length);
+    return 1;
+}
+#else
+static int confines(int root_fd) { (void)root_fd; return 1; } /* an old kernel has no openat2 at all */
+static int random_bytes(unsigned char *out, size_t length) {
+    return getrandom(out, length, 0) == (ssize_t)length;
 }
 static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
     struct open_how how = {0};
-    how.flags = (__u64)(unsigned int)(flags | O_CLOEXEC | O_NOFOLLOW);
+    /* RESOLVE_NO_SYMLINKS refuses a link by itself. With O_NOFOLLOW as well, a
+     * link to a folder would be "not a directory", as if nothing were there. */
+    how.flags = (__u64)(unsigned int)(flags | O_CLOEXEC | (flags & O_DIRECTORY ? 0 : O_NOFOLLOW));
     how.mode = (__u64)mode;
     how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
     const long fd = syscall(SYS_openat2, root_fd, path, &how, sizeof(how));
     if (fd < 0) return -errno;
     return (int)fd;
 }
+#endif
 int atto_fs_broker_init(atto_fs_broker *out, const char *trusted_root,
                         const atto_fs_policy *policy) {
     if (!out) return -EINVAL;
@@ -84,7 +171,7 @@ int atto_fs_broker_init(atto_fs_broker *out, const char *trusted_root,
     if (!trusted_root || trusted_root[0] != '/' || !policy ||
         !policy->tenant_id || !policy->generation ||
         !valid_scope(policy->allow_read) || !valid_scope(policy->allow_write) ||
-        !valid_scope(policy->deny_read) || !valid_scope(policy->deny_write)) return -EINVAL;
+        !valid_deny(policy->deny_read) || !valid_deny(policy->deny_write)) return -EINVAL;
     const int fd = open(trusted_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return -errno;
     struct stat st;
@@ -93,6 +180,7 @@ int atto_fs_broker_init(atto_fs_broker *out, const char *trusted_root,
         (void)close(fd);
         return -err;
     }
+    if (!confines(fd)) { (void)close(fd); return -ENOTSUP; }
     /* No guest supplied root path; host has to validate its directory origin. */
     int gate_code = pthread_mutex_init(&out->gate, NULL);
     if (gate_code) { (void)close(fd); return -gate_code; }
@@ -118,7 +206,7 @@ int atto_fs_broker_init_layers(atto_fs_broker *out, const char *trusted_root,
     for (uint32_t i = 0; i < ATTO_FS_POLICY_LAYER_COUNT; ++i) {
         const atto_fs_policy_layer *layer = layers[i];
         if (!valid_scope(layer->allow_read) || !valid_scope(layer->allow_write) ||
-            !valid_scope(layer->deny_read) || !valid_scope(layer->deny_write)) return -EINVAL;
+            !valid_deny(layer->deny_read) || !valid_deny(layer->deny_write)) return -EINVAL;
     }
     const atto_fs_policy first = {
         policy->host.allow_read, policy->host.allow_write,
@@ -187,11 +275,12 @@ static int read_locked(atto_fs_broker *b, uint64_t tenant, uint64_t gen,
      * O_NONBLOCK does not make ordinary disk reads nonblocking. */
     const int fd = open_beneath(b->root_fd, path, O_RDONLY | O_NONBLOCK, 0);
     if (fd < 0) return fd;
-    struct stat st;
+    struct stat st = {0};
     int code = 0;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
-        st.st_size < 0 || (uint64_t)st.st_size > (uint64_t)capacity) {
-        code = -EACCES;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < 0) {
+        code = S_ISDIR(st.st_mode) ? -EISDIR : -EACCES;
+    } else if ((uint64_t)st.st_size > (uint64_t)capacity) {
+        code = -EFBIG;
     } else {
         unsigned char *tmp = (unsigned char *)malloc(capacity + 1u);
         if (!tmp) { code = -ENOMEM; }
@@ -243,7 +332,7 @@ static int write_locked(atto_fs_broker *b, uint64_t tenant, uint64_t gen,
     struct stat old;
     if (fstatat(dirfd, leaf, &old, AT_SYMLINK_NOFOLLOW) == 0) {
         if (!S_ISREG(old.st_mode) || old.st_nlink != 1) {
-            (void)close(dirfd); return -EACCES;
+            (void)close(dirfd); return S_ISDIR(old.st_mode) ? -EISDIR : -EACCES;
         }
     } else if (errno != ENOENT) {
         const int err = errno; (void)close(dirfd); return -err;
@@ -252,7 +341,7 @@ static int write_locked(atto_fs_broker *b, uint64_t tenant, uint64_t gen,
     char temp[48] = {0};
     for (unsigned attempt = 0; attempt < 4u; ++attempt) {
         unsigned char random[16];
-        if (getrandom(random, sizeof(random), 0) != (ssize_t)sizeof(random)) {
+        if (!random_bytes(random, sizeof(random))) {
             (void)close(dirfd); return -EIO;
         }
         for (size_t j = 0; j < sizeof(random); ++j)

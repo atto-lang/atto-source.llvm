@@ -144,7 +144,8 @@ static void advisory_terminal_retains_exact_token_until_commit() {
     Channel::ReadResult result;
     Channel::NotificationBatch batch;
     assert(channel.try_commit_read(reader, result, batch));
-    assert(result.status == Channel::ReadStatus::Eof && batch.empty());
+    assert(result.status == Channel::ReadStatus::Eof && batch.size() == 0);
+    batch.dispatch();
     assert(!reader.active() && channel.pending_readers() == 0);
     assert(!channel.try_commit_read(reader, result, batch));
 }
