@@ -407,10 +407,10 @@ impl<'a> FunctionEmitter<'a> {
             }
             // The runtime refuses a spawn or send once `main` has finished, even
             // from a turn that is still running, so these would depend on timing.
-            TExpr::Spawn(_) | TExpr::Send { .. } if self.in_actor() => {
+            TExpr::Spawn(..) | TExpr::Send { .. } if self.in_actor() => {
                 Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor that starts actors or sends messages".into())
             }
-            TExpr::Spawn(actor_type) => {
+            TExpr::Spawn(actor_type, _) => {
                 if self.program.actors.is_empty() {
                     return Err("E_UNSUPPORTED_NATIVE_ACTOR: no actor table".into());
                 }
@@ -1334,6 +1334,12 @@ fn admit_ir_impl(
     if !native_actor_mode && (!typed.imports.is_empty() || !typed.globals.is_empty()) {
         return Err("E_UNSUPPORTED_NATIVE_RUNTIME: standalone I/O and actor state require actor runtime".into());
     }
+    // This compiler lowers starting values itself, for one shape of actor
+    // (src/actor_init.rs). Without this check, other actors would compile
+    // to a program that never runs on_start.
+    if typed.actors.iter().any(|a| a.start.is_some()) {
+        return Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start outside the integer startup profile".into());
+    }
     for import in &typed.imports {
         if !native_actor_mode || !matches!(import,
             Import::ActorSpawn | Import::ActorSend | Import::PrintI64 |
@@ -2060,6 +2066,25 @@ mod tests {
         for turn in ["val c = spawn Child();", "val c = spawn Child(); c.send(1);"] {
             let error = compile_ir(&program(turn)).unwrap_err();
             assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor that"), "{error}");
+        }
+    }
+
+    #[test]
+    fn on_start_outside_the_startup_profile_is_refused_not_skipped() {
+        let program = |init: &str, take: &str, with: &str| format!("define actor First as
+              receive(ActorMail<int> mail): void {{ return; }}
+            end
+            define actor Worker as
+              {init}
+              state {{ let int count; }}
+              on_start(): void {{ {take} self.handle_state(critical-write |s| -> {{ s.count = 7; }}); return; }}
+              receive(ActorMail<int> mail): void {{ stdio.println(self.handle_state(critical-read |s| -> s.count)); return; }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(){with}; w.send(1); return 0; }}");
+        for source in [program("", "", ""),
+            program("init { int seed; }", "const data = self.take_init();", " with { init { seed = 1; } }")] {
+            let error = compile_ir(&source).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start"), "{error}");
         }
     }
 

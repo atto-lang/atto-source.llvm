@@ -14,7 +14,7 @@
 -pub(crate) use coverage::{
 +#[allow(unused_imports)]
 +pub use coverage::{
-     CallTarget, CoverGuard, CoverSite, Inventory, actor_sites, entry_sites, parse_covered,
+     CallTarget, CoverCall, CoverGuard, CoverSite, Inventory, actor_sites, entry_sites,
 @@ -24,3 +27,3 @@
  };
 -pub(crate) use double::DoubleOp;
@@ -37,69 +37,74 @@
 -pub(crate) use interface::{ActorInterface, ActorKind, ActorType};
 +pub use interface::{ActorInterface, ActorKind, ActorType};
  #[path = "nominal_export.rs"]
-@@ -71,2 +74,3 @@
+@@ -73,2 +76,3 @@
  #[path = "nominal_messages.rs"]
 +#[allow(dead_code)]
  mod messages;
-@@ -76,3 +80,3 @@
+@@ -80,4 +84,5 @@
  mod namespace;
+-pub(crate) use names::{Flow, Place, Range, Use};
 -pub(crate) use namespace::{published_names, shared_names};
++#[allow(unused_imports)]
++pub use names::{Flow, Place, Range, Use};
 +pub use namespace::{published_names, shared_names};
  #[path = "nominal_pair.rs"]
-@@ -85,4 +89,4 @@
+@@ -90,4 +95,4 @@
  mod targets;
 -pub(crate) use errors::ERROR_HAS_FIELDS;
 -pub(crate) use generic_actor::{
 +pub use errors::ERROR_HAS_FIELDS;
 +pub use generic_actor::{
      ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA,
-@@ -90,7 +94,7 @@
+@@ -95,7 +100,7 @@
  };
 -pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
 +pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
  #[allow(unused_imports)] // used by the CLI, not the library build
--pub(crate) use messages::actor_messages;
+-pub(crate) use messages::{actor_messages, actor_outside};
 -pub(crate) use migration::{MailDefault, MailField};
 -pub(crate) use stream::StreamStage;
-+pub use messages::actor_messages;
++pub use messages::{actor_messages, actor_outside};
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
  
-@@ -449,3 +453,3 @@
+@@ -459,3 +464,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -3512,3 +3516,3 @@
+@@ -3735,3 +3740,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3632,6 +3636,6 @@
- }
+@@ -3856,7 +3861,7 @@
+ /// The schemas of `Result` types start here, those of `Option` types below.
+-pub(crate) const RESULT_SCHEMAS: i64 = 1 << 21;
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
++pub const RESULT_SCHEMAS: i64 = 1 << 21;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
  
  impl Ty {
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3712,3 +3716,3 @@
+@@ -3937,3 +3942,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3720,3 +3724,3 @@
+@@ -3945,3 +3950,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3749,3 +3753,3 @@
+@@ -3974,3 +3979,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3755,9 +3759,9 @@
+@@ -3980,9 +3985,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -114,7 +119,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3841,10 +3845,10 @@
+@@ -4066,10 +4071,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -131,17 +136,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3854,3 +3858,3 @@
+@@ -4079,3 +4084,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3887,3 +3891,3 @@
+@@ -4112,3 +4117,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3897,17 +3901,17 @@
+@@ -4122,17 +4127,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -173,29 +178,32 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3916,3 +3920,3 @@
+@@ -4141,3 +4146,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3924,3 +3928,3 @@
+@@ -4149,3 +4154,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3936,3 +3940,3 @@
+@@ -4163,3 +4168,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3941,3 +3945,3 @@
+@@ -4168,3 +4173,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3948,35 +3952,35 @@
+@@ -4175,36 +4180,36 @@
  }
 -pub(crate) struct Program {
++pub struct Program {
+     /// The types of the locals, by statement. Empty in an ordinary build.
+     local_types: names::LocalTypes,
 -    pub(crate) functions: Vec<Function>,
 -    pub(crate) array_free: ArrayFreeTypes,
 -    pub(crate) entry: usize,
@@ -208,12 +216,12 @@
 -    pub(crate) uses_cli: bool,
 -    pub(crate) uses_channel_probe: bool,
 -    pub(crate) uses_nio: bool,
+-    pub(crate) uses_files: bool,
 -    pub(crate) uses_cleanup: bool,
 -    pub(crate) uses_pop: bool,
 -    pub(crate) uses_codepoints: bool,
 -    pub(crate) uses_double_text: bool,
 -    pub(crate) uses_split: bool,
-+pub struct Program {
 +    pub functions: Vec<Function>,
 +    pub array_free: ArrayFreeTypes,
 +    pub entry: usize,
@@ -226,6 +234,7 @@
 +    pub uses_cli: bool,
 +    pub uses_channel_probe: bool,
 +    pub uses_nio: bool,
++    pub uses_files: bool,
 +    pub uses_cleanup: bool,
 +    pub uses_pop: bool,
 +    pub uses_codepoints: bool,
@@ -254,11 +263,21 @@
      #[allow(dead_code)]
 -    pub(crate) actor_interfaces: Vec<ActorInterface>,
 +    pub actor_interfaces: Vec<ActorInterface>,
+     /// For each function and then each task that suspends, how each local is laid
+@@ -4212,3 +4217,3 @@
+     #[allow(dead_code)]
+-    pub(crate) local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
++    pub local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
+     /// For each error class the fields that follow the message, in the same way. The
+@@ -4217,5 +4222,5 @@
+     #[allow(dead_code)]
+-    pub(crate) error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
++    pub error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
      /// The code word and name of each error class, to report an uncaught one.
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4180,21 +4184,21 @@
+@@ -4422,21 +4427,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -298,67 +317,18 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -11443,3 +11447,3 @@
+@@ -11851,3 +11856,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11450,3 +11454,3 @@
+@@ -11858,3 +11863,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11465,3 +11469,3 @@
+@@ -11873,3 +11878,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12647,2 +12651,48 @@
-     #[test]
-+    fn every_case_of_a_match_may_reply_once() {
-+        let actor = |body: &str| {
-+            format!(
-+                "define class N implements UnaryRequest<R> as pub val int n; end define class R as pub val int r; end
-+                 define enum Way {{ Up, Down }}
-+                 fnc half(int n): Option<int> {{ if n > 3 {{ return Some(n); }} return None; }}
-+                 fnc way(int n): Way {{ if n > 3 {{ return Way.Up; }} return Way.Down; }}
-+                 define serial actor A receives N sends R as
-+                   state {{ let int n = 0; }}
-+                   receive(ActorMail<N> mail): void using state.read, state.write {{ {body} }}
-+                 end
-+                 pub fnc main(): int {{ return 0; }}"
-+            )
-+        };
-+        for (head, first, second) in [
-+            ("do match half(mail.value.n) over", "on Some(v)", "on None"),
-+            ("do match way(mail.value.n) over", "on Up", "on Down"),
-+        ] {
-+            let both = |one: &str, other: &str, after: &str| {
-+                actor(&format!(
-+                    "{head} {first} -> {{ {one} }} {second} -> {{ {other} }} end {after}"
-+                ))
-+            };
-+            let reply = "mail.respond_with(new R(1));";
-+            let leaving = "mail.respond_with(new R(1)); return;";
-+            for accepted in [
-+                both(reply, reply, ""),
-+                both(leaving, "", reply),
-+                both("", leaving, reply),
-+                both(leaving, leaving, ""),
-+            ] {
-+                parse(&accepted, &[]).unwrap_or_else(|failure| panic!("{accepted}: {failure}"));
-+            }
-+            for refused in [
-+                both(reply, "", reply),
-+                both("", reply, reply),
-+                both(reply, reply, reply),
-+                both(leaving, reply, reply),
-+            ] {
-+                let failure = parse(&refused, &[]).err().unwrap();
-+                assert!(failure.contains("explicit reply"), "{refused}: {failure}");
-+            }
-+        }
-+    }
-+
-+    #[test]
-     fn owner_moves_follow_break_continue_and_exception_edges() {

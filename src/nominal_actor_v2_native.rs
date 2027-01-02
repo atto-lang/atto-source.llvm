@@ -2,8 +2,8 @@
 //! compiler-owned; the scheduler copies and materializes domain-owned data.
 use super::*;
 use crate::nominal_frontend::{
-    ActorValueLayout, CliOp, SupervisorSelection, MAIL_SCHEMA, REPLY_ERROR_SCHEMA,
-    REQUEST_ERROR_SCHEMA,
+    ActorValueLayout, CliOp, MAIL_SCHEMA, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA,
+    SupervisorSelection,
 };
 use cranelift_module::DataId;
 
@@ -915,7 +915,7 @@ fn callback(
     one_guard(&mut b, storage, fail);
     let arrays = b.ins().iadd_imm_s(storage, array_offset);
     let state = b.ins().iadd_imm_s(storage, state_offset);
-    let depth = constant(&mut b, control::IN_ACTOR);
+    let depth = control::entry_depth(&mut b, &refs, control::IN_ACTOR);
     let mut lower = Lower {
         builder: &mut b,
         imports: refs,

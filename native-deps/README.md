@@ -108,3 +108,27 @@ never replay a write. A deadline or broken worker stream can leave commit status
 unknown. The Linux launcher uses one 15-second budget for input, calls and
 teardown. Use sh native-deps/check-session-driver.sh for isolated driver tests
 and atto-platform-conformance/native-session-v1 for the real SQLite worker.
+
+## One-shot Bytes results
+
+Use the existing Linux compiler entry with an explicit final signature.
+
+```sh
+oreslang-llvmc --native-dep-v1 regular reverse reverse_blocking "$digest" \
+  "$source" 'bytes->bytes' > main.ll
+llc -filetype=obj -relocation-model=pic main.ll -o main.o
+cc main.o native-deps/launch.c -o guest
+./guest regular reverse reverse_blocking "$digest" "$manager" "$manifest" \
+  "$helper" "$store" "$lock" 3 < input.bin > frame.bin
+```
+
+Only the trusted regular host supplies the arguments. Use absolute paths,
+the ABI 1.2 native lock described in atto-package.rs, and a private working
+directory. The byte-returning signature requires a Bytes parameter and
+return type. Existing invocations still require integer returns. The guest
+rechecks the runtime grant and execs the manager with an empty environment.
+The outer host must bound execution, require exit zero and validate a
+single little-endian u32 length (at most 1048576) and exactly that many
+bytes through EOF before publishing anything. Close stdin after sending
+exactly the declared input. Never run this entry under tenant permissions.
+See atto-platform-conformance/native-buffer-v1 for compiled guest tests.

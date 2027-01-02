@@ -397,7 +397,7 @@ pub fnc main(): int {
   pub let int items = 0;
 end
 define serial actor Worker as {
-  let total: int = 0;
+  state { let total: int = 0; }
   pub on_message(int n): int { return self.handle_state(critical-read |s| -> s.total + n); }
 }
 pub fnc main(): int {
@@ -586,7 +586,7 @@ def check(compiler, clang, source_root, sanitizers):
         # test runner does not link the actor scheduler runtime.
         actor_source = work / "direct-actor-send.ores"
         actor_source.write_text("""define serial actor Worker as {
-  let total: int = 0;
+  state { let total: int = 0; }
   pub on_message(int n): int { return self.handle_state(critical-read |s| -> s.total + n); }
 }
 pub fnc main(): int {
