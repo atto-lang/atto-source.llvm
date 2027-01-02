@@ -27,8 +27,9 @@ function load({ port, rate, connections }) {
   const first = now();
   const serve = () => {
     while (queue.length && idle.length) {
-      const socket = idle.pop();
+      const socket = idle.shift(); // in turn: the server closes one that waits for 5 seconds
       socket.began = queue.shift();
+      socket.idle = socket.began - socket.rests;
       socket.write('GET / HTTP/1.1\r\nHost: load\r\n\r\n');
     }
     if (stopped && !queue.length && idle.length === open) {
@@ -42,7 +43,8 @@ function load({ port, rate, connections }) {
     let text = '';
     ++open;
     socket.setEncoding('latin1');
-    socket.on('connect', () => { idle.push(socket); serve(); });
+    const rest = () => { socket.rests = now(); idle.push(socket); serve(); };
+    socket.on('connect', rest);
     socket.on('data', (more) => {
       text += more;
       const head = text.indexOf('\r\n\r\n');
@@ -51,14 +53,13 @@ function load({ port, rate, connections }) {
       results.push([socket.began, now(), text.slice(9, 12), text.slice(head + 4)]);
       socket.began = undefined;
       text = '';
-      idle.push(socket);
-      serve();
+      rest();
     });
     socket.on('error', () => {});
     socket.on('close', () => {
       if (stopped && !queue.length && socket.began === undefined) return;
       --open;
-      if (socket.began !== undefined) results.push([socket.began, now(), 'closed', text]);
+      if (socket.began !== undefined) results.push([socket.began, now(), 'closed', `${text} after ${socket.idle} ms without a request`]);
       const at = idle.indexOf(socket);
       if (at >= 0) idle.splice(at, 1);
       start();
