@@ -68,6 +68,7 @@ int upgrade_load(OresSourceRootContextV1 &context, const std::string &path, cons
         dlsym(image->library, "atto_source_mail_contract_table_v1"));
     image->schemas = static_cast<const AttoSourceMailSchemaV1 *>(dlsym(image->library, "atto_source_mail_schema_table_v1"));
     image->arguments = static_cast<const AttoSourceMailArgumentsV1 *>(dlsym(image->library, "atto_source_mail_arguments_v1"));
+    image->code = static_cast<const AttoSourceMailCodeV1 *>(dlsym(image->library, "atto_source_mail_code_v1"));
     if (!count || !image->contracts || !mail_admit_table(context, *image, table, *count))
         return refuse(ATTO_UPGRADE_INVALID_ARTIFACT);
     for (size_t i = 0; i < image->types.size(); ++i)
@@ -111,6 +112,16 @@ std::string argument_list(const MailImage &image, size_t type) {
         return {};
     const auto &list = image.arguments[position];
     return list.bytes ? std::string(list.text, list.bytes) : "none";
+}
+bool code_known(const MailImage &image) {
+    return image.code && image.code->abi_version == ATTO_SOURCE_MAIL_CODE_V1 && image.code->actor_count == image.types.size();
+}
+// What the code of an actor type is, or null if the compiler did not write it down.
+const uint8_t *code_digest(const MailImage &image, size_t type) {
+    const auto position = mail_position(image, type);
+    if (!code_known(image) || position >= image.types.size())
+        return nullptr;
+    return reinterpret_cast<const uint8_t *>(image.code) + ATTO_SOURCE_MAIL_CODE_FIRST + 32 * position;
 }
 bool key_argument_valid(const MailImage &image, size_t type, uint64_t argument) {
     const auto *descriptor = image.find(type);

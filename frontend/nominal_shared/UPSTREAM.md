@@ -1,8 +1,8 @@
 # Source frontend provenance
 
 Source repository: `atto-lang/atto-source.cranelift` (authorized local Git checkout).
-Pinned source commit: `1a3e5f65bac70b4f3380c68a5b14d7b2eee1aa54`.
-Pinned source tree: `6d6b5654e93d2ac08cf257b55cae190a1a40be8a`.
+Pinned source commit: `1bc27e2968a1ebc15e2c4707c5256fcd8e09fe96`.
+Pinned source tree: `68e7a6f0bcfd18fb240c98193d435bd9fa8d6e5e`.
 
 This source-only crate carries the checked nominal AST, type and ownership graph,
 HTTP capability declarations, and validated source package graph resolver.
@@ -58,7 +58,7 @@ standard library tracked in `vendor/atto-stdlib/lock.json`.
 | `src/module_names.rs` | `9bb49f4f7ffeffce11a7725916f9603f8e7718e8` |
 | `src/shared_unit_table.rs` | `25bf6c5b5f7f5b6033b5c151d30f584175700bf9` |
 | `src/import_statement.rs` | `224fdd0d3d86b6dab355c3fad0c3f5200e6912e9` |
-| `src/main.rs` | `7c78f41793a4170833e4430362db6ef1931186a5` |
+| `src/main.rs` | `d5651040d3ed35844e65b6cc9dd23b3caae74fb2` |
 | `stdlib/core/budget_growth_v2.atto` | `c42b30cbd7c417a27d9aa95941c9a27e3a7e1a87` |
 | `stdlib/core/html_text_width_v1.atto` | `9ca030338f9d1010929fddab60a0c927a11c7784` |
 | `stdlib/core/utf8_width_v1.atto` | `32d92d04bc6b59f690e1852cfb8a58c9c8003472` |
@@ -71,6 +71,6 @@ The JSON text object source matches atto-common-source `3b237f16d97e8b1c50db8bc9
 
 After synchronizing the root shared-library lock, reproducibly refresh using an authorized local source checkout:
 
-    python3 tools/sync_from_cranelift.py /path/to/atto-source.cranelift 1a3e5f65bac70b4f3380c68a5b14d7b2eee1aa54 . --alloc-string-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f --json-text-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f
+    python3 tools/sync_from_cranelift.py /path/to/atto-source.cranelift 1bc27e2968a1ebc15e2c4707c5256fcd8e09fe96 . --alloc-string-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f --json-text-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f
 
 Use the standalone Cargo manifest for graph and linker tests. This check does not assert that a backend emitted or executed native code.

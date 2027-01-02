@@ -374,7 +374,8 @@ public:
     // GuestError. Going back to an earlier version is another upgrade.
     //
     // No new turn starts from here on, and the caller waits for those in progress. An actor with mail that only its old code
-    // takes then handles its mail up to the last of that. All this may take up to `patience`, or the status is Busy.
+    // takes then handles its mail up to the last of that, and one with receives that wait for a service gets its answers, so
+    // that they end on the old code. All this may take up to `patience`, or the status is Busy.
     // Meanwhile a message that `next` does not take is refused as InterfaceChanged, and one that only `next` takes as MailboxFull.
     // Other tenants do not wait. Whenever the status is not Ok, the VM goes on as before, and `next` is let go.
     // Not for a TurnListener, which runs on a carrier: that is refused. A caller admits `next` as it did the first version.

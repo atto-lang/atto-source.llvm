@@ -4,9 +4,11 @@
 #include "waits_guest.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -218,6 +220,172 @@ void an_upgrade_brings_the_place() {
     t.until_live(1);
 }
 
+// An upgrade in a thread of its own, since it blocks until the last answer is there.
+struct Upgrade {
+    std::future<VmUpgradeResult> result;
+    Upgrade(Tenant& t, const AttoVmGuestContract* next, Ms patience = Ms(20000))
+        : result(std::async(std::launch::async, [&t, next, patience] { return t.host.upgrade(t.vm, {&waits_module, nullptr, next}, patience); })) {
+        std::this_thread::sleep_for(Ms(30));
+    }
+    bool done() { return result.wait_for(Ms(0)) == std::future_status::ready; }
+};
+
+void an_upgrade_waits_for_the_answers() {
+    Tenant t;
+    const VmActor a = t.asker(), b = t.asker(), files = t.service();
+    t.tell(a, WAITS_ASK, KIND_FILES, 1);
+    t.tell(a, WAITS_ASK, KIND_FILES, 2);
+    ServiceMail one = t.take(WAITS_ASKED, 1), two = t.take(WAITS_ASKED, 2);
+    Upgrade upgrade(t, &waits_contract);
+    CHECK(!upgrade.done());
+    // These are for the new code. The answers come after them and go first.
+    auto read = t.host.call(a, message(WAITS_READ)), other = t.host.call(b, message(WAITS_READ));
+    CHECK_STATUS(one.answer(message(WAITS_ANSWER, 0, 10)), Status::Ok);
+    std::this_thread::sleep_for(Ms(30));
+    CHECK(!upgrade.done()); // one still waits
+    CHECK(read.wait_for(Ms(0)) != std::future_status::ready);
+    CHECK(other.wait_for(Ms(0)) != std::future_status::ready);
+    CHECK_STATUS(two.answer(message(WAITS_ANSWER, 0, 20)), Status::Ok);
+    t.take(WAITS_ENDED, 30);
+    const VmUpgradeResult result = upgrade.result.get();
+    CHECK_STATUS(result.status, Status::Ok);
+    CHECK_EQ(result.switched, 2);
+    Waiter now{-1, -1, -1};
+    const TurnResult turn = read.get();
+    CHECK_STATUS(turn.status, Status::Ok);
+    if (turn.payload.size() == sizeof now) std::memcpy(&now, turn.payload.data(), sizeof now);
+    CHECK_EQ(now.waits, 0);
+    CHECK_EQ(now.sum, 30);
+    CHECK_STATUS(other.get().status, Status::Ok);
+}
+
+// The old code keeps what waits, and the next try can succeed.
+void an_upgrade_gives_up_when_no_answer_comes() {
+    Tenant t;
+    const VmActor a = t.asker(), files = t.service();
+    t.tell(a, WAITS_ASK, KIND_FILES, 1);
+    ServiceMail one = t.take(WAITS_ASKED, 1);
+    CHECK_STATUS(t.host.upgrade(t.vm, {&waits_module, nullptr, &waits_contract}, Ms(50)).status, Status::Busy);
+    CHECK_EQ(t.tell(a, WAITS_READ).waits, 1);
+    CHECK_STATUS(one.answer(message(WAITS_ANSWER, 0, 5)), Status::Ok);
+    t.take(WAITS_ENDED, 5);
+    CHECK_STATUS(t.host.upgrade(t.vm, {&waits_module, nullptr, &waits_contract}, Ms(20000)).status, Status::Ok);
+    // A guest that says it always waits is never upgraded, and goes on.
+    t.tell(a, WAITS_CLAIM, 65535);
+    CHECK_STATUS(t.host.upgrade(t.vm, {&waits_module, nullptr, &waits_contract}, Ms(50)).status, Status::Busy);
+    CHECK_EQ(t.tell(a, WAITS_READ).sum, 5);
+}
+
+// Messages by their first eight bytes. The lists have to be in ascending order.
+struct Takes {
+    std::vector<std::uint8_t> asker, service;
+    Contract with{WAITS_AT};
+    explicit Takes(const std::vector<std::int64_t>& takes) {
+        list(KIND_ASKER, asker, takes);
+        list(KIND_FILES, service, {WAITS_ASKED, WAITS_ENDED});
+    }
+    void list(std::uint32_t kind, std::vector<std::uint8_t>& out, const std::vector<std::int64_t>& takes) {
+        for (const std::int64_t what : takes) {
+            const std::size_t at = out.size();
+            out.resize(at + sizeof what + ATTO_VM_MESSAGE_DIGEST_BYTES, 7);
+            std::memcpy(out.data() + at, &what, sizeof what);
+        }
+        with.kinds[kind].messages = out.data();
+        with.kinds[kind].message_count = static_cast<std::uint32_t>(takes.size());
+    }
+};
+
+// What the next version takes does not matter for an answer that the old one waits for.
+void an_answer_that_the_next_version_does_not_take() {
+    const Takes had({WAITS_ASK, WAITS_ANSWER, WAITS_READ}), has({WAITS_READ});
+    Tenant t(&had.with.contract);
+    const VmActor a = t.asker(), files = t.service();
+    t.tell(a, WAITS_ASK, KIND_FILES, 1);
+    t.tell(a, WAITS_ASK, KIND_FILES, 2);
+    ServiceMail one = t.take(WAITS_ASKED, 1), two = t.take(WAITS_ASKED, 2);
+    Upgrade upgrade(t, &has.with.contract);
+    CHECK(!upgrade.done());
+    CHECK_STATUS(t.host.call(a, message(WAITS_ASK, KIND_FILES, 3)).get().status, Status::InterfaceChanged);
+    CHECK_STATUS(one.answer(message(WAITS_ANSWER, 0, 1)), Status::Ok);
+    CHECK_STATUS(two.answer(message(WAITS_ANSWER, 0, 2)), Status::Ok);
+    t.take(WAITS_ENDED, 3);
+    CHECK_STATUS(upgrade.result.get().status, Status::Ok);
+    CHECK_EQ(t.tell(a, WAITS_READ).sum, 3);
+    CHECK_STATUS(t.host.call(a, message(WAITS_ANSWER)).get().status, Status::InterfaceChanged);
+}
+
+void a_restart_ends_what_an_upgrade_waits_for() {
+    Tenant t;
+    const VmActor a = t.asker(), b = t.asker(), files = t.service();
+    t.tell(a, WAITS_ASK, KIND_FILES, 1);
+    t.tell(a, WAITS_ASK, KIND_FILES, 2);
+    t.tell(b, WAITS_ASK, KIND_FILES, 3);
+    ServiceMail one = t.take(WAITS_ASKED, 1), two = t.take(WAITS_ASKED, 2), three = t.take(WAITS_ASKED, 3);
+    Upgrade upgrade(t, &waits_contract);
+    CHECK_STATUS(one.answer(message(WAITS_TRAP)), Status::Ok);
+    std::this_thread::sleep_for(Ms(30));
+    CHECK(!upgrade.done()); // the other actor
+    CHECK_STATUS(t.host.stop_actor(b), Status::Ok); // it still gets its answer, and then it is gone
+    CHECK_STATUS(three.answer(message(WAITS_ANSWER, 0, 3)), Status::Ok);
+    t.take(WAITS_ENDED, 3);
+    const VmUpgradeResult result = upgrade.result.get();
+    CHECK_STATUS(result.status, Status::Ok);
+    CHECK_EQ(result.switched, 1);
+}
+
+void a_kill_ends_an_upgrade_that_waits() {
+    Tenant t;
+    const VmActor a = t.asker(), files = t.service();
+    t.tell(a, WAITS_ASK, KIND_FILES, 1);
+    Upgrade upgrade(t, &waits_contract);
+    CHECK_STATUS(t.host.kill(t.vm), Status::Ok);
+    CHECK_STATUS(upgrade.result.get().status, Status::NotRunning);
+}
+
+void upgrades_while_answers_come() {
+    Tenant t;
+    const VmActor files = t.service();
+    std::vector<VmActor> actors;
+    for (int i = 0; i < 8; ++i) actors.push_back(t.asker());
+    std::thread worker([&] {
+        ServiceMail mail;
+        for (int i = 0; t.queue.take(mail); ++i) {
+            std::int64_t words[3];
+            std::memcpy(words, mail.payload.data(), sizeof words);
+            if (i % 7 == 0) std::this_thread::sleep_for(std::chrono::microseconds(200));
+            if (words[0] == WAITS_ASKED) CHECK_STATUS(mail.answer(message(WAITS_ANSWER, 0, words[2])), Status::Ok);
+            else mail.finish();
+        }
+    });
+    std::atomic<bool> stop{false};
+    std::atomic<int> upgraded{0};
+    std::thread operator_thread([&] {
+        while (!stop) {
+            const Status status = t.host.upgrade(t.vm, {&waits_module, nullptr, &waits_contract}, Ms(20000)).status;
+            CHECK_STATUS(status, Status::Ok);
+            upgraded += status == Status::Ok;
+        }
+    });
+    constexpr int rounds = 300;
+    for (int round = 0; round < rounds; ++round)
+        for (const VmActor& a : actors) CHECK_EQ(t.tell(a, WAITS_ASK, KIND_FILES, 1).said, 1);
+    for (const VmActor& a : actors) {
+        Waiter now{};
+        for (int i = 0; i < 20000; ++i) {
+            now = t.tell(a, WAITS_READ);
+            if (now.waits == 0) break;
+            std::this_thread::sleep_for(Ms(1));
+        }
+        CHECK_EQ(now.waits, 0);
+        CHECK_EQ(now.sum, rounds); // no answer was lost, and none came twice
+    }
+    stop = true;
+    operator_thread.join();
+    CHECK(upgraded > 0);
+    t.queue.close();
+    worker.join();
+}
+
 void many_actors_stop_while_answers_come() {
     Tenant t;
     const VmActor files = t.service();
@@ -251,6 +419,12 @@ int main(int argc, char** argv) {
         {"a_guest_that_always_waits_harms_only_itself", a_guest_that_always_waits_harms_only_itself},
         {"a_wrong_place_is_not_read", a_wrong_place_is_not_read},
         {"an_upgrade_brings_the_place", an_upgrade_brings_the_place},
+        {"an_upgrade_waits_for_the_answers", an_upgrade_waits_for_the_answers},
+        {"an_upgrade_gives_up_when_no_answer_comes", an_upgrade_gives_up_when_no_answer_comes},
+        {"an_answer_that_the_next_version_does_not_take", an_answer_that_the_next_version_does_not_take},
+        {"a_restart_ends_what_an_upgrade_waits_for", a_restart_ends_what_an_upgrade_waits_for},
+        {"a_kill_ends_an_upgrade_that_waits", a_kill_ends_an_upgrade_that_waits},
+        {"upgrades_while_answers_come", upgrades_while_answers_come},
         {"many_actors_stop_while_answers_come", many_actors_stop_while_answers_come},
     };
     int ran = 0;
