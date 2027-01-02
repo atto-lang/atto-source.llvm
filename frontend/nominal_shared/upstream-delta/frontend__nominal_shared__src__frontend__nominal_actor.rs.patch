@@ -95,7 +95,7 @@
 +    pub init_layouts: Vec<ActorValueLayout>,
 +    pub init_actor_mask: u64,
  }
-@@ -236,2 +236,38 @@
+@@ -276,2 +276,38 @@
          Ok(shape)
 +    }
 +}
@@ -134,7 +134,7 @@
 +        }
 +        Ok(protocols)
      }
-@@ -859,2 +895,3 @@
+@@ -899,2 +935,3 @@
              reply_protocol: None,
 +            message_arms: Vec::new(),
              state_taken: HashSet::new(),

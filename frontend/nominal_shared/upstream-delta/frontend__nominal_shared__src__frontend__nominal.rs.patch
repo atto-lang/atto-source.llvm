@@ -360,7 +360,7 @@
 +    pub starts_again: bool,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -6152,31 +6161,3 @@
+@@ -6161,31 +6170,3 @@
                      let reply = result.resolve_sent(unit, &reply)?;
 -                    let requests = result.union_members(message);
 -                    let allowed = result.union_members(reply);
@@ -393,32 +393,32 @@
 -                    }
 +                    let protocols = result.actor_protocols(message, reply)?;
                      if actor.unary && protocols.iter().any(|p| p.reply != reply) {
-@@ -6777,2 +6758,4 @@
+@@ -6786,2 +6767,4 @@
      reply_protocol: Option<usize>,
 +    /// The messages of the arms that are lowered next.
 +    message_arms: Vec<usize>,
      state_taken: HashSet<usize>,
-@@ -6919,2 +6902,3 @@
+@@ -6928,2 +6911,3 @@
              reply_protocol: None,
 +            message_arms: Vec::new(),
              state_taken: HashSet::new(),
-@@ -10082,2 +10066,5 @@
+@@ -10091,2 +10075,5 @@
          if let Some(value) = self.mail_output(scope, callee, args)? {
 +            return Ok(value);
 +        }
 +        if let Some(value) = self.mail_reply(scope, callee, args)? {
              return Ok(value);
-@@ -12699,3 +12686,3 @@
+@@ -12708,3 +12695,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -12706,3 +12693,3 @@
+@@ -12715,3 +12702,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -12721,3 +12708,3 @@
+@@ -12730,3 +12717,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
