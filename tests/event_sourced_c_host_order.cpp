@@ -234,6 +234,37 @@ static void left_open(const std::string& file, bool half) {
     atto_event_sourced_store_close_v1(store);
 }
 
+/// Several programs open the same files at the same moment.
+static void open_together(const std::string& file) {
+    std::vector<pid_t> programs;
+    int pipes[2];
+    CHECK(pipe(pipes) == 0);
+    for (int i = 0; i < 4; ++i) {
+        programs.push_back(fork());
+        CHECK(programs.back() >= 0);
+        if (programs.back() != 0) continue;
+        close(pipes[1]);
+        char none;
+        CHECK(read(pipes[0], &none, 1) == 0);  // All of them go on when this is closed.
+        for (int round = 0; round < 25; ++round) {
+            const std::string one = file + ".8-" + std::to_string(round), two = file + ".9-" + std::to_string(round), tenant = "tenant-a";
+            const Input paths[] = {view(one), view(two)};
+            char error[512];
+            auto* store = atto_event_sourced_store_open_several_v1(paths, 2, view(tenant), error);
+            if (!store) std::fprintf(stderr, "round %d: %s\n", round, error);
+            CHECK(store);
+            atto_event_sourced_store_close_v1(store);
+        }
+        _exit(0);
+    }
+    close(pipes[0]);
+    close(pipes[1]);
+    for (const pid_t program : programs) {
+        int status;
+        CHECK(waitpid(program, &status, 0) == program && status == 0);
+    }
+}
+
 /// Two files that are one store, and its users on several threads.
 static void several(const std::string& file) {
     const std::string deposit("\0\0\0\2\0\0\0\0\0\0\0\7", 12), tenant = "tenant-a", one = file + ".1", two = file + ".2";
@@ -419,6 +450,7 @@ int main(int count, char** args) {
     CHECK(atto_event_sourced_store_finish_open_v1(store) == 0);
     atto_event_sourced_store_close_v1(store);
     if (!nodes) {
+        open_together(file);
         left_open(file, true);
         left_open(file, false);
         several(file);

@@ -67,7 +67,8 @@ ATTO_EVENT_SOURCED_API atto_event_sourced_store_v1 *atto_event_sourced_store_ope
 /* Several files that are one store. The name of an actor decides in which one it lives, so
  * always give the same files in the same order. Each file stores its place, and another order
  * is refused. A file that already has actors cannot become one of several, and a file that is
- * one of several does not open alone. `error` has room for 512 bytes here. Blocks.
+ * one of several does not open alone. `error` has room for 512 bytes here. Blocks, and waits up
+ * to 12 seconds if another program opens them at the same moment or was killed while it did.
  *
  * Everything else stays the same. Transactions can have actors in different files. Call
  * atto_event_sourced_store_finish_open_v1 every few seconds. */

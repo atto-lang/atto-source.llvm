@@ -3,4 +3,10 @@
 #pragma once
 struct EventlogStorage : Journal {
     explicit EventlogStorage(const std::string& directory) : Journal(directory, directory.find("other-tenant") == directory.npos ? "default" : "other", true) {}
+    /// As if a program that was killed still had the first actor for a moment.
+    atto::event_sourced_v1::Taken take(const atto::event_sourced_v1::Bytes& stream) override {
+        static int held = 3;
+        if (held > 0 && held--) atto::event_sourced_v1::fail("HELD");
+        return Journal::take(stream);
+    }
 };

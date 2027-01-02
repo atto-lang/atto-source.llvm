@@ -1,12 +1,15 @@
 #include "EventSourcedHostV1.h"
 #include "EventSourcedJournalsV1.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string_view>
+#include <thread>
 
 #ifdef ATTO_EVENT_SOURCED_NODES
 #include ATTO_EVENT_SOURCED_NODES
@@ -193,8 +196,17 @@ template <class Open> static atto_event_sourced_store_v1* open_several(const Inp
         if (all.back()->tenant() != all[0]->tenant()) fail("DIFFERENT_TENANTS");
     }
     auto out = std::make_unique<atto_event_sourced_store_v1>(std::move(all));
-    out->several->number();
-    return out.release();
+    // Another program can do the same now, or was killed while it did. Atto programs wait as long.
+    for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(12);;) {
+        try {
+            out->several->number();
+            return out.release();
+        } catch (const Error& error) {
+            const std::string_view code = error.what();
+            if ((code != "HELD" && code != "STALE_EPOCH") || std::chrono::steady_clock::now() > give_up) throw;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
 }
 atto_event_sourced_store_v1* atto_event_sourced_store_open_several_v1(const Input* paths, std::int64_t count, Input tenant, char* error) try {
     return open_several(paths, count, [&](const std::string& path) { return std::make_unique<ATTO_EVENT_SOURCED_FILE>(path, text(tenant), true); });
