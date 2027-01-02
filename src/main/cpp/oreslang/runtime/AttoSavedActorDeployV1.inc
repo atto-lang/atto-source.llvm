@@ -234,6 +234,14 @@ class SavedDeploy {
             return ATTO_DEPLOY_BUSY; // the file may be readable later
         }
     }
+    // An earlier process tried this version. `retire` converts what it saved, as after an abort.
+    static AttoDeployStatusV1 take_back(void *target, AttoActorImageV1 *image) {
+        auto &deploy = self(target);
+        return deploy.guarded(ATTO_DEPLOY_INCOMPATIBLE, [&] {
+            deploy.table_->admit(id(image));
+            return ATTO_DEPLOY_OK;
+        });
+    }
     static uint64_t epoch(void *target) { return self(target).epoch_; }
     static AttoDeployStatusV1 health(void *target, AttoDeployHealthReportV1 *out) {
         auto &deploy = self(target);
@@ -278,7 +286,7 @@ class SavedDeploy {
     }
 
   public:
-    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, nullptr, reason, "shard", nullptr, code, nullptr};
+    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, nullptr, reason, "shard", nullptr, code, nullptr, take_back};
 
     SavedDeploy(AttoSavedHostV1 &host, std::string actor) : host_(host), actor_(std::move(actor)) {
         if (atto_deploy_receipts_open_v1(&receipts_) != ATTO_DEPLOY_OK)
