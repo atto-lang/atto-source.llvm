@@ -28,6 +28,11 @@
 #endif
 #if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
 #include "EventSourcedCallsV1.hpp"
+#include <filesystem>
+#include <random>
+#if defined(ATTO_SOURCE_EVENTLOG) && ATTO_SOURCE_EVENTLOG
+#include "atto_eventlog_storage.hpp"
+#endif
 // The event-sourced actors that the compiler found in the program.
 extern "C" const int64_t atto_event_sourced_program_count_v1;
 extern "C" const atto::event_sourced_v1::Program *const atto_event_sourced_programs_v1[];
@@ -456,7 +461,7 @@ struct ProcessOptions {
     std::vector<std::string> arguments;
     std::set<std::string> allowed_paths, denied_paths;
     FileGrants files;
-    std::string journal; // the file with the events of event-sourced actors
+    std::string journal; // the file with the events of event-sourced actors, or the folder that names its computers
     EnvGrants env;
     std::vector<std::string> network_listen_grants;
     int actor_control = -1; // the operator's end of actor hot upgrade
@@ -583,7 +588,7 @@ ProcessOptions options(int argc, char **argv) {
         } else if (arg == "--journal" && i + 1 < argc) {
             const auto path = absolute_path(argv[++i]);
             if (!path)
-                throw std::runtime_error("--journal needs the path of a file");
+                throw std::runtime_error("--journal needs the path of a file or folder");
             result.journal = *path;
 #endif
         } else if (arg.rfind("--allow-env=", 0) == 0) {
@@ -908,12 +913,26 @@ struct FileWork {
     FileOutcome outcome;
     bool done = false, abandoned = false; // abandoned: nobody waits for it any more
     OresNativeWakeTicket waiter{};
+    std::optional<std::chrono::steady_clock::time_point> give_up; // set when another program has the actor
 };
 #if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
 struct Journal {
-    explicit Journal(const std::string &file)
-        : store(file, "default"), calls(store, atto_event_sourced_programs_v1, static_cast<size_t>(atto_event_sourced_program_count_v1)) {}
-    atto::event_sourced_v1::Store store;
+    explicit Journal(const std::string &path)
+        : store(open(path)), calls(*store, atto_event_sourced_programs_v1, static_cast<size_t>(atto_event_sourced_program_count_v1)) {}
+    // A folder describes a journal on several computers, and a file is one on this computer.
+    // The program does not renew its leases: it can still write after one has ended, until
+    // another program takes the actor. So several programs can share the actors.
+    static std::unique_ptr<atto::event_sourced_v1::Storage> open(const std::string &path) {
+        std::error_code none;
+        if (!std::filesystem::is_directory(path, none))
+            return std::make_unique<atto::event_sourced_v1::Store>(path, "default");
+#if defined(ATTO_SOURCE_EVENTLOG) && ATTO_SOURCE_EVENTLOG
+        return std::make_unique<atto::event_sourced_v1::EventlogStorage>(path);
+#else
+        throw atto::event_sourced_v1::Error("it is a folder, and this program was built without ATTO_EVENTLOG, which a journal on several computers needs");
+#endif
+    }
+    std::unique_ptr<atto::event_sourced_v1::Storage> store;
     atto::event_sourced_v1::Calls calls;
 };
 #endif
@@ -925,6 +944,7 @@ struct Files { // guarded by mailbox_mutex, except for the broker and the journa
     bool open = false, closing = false;
     std::map<int64_t, std::shared_ptr<FileWork>> works;
     std::deque<int64_t> queue;
+    std::multimap<std::chrono::steady_clock::time_point, int64_t> later; // commands for actors that another program has
     std::condition_variable wake;
     std::thread thread;
 };

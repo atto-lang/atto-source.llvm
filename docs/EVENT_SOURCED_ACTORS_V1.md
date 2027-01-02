@@ -47,9 +47,32 @@ out/native-cli --journal bank.db
   them. Each of them still succeeds or fails alone. Only commands for the same actor wait for each
   other. So use many tasks if you have many transfers.
 - After a crash, send the same command with the same operation ID again. It is not done twice.
-- Several running programs can use one journal. Each of them opens an actor when it needs it.
+- Several running programs can use one journal. Each of them opens an actor when it needs it,
+  and waits up to 12 seconds if another one has it.
 - The actor and its command type must be `pub` to be used from another package.
+- The journal can also be on [several computers](#a-journal-on-several-computers).
 - `tests/fixtures/event-sourced-program-v1` has two complete programs.
+
+### A journal on several computers
+
+The same program can keep its actors on the five nodes of
+[atto-eventlog.rs](https://github.com/atto-open-infra/atto-eventlog.rs). It then goes on when
+two of them fail. Build it with the client library, and name a folder:
+
+```sh
+cargo build --release --manifest-path atto-eventlog.rs/capi/Cargo.toml
+ATTO_EVENTLOG=atto-eventlog.rs/capi scripts/build-native-source-cli.sh main.o out
+out/native-cli --journal /etc/bank/journal   # has journal.conf and the certificates
+```
+
+- The source stays the same. A program from this build also still takes a file.
+- After a crash of the program, the next one may have to wait for its actors until their lease
+  ends. That is 5 seconds by default.
+- Without a majority of the nodes, the answer is `Unavailable`, or `OutcomeUnknown` if the
+  command may be stored. Send it again with the same operation ID.
+- All commands of one transaction, with their events, must fit in 4,096 bytes. Otherwise the
+  answer is `Fault`, and nothing is stored.
+- The commands are stored one after the other here, and not together as in a file.
 
 ## From C++
 

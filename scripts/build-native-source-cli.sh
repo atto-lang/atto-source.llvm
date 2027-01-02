@@ -81,6 +81,16 @@ if nm -g "$object" | awk '$NF ~ /^_?atto_event_sourced_programs_v1$/ {found=1} E
     durable_flag=-DATTO_SOURCE_DURABLE_CALLS=1
     files_flag=-DATTO_SOURCE_FILES=1
 fi
+# Their journal can also be on several computers. ATTO_EVENTLOG names the folder `capi` of
+# atto-eventlog.rs, and ATTO_EVENTLOG_LIBRARY the one with the built libatto_eventlog_c.
+eventlog_flags=(-DATTO_SOURCE_EVENTLOG=0)
+if [[ -n "${ATTO_EVENTLOG:-}" && "$durable_flag" == *=1 ]]; then
+    eventlog="$(cd "$ATTO_EVENTLOG" && pwd -P)"
+    library="$(cd "${ATTO_EVENTLOG_LIBRARY:-$eventlog/target/release}" && pwd -P)"
+    [[ -f "$eventlog/include/atto_eventlog_storage.hpp" ]] || { printf 'ATTO_EVENTLOG names the folder capi of atto-eventlog.rs\n' >&2; exit 2; }
+    eventlog_flags=(-DATTO_SOURCE_EVENTLOG=1 -I "$eventlog/include" -I "$root/src/main/cpp/oreslang/runtime")
+    link+=("-L$library" -latto_eventlog_c "-Wl,-rpath,$library")
+fi
 # The same for reading the environment.
 env_flag=-DATTO_SOURCE_ENV=0
 if nm -g "$object" | awk '$NF ~ /^_?atto_source_env_/ {found=1} END {exit !found}'; then env_flag=-DATTO_SOURCE_ENV=1; fi
@@ -88,7 +98,7 @@ if nm -g "$object" | awk '$NF ~ /^_?atto_source_env_/ {found=1} END {exit !found
 # directory for the runtime objects, so they compile once per set of flags.
 units="$output"
 if [[ -n "${ATTO_RUNTIME_OBJECTS:-}" ]]; then
-    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$files_flag" "$durable_flag" "$env_flag" "$host_flag" | shasum -a 256 | cut -c1-16)"
+    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$files_flag" "$durable_flag" "${eventlog_flags[@]}" "$env_flag" "$host_flag" | shasum -a 256 | cut -c1-16)"
     mkdir -p "$units"
 fi
 unit() { # unit NAME COMMAND...: compile NAME.o unless this run already has it
@@ -109,7 +119,7 @@ if [[ "$schedule_flag" != *=0 ]]; then
     unit AttoScheduleControlV1 "$clang" "${flags[@]}" "$schedule_flag" -std=c11 -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/AttoScheduleControlV1.c"
 fi
 for name in NativeSourceRootV1 NativeSourceTransferV2 NativeSourceBytesV1 NativeSourceTcpV1; do
-    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$files_flag" "$durable_flag" "$env_flag" "$host_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -I "$root/native/include" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
+    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$files_flag" "$durable_flag" "${eventlog_flags[@]}" "$env_flag" "$host_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -I "$root/native/include" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
 done
 if [[ "$files_flag" == *=1 ]]; then
     unit host_fs_broker "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/native/include" -c "$root/native/src/host_fs_broker.c"

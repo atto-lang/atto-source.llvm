@@ -71,6 +71,12 @@ public:
         return answers;
     }
 
+    /// Whether another program has one of the actors, or has just taken it. Nothing is stored,
+    /// and this lets go of all actors of the request. So the same request can succeed soon.
+    static bool again(const std::string& answer) {
+        return answer == status("unavailable", "HELD") || answer == status("unavailable", "STALE_EPOCH");
+    }
+
     static void put(std::string& out, std::string_view item) {
         std::size_t points = 0;
         for (const char c : item) points += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
@@ -243,6 +249,8 @@ private:
             // The same actor twice is one entry here, and the transaction refuses it.
             for (const Name& name : one.names) one.machines.push_back(&open(name).machine_);
         } catch (const Error& error) {
+            // If two programs each kept one actor and waited for the other one, both would wait.
+            if (std::string_view(error.what()) == "HELD") for (const Name& name : one.names) close(name);
             return status("unavailable", error.what());
         }
         if (one.one) {
@@ -330,6 +338,7 @@ private:
         // These actors take no more commands. The next call opens them again, and that also
         // settles what is stored.
         for (const Name& name : one.names) close(name);
+        if (reply.status == Status::Stale) return status("unavailable", "STALE_EPOCH");
         return status(reply.status == Status::OutcomeUnknown ? "unknown" : "unavailable", at(reply));
     }
     /// The reason, and which command it is about.
