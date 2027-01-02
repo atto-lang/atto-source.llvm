@@ -22,6 +22,7 @@ on:
       - tests/fixtures/request-actors-v1/**
       - tests/fixtures/actor-clients-v1/**
       - tests/fixtures/task-scope-v1/**
+      - tests/fixtures/actor-end-failure-v1/**
       - tests/fixtures/expect-v1/**
       - tests/fixtures/contracts-v1/**
       - tests/fixtures/taken-mail-v1/**
@@ -64,4 +65,4 @@ jobs:
           sudo apt-get install -y -qq clang libsqlite3-dev
           cargo build --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           scripts/test-native-threads.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/threads"
-          scripts/test-native-programs.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/programs" tasks-v1 actor-pools-v1 actor-tasks-v1 waiting-hooks-v1 enum-actors-v1 object-state-v1 option-state-v1 protocol-actors-v1 request-actors-v1 actor-clients-v1 task-scope-v1 expect-v1 contracts-v1 taken-mail-v1 susp-function-values-v1 lambda-variables-v1 if-forms-v1 enums-v1 channel-words-v1 try-values-v1 files-v1 env-v1
+          scripts/test-native-programs.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/programs" tasks-v1 actor-pools-v1 actor-tasks-v1 waiting-hooks-v1 actor-end-failure-v1 enum-actors-v1 object-state-v1 option-state-v1 protocol-actors-v1 request-actors-v1 actor-clients-v1 task-scope-v1 expect-v1 contracts-v1 taken-mail-v1 susp-function-values-v1 lambda-variables-v1 if-forms-v1 enums-v1 channel-words-v1 try-values-v1 files-v1 env-v1

@@ -807,6 +807,7 @@ struct LocalActor {
     bool prepared = false, initialized = false, init_completed = false, spawn_consumed = false, retired = false;
     bool termination_failed = false;
     std::optional<Failure> init_error;
+    std::optional<Failure> end_error; // why a general actor failed for good
     OresNativeWakeTicket init_waiter{};
     OresRecordRegionRootHolder *records = nullptr;
     OresDetachedStringRegion *strings = nullptr;
@@ -5237,6 +5238,24 @@ extern "C" int32_t ores_source_cli_actor_await_done(int64_t actor, int64_t pc) {
     pending->owner_task = caller_id;
     return complete_local_pending_locked(*context, *pending) ? ORES_SOURCE_AWAIT_READY : ORES_SOURCE_AWAIT_PARKED;
 }
+extern "C" int32_t ores_source_cli_actor_done_result_v2(OresSourceErrorV1 *error) {
+    int64_t caller_id = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller_id, pending, true);
+    if (!context || !error || caller_id < 0 || pending->kind != PendingKind::actor_done || !pending->completed)
+        return ORES_SOURCE_OP_DENIED;
+    {
+        std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+        const auto &actor = context->actors.at(pending->future);
+        if (actor.mail && actor.end_error) {
+            auto &failed = caller_id ? active_task->operation_failure : context->terminal_failure;
+            failed = *actor.end_error;
+            *pending = {};
+            return failure(*failed, error);
+        }
+    }
+    return ores_source_cli_actor_done_result();
+}
 extern "C" int32_t ores_source_cli_actor_done_result(void) {
     int64_t caller_id = 0;
     Pending *pending = nullptr;
@@ -6414,9 +6433,16 @@ extern "C" int32_t ores_source_cli_cleanup_running(int64_t begins) {
         --running;
     return ORES_SOURCE_OP_OK;
 }
+extern "C" int32_t ores_source_cli_panicked(int64_t error) {
+    if (active_task && active_task->home && active_task->home->mail && !active_task->guest_error)
+        active_task->guest_error = guest_failure(error);
+    return ORES_SOURCE_OP_OK;
+}
 // A panic that ended a cleanup. It is the outcome of the frame already, unless
 // the frame was cancelled: that stays the outcome, so the panic is reported.
 extern "C" int32_t ores_source_cli_cleanup_failed(int64_t error) {
+    if (error > 0)
+        (void)ores_source_cli_panicked(error);
     auto *context = active_task ? active_task->owner : active;
     if (!context || !(active_task ? active_task->unwinding.active : active->unwinding.active))
         return ORES_SOURCE_OP_OK;

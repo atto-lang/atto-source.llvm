@@ -1,8 +1,8 @@
 // flags: --carriers 1
 // flags: --carriers 4
 // exit: 2
-// order: down
-// A tear_down that fails still ends the actor.
+// order: down | failed
+// A tear_down that fails still ends the actor, and whoever waits for that end is told.
 define actor Worker as
   receive(ActorMail<int> mail): void { }
   susp tear_down(): void {
