@@ -53,7 +53,7 @@ pub routine main(): int {
   interior_greater_parts.add("eu");
   val NatsSubjectTokens invalid_interior_greater = new NatsSubjectTokens(interior_greater_parts);
 
-  for (let int iteration = 0; iteration < 256; iteration = iteration + 1) {
+  for (let int iteration = 0; iteration < 256; set iteration <- iteration + 1) {
     if !exact.matches_prevalidated(rt borrow published) ||
        !wildcard.matches_prevalidated(rt borrow published) ||
        !prefix.matches_prevalidated(rt borrow published) ||

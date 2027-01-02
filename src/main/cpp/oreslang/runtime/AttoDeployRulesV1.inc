@@ -67,6 +67,10 @@ static int canonical_request(const AttoDeployRequestV1* in, AttoDeployRequestV1*
             out->now = in->now;
             return 1;
         case ATTO_DEPLOY_OP_CANARY_CANCEL: out->expected_epoch = 0; return 1;
+        case ATTO_DEPLOY_OP_COMPARE:
+            out->compare_receives = in->compare_receives;
+            out->compare_every = in->compare_every;
+            return 1;
     }
     return 0;
 }
@@ -78,6 +82,7 @@ static int same_request(const AttoDeployRequestV1* a, const AttoDeployRequestV1*
         && a->candidate == b->candidate && a->candidate_id == b->candidate_id && a->key_argument == b->key_argument
         && a->drain_policy == b->drain_policy
         && a->candidate_bps == b->candidate_bps && a->now == b->now
+        && a->compare_receives == b->compare_receives && a->compare_every == b->compare_every
         && memcmp(p->steps_bps, q->steps_bps, sizeof p->steps_bps) == 0
         && p->step_count == q->step_count && p->min_samples == q->min_samples
         && p->max_ticks == q->max_ticks && p->max_failures == q->max_failures
