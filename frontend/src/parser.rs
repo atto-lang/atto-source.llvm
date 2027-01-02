@@ -794,11 +794,15 @@ impl Parser {
                 self.expect(Tok::Comma, "',' between Result type arguments")?;
                 let bad = self.parse_type()?;
                 self.expect(Tok::Gt, "'>' after Result types")?;
-                if good != Type::Int || bad != Type::Str {
+                let named = |t: Type, want: &str| matches!(t, Type::Named(i) if self.type_names[i as usize].0 == want);
+                if named(good, "Ack") && named(bad, "SendError") {
+                    Type::Named(self.type_name(SEND_RESULT.to_string(), pos))
+                } else if good != Type::Int || bad != Type::Str {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
-                        "browser ADT v1 admits only Result<int,string>"));
+                        "browser ADT v1 admits only Result<int,string> and Result<Ack,SendError>"));
+                } else {
+                    Type::ResultIntStr
                 }
-                Type::ResultIntStr
             },
             "bool" | "boolean" => Type::Bool,
             "void" => Type::Void,

@@ -419,7 +419,7 @@ impl<'a> FunctionEmitter<'a> {
                 self.checked_actor_result(&format!("%{result}"), "i32", "0");
                 Ok(format!("%{result}"))
             }
-            TExpr::Send { target, value } => {
+            TExpr::Send { target, value, .. } => {
                 let target_ref = self.expr(target)?;
                 let payload = self.expr(value)?;
                 let promoted = match value.ty {
@@ -1340,6 +1340,9 @@ fn admit_ir_impl(
     if typed.actors.iter().any(|a| a.start.is_some()) {
         return Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start outside the integer startup profile".into());
     }
+    if typed.imports.contains(&Import::ActorSendResult) {
+        return Err("E_UNSUPPORTED_NATIVE_ACTOR: a program that uses what send returns".into());
+    }
     for import in &typed.imports {
         if !native_actor_mode || !matches!(import,
             Import::ActorSpawn | Import::ActorSend | Import::PrintI64 |
@@ -2084,6 +2087,20 @@ mod tests {
             program("init { int seed; }", "const data = self.take_init();", " with { init { seed = 1; } }")] {
             let error = compile_ir(&source).unwrap_err();
             assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_uses_what_send_returns_is_refused() {
+        let program = |body: &str| format!("define actor Worker as
+              receive(ActorMail<int> mail): void {{ return; }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(); {body} return 0; }}");
+        compile_ir(&program("w.send(1);")).unwrap();
+        for body in ["if w.send(1).is_err() then return 1; fi",
+            "match w.send(1) over on Ok(a) -> { return a.sequence; } on Err(e) -> { return e.code; } end"] {
+            let error = compile_ir(&program(body)).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: a program that uses what send returns"), "{error}");
         }
     }
 
