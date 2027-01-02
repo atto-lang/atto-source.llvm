@@ -936,6 +936,8 @@ struct OresSourceRootContextV1 {
     std::map<int64_t, std::unique_ptr<Statement>> statements;
     Pending pending;
     std::mutex mailbox_mutex;
+    struct Watch { int64_t actor; uint64_t incarnation; bool detached; };
+    std::vector<Watch> mail_watches;
     std::vector<OresSourceGenericActorDescriptorV1> descriptors;
     std::vector<OresSourceGenericActorDescriptorV2> descriptors_v2;
     std::vector<OresSourcePipeActorDescriptorV1> pipe_descriptors;
@@ -6566,6 +6568,47 @@ extern "C" int32_t ores_source_mail_report(int64_t report, uint64_t what, int64_
         return ORES_SOURCE_OP_DENIED;
     else
         *out = statuses[static_cast<size_t>(index)] - '0';
+    return ORES_SOURCE_OP_OK;
+}
+// Watch ids are opaque, root-local and never reused. Each handle retains
+// only an id and an epoch. No observers are installed on the target lane.
+extern "C" int32_t ores_source_mail_observe(int64_t mode, int64_t handle, int64_t *out) {
+    int64_t caller = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller, pending, true);
+    if (!context || !out || pending->kind != PendingKind::none || mode < 0 || mode > 7)
+        return ORES_SOURCE_OP_DENIED;
+    std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+    auto &watches = context->mail_watches;
+    if (mode >= 3 && (handle <= 0 || static_cast<uint64_t>(handle) > watches.size()))
+        return ORES_SOURCE_OP_DENIED;
+    auto *watch = mode < 3 ? nullptr : &watches[handle - 1];
+    const auto id = watch ? watch->actor : handle;
+    auto found = context->actors.find(id);
+    if (found == context->actors.end() || !found->second.mail || found->second.mail->lane)
+        return ORES_SOURCE_OP_DENIED;
+    auto &mail = *found->second.mail;
+    if (!watch) {
+        if (mode == 0) {
+            if (watches.size() >= 65536) return ORES_SOURCE_OP_DENIED;
+            watches.push_back({id, mail.incarnation, false});
+            *out = static_cast<int64_t>(watches.size());
+        } else *out = mode == 1 ? id : static_cast<int64_t>(mail.incarnation);
+    } else {
+        const auto reason = watch->detached ? 3 : watch->incarnation != mail.incarnation ? 4 :
+            !mail.ended ? 0 : mail.terminal_failure ? 2 : 1;
+        if (mode == 3) *out = id;
+        if (mode == 4) *out = static_cast<int64_t>(watch->incarnation);
+        if (mode == 5) *out = reason;
+        if (mode == 6) {
+            *out = reason == 0;
+            if (*out) watch->detached = true;
+        }
+        if (mode == 7) {
+            if (watch->detached) return ORES_SOURCE_OP_DENIED;
+            *out = id;
+        }
+    }
     return ORES_SOURCE_OP_OK;
 }
 extern "C" int32_t ores_source_mail_timer(int64_t mode, int64_t key, int64_t ms, int64_t value, int64_t *out) {

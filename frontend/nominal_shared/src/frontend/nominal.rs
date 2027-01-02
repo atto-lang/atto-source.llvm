@@ -3561,6 +3561,7 @@ pub enum Ty {
     SpawnFuture(usize),
     RequestFuture(usize),
     RequestFutureV2(usize),
+    ActorWatch,
     DoneFuture,
     TaskFuture(usize),
     TaskReady(usize),
@@ -4778,6 +4779,7 @@ impl Declarations {
                         | Ty::SpawnFuture(_)
                         | Ty::RequestFuture(_)
                         | Ty::RequestFutureV2(_)
+                        | Ty::ActorWatch
                         | Ty::DoneFuture
                         | Ty::TaskFuture(_)
                         | Ty::RequestError
@@ -9320,7 +9322,7 @@ impl<'d> Checker<'d> {
                     }
                     if matches!(
                         receiver.ty,
-                        Ty::ActorRef(_) | Ty::GenericMail(_) | Ty::UnionMail(_) | Ty::TaskFuture(_)
+                        Ty::ActorWatch | Ty::ActorRef(_) | Ty::GenericMail(_) | Ty::UnionMail(_) | Ty::TaskFuture(_)
                     ) {
                         return self.generic_actor_method(scope, receiver, name, args);
                     }
