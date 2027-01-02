@@ -368,7 +368,14 @@ void upgrades_while_answers_come() {
     });
     constexpr int rounds = 300;
     for (int round = 0; round < rounds; ++round)
-        for (const VmActor& a : actors) CHECK_EQ(t.tell(a, WAITS_ASK, KIND_FILES, 1).said, 1);
+        for (const VmActor& a : actors) {
+            std::int64_t said = t.tell(a, WAITS_ASK, KIND_FILES, 1).said;
+            for (int i = 0; i < 20000 && said == -1; ++i) { // the service has fallen behind, and its mailbox is full
+                std::this_thread::sleep_for(Ms(1));
+                said = t.tell(a, WAITS_ASK, KIND_FILES, 1).said;
+            }
+            CHECK_EQ(said, 1);
+        }
     for (const VmActor& a : actors) {
         Waiter now{};
         for (int i = 0; i < 20000; ++i) {

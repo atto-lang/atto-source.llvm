@@ -10,10 +10,21 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+/* Android ends a process that makes a system call its filter does not know, and
+ * versions before 12 do not know openat2. There a path is opened one folder at a time. */
+#ifndef ATTO_FS_STEPWISE
+#ifdef __ANDROID__
+#define ATTO_FS_STEPWISE 1
+#else
+#define ATTO_FS_STEPWISE 0
+#endif
+#endif
 #if defined(__linux__)
+#if !ATTO_FS_STEPWISE
 #include <linux/openat2.h>
-#include <sys/random.h>
 #include <sys/syscall.h>
+#endif
+#include <sys/random.h>
 #elif defined(__APPLE__)
 #ifndef O_RESOLVE_BENEATH
 #error "needs a macOS SDK with O_RESOLVE_BENEATH"
@@ -24,6 +35,7 @@
 
 /* This implementation targets Linux openat2 and the macOS O_RESOLVE_BENEATH,
  * NOT portable UNIX: the kernel has to do the confinement, in one step.
+ * Android is the exception, see ATTO_FS_STEPWISE.
  * Resolve policy closes symlinks, magic links and bind/mount traversal.
  * It does not sandbox native code that can directly issue syscalls. */
 static int valid_rel(const char *text) {
@@ -124,11 +136,13 @@ static int authorized(atto_fs_broker *b, uint64_t tenant, uint64_t generation,
     if (!matches(allow, path) || denies(deny, path)) return -EACCES;
     return 0;
 }
-#if defined(__APPLE__)
+#if defined(__APPLE__) || ATTO_FS_STEPWISE
 static int same_device(int root_fd, int fd) {
     struct stat root, st;
     return fstat(root_fd, &root) == 0 && fstat(fd, &st) == 0 && root.st_dev == st.st_dev;
 }
+#endif
+#if defined(__APPLE__)
 static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
     const int fd = openat(root_fd, path, flags | O_CLOEXEC | O_RESOLVE_BENEATH | O_NOFOLLOW_ANY, mode);
     if (fd < 0) return errno == ENOTCAPABLE ? -EXDEV : -errno;
@@ -149,8 +163,39 @@ static int random_bytes(unsigned char *out, size_t length) {
 #else
 static int confines(int root_fd) { (void)root_fd; return 1; } /* an old kernel has no openat2 at all */
 static int random_bytes(unsigned char *out, size_t length) {
+#ifdef __ANDROID__ /* which has getrandom only since version 9 */
+    arc4random_buf(out, length);
+    return 1;
+#else
     return getrandom(out, length, 0) == (ssize_t)length;
+#endif
 }
+#if ATTO_FS_STEPWISE
+/* valid_rel has refused "..", and no step follows a link, so each one stays below the folder
+ * that is already open. Unlike openat2 this does not notice a folder of the same device that
+ * is mounted there; only root can mount one. */
+static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
+    char name[ATTO_FS_SCOPE_LIMIT];
+    int folder = root_fd;
+    for (;;) {
+        const size_t n = strcspn(path, "/");
+        const int last = path[n] == '\0';
+        const int how = last ? flags : O_RDONLY | O_DIRECTORY;
+        memcpy(name, path, n);
+        name[n] = '\0';
+        int fd = openat(folder, name, how | O_CLOEXEC | O_NOFOLLOW, mode);
+        int code = fd < 0 ? -errno : 0;
+        struct stat st;
+        /* For a link to a folder the kernel says "not a directory", as if nothing were there. */
+        if (code == -ENOTDIR && fstatat(folder, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode)) code = -ELOOP;
+        if (!code && !same_device(root_fd, fd)) { (void)close(fd); code = -EXDEV; }
+        if (folder != root_fd) (void)close(folder);
+        if (code || last) return code ? code : fd;
+        folder = fd;
+        path += n + 1;
+    }
+}
+#else
 static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
     struct open_how how = {0};
     /* RESOLVE_NO_SYMLINKS refuses a link by itself. With O_NOFOLLOW as well, a
@@ -162,6 +207,7 @@ static int open_beneath(int root_fd, const char *path, int flags, mode_t mode) {
     if (fd < 0) return -errno;
     return (int)fd;
 }
+#endif
 #endif
 int atto_fs_broker_init(atto_fs_broker *out, const char *trusted_root,
                         const atto_fs_policy *policy) {
