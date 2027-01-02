@@ -4,7 +4,7 @@ on:
     paths:
       - 'stdlib/policy/alloc/bitset.atto'
       - 'stdlib/policy/alloc/linked_list.atto'
-      - 'stdlib/policy/alloc/map.atto'
+      - 'stdlib/alloc/map.atto'
       - 'src/main/cpp/oreslang/frontend/CoreLibrarySources.hpp'
       - 'src/main/cpp/oreslang/frontend/Generated*Atto.inc'
       - 'tests/alloc_collections_native_guest.py'
@@ -15,6 +15,11 @@ on:
 
 permissions:
   contents: read
+
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-alloc-collections-real-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   native-compiler-guest:
@@ -37,9 +42,8 @@ jobs:
           git diff --cached --quiet --exit-code
           echo "ATTO_ALLOC_LLVM_GUEST_HEAD=$EXPECTED_HEAD"
           echo "ATTO_ALLOC_LLVM_GUEST_TREE=$(git rev-parse 'HEAD^{tree}')"
-          test "$(git hash-object stdlib/policy/alloc/bitset.atto)" = dc7618c14a28b416ae7c3e96b5db0b0fc47bf314
-          test "$(git hash-object stdlib/policy/alloc/linked_list.atto)" = f70cb1ac77efcef1734a526055655bfb2b1169bd
-          test "$(git hash-object stdlib/policy/alloc/map.atto)" = 3aeb43f429b33e66bf5145a0444a6f686dff3969
+          test "$(git hash-object stdlib/policy/alloc/bitset.atto)" = 99941f9887ee457520c8ff7f59f4cc8ca5efc286
+          test "$(git hash-object stdlib/policy/alloc/linked_list.atto)" = ac1e2882e473c9c52f1391ef0e50f45a6897d76d
       - name: Install LLVM native compiler dependencies
         run: |
           set -euo pipefail

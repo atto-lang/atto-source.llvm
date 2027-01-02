@@ -1,17 +1,24 @@
 name: Browser native AOT scalar export prerequisite (not browser ABI)
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'tests/fixtures/browser-aot-scalar-export.ores'
-      - 'tests/browser_aot_scalar_export_host.c'
-      - 'scripts/test-host-export-harness.sh'
-      - 'scripts/verify-browser-aot-scalar-export.sh'
-      - '.github/workflows/browser-native-aot-export.yml'
-      - 'src/main/cpp/oreslang/**'
-      - 'CMakeLists.txt'
+      - tests/fixtures/browser-aot-scalar-export.ores
+      - tests/browser_aot_scalar_export_host.c
+      - scripts/test-host-export-harness.sh
+      - scripts/verify-browser-aot-scalar-export.sh
+      - .github/workflows/browser-native-aot-export.yml
+  schedule:
+    - cron: 39 0 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: browser-native-aot-export-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   actual-oreslang-llvm-aot-scalar:
     runs-on: ubuntu-latest

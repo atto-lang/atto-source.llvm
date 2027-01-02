@@ -10,6 +10,11 @@ on:
       - "CMakeLists.txt"
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-redis-native-llvm-20261112-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   native-redis-scalar:
     runs-on: ubuntu-24.04
@@ -28,7 +33,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --quiet --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
-          test "$(git hash-object tests/fixtures/atto-redis-native-binary-full-parity.atto)" = ef2e69bd80194291ad30171e6e300ea7e8492e06
+          test "$(git hash-object tests/fixtures/atto-redis-native-binary-full-parity.atto)" = c5eb5a63a0890eeb03116f9f9bb80615e22e53cf
           echo ATTO_REDIS_LLVM_EXACT_GUEST_BLOB=PASS
       - name: Install LLVM compiler and Rust test requirements
         run: |

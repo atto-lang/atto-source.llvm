@@ -24,7 +24,7 @@ printf 'DISPATCH_LLVM_CORPUS_SHA_PINNED|head=%s|blobs=7\n' "$EXPECTED_HEAD"
 base="$root/contracts/dispatch-v1"
 test -f "$base/cases.tsv"
 test -f "$base/README.md"
-for case_name in direct_call_42 instance_call_42; do
+for case_name in direct_call_42 instance_call_42 static_qualified_42; do
   source="$base/$case_name.atto"
   test -f "$source" && test ! -L "$source"
   original="$(sha256sum "$source" | cut -d' ' -f1)"
@@ -39,6 +39,10 @@ for case_name in direct_call_42 instance_call_42; do
     if [[ "$case_name" == direct_call_42 ]]; then
       grep -Eq 'call .*@("?add_one"?)[(]' "$ir" || {
         echo 'no native add_one call instruction' >&2; exit 1;
+      }
+    elif [[ "$case_name" == static_qualified_42 ]]; then
+      grep -Eq 'call .*@"?Answer[.][$]static[$]value"?[(]' "$ir" || {
+        echo 'no native static Answer.value call instruction' >&2; exit 1;
       }
     else
       grep -Eq 'call .*@("?Counter[.]read"?)[(]' "$ir" || {
@@ -64,7 +68,7 @@ for case_name in direct_call_42 instance_call_42; do
     echo "frontend IR drift between O0/O2 for $case_name" >&2; exit 1;
   }
 done
-for case_name in static_qualified_42 virtual_override_121020 wrong_arity_reject; do
+for case_name in virtual_override_121020 wrong_arity_reject; do
   source="$base/$case_name.atto"
   for level in 0 2; do
     export ORESLANG_LLVM_AOT_OPT_LEVEL="$level"
@@ -95,4 +99,4 @@ for case_name in static_qualified_42 virtual_override_121020 wrong_arity_reject;
   done
 done
 unset ORESLANG_LLVM_AOT_OPT_LEVEL
-echo 'DISPATCH_LLVM_V1_MATRIX=EXECUTED_DIRECT_AND_INSTANCE_ONLY;VIRTUAL_AND_STATIC=NOT_IMPLEMENTED'
+echo 'DISPATCH_LLVM_V1_MATRIX=EXECUTED_DIRECT_INSTANCE_AND_STATIC;VIRTUAL=NOT_IMPLEMENTED'

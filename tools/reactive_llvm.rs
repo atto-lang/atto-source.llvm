@@ -6,6 +6,9 @@ mod diag;
 #[path = "../frontend/src/lexer.rs"]
 mod lexer;
 #[allow(dead_code)]
+#[path = "../frontend/src/primitive_spelling.rs"]
+mod primitive_spelling;
+#[allow(dead_code)]
 #[path = "../frontend/src/reactive_plan.rs"]
 mod reactive_plan;
 #[allow(dead_code)]

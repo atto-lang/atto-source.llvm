@@ -5,7 +5,9 @@
 #include <charconv>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -14,6 +16,7 @@
 #include <openssl/sha.h>
 #include "ChannelGuestGate.hpp"
 #include "PortableUnicodeIdentifier.hpp"
+#include "PrimitiveSpelling.hpp"
 #include "pipe_template_segments_v1.hpp"
 
 namespace oreslang {

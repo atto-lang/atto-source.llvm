@@ -1,0 +1,13 @@
+[package]
+name = "atto-lower-assembly"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "EXPERIMENTAL: compiles AttoAssembly programs to a guest library for an in-process tenant VM."
+
+# Apart from atto-lower-guest, which has no dependencies on purpose.
+[workspace]
+[dependencies]
+atto-lower-guest = { path = "../lower-guest" }
+atto-assembly-cranelift = { git = "https://github.com/atto-lang/atto-assembly-aot.cranelift", rev = "a2725a57aaa8fbcb0ae6540b624d039cc8dc3eb4" }
+atto-assembly-llvm = { git = "https://github.com/atto-lang/atto-assembly-aot.llvm", rev = "80e4a400ce8f9ba9372018b21d34ccf0008c1489" }

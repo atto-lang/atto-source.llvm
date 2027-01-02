@@ -9,7 +9,7 @@ parser must continue to fail closed on unlowered pointer intrinsics.
 
 This branch defines **no Oreslang pointer type or pointer operation**. Guest
 source remains pointerless and may use only the checked ownership surface:
-`rt copy`, `rt share`, `rt take`, `rt borrow`, and `rt mut borrow`
+`rt copy`, `share!`, `rt take`, `rt borrow`, and `rt mut borrow`
 (with `borrow T` / `borrow mut T` in type positions).
 
 `Pointer<T>`, `NativePointer<T>`, `RawPointer<T>`, `rt ref`,
@@ -37,7 +37,7 @@ and read/write permission.
    device producers can outlive actor turns, even with actor single-flight.
 4. A native pointer cannot cross await/select, actor handoff, cancellation,
    actor death, ActorRef/message/channel serialization, untrusted isolation
-   or rt share without an independently proven lifetime/pinning protocol.
+   or share! without an independently proven lifetime/pinning protocol.
 5. FFI raw-address export needs a synchronous scoped lease or an explicit
    async completion pin. Closing/unmapping waits for callbacks, DMA and
    completion quiescence; unsafe callbacks can violate safety if they retain

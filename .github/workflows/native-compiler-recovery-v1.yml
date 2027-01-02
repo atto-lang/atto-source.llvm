@@ -1,27 +1,29 @@
 name: Native compiler recovery regression
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - build.rs
+      - .github/workflows/native-compiler-recovery-v1.yml
+      - ci/test_native_compiler_recovery_v1.sh
   pull_request:
     paths:
-      - 'src/**'
-      - 'frontend/**'
-      - 'ci/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'build.rs'
-      - '.github/workflows/native-compiler-recovery-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'frontend/**'
-      - 'ci/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'build.rs'
-      - '.github/workflows/native-compiler-recovery-v1.yml'
+      - build.rs
+      - .github/workflows/native-compiler-recovery-v1.yml
+      - ci/test_native_compiler_recovery_v1.sh
+  schedule:
+    - cron: 15 2 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-compiler-recovery-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   native:
     runs-on: ubuntu-latest

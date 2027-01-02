@@ -1,5 +1,6 @@
 #pragma once
 
+#include "oreslang/frontend/PrimitiveSpelling.hpp"
 #include "oreslang/backend/GpuG1NvptxSaxpyIr.hpp"
 #include <array>
 #include <cstddef>
@@ -74,7 +75,9 @@ inline std::vector<std::string> tokenize_g1_source(std::string_view source) {
         } else {
             throw std::invalid_argument("GPU-G1-SOURCE-001: unknown token or effect");
         }
-        tokens.emplace_back(source.substr(start, i - start));
+        tokens.emplace_back(oreslang::frontend::canonical_primitive_after(
+            tokens.empty() ? std::string_view{} : std::string_view(tokens.back()),
+            source.substr(start, i - start)));
         if (tokens.size() > 128)
             throw std::invalid_argument("GPU-G1-SOURCE-001: token budget exceeded");
     }

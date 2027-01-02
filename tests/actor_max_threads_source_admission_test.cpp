@@ -11,11 +11,11 @@ using oreslang::parse_program;
     std::abort(); } } while (false)
 
 static constexpr std::string_view valid_actor = R"(
-define actor Worker as {
-  let total: int = 0;
+define serial actor Worker as {
+  state { let total: int = 0; }
   pub fnc on_message(int n): int {
-    total = total + n;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = s.total + n; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 )";
@@ -41,17 +41,17 @@ int main() {
     auto plain = parse_program(valid_actor);
     check(plain.actors.size() == 1);
     check(plain.actors.front().max_actor_threads == oreslang::MaxActorThreads::LOW);
-    check(!plain.actors.front().declared_receives_i64);
+    check(!plain.actors.front().declared_mail_payload);
 
-    // Native actor messages are permanently int-only in this stage-0 ABI.
-    // The explicit receives clause must survive in the parsed AST.
+    // The legacy scalar ABI still admits an explicit int receives clause.
+    // Preserve that source declaration independently of canonical ingress.
     std::string typed_header(valid_actor);
     const auto at = typed_header.find("Worker as");
     check(at != std::string::npos);
     typed_header.replace(at, std::string("Worker as").size(), "Worker receives int as");
     const auto typed_actor = parse_program(typed_header);
     check(typed_actor.actors.size() == 1);
-    check(typed_actor.actors.front().declared_receives_i64);
+    check(typed_actor.actors.front().declared_mail_payload == oreslang::ScalarType::I64);
 
     auto changed_header = [&](const std::string& replacement) {
         std::string source(valid_actor);
@@ -61,6 +61,8 @@ int main() {
         return source;
     };
     denied(changed_header("Worker receives String as"),
+           "NATIVE_ACTOR_RECEIVES_TYPE_MISMATCH");
+    denied(changed_header("Worker receives bool as"),
            "NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED");
     denied(changed_header("Worker receives int | String as"),
            "NATIVE_ACTOR_RECEIVES_UNION_UNSUPPORTED");

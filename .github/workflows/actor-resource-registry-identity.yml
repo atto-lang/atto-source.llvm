@@ -1,15 +1,26 @@
 name: Actor resource registry identity
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'src/main/cpp/oreslang/runtime/**'
-      - 'tests/actor_resource_registry*.cpp'
-      - 'tests/native_actor_retirement_barrier_test.cpp'
-      - '.github/workflows/actor-resource-registry-identity.yml'
-      - 'CMakeLists.txt'
+      - tests/actor_resource_registry*.cpp
+      - tests/native_actor_retirement_barrier_test.cpp
+      - .github/workflows/actor-resource-registry-identity.yml
+      - tests/actor_resource_registry_exhaustion_test.cpp
+      - tests/actor_resource_registry_identity_peer.cpp
+      - tests/actor_resource_registry_identity_test.cpp
+      - tests/actor_resource_registry_test.cpp
+  schedule:
+    - cron: 21 0 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-resource-registry-identity-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   registry-identity:
     runs-on: ubuntu-24.04

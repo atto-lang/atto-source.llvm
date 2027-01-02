@@ -1,0 +1,78 @@
+// An actor with arrays in its state. "add" adds an item and hits them all,
+// "slow" fills its own store across a wait and then puts it into the state,
+// "fail" changes both arrays and panics; "end" stops the shelf and returns.
+define enum Step { Add, Slow { ms: int }, Fail }
+define enum Colour { Red, Blue }
+define inverted class Item as
+  pub let int n;
+  pub let int hits;
+  pub let Colour colour;
+  pub constructor(int n, Colour colour) { self.n = n; self.hits = 0; self.colour = colour; }
+  pub hit(mut self)(int by): void { self.hits = self.hits + by; return; }
+end
+define actor Shelf as
+  state {
+    let Array<int> log = new Array<int>();
+    let Array<bool> flags = new Array<bool>();
+    let InvertedArray<Item> items = new InvertedArray<Item>();
+  }
+  on_start(): void { stdio.println("on_start v1"); }
+  susp receive(ActorMail<Step> mail): void using state.read, state.write {
+    do match mail.value over
+      on Add -> {
+        self.handle_state(critical-write |s| -> {
+          val int n = s.items.size + 1;
+          s.items.push(new Item(n, Colour.Red));
+          if (n == 2) { s.items[1].colour = Colour.Blue; }
+          s.log.add(n);
+          s.flags.add(n == 1);
+          for (borrow! mut item of s.items) { item.hit(1); }
+        });
+      }
+      on Slow { ms } -> {
+        const mut own = new InvertedArray<Item>();
+        own.push(new Item(100, Colour.Blue));
+        stdio.println("v1 waits");
+        await process.sleep_async(ms);
+        for (borrow! mut item of own) { item.hit(1); }
+        self.handle_state(critical-write |s| -> { set s.items <- take! own; });
+      }
+      on Fail -> {
+        self.handle_state(critical-write |s| -> {
+          s.log.add(1000);
+          for (borrow! mut item of s.items) { item.hit(1000); }
+        });
+        panic! new Error("asked to fail");
+      }
+    end
+    val int total = self.handle_state(critical-read |s| -> {
+      let int sum = 0;
+      for (const item of s.items) {
+        sum = sum + item.n * item.hits;
+        if (item.colour == Colour.Blue) { sum = sum + 10000; }
+      }
+      return sum;
+    });
+    val int kept = self.handle_state(critical-read |s| -> s.log.size * 10 + s.flags.size);
+    stdio.println("v1 " + to_string(total) + " " + to_string(kept));
+  }
+  tear_down(): void { stdio.println("tear_down v1"); }
+end
+pub susp fnc main(): int {
+  val shelf = await spawn Shelf();
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    if text eq "add" do shelf.send(Step.Add);
+    elif text eq "slow" do shelf.send(Step.Slow { ms: 300 });
+    else shelf.send(Step.Fail); fi
+  }
+  stop! shelf;
+  await shelf.get_done();
+  return 0;
+}

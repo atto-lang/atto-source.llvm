@@ -7,6 +7,11 @@ on:
     paths: ['src/main/cpp/oreslang/runtime/MultiPool*V1.hpp','verification/scoped_allocation_immediate_reuse.cpp','.github/workflows/scoped-allocation-immediate-reuse.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: scoped-allocation-immediate-reuse-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   reuse:
     runs-on: ubuntu-24.04

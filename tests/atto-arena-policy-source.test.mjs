@@ -40,11 +40,11 @@ const definitions = exports.map(match => {
     return found[2];
   });
   const body = match[4].replace(
-    /if ([^\n;]+) then return ([^\n;]+); fi/g,
+    /if ([^\n;]+) do return ([^\n;]+); fi/g,
     "if ($1) return $2;"
   );
   // Restrict this subset to arithmetic/relational conditions and returns.
-  assert.doesNotMatch(body, /\b(?:fi|then|new|import|rt|await|throw|while|for|fnc)\b/);
+  assert.doesNotMatch(body, /\b(?:fi|then|do|new|import|rt|await|throw|while|for|fnc)\b/);
   const allowed = body
     .replace(/\b(?:if|return|true|false)\b/g, "")
     .replace(/[a-z_][a-z0-9_]*/g, "")

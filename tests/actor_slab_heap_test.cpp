@@ -37,6 +37,65 @@ static Ref forge(std::uint32_t word) {
     return Ref::from_storage(word);
 }
 
+// With the option on, freed runs join their neighbours on both sides.
+static void free_runs_coalesce() {
+    const std::array<std::array<int, 3>, 6> orders{{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}};
+    for (const auto& order : orders) {
+        auto both_ways = config(1 << 20, 64 * 1024);
+        both_ways.merge_free_runs_backwards = true;
+        ActorSlabHeap heap(both_ways);
+        std::array<Ref, 3> runs;
+        for (auto& run : runs) {
+            const auto made = heap.allocate(5 * 4096 - 64); // 5 pages each, 15 of 16
+            REQUIRE(made);
+            run = made.value;
+        }
+        REQUIRE(heap.allocate(5 * 4096).status == SlabStatus::BudgetExceeded);
+        for (const int i : order) REQUIRE(heap.free(runs[static_cast<std::size_t>(i)]) == SlabStatus::Ok);
+        const auto all = heap.allocate(15 * 4096 - 64);
+        REQUIRE(all);
+        REQUIRE(heap.free(all.value) == SlabStatus::Ok);
+        // Take part of the run and give it back: the rest is still one piece.
+        const auto part = heap.allocate(3 * 4096), small = heap.allocate(16);
+        REQUIRE(part && small);
+        REQUIRE(heap.free(part.value) == SlabStatus::Ok && heap.free(small.value) == SlabStatus::Ok);
+        heap.trim();
+        REQUIRE(heap.allocate(15 * 4096 - 64));
+    }
+}
+// A large reservation costs nothing until its pages are used.
+static void page_table_grows_with_use() {
+    ActorSlabHeap heap(config(64 << 20, 64 << 20));
+    REQUIRE(heap.ok() && heap.stats().metadata_bytes < 1024);
+    std::vector<Ref> refs;
+    for (int i = 0; i < 2000; ++i) {
+        const auto made = heap.allocate(4000);
+        REQUIRE(made);
+        std::memset(heap.resolve(made.value, 4000).value, i & 0xff, 4000);
+        refs.push_back(made.value);
+    }
+    for (std::size_t i = 0; i < refs.size(); ++i) {
+        REQUIRE(*static_cast<unsigned char*>(heap.resolve(refs[i], 4000).value) == (i & 0xff));
+        REQUIRE(heap.free(refs[i]) == SlabStatus::Ok);
+    }
+    REQUIRE(heap.stats().live_objects == 0 && heap.stats().live_block_bytes == 0);
+}
+#if ORES_SLAB_HEAP_ASAN
+static void sanitizer_sees_freed_blocks() {
+    ActorSlabHeap heap(config(1 << 20, 1 << 20));
+    for (const std::size_t bytes : {std::size_t{48}, std::size_t{9000}}) {
+        const auto keep = heap.allocate(bytes), gone = heap.allocate(bytes);
+        REQUIRE(keep && gone);
+        auto* data = static_cast<char*>(heap.resolve(gone.value, bytes).value);
+        REQUIRE(!__asan_address_is_poisoned(data + bytes - 1));
+        REQUIRE(heap.free(gone.value) == SlabStatus::Ok);
+        REQUIRE(__asan_address_is_poisoned(data + bytes - 1));
+        REQUIRE(!__asan_address_is_poisoned(heap.resolve(keep.value, bytes).value));
+        REQUIRE(heap.allocate(bytes) && !__asan_address_is_poisoned(data + bytes - 1));
+    }
+}
+#endif
+
 static void basic_and_classes() {
     ActorSlabHeap heap(config(1 << 20, 1 << 20));
     REQUIRE(heap.ok());
@@ -344,6 +403,32 @@ static void caller_buffer_and_retire() {
     REQUIRE(mapped.free(forge(1)) == SlabStatus::Retired);
 }
 
+// trim() gives free pages back to the OS, whose pages can be larger than those of
+// the heap. Live blocks on both sides of a free run keep their bytes wherever the
+// run starts and ends. Only an OS that clears such pages at once, as Linux does,
+// can show a mistake here.
+static void trim_keeps_neighbours() {
+    using Heap = oreslang::runtime::ActorSlabHeapSmall;
+    for (std::size_t lead = 0; lead < 8; ++lead) {
+        for (std::size_t pages = 1; pages <= 24; ++pages) {
+            Heap heap(config(1 << 20, 1 << 20));
+            REQUIRE(heap.ok());
+            for (std::size_t i = 0; i < lead; ++i) REQUIRE(heap.allocate(900)); // a page each
+            const std::size_t size = 3000;
+            const auto before = heap.allocate(size), hole = heap.allocate(pages * Heap::kPageBytes - 64),
+                       after = heap.allocate(size);
+            REQUIRE(before && hole && after);
+            for (const auto ref : {before.value, after.value}) std::memset(heap.resolve(ref, size).value, 0x5a, size);
+            REQUIRE(heap.free(hole.value) == SlabStatus::Ok);
+            heap.trim();
+            for (const auto ref : {before.value, after.value}) {
+                const auto* bytes = static_cast<const unsigned char*>(heap.resolve(ref, size).value);
+                for (std::size_t i = 0; i < size; ++i) REQUIRE(bytes[i] == 0x5a);
+                REQUIRE(heap.free(ref) == SlabStatus::Ok);
+            }
+        }
+    }
+}
 
 #if defined(ORES_SLAB_HEAP_HAS_MMAP)
 // Region-pool slots are per-actor exclusive. A second STOP/release must not
@@ -515,15 +600,65 @@ static void width_preflight() {
         ActorSlabHeap rejected(config(64 * 1024, 64 * 1024, capacity));
         REQUIRE(!rejected.ok());
     }
-    auto c = config(64 * 1024, 4096);
+    // Logical 4 KiB slab pages may share a larger physical OS page. A
+    // hosted mapping must reject a budget below the physical commit unit.
+    const long os_page = ::sysconf(_SC_PAGESIZE);
+    REQUIRE(os_page > 0);
+    const auto minimum_commit = std::max(ActorSlabHeap::kPageBytes,
+                                         static_cast<std::size_t>(os_page));
+    const auto reserve = std::max<std::size_t>(64 * 1024, minimum_commit);
+    ActorSlabHeap below_page(config(reserve, minimum_commit - 1));
+    REQUIRE(!below_page.ok());
+
+    auto c = config(reserve, minimum_commit);
     c.commit_granule = std::numeric_limits<std::size_t>::max();
     ActorSlabHeap heap(c);
     REQUIRE(heap.ok());
     REQUIRE(heap.allocate(16));
-    REQUIRE(heap.stats().committed_bytes == 4096);
+    REQUIRE(heap.stats().committed_bytes == minimum_commit);
     const auto before = heap.stats();
     REQUIRE(heap.allocate(64 * 1024).status == SlabStatus::OutOfMemory);
     REQUIRE(heap.stats().live_objects == before.live_objects);
+}
+
+template<class Heap>
+static void mixed_release_authority() {
+    for (std::size_t size : {16u, 40u, 2048u, 3000u, 8192u}) {
+        for (std::uint32_t capacity : {1u, 2u, 4u}) {
+            Heap heap(config(1 << 20, 1 << 20, capacity, 2));
+            REQUIRE(heap.ok());
+            REQUIRE(heap.ownership_metadata_bytes() > 0);
+            auto handle = heap.allocate_handle(size, 8);
+            REQUIRE(handle);
+            auto raw = heap.resolve_handle(handle.value);
+            REQUIRE(raw);
+            auto view = heap.resolve(raw.value, 1);
+            REQUIRE(view);
+            *static_cast<unsigned char*>(view.value) = 42;
+            const auto before = heap.stats();
+            REQUIRE(heap.free(raw.value) == SlabStatus::InvalidRef);
+            REQUIRE(heap.stats().live_objects == before.live_objects);
+            REQUIRE(heap.stats().live_pages == before.live_pages);
+            REQUIRE(heap.stats().committed_bytes == before.committed_bytes);
+            REQUIRE(heap.resolve_handle(handle.value));
+            auto after = heap.resolve(raw.value, 1);
+            REQUIRE(after && *static_cast<unsigned char*>(after.value) == 42);
+            auto ordinary = heap.allocate(size, 8);
+            REQUIRE(ordinary && ordinary.value.storage() != raw.value.storage());
+            REQUIRE(heap.free(ordinary.value) == SlabStatus::Ok);
+            REQUIRE(heap.free_handle(handle.value) == SlabStatus::Ok);
+            REQUIRE(heap.resolve_handle(handle.value).status == SlabStatus::StaleHandle);
+            auto replacement = heap.allocate(size, 8);
+            REQUIRE(replacement);
+            REQUIRE(heap.free_handle(handle.value) == SlabStatus::StaleHandle);
+            auto fresh = heap.resolve(replacement.value, 1);
+            REQUIRE(fresh && *static_cast<unsigned char*>(fresh.value) == 0);
+            REQUIRE(heap.free(replacement.value) == SlabStatus::Ok);
+            REQUIRE(heap.stats().live_objects == 0);
+        }
+    }
+    Heap raw_only(config(1 << 20, 1 << 20));
+    REQUIRE(raw_only.ok() && raw_only.ownership_metadata_bytes() == 0);
 }
 
 // Identical bounded history inventory to Java #2763 and Rust #1090.
@@ -616,8 +751,16 @@ static void actual_handle_history_refinement() {
 }
 
 int main() {
+    mixed_release_authority<ActorSlabHeap>();
+    mixed_release_authority<oreslang::runtime::BasicActorSlabHeap<2048>>();
+    mixed_release_authority<oreslang::runtime::ActorSlabHeapSmall>();
     actual_handle_history_refinement();
     width_preflight();
+    free_runs_coalesce();
+    page_table_grows_with_use();
+#if ORES_SLAB_HEAP_ASAN
+    sanitizer_sees_freed_blocks();
+#endif
     basic_and_classes();
     page_packing_and_reuse();
     forged_and_interior_refs();
@@ -629,6 +772,7 @@ int main() {
     mixed_release_authority();
     stress_fragmentation();
     caller_buffer_and_retire();
+    trim_keeps_neighbours();
 #if defined(ORES_SLAB_HEAP_HAS_MMAP)
     pool_rejects_double_release_and_forgery();
     scoped_pool_rejects_stale_incarnations();

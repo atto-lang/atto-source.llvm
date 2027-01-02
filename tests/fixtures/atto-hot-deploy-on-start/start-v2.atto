@@ -1,0 +1,16 @@
+// Same state schema as v1. Starts at 200 and counts double.
+define actor Counter as
+  state {
+    let int total;
+  }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val twice = mail.value * 2;
+    self.handle_state(critical-write |s| -> { s.total += twice; });
+    self.send(self.handle_state(critical-read |s| -> s.total));
+  }
+  on_start(): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.total = 100; });
+    val half = self.handle_state(critical-read |s| -> s.total);
+    self.handle_state(critical-write |s| -> { s.total = half + half; });
+  }
+end

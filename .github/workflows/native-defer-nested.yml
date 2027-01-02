@@ -1,14 +1,23 @@
 name: Nested native defer stack and allocation denial
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'src/main/cpp/oreslang/**'
-      - 'tests/native-defer*'
-      - 'tests/fixtures/native-defer*'
-      - '.github/workflows/native-defer-nested.yml'
+      - tests/native-defer*
+      - tests/fixtures/native-defer*
+      - .github/workflows/native-defer-nested.yml
+      - tests/native-defer-nested-gate.sh
+  schedule:
+    - cron: 33 2 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-defer-nested-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native:
     runs-on: ubuntu-24.04

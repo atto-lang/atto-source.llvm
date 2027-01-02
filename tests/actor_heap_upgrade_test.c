@@ -147,6 +147,18 @@ int main(void) {
     line("migrate.loan_outstanding", atto_actor_heap_migrate_v1(heap, 7, 1, 2, 8, 4, v2_mutable, to_v2, &ctx, &out));
     ores_actor_i64_heap_release(heap, loan);
 
+    /* An outstanding I/O completion pins it the same way. Migration frees the
+     * old heap, so admitting it here would pull storage from under that owner. */
+    t = ores_actor_i64_heap_enter(heap, 7, 1);
+    OresActorExternalLease lease = ores_actor_i64_heap_external_acquire(heap, t);
+    ores_actor_i64_heap_leave(heap, t);
+    assert(atto_actor_heap_adopt_v1(heap, 7, 1, 3) == ATTO_ACTOR_HEAP_UPGRADE_BUSY);
+    assert(atto_actor_heap_migrate_v1(heap, 7, 1, 2, 8, 4, v2_mutable, to_v2, &ctx, &out)
+           == ATTO_ACTOR_HEAP_UPGRADE_BUSY);
+    assert(out == NULL);
+    ores_actor_i64_heap_external_release(heap, &lease);
+    assert(atto_actor_heap_adopt_v1(heap, 7, 1, 3) == ATTO_ACTOR_HEAP_UPGRADE_OK);
+
     /* A live temporary cannot be translated: migrate fails closed, adopt
      * keeps the same heap so its reference stays valid. */
     t = ores_actor_i64_heap_enter(heap, 7, 1);

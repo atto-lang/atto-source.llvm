@@ -8,7 +8,7 @@ Forge. Presence of this file does **not** imply backend implementation or CI.
 
 1. `async fnc f(): T` has eventual result `T`; invocation produces
    `Future<T>`. Do not force callers to declare `Future<T>` in signatures.
-   The runtime-owned actor `async receive(Mail): void` invocation therefore
+   The runtime-owned actor `async receive(ActorMail<T>): void` invocation therefore
    completes through an internal `Future<void>`, with private runtime-only
    invocation authority.
 2. Nested Oreslang Future results are recursively **adopted**:
@@ -52,7 +52,7 @@ async fnc answer(): int { return 42; }
 
 // Runtime actor hook: framework dispatch only.
 define actor Connection as
-    async receive(Mail mail): void {
+    async receive(ActorMail<Message> mail): void {
         const data = await socket.read();
         process(data);
     }

@@ -1,0 +1,50 @@
+name: Typed overflow recovery reference
+on:
+  pull_request:
+    paths:
+      - 'verification/typed-overflow-recovery/**'
+      - '.github/workflows/typed-overflow-recovery-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install reference toolchain
+        run: sudo apt-get update -qq && sudo apt-get install -y clang lld z3 binutils
+      - name: Verify exact source and execute native and Wasm references
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          clang --version
+          node --version
+          z3 --version
+          cd verification/typed-overflow-recovery
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          expected='normal=16740 abs_catch=1521 div_catch=108 propagated=1404 digest=9cbd59b19d6b6921'
+          for opt in 0 2; do
+            clang -Wno-override-module -std=c11 -Wall -Wextra -Werror -O"$opt" typed_recover.ll check_native.c -o "$work/native$opt"
+            test "$("$work/native$opt")" = "$expected"
+            clang --target=wasm32 -Wno-override-module -O"$opt" -nostdlib -Wl,--no-entry -Wl,--export=atto_recover_i64 -Wl,--export=__heap_base -Wl,--export-memory typed_recover.ll -o "$work/wasm$opt.wasm"
+            test "$(node check_wasm.mjs "$work/wasm$opt.wasm")" = "$expected"
+            echo "REFERENCE_NATIVE_WASM_PASS O$opt $expected"
+          done
+          clang -Wno-override-module -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined typed_recover.ll check_native.c -o "$work/native_san"
+          test "$("$work/native_san")" = "$expected"
+          clang -Wno-override-module -O2 -c typed_recover.ll -o "$work/typed.o"
+          test -z "$(nm -u "$work/typed.o")"
+          z3 -smt2 routing.smt2 > "$work/solver.txt"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$work/expected.txt"
+          cmp "$work/expected.txt" "$work/solver.txt"
+          echo "TYPED_OVERFLOW_REFERENCE_PASS $expected solver=7UNSAT/3SAT"

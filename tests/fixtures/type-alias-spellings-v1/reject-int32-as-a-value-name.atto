@@ -1,0 +1,2 @@
+// expect: i32 is a primitive type name
+pub fnc main(): int { val int32 = 42; return int32; }

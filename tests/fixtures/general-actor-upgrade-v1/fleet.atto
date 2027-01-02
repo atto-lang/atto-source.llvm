@@ -1,0 +1,24 @@
+// Many actors of one type. Each "new" makes one more worker and sends it its
+// number; "end" returns. The test builds a second version that says "v2".
+define actor Worker as
+  state { let int jobs = 0; }
+  receive(ActorMail<int> mail): void using state.write {
+    val int jobs = self.handle_state(critical-write |s| -> { set s.jobs <- s.jobs + 1; return s.jobs; });
+    stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));
+  }
+end
+pub susp fnc main(): int {
+  let int made = 0;
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    if line.unwrap() eq "end" do break; fi
+    val worker = spawn Worker();
+    worker.send(made);
+    set made <- made + 1;
+  }
+  return 0;
+}

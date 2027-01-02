@@ -2,6 +2,7 @@
 // Atto LLVM M2b candidate: bounded, actor-private, direct Offset32 heap.
 // Trusted metadata lives outside guest-writable cage memory. This is NOT a
 // generational Ref32 ABI; stale raw offsets still need compiler/handle fencing.
+#include "TenantVmSpeculation.hpp"
 #include <array>
 #include <algorithm>
 #include <cstddef>
@@ -86,11 +87,12 @@ public:
         return 0;
     }
     bool release(Offset32 offset, Offset32 bytes, Offset32 alignment) noexcept {
-        if (!cage_ || !valid_request(bytes, alignment) || offset < base_ ||
-                std::uint64_t{offset} >= std::uint64_t{base_} + capacity_ ||
+        if (!cage_ || !valid_request(bytes, alignment) ||
+                !ORES_VM_HOST_CHECK(offset >= base_ && std::uint64_t{offset} < std::uint64_t{base_} + capacity_) ||
                 std::uint64_t{offset} + bytes > std::uint64_t{base_} + capacity_ ||
                 offset % alignment != 0) return false;
-        const auto i = static_cast<std::size_t>((offset - base_) / page_bytes_);
+        const auto i = static_cast<std::size_t>(
+            internal::clamp_index((offset - base_) / page_bytes_, pages_.size()));
         auto& page = pages_[i];
         if (page.mode == Mode::Slab) {
             const auto first = aligned_first(i, page.block);
@@ -102,8 +104,10 @@ public:
                 expected <<= 1;
             }
             if (expected != page.block) return false;
-            const auto slot = static_cast<std::size_t>((offset - first) / page.block);
-            if (slot >= page.slots || !get_bit(page, slot)) return false;
+            const auto chosen = static_cast<std::size_t>((offset - first) / page.block);
+            if (chosen >= page.slots) return false;
+            const auto slot = static_cast<std::size_t>(internal::clamp_index(chosen, page.slots));
+            if (!get_bit(page, slot)) return false;
             clear_bit(page, slot);
             std::memset(cage_ + offset, 0, page.block);
             --page.active;

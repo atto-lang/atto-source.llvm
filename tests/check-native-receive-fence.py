@@ -12,7 +12,7 @@ def main():
     probes = [
         ("", "receive"),
         ("", "mtd receive"),
-        ("let int count = 0;", "receive"),
+        ("let int count = 0;", "private abstract receive"),
         ("let int count = 0;", "mtd receive"),
         ("let int count = 0;", "pub mtd receive"),
         ("let int count = 0;", "pub suspends mtd receive"),
@@ -31,7 +31,7 @@ def main():
                     "NATIVE_ACTOR_INGRESS_UNSUPPORTED",
                     "native actor receive/private abstract slots unsupported"))):
                 raise SystemExit(f"probe {i} failed: rc={p.returncode}, stdout={p.stdout!r}, stderr={p.stderr!r}")
-    print("NATIVE_RECEIVE_FENCE_PASS cases=7 NO_GUEST_SUPPORT")
+    print("NATIVE_RECEIVE_FENCE_PASS cases=7 plain_receive=see_test-atto-receive-actormail-v1.sh")
 
 if __name__ == "__main__":
     main()

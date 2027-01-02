@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atto.tenant-vm-assembly-guest-v1.schema.json",
+  "$defs": {
+    "Sha256": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "Sha256",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "AssemblyBackend": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "AssemblyBackend",
+      "type": "string",
+      "enum": ["cranelift", "llvm"]
+    },
+    "AssemblyProgram": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "AssemblyProgram",
+      "type": "object",
+      "properties": {
+        "input": { "description": "Name of the source file, without its folder.", "type": "string", "pattern": "^[^/]+$" },
+        "sha256": { "description": "Of the program's bytes in binary form.", "$ref": "Sha256" }
+      },
+      "required": ["input", "sha256"],
+      "unevaluatedProperties": false
+    },
+    "AssemblyGuestManifest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "AssemblyGuestManifest",
+      "type": "object",
+      "properties": {
+        "schema": { "type": "string", "const": "atto-tenant-vm-assembly-guest-v1" },
+        "experimental": { "description": "AttoAssembly is not an approved format for untrusted code.", "type": "boolean", "const": true },
+        "library": { "description": "In the same folder.", "type": "string", "enum": ["guest.so", "guest.dylib"] },
+        "sha256": { "description": "Of the library. A host loads exactly these bytes or nothing.", "$ref": "Sha256" },
+        "backend": { "$ref": "AssemblyBackend" },
+        "artifact_key": {
+          "description": "The key that the library carries, which names the programs, the compiler and the processor it was built for.",
+          "$ref": "Sha256"
+        },
+        "programs": {
+          "description": "In the order of their actor kinds, from 0.",
+          "type": "array",
+          "items": { "$ref": "AssemblyProgram" },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "clang": { "description": "First line of its version.", "type": "string" }
+      },
+      "required": ["schema", "experimental", "library", "sha256", "backend", "artifact_key", "programs", "clang"],
+      "unevaluatedProperties": false
+    }
+  }
+}

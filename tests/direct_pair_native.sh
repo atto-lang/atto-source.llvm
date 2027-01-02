@@ -10,13 +10,23 @@ emit() { "$compiler" --experimental-byval-ir-v1 "$cd_target" "$1"; }
 # Only rewrite type-position markers in generated fixtures. Labels, call
 # arguments and rebind must stay unchanged. Compare complete modules.
 equivalent() {
-    for mode in implicit explicit; do
-        if [ "$mode" = implicit ]; then borrow=''; else borrow='borrow! '; fi
-        sed -E "s/byval (borrow! )?(Point|Pair|Sample) /${borrow}\2 /g" "$1" > "$tmp/auto.atto"
-        if cmp -s "$1" "$tmp/auto.atto"; then exit 1; fi
-        emit "$tmp/auto.atto" > "$tmp/auto.ll"
-        cmp "$2" "$tmp/auto.ll"
-    done
+    sed -E 's/byval (Point|Pair|Sample) /\1 /g' "$1" > "$tmp/auto.atto"
+    if cmp -s "$1" "$tmp/auto.atto"; then exit 1; fi
+    emit "$tmp/auto.atto" > "$tmp/auto.ll"
+    cmp "$2" "$tmp/auto.ll"
+    # An ownership operator belongs at the call, never on a parameter.
+    sed -E 's/byval (Point|Pair|Sample) /borrow! \1 /g' "$1" > "$tmp/operator.atto"
+    refused "$tmp/operator.atto" E_SIGNATURE
+}
+# The compiler must refuse the file with the named error and print no IR.
+refused() {
+    status=0
+    emit "$1" > "$tmp/bad.ll" 2> "$tmp/err" || status=$?
+    if [ "$status" != 2 ] || [ -s "$tmp/bad.ll" ] || ! grep -Fq "$2" "$tmp/err"; then
+        echo "Unexpected result for $1" >&2
+        cat "$tmp/err" >&2
+        exit 1
+    fi
 }
 negative() {
     sed "$1" "$src" > "$tmp/bad.atto"
@@ -32,16 +42,16 @@ emit "$src" > "$tmp/read.ll"
 equivalent "$src" "$tmp/read.ll"
 grep -Fq '@atto_pair_read_x(i64 %x, i64 %y)' "$tmp/read.ll"
 grep -Fq 'ptr byval(%Pair) align 8 %p' "$tmp/read.ll"
-sed 's/rebind byval borrow!/byval/' "$src" > "$tmp/plain.atto"
+sed 's/rebind byval/byval/' "$src" > "$tmp/plain.atto"
 emit "$tmp/plain.atto" > "$tmp/plain.ll"
 cmp "$tmp/read.ll" "$tmp/plain.ll"
 negative 's/u64 y;/u64 x;/' E_BYVAL_LAYOUT
 negative 's/byval Point/byval mut Point/' E_BYVAL_MODE
 negative 's/byval Point/byval mut! Point/' E_BYVAL_MODE
 negative 's/byval Point/byval byval Point/' E_BYVAL_MODE
-negative 's/byval Point/byval take! Point/' E_BYVAL_MODE
+negative 's/byval Point/byval take! Point/' E_SIGNATURE
 negative 's/byval Point/byval Other/' E_BYVAL_LAYOUT
-negative 's/borrow!/borrow !/' E_BYVAL_BORROW
+negative 's/byval Point/byval borrow ! Point/' E_BYVAL_LAYOUT
 negative 's/return p.y/return a.y/' E_BYVAL_ORIGIN
 negative 's/return p.y/return p.z/' E_BYVAL_FIELD
 negative 's/return p.x/set p.x += 1; return p.x/' E_BYVAL_ACCESS
@@ -116,7 +126,13 @@ negative 's/return read_x(borrow! q)/return stacked(1,2,3,4,5,q)/' E_BYVAL_CALLE
 negative 's/borrow! q/borrow ! q/' E_BYVAL_BORROW
 negative 's/borrow! q/mut q/' E_BYVAL_ORIGIN
 negative 's/borrow! q/take! q/' E_BYVAL_ORIGIN
-negative 's/borrow! q/copy! q/' E_BYVAL_ORIGIN
+sed 's/borrow! q/copy! q/;s/5, p/5, copy! p/' "$src" > "$tmp/copied.atto"
+emit "$tmp/copied.atto" > "$tmp/copied.ll"
+cmp "$tmp/forward.ll" "$tmp/copied.ll"
+negative 's/borrow! q/copy! unknown/' E_BYVAL_ORIGIN
+negative 's/borrow! q/copy ! q/' E_BYVAL_COPY
+negative 's/borrow! q/copy!q/' E_BANG_KEYWORD_WHITESPACE
+negative 's/borrow! q/copy!! q/' E_BYVAL_COPY
 negative 's/borrow! q/share! q/' E_BYVAL_ORIGIN
 negative 's/borrow! q/a/' E_BYVAL_ORIGIN
 negative 's/1, 2, 3, 4, 5, p/1, 2, 3, 4, p/' E_BYVAL_SCALAR
@@ -175,7 +191,7 @@ ATTO
     values="${values}$i, "
     types="${types}U, "
 done
-echo 'PASS Atto forwarding: 12 additional rejects, 400 cross-signature checks, 4 chain/order checks'
+echo 'PASS Atto forwarding: 15 additional rejects, 400 cross-signature checks, 4 chain/order checks'
 # Rebinding must switch the selected SSA inputs without storing through either loan.
 src=$(dirname "$0")/direct_pair_rebind.atto
 negative 's/rebind byval/byval/' E_BYVAL_FIXED
@@ -274,10 +290,10 @@ echo 'PASS conditional rebind: 9 rejects, 76 native checks, no stores or allocas
 # Check contextual use, mixed edges and the default loan's access ceiling.
 src=$(dirname "$0")/direct_pair_native.atto
 negative 's/byval Point p/mut Point p/' E_BYVAL_MODE
-negative 's/byval Point p/borrow! mut Point p/' E_BYVAL_MODE
-negative 's/byval Point p/take! Point p/' E_BYVAL_MODE
-negative 's/byval Point p/share! Point p/' E_BYVAL_MODE
-negative 's/byval Point p/copy! Point p/' E_BYVAL_MODE
+negative 's/byval Point p/borrow! mut Point p/' E_SIGNATURE
+negative 's/byval Point p/take! Point p/' E_SIGNATURE
+negative 's/byval Point p/share! Point p/' E_SIGNATURE
+negative 's/byval Point p/copy! Point p/' E_SIGNATURE
 negative 's/byval Point p/Point p/;s/return p.x/set p.x += 1; return p.x/' E_BYVAL_ACCESS
 negative 's/byval Point p/Point p/;s/return p.x/set p <- p; return p.x/' E_BYVAL_FIXED
 src=$(dirname "$0")/direct_pair_conditional.atto
@@ -294,7 +310,7 @@ ATTO
 emit "$tmp/context.atto" > "$tmp/context.ll"
 [ "$(grep -c '^define i64 @atto_pair_' "$tmp/context.ll")" = 3 ]
 "$llc" -O2 "$tmp/context.ll" -filetype=obj -relocation-model=pic -o "$tmp/context.o"
-echo 'PASS automatic pair passing: 50 full-module comparisons, mixed edges, contextual names, 7 rejects'
+echo 'PASS automatic pair passing: 25 full-module comparisons, 25 refused operators, mixed edges, contextual names, 7 rejects'
 # Contextual rebind is also a valid nominal type, including before a comma.
 src="$tmp/rebind_name.atto"
 cat > "$src" <<'ATTO'
@@ -304,13 +320,13 @@ fnc two(rebind p, rebind q): u64 { return p.y; }
 fnc swap(rebind rebind p, rebind q): u64 { set p <- q; return p.y; }
 ATTO
 emit "$src" > "$tmp/name.ll"
-for marker in byval 'borrow!'; do
-    sed -E "s/rebind ([pq])([,)])/$marker rebind \1\2/g" "$src" > "$tmp/marked.atto"
-    emit "$tmp/marked.atto" > "$tmp/marked.ll"
-    cmp "$tmp/name.ll" "$tmp/marked.ll"
-done
+sed -E 's/rebind ([pq])([,)])/byval rebind \1\2/g' "$src" > "$tmp/marked.atto"
+emit "$tmp/marked.atto" > "$tmp/marked.ll"
+cmp "$tmp/name.ll" "$tmp/marked.ll"
+sed -E 's/rebind ([pq])([,)])/borrow! rebind \1\2/g' "$src" > "$tmp/operator.atto"
+refused "$tmp/operator.atto" E_SIGNATURE
 negative 's/rebind rebind p/rebind p/' E_BYVAL_FIXED
-echo 'PASS contextual rebind: 2 equivalent modules and 1 fixed-binding rejection'
+echo 'PASS contextual rebind: 1 equivalent module, 1 refused operator and 1 fixed-binding rejection'
 
 # Forward the selected loan across every incoming placement to both
 # destinations. A register-to-stack call legitimately needs a temporary.
@@ -379,6 +395,19 @@ ordinary_reject() {
     fi
 }
 src=$(dirname "$0")/direct_pair_conditional.atto
+"$compiler" "$src" > "$tmp/default-profile.ll"
+"$compiler" --library-profile=std "$src" > "$tmp/hosted-profile.ll"
+cmp "$tmp/default-profile.ll" "$tmp/hosted-profile.ll"
+"$compiler" --check --library-profile=std "$src" > "$tmp/check-profile.ll"
+test ! -s "$tmp/check-profile.ll"
+ordinary_reject --library-profile=core "$src"
+grep -qi freestanding "$tmp/rejected.err"
+ordinary_reject --allocator-provider=bounded-arena "$src"
+grep -qi freestanding "$tmp/rejected.err"
+ordinary_reject --target=wasm32 --library-profile=std "$src"
+ordinary_reject --target=wasm32 --library-profile=core "$src"
+ordinary_reject --library-profile=std --library-profile=std "$src"
+echo 'PASS hosted std default, no core or allocator bypass'
 for option in --target=wasm32 --target=aarch64-unknown-linux-gnu --strict-aot --tree-shake; do
     ordinary_reject "$option" "$src"
 done
@@ -541,7 +570,7 @@ echo 'PASS 3-8 word aggregates: 60 native results at O0/O2'
 src=$(dirname "$0")/direct_pair_loans.atto
 "$compiler" "$src" > "$tmp/loans.ll"
 equivalent "$src" "$tmp/loans.ll"
-negative 's/pick(1, p, p)/pick(1, p, mut p)/' E_BYVAL_ORIGIN
+negative 's/pick(1, p, p)/pick(1, p, borrow! mut p)/' E_BYVAL_ORIGIN
 negative 's/pick(1, p, p)/pick(1, p, take! p)/' E_BYVAL_ORIGIN
 negative 's/pick(1, p, p)/pick(1, p, share! p)/' E_BYVAL_ORIGIN
 negative 's/pick(1, p, p)/pick(1, p, ghost)/' E_BYVAL_ORIGIN

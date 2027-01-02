@@ -54,6 +54,16 @@ const TIMERS: &str = r#"pub susp fnc main(): int {
 }
 "#;
 
+const VOID_ROOT: &str = r#"pub susp fnc main(): void {
+    let int count = 0;
+    while (count < 2) {
+        await sleep(2ms);
+        set count <- count + 1;
+    }
+    return;
+}
+"#;
+
 const COOPERATIVE_LOOP: &str = r#"pub suspends fnc main(): int {
     val Channel<int> data = Channel.new<int>(0);
     val TaskFuture<int> child = task<int> {
@@ -621,6 +631,17 @@ fn main() {
             output.stderr,
             b"timer_wakes=2 io_wakes=0 cooperations=1\ncaller_carrier=1 spawned_carriers=0\n"
         );
+        let guest = harness.compile(&work.0, VOID_ROOT, opt);
+        for mode in ["--single-threaded", "--carriers=4"] {
+            let output = collect(Command::new(&guest).args([mode, "--report-waits"])
+                .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let waits = String::from_utf8(output.stderr).unwrap();
+            assert!(waits.starts_with("timer_wakes=2 io_wakes=0 cooperations=0\n"), "{waits}");
+        }
+        harness.reject(&work.0, &VOID_ROOT.replace("return;", "return 42;"));
+        harness.reject(&work.0, &VOID_ROOT.replace("set count <-", "set unknown <-"));
         let no_loop = harness.compile(&work.0, TIMERS, opt);
         let description = collect(Command::new(&no_loop).arg("--describe-scheduler")
             .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
@@ -720,12 +741,12 @@ fn main() {
         harness.reject(&work.0, &TIMERS.replace("2_000us", wrong));
     }
     for (before, after) in [
-        ("await pendingWrite;", ""),
-        ("await pendingWrite;", "await pendingWrite; await pendingWrite;"),
-        ("await pendingRead", "await pendingWrite"),
+        ("await pending_write;", ""),
+        ("await pending_write;", "await pending_write; await pending_write;"),
+        ("await pending_read", "await pending_write"),
         ("nb readch values", "nb readch wrong"),
         ("Future<Result<Option<int>,IoError>>", "Future<int>"),
-        ("readOutcome.unwrap().unwrap()", "readOutcome"),
+        ("read_outcome.unwrap().unwrap()", "read_outcome"),
     ] {
         harness.reject(&work.0, &CHANNEL_FUTURES.replace(before, after));
     }

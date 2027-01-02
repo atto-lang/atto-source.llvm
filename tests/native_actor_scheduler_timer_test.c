@@ -141,12 +141,15 @@ static uint64_t latency(Fixture* f, uint64_t id) {
     return at - f->armed_at[id] - f->delay[id];
 }
 
-static Fixture* open_fixture(size_t workers) {
+static Fixture* open_fixture_with_credits(size_t workers, size_t credits) {
     Fixture* f = calloc(1, sizeof(*f));
     CHECK(f);
     f->s = ores_native_actor_scheduler_open_with_wakes(
         ACTORS, 16, workers, on_data, NULL, NULL, on_wake, f);
     CHECK(f->s);
+    CHECK(!ores_native_actor_scheduler_configure_wake_credits(f->s, CREDITS - 1));
+    CHECK(!ores_native_actor_scheduler_configure_wake_credits(f->s, 513));
+    CHECK(ores_native_actor_scheduler_configure_wake_credits(f->s, credits));
     CHECK(!ores_native_actor_scheduler_arm_wake_timer(f->s, (OresNativeWakeTicket){0}, MS));
     OresTimerWheelStorage storage = {TIMER_CAP, f->deadlines, f->payloads,
         f->next, f->prev, f->where, f->generations};
@@ -165,7 +168,12 @@ static Fixture* open_fixture(size_t workers) {
         f->actors[a] = ores_native_actor_scheduler_spawn(f->s, a);
         CHECK(f->actors[a].scheduler_domain);
     }
+    CHECK(!ores_native_actor_scheduler_configure_wake_credits(f->s, credits + 1));
     return f;
+}
+
+static Fixture* open_fixture(size_t workers) {
+    return open_fixture_with_credits(workers, CREDITS);
 }
 
 static void close_fixture(Fixture* f) {
@@ -174,6 +182,28 @@ static void close_fixture(Fixture* f) {
     CHECK(ores_native_actor_scheduler_try_destroy(f->s));
     CHECK(f->wheel.capacity == 0 && f->wheel.deadline == NULL);
     free(f);
+}
+
+static void test_extra_bootstrap_wake_credit(void) {
+    Fixture* f = open_fixture_with_credits(2, CREDITS + 1);
+    OresNativeWakeTicket parked[CREDITS];
+    for (uint64_t i = 0; i < CREDITS; ++i)
+        parked[i] = arm(f, 3, i, 3600ull * 1000 * MS);
+    OresNativeWakeTicket extra = arm(f, 3, CREDITS, 10 * MS);
+    CHECK(extra.slot == CREDITS);
+    await_wake(f, CREDITS, 2000);
+    CHECK(atomic_load(&f->outcome[CREDITS]) == ORES_NATIVE_WAKE_READY);
+    CHECK(atomic_load(&f->woke_actor[CREDITS]) == 3);
+    for (uint64_t i = 0; i < CREDITS; ++i) {
+        CHECK(ores_native_actor_scheduler_cancel_wake_timer(f->s, parked[i]));
+        await_wake(f, i, 2000);
+        CHECK(atomic_load(&f->outcome[i]) == ORES_NATIVE_WAKE_CANCELLED);
+    }
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    CHECK(!ores_native_actor_scheduler_cancel_wake_timer(f->s, extra));
+    CHECK(ores_native_actor_scheduler_pending_timers(f->s) == 0);
+    CHECK(ores_native_actor_scheduler_outstanding_wake_loans(f->s, f->actors[3]) == 0);
+    close_fixture(f);
 }
 
 static void test_sleep_from_data_turn(void) {
@@ -209,6 +239,40 @@ static void test_earlier_arm_wakes_keeper_and_cancel_race(void) {
     CHECK(atomic_load(&f->outcome[3]) == ORES_NATIVE_WAKE_READY);
     CHECK(ores_native_actor_scheduler_pending_timers(f->s) == 0);
     close_fixture(f);
+}
+
+/* The keeper parks on a condition variable without I/O and in the readiness
+ * poller with it. Hosted servers always enable I/O, so cover both parks. */
+static void test_idle_hierarchical_timer_does_not_spin(int io) {
+    Fixture* f = open_fixture(2);
+    if (io) CHECK(ores_native_actor_scheduler_configure_io(f->s, 1));
+    CHECK(ores_native_actor_scheduler_enable_carrier_observation(f->s));
+    CHECK(ores_native_actor_scheduler_prestart_carriers(f->s));
+    /* A level-one timer far from the next 64ms boundary. A keeper must
+     * park until the cached poll horizon, not spin at an earlier bucket. */
+    uint64_t epoch = 0;
+    CHECK(ores_native_actor_scheduler_timer_clock(f->s, &epoch));
+    const uint64_t elapsed = now_ns() - epoch;
+    const uint64_t target = ((elapsed / MS / 64 + 8) * 64 + 60) * MS;
+    (void)arm(f, 1, 1, target - elapsed);
+    await_wake(f, 1, 3000);
+    CHECK(atomic_load(&f->outcome[1]) == ORES_NATIVE_WAKE_READY);
+    CHECK(latency(f, 1) < 500 * MS);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    OresNativeCarrierObservation carriers[2];
+    size_t peak_running = 0;
+    CHECK(ores_native_actor_scheduler_observe_carriers(f->s, carriers, 2, &peak_running));
+    uint64_t polls = carriers[0].timer_polls + carriers[1].timer_polls;
+    CHECK(polls > 0 && polls < 1000 && peak_running == 1);
+    CHECK(carriers[0].thread_identity && carriers[1].thread_identity
+            && carriers[0].thread_identity != carriers[1].thread_identity);
+    /* The I/O keeper must actually have been the one parked. */
+    CHECK(io ? carriers[0].io_parks + carriers[1].io_parks > 0
+            : carriers[0].io_parks + carriers[1].io_parks == 0);
+    CHECK(ores_native_actor_scheduler_pending_timers(f->s) == 0);
+    close_fixture(f);
+    printf("NATIVE_IDLE_HIERARCHICAL_TIMER_PASS keeper=%s polls=%" PRIu64 "\n",
+            io ? "io" : "condition", polls);
 }
 
 static void test_stop_releases_timer_loan(void) {
@@ -423,11 +487,16 @@ static void test_periodic_claim_receipt(void) {
 
 int main(void) {
     for (borrowed_mode = 0; borrowed_mode < 2; ++borrowed_mode) {
+        test_extra_bootstrap_wake_credit();
         test_periodic_wake();
         test_periodic_stale_ticket_and_late_arm();
         test_periodic_claim_receipt();
         test_sleep_from_data_turn();
         test_earlier_arm_wakes_keeper_and_cancel_race();
+        test_idle_hierarchical_timer_does_not_spin(0);
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+        test_idle_hierarchical_timer_does_not_spin(1);
+#endif
         test_stop_releases_timer_loan();
         test_busy_carrier_still_fires();
         test_many_timers();

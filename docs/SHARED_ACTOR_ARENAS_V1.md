@@ -13,7 +13,7 @@ The conformance regression extends the native negative tests: a slot handle allo
 
 Persistent shared-region slots are generation checked, bounded and zeroed on release. A CONTROL-owned `try_retire()` first seals admission, then returns false rather than blocking if any reader/writer lease still exists; only after quiescence does it zero and retire storage. Parent actor termination does not implicitly retire a still-leased shared domain.
 
-This is a **trusted host API**: public C++ grant structs are not cryptographic tokens and must never become a guest-facing `rt share` API as-is. Admission currently requires a trusted actor identity argument; integration must derive the already-required actor identity and incarnation from the scheduler rather than guest input, and add a supervisor-managed domain owner, real I/O/continuation quiescence, per-tenant aggregate accounting, typed destructor lowering, actor join/leave authorization and guest source fixtures.
+This is a **trusted host API**: public C++ grant structs are not cryptographic tokens and must never become a guest-facing `share!` API as-is. Admission currently requires a trusted actor identity argument; integration must derive the already-required actor identity and incarnation from the scheduler rather than guest input, and add a supervisor-managed domain owner, real I/O/continuation quiescence, per-tenant aggregate accounting, typed destructor lowering, actor join/leave authorization and guest source fixtures.
 
 The native test is wired into CTest and additionally executed directly against exact Git blob hashes with Clang/GCC and Clang ASan+UBSan. No full LLVM/Ores source compiler CI or untrusted sandbox claim is implied.
 

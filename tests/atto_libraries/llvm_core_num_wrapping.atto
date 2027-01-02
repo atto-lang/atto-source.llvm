@@ -1,0 +1,13 @@
+// expect-exit: 42
+import module num from "core/num";
+pub fnc main(): int {
+  val int top = num.max_value();
+  val int low = num.min_value();
+  if num.can_add(top, 1) || num.can_sub(low, 1) || num.can_mul(low, -1) || !num.can_mul(low, 1) do return 1; fi
+  if num.saturating_mul(low, -1) != top || num.saturating_mul(top, -2) != low do return 2; fi
+  if num.saturating_neg(low) != top || num.saturating_abs(low) != top do return 3; fi
+  if num.wrapping_add(top, 1) != low || num.wrapping_sub(low, 1) != top || num.wrapping_sub(top, low) != -1 do return 4; fi
+  if num.wrapping_neg(low) != low || num.wrapping_neg(top) != -top do return 5; fi
+  if num.wrapping_mul(top, top) != 1 || num.wrapping_mul(low, -1) != low || num.wrapping_mul(7, -6) != -42 do return 6; fi
+  return 42;
+}

@@ -1,0 +1,10 @@
+// A method that lends itself to a mut parameter writes to its object, so its
+// receiver does not have to say so. main returns 42.
+define class Counter as
+  pub let int value;
+  constructor(int v) { self.value = v; }
+  pub bump(): void { add(borrow! self, 2); }
+  pub twice(): void { self.bump(); self.bump(); }
+end
+fnc add(mut Counter counter, int by): void { set counter.value <- counter.value + by; }
+pub fnc main(): int { let mut Counter c = new Counter(38); c.twice(); return c.value; }

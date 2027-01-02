@@ -1,0 +1,68 @@
+// The running program. main turns each input line into one message for the
+// counter; "end" stops the counter and returns.
+define enum Step {
+  Add { by: int },
+  Slow { ms: int },
+  Fail,
+  Label { text: String },
+}
+define class Money as
+  pub val int amount;
+  pub val int scale;
+end
+define enum Unit { Cents { scale: int }, Whole }
+define enum Price { Free, Is { amount: int, unit: Unit } }
+define class Entry as
+  pub val int total;
+  pub val String text;
+  pub val Money cost;
+end
+define actor Log as
+  receive(ActorMail<Entry> mail): void {
+    stdio.println("log1 " + mail.value.text + " " + to_string(mail.value.total));
+  }
+end
+define actor Counter as
+  state { val ActorRef<Log> log; let int total = 0; let String label = "none"; let Price price = Price.Free; }
+  init(ActorRef<Log> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- log; });
+  }
+  on_start(): void { stdio.println("on_start v1"); }
+  susp receive(ActorMail<Step> mail): void using state.read, state.write {
+    do match mail.value over
+      on Add { by } -> { self.handle_state(critical-write |s| -> { set s.total <- s.total + by; }); }
+      on Slow { ms } -> {
+        stdio.println("v1 waits");
+        await process.sleep_async(ms);
+        stdio.println("v1 wakes");
+      }
+      on Fail -> { panic! new Error("asked to fail"); }
+      on Label { text } -> { self.handle_state(critical-write |s| -> { set s.label <- text; }); }
+    end
+    val log = self.handle_state(critical-read |s| -> s.log);
+    val total = self.handle_state(critical-read |s| -> s.total);
+    val label = self.handle_state(critical-read |s| -> s.label);
+    log.send(new Entry(total, "v1 " + label, new Money(total, 2)));
+  }
+  tear_down(): void { stdio.println("tear_down v1"); }
+end
+pub susp fnc main(): int {
+  val log = await spawn Log();
+  val counter = await spawn Counter(log);
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    if text eq "add" do counter.send(Step.Add { by: 1 });
+    elif text eq "slow" do counter.send(Step.Slow { ms: 300 });
+    elif text eq "fail" do counter.send(Step.Fail);
+    else counter.send(Step.Label { text: text }); fi
+  }
+  stop! counter;
+  await counter.get_done();
+  return 0;
+}

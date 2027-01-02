@@ -2,19 +2,19 @@
 declare actor Foo1;
 declare actor Foo2;
 
-define actor Foo1 as {
-  let total: int = 0;
+define serial actor Foo1 as {
+  state { let total: int = 0; }
   pub on_message(int n): int {
-    total = total + n;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = s.total + n; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 
-define actor Foo2 as {
-  let doubled: int = 0;
+define serial actor Foo2 as {
+  state { let doubled: int = 0; }
   pub on_message(int n): int {
-    doubled = doubled + n + n;
-    return doubled;
+    self.handle_state(critical-write |s| -> { s.doubled = s.doubled + n + n; });
+    return self.handle_state(critical-read |s| -> s.doubled);
   }
 }
 
@@ -23,7 +23,7 @@ pub fnc main(): int {
   const two = spawn Foo2();
   one.send(1);
   two.send(2);
-  stop one;
-  stop two;
+  stop! one;
+  stop! two;
   return 42;
 }

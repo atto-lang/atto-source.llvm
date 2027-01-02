@@ -1,5 +1,5 @@
 fnc cleanup(int n): void {
-    val int q = 42 / n;
+    val int q = Integer.div_trunc(42, n);
     return;
 }
 fnc inner(int n): int {

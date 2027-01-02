@@ -8,6 +8,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: checked-i32-lazy-path-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   lazy-path-model:
     runs-on: ubuntu-24.04
@@ -23,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/backend/CheckedI32Source.hpp)" = 93ad32e6ddd6680986bb067a1e438b948696dae3
+          test "$(git hash-object src/main/cpp/oreslang/backend/CheckedI32Source.hpp)" = c1dc98c9d4c1b11a173c5b9c3984978b3f03c0cf
           test "$(git hash-object verification/formal/checked-i32-lazy-path.smt2)" = 1e4107278453addc9a4dcd0f1166b435af34a958
           sudo apt-get update
           sudo apt-get install -y z3

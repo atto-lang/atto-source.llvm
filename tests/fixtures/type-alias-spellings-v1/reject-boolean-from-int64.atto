@@ -1,0 +1,3 @@
+// expect: requires bool, got int
+fnc f(boolean x): int { return 42; }
+pub fnc main(): int64 { val int64 n = 1; return f(n); }

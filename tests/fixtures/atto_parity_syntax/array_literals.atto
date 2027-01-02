@@ -1,0 +1,17 @@
+fnc sum(Array<int> xs): int {
+  let int total = 0;
+  for (let int i = 0; i < xs.size; set i <- i + 1) do set total <- total + xs.get(i); done
+  return total;
+}
+fnc primes(): Array<int> { return [2, 3, 5]; }
+pub fnc main(): int {
+  let mut Array<int> xs = [1, 2, 3];
+  xs.add(4);
+  let ys = primes();
+  let int extra = 0;
+  if ys.size == 3 do
+    const zs = [10, 11 + 1];
+    set extra <- sum(zs);
+  fi
+  return sum(xs) + sum(ys) + extra;
+}

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import signal
+import platform
 import subprocess
 import sys
 import tempfile
@@ -58,7 +59,10 @@ with tempfile.TemporaryDirectory() as directory:
             call = f"probe({x})"
             if expected == "checked_overflow":
                 body = f"return {call};"
-                status = -signal.SIGILL
+                # llvm.trap is BRK on Apple arm64 (SIGTRAP); other hosted
+                # targets use the illegal-instruction termination path.
+                status = -(signal.SIGTRAP if sys.platform == "darwin" and
+                           platform.machine() == "arm64" else signal.SIGILL)
             else:
                 body = f"if {call} eq {expected} do return 42; else return 1; fi"
                 status = 42

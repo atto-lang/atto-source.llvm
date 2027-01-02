@@ -1,0 +1,49 @@
+// What one receive does to the arrays in its state, step by step. Gone has ended
+// by the second await, so that one commits in the middle of a turn.
+define inverted class Item as
+  pub let int n;
+  pub let bool seen;
+  pub constructor(int n) { self.n = n; self.seen = false; }
+end
+define actor Gone as
+  receive(ActorMail<int> mail): void {}
+end
+define actor Shelf as
+  state {
+    let InvertedArray<Item> items = new InvertedArray<Item>();
+    let Array<int> counts = [1, 2, 3, 4];
+    let int sum = 0;
+  }
+  susp receive(ActorMail<int> mail): void using state.read, state.write {
+    val gone = spawn Gone();
+    stop! gone;
+    val int first = self.handle_state(critical-read |s| -> s.counts[1]);
+    await gone.get_done();
+    self.handle_state(critical-write |s| -> { s.counts.set(2, first); });
+    await gone.get_done();
+    self.handle_state(critical-write |s| -> { s.counts.set(2, first); s.counts.add(9); });
+    await process.sleep_async(1);
+    val int sum = self.handle_state(critical-read |s| -> {
+      let int sum = 0;
+      let int i = 0;
+      while i < s.counts.size do sum = sum + s.counts[i]; i++; done
+      return sum;
+    });
+    self.handle_state(critical-write |s| -> { s.sum = sum; });
+    await process.sleep_async(1);
+    val int two = self.handle_state(critical-read |s| -> {
+      let int two = 0;
+      let int i = 0;
+      while i < 2 do two = two + s.counts[i]; i++; done
+      return two;
+    });
+    self.handle_state(critical-write |s| -> { s.items.push(new Item(two)); });
+    await process.sleep_async(1);
+    self.handle_state(critical-write |s| -> { set s.counts <- [1]; });
+  }
+end
+pub fnc main(): int {
+  val shelf = spawn Shelf();
+  shelf.send(1);
+  return 0;
+}

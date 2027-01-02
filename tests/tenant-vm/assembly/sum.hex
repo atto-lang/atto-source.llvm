@@ -1,0 +1,11 @@
+# The sum of all numbers from 1 to the message.
+41544142 06 08 01  01
+00 02 01 01 01 00              # two locals: the next number, and the sum
+43 21 00
+27
+  20 00 0100000000 11 28       # leave at 0
+  20 01 20 00 02 21 01         # sum += next
+  20 00 0101000000 03 21 00    # next -= 1
+25
+20 01
+ff

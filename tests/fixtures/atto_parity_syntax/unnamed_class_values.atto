@@ -1,0 +1,44 @@
+define class Counter as
+  let mut int n;
+  pub let int id = 7;
+  constructor(int start) { self.n = start; }
+  pub add(mut self, int k): int { set self.n <- self.n + k; return self.n; }
+  pub get(self): int { return self.n; }
+  pub at(self, int i): int { return self.n + i; }
+  pub next(self): Counter { return new Counter(self.n + 1); }
+end
+define class Log as
+  let mut Array<int> seen = new Array<int>();
+  pub put(mut self, int v): void { self.seen.add(v); }
+  pub copy(self): Array<int> {
+    let mut Array<int> out = new Array<int>();
+    for (let i = 0; i < self.seen.size; i++) do out.add(self.seen.get(i)); done
+    return out;
+  }
+  pub first(self): int { return self.copy().get(0); }
+end
+fnc make(int start): Counter { return new Counter(start); }
+fnc total(Counter c): int { return c.get(); }
+fnc both(Counter a, Counter b): int { return a.get() * 10 + b.get(); }
+fnc after(Counter a, int b): int { return a.get() * 10 + b; }
+fnc check(Counter c): void { if c.get() != 3 do throw! new Error("three"); fi }
+pub fnc main(): int {
+  let mut c = make(4);
+  let int i = 2;
+  if total(c) != 4 || total(make(3)) != 3 || total(new Counter(5)) != 5 do return 1; fi
+  if make(3).get() != 3 || new Counter(6).get() != 6 || make(3).at(i) != 5 || make(3).id != 7 do return 2; fi
+  if both(make(3), make(4)) != 34 || both(borrow! make(3), c) != 34 do return 3; fi
+  if make(3).next().next().get() != 5 || make(3).add(2) != 5 do return 4; fi
+  // Arguments are evaluated from left to right.
+  let mut Counter seen = make(3);
+  if after(make(seen.add(1)), seen.add(1)) != 45 do return 7; fi
+  let int steps = 0;
+  while make(steps).get() < 3 do set steps <- steps + 1; done
+  if steps != 3 do return 5; fi
+  check(make(3));
+  let mut history = new Log();
+  history.put(9);
+  const copied = history.copy();
+  if history.first() != 9 || copied.get(0) != 9 || [1, 2, 3].size != 3 do return 6; fi
+  return 42;
+}

@@ -33,7 +33,7 @@ FIXTURES = {
     ),
     "tests/instances.ores": (
         "6bcc4396862b6f87412e6a78a4fea31be2f37df8",
-        "oreslang-llvmc: expected 'new' at byte 678 [file: instances.ores]",
+        "oreslang-llvmc: {queue}: expected 'int' at byte 1073 [file: instances.ores]",
     ),
     "tests/relink_matrix.ores": (
         "52b40ceac8a9f8dd948ee93093e7b33583e3bf36",

@@ -1,0 +1,59 @@
+// Copies files through the service that its host starts for it. Where it cannot read one, it writes the reason instead, so a
+// host in any language can see on disk what came of it. One at a time, as it remembers only the last target.
+define class ReadText as
+  pub val int id;
+  pub val String path;
+end
+define class WriteText as
+  pub val int id;
+  pub val String path;
+  pub val String text;
+end
+define enum FsErrorKind { not_found, permission_denied, invalid_path, not_file, invalid_utf8, resource_limit, io_error }
+define class FileAnswer as
+  pub val int id;
+  pub val Result<String, FsErrorKind> outcome;
+end
+define class Copy as
+  pub val String from;
+  pub val String to;
+end
+define actor Files as
+  receive(ActorMail<ReadText | WriteText> mail): void { }
+end
+fnc name_of(FsErrorKind kind): String {
+  do match kind over
+    on not_found -> { return "not_found"; }
+    on permission_denied -> { return "permission_denied"; }
+    on invalid_path -> { return "invalid_path"; }
+    on not_file -> { return "not_file"; }
+    on invalid_utf8 -> { return "invalid_utf8"; }
+    on resource_limit -> { return "resource_limit"; }
+    on io_error -> { return "io_error"; }
+  end
+}
+define actor Copier as
+  state { val ActorRef<Files> files; let String target = ""; }
+  init(ActorRef<Files> files): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.files <- files; });
+  }
+  receive(ActorMail<Copy | FileAnswer> mail): void using state.read, state.write {
+    val files = self.handle_state(critical-read |s| -> s.files);
+    do match mail.value over
+      on is Copy as val copy -> {
+        self.handle_state(critical-write |s| -> { set s.target <- copy.to; });
+        files.send(new ReadText(1, copy.from));
+      }
+      on is FileAnswer as val answer -> {
+        if answer.id == 1 do
+          val to = self.handle_state(critical-read |s| -> s.target);
+          do match answer.outcome over
+            on Ok(text) -> { files.send(new WriteText(2, to, text)); }
+            on Err(why) -> { files.send(new WriteText(2, to, name_of(why))); }
+          end
+        fi
+      }
+    end
+  }
+end
+pub fnc main(): int { return 0; }

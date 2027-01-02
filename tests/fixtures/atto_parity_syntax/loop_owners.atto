@@ -1,0 +1,45 @@
+// Owners declared inside a loop end on every edge out of the iteration.
+fnc total(): int {
+  let mut Array<int> values = new Array<int>();
+  for (let int i = 1; i <= 9; set i <- i + 1) do values.add(i); done
+  let int sum = 0;
+  for (const value of values) do
+    if value == 3 do continue; fi
+    if value > 5 do break; fi
+    set sum <- sum + value;
+  done
+  return sum;
+}
+
+fnc churn(int rounds): int {
+  let int kept = 0;
+  let int i = 0;
+  while i < rounds do
+    set i <- i + 1;
+    val Array<int> scratch = new Array<int>();
+    scratch.add(i);
+    if Integer.rem(i, 3) == 0 do continue; fi
+    val Array<int> second = new Array<int>();
+    second.add(i);
+    second.add(i);
+    if i == rounds - 1 do break; fi
+    set kept <- kept + second.size - scratch.size;
+  done
+  return kept;
+}
+
+fnc find(int wanted): int {
+  loop do
+    val Array<int> scratch = new Array<int>();
+    scratch.add(wanted);
+    if scratch.size == 1 do return scratch.get(0); fi
+  done
+  return -1;
+}
+
+pub fnc main(): int {
+  if total() != 12 do return 1; fi
+  if churn(300000) != 199999 do return 2; fi
+  if find(9) != 9 do return 3; fi
+  return 42;
+}

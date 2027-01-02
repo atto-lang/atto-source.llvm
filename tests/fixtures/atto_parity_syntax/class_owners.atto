@@ -1,0 +1,54 @@
+define pub class Bag as
+  let mut Array<int> data = new Array<int>();
+  let int extra = 0;
+  pub constructor(int n) {
+    if n < 0 do throw! new Error("bag"); fi
+    for (let int i = 0; i < n; set i <- i + 1) do self.data.add(i); done
+  }
+  pub push(mut self)(int v): void { self.data.add(v); return; }
+  pub size(): int { return self.data.size; }
+end
+define pub class Counter as
+  let int count = 0;
+  pub next(mut self)(): int { self.count = self.count + 1; return self.count; }
+end
+fnc bag(int n): Bag { return new Bag(n); }
+fnc counter(): Counter { return new Counter(); }
+fnc advanced(int n): Counter {
+  let mut Counter c = counter();
+  for (let int i = 0; i < n; set i <- i + 1) do let int seen = c.next(); done
+  return c;
+}
+fnc rounds(int n): int {
+  let int total = 0;
+  for (let int i = 0; i < n; set i <- i + 1) do
+    let mut Bag b = new Bag(3);
+    b.push(i);
+    if i == 1 do continue; fi
+    let mut Counter c = counter();
+    let int one = c.next();
+    let int two = c.next();
+    val Bag other = bag(two);
+    if i == n - 1 do return total + 1000; fi
+    set total <- total + b.size() + other.size() + one;
+  done
+  return total;
+}
+pub fnc main(): int {
+  let mut Bag a = bag(2);
+  a.push(9);
+  if a.size() != 3 do return 1; fi
+  let mut Counter c = advanced(5);
+  if c.next() != 6 do return 2; fi
+  if rounds(4) != 1014 do return 3; fi
+  let Counter still = advanced(1);
+  if a.size() == 3 do
+    let mut Bag inner = bag(4);
+    inner.push(1);
+    if inner.size() != 5 do return 4; fi
+  else
+    let mut Bag inner = bag(1);
+    if inner.size() != 1 do return 5; fi
+  fi
+  return 42;
+}

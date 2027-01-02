@@ -1,0 +1,66 @@
+// main turns each input line into one message for the worker. "leave" starts a
+// thread of v1 and fails while it runs, so nobody is left to take its result.
+// "tasks" ends while one of its tasks still waits, and the cleanup of that task
+// takes longer than the receive.
+define enum Job { Leave, Work, Tasks }
+fnc spin(int n): int {
+  let int x = 1;
+  for (let int i = 0; i < n; set i <- i + 1) { set x <- Integer.rem(x * 31 + i, 1000003); }
+  return n;
+}
+define actor Worker as
+  state { let int kept = 0; }
+  on_start(): void { stdio.println("v1 started"); }
+  susp receive(ActorMail<Job> mail): void using state.read, state.write {
+    do match mail.value over
+      on Leave -> {
+        let handle = thread.create(spin, 1500000000).run();
+        if spin(1) == 1 do throw! new Error("gone"); fi
+        let value = await handle.join();
+      }
+      on Tasks -> {
+        val late = task<int> {
+          susp defer {
+            stdio.println("v1 cleanup");
+            await process.sleep_async(300);
+            stdio.println("v1 cleaned");
+          };
+          await process.sleep_async(600000);
+          return 0;
+        };
+        val five = task<int> {
+          stdio.println("v1 task waits");
+          await process.sleep_async(400);
+          stdio.println("v1 task wakes");
+          return 5;
+        };
+        val n = await five;
+        stdio.println("v1 tasks gave " + to_string(n));
+      }
+      on Work -> {
+        let value = await thread.create(spin, 7).run().join();
+        self.handle_state(critical-write |s| -> { set s.kept <- s.kept + value; });
+        val kept = self.handle_state(critical-read |s| -> s.kept);
+        stdio.println("v1 kept " + to_string(kept));
+      }
+    end
+  }
+end
+pub susp fnc main(): int {
+  val worker = await spawn Worker();
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    if text eq "leave" do worker.send(Job.Leave);
+    elif text eq "tasks" do worker.send(Job.Tasks);
+    else worker.send(Job.Work); fi
+  }
+  stop! worker;
+  await worker.get_done();
+  return 0;
+}

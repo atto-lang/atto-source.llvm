@@ -1,0 +1,13 @@
+// int64 and i64 are int, and boolean is bool, without an import.
+define class Cell as
+  val int64 value;
+  constructor(int64 value) { self.value = value; }
+  pub mtd get(): i64 { return self.value; }
+end
+fnc pick(x: int64, boolean keep): i64 { return keep ? x : 0; }
+pub fnc main(): int64 {
+  val Cell cell = new Cell(41);
+  val boolean yes = true;
+  val i64 base = pick(cell.get(), yes);
+  return base + 1;
+}

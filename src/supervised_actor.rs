@@ -1,4 +1,5 @@
 //! Closed actor lifecycle profile. No fallback for unrecognized tokens.
+use atto_compiler::primitive_spelling::canonical_after;
 use std::collections::VecDeque;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -26,12 +27,21 @@ impl<'a> Tokens<'a> {
                     s = rest;
                     continue;
                 }
+                // Only `stop!` is reserved; bare `stop` is a name.
+                if let Some(rest) = s.strip_prefix("stop!") {
+                    if !rest.is_empty() && !rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+                        return Err("E_BANG_KEYWORD_WHITESPACE");
+                    }
+                    tokens.push_back("stop!");
+                    s = rest;
+                    continue;
+                }
                 let n = s
                     .bytes()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
                     .count()
                     .max(1);
-                tokens.push_back(&s[..n]);
+                tokens.push_back(canonical_after(tokens.back().copied(), &s[..n]));
                 s = &s[n..];
             }
         }
@@ -61,7 +71,7 @@ impl<'a> Tokens<'a> {
         let reserved = "define serial actor receive main end return spawn val with under self \
                         await pub async routine supervisor int void workers stdio cpu gpu quantum \
                         true false if else mut const let task suspends raise throw panic ActorMail \
-                        state handle_state stop critical-write";
+                        state handle_state critical-write";
         if !s.as_bytes()[0].is_ascii_alphabetic()
             || reserved.split_ascii_whitespace().any(|w| w == s)
         {
@@ -237,7 +247,7 @@ fn parse_counter(mut p: Tokens<'_>, ty: &str) -> Result<Plan> {
         return Err("E_NO_TURNS");
     }
     p.require(&format!(
-        "stop {worker} ; await {worker} . get_done ( ) ; return ; }}"
+        "stop! {worker} ; await {worker} . get_done ( ) ; return ; }}"
     ))?;
     if !p.0.is_empty() {
         return Err("E_TRAILING");
@@ -412,13 +422,18 @@ fn counter_rejects_rebinding_and_enforces_turn_budget() {
     ] {
         assert!(compile(&bad).is_err());
     }
+    let named_stop = source.replace("worker.", "stop.").replace("val worker ", "val stop ");
+    assert!(compile(&named_stop.replace("stop! worker;", "stop! stop;")).is_ok());
+    for bad in ["stop worker;", "stop!worker;"] {
+        assert!(compile(&source.replace("stop! worker;", bad)).is_err());
+    }
     let (mut prefix, tail) = source.split_once("worker.send(4);").unwrap();
-    let (_, end) = tail.split_once("stop worker;").unwrap();
+    let (_, end) = tail.split_once("stop! worker;").unwrap();
     prefix = prefix.trim_end();
     let mut plan = prefix.to_owned();
     for i in 1..=65 {
         plan += &format!("worker.send(1); val r{i} = (await worker.outputs.next()).value.unwrap(); stdio.stdout.write(r{i}.value);");
-        let result = compile(&format!("{plan}stop worker;{end}"));
+        let result = compile(&format!("{plan}stop! worker;{end}"));
         if i <= 64 {
             assert!(result.is_ok());
         } else {

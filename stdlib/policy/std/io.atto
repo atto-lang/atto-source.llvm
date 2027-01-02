@@ -13,19 +13,32 @@
 // Reader EOF is distinct from an open stream with no data (WouldBlock).
 // A nonempty final chunk is not EOF; a subsequent read reports EOF.
 
+import module io as core_io from "atto.core/io";
+
 define module io as
+  // Cursor, Sink and BytePipe also implement the shared contracts in core/io, so
+  // a function written for any core_io.Reader or core_io.Writer accepts them.
+  // Those calls take three arguments, move bytes without a temporary array, and
+  // report codes from core/error. The older calls with one argument are unchanged.
+
+  // Wrap a ring position. The caller keeps 0 <= position < 2 * limit.
+  fnc ring_index(int position, int limit): int {
+    if position >= limit do return position - limit; fi
+    return position;
+  }
+
   pub define class ReadChunk as
     pub val Array<int> bytes;
     pub val bool eof;
 
-    pub constructor(Array<int> bytes, bool eof) {
-      self.bytes = bytes;
+    pub constructor(rebind Array<int> bytes, bool eof) {
+      self.bytes = take! bytes;
       self.eof = eof;
     }
   end
 
   // An owned, copied snapshot; seeking never mutates the caller's array.
-  pub define class Cursor as
+  pub define class Cursor implements core_io.Reader as
     let mut Array<int> data = new Array<int>();
     let mut int offset = 0;
 
@@ -33,7 +46,7 @@ define module io as
       if source.size > 1048576; do
         throw! new Error("io.Cursor: source exceeds 1MiB");
       fi
-      for (let int i = 0; i < source.size; i = i + 1) {
+      for (let int i = 0; i < source.size; set i <- i + 1) {
         let int b = source.get(i);
         if b < 0 || b > 255; do
           throw! new Error("io.Cursor: invalid byte");
@@ -64,14 +77,38 @@ define module io as
       fi
       let int count = maximum;
       if count > available; do
-        count = available;
+        set count <- available;
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         out.add(self.data.get(self.offset + i));
       }
       self.offset = self.offset + count;
-      return Ok(new ReadChunk(out, false));
+      return Ok(new ReadChunk(take! out, false));
+    }
+
+    pub read(mut self)(mut core_io.ByteTarget dest, int offset, int count): Result<Option<int>, int> {
+      if !core_io.range_valid(dest.byte_len(), offset, count); do
+        return Err(core_io.invalid_argument());
+      fi
+      if count == 0; do
+        return Ok(Some(0));
+      fi
+      if self.offset == self.data.size; do
+        return Ok(None);
+      fi
+      let mut int moved = 0;
+      while moved < count && self.offset < self.data.size do
+        if !dest.set_byte(offset + moved, self.data.get(self.offset)); do
+          if moved == 0; do
+            return Err(core_io.io_failure());
+          fi
+          return Ok(Some(moved));
+        fi
+        self.offset = self.offset + 1;
+        set moved <- moved + 1;
+      done
+      return Ok(Some(moved));
     }
 
     // Failure is atomic: an undersized source does not advance offset.
@@ -83,16 +120,16 @@ define module io as
         return Err("UnexpectedEof");
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         out.add(self.data.get(self.offset + i));
       }
       self.offset = self.offset + count;
-      return Ok(out);
+      return Ok(take! out);
     }
   end
 
   // Owned, bounded byte sink. write() may accept fewer than requested.
-  pub define class Sink as
+  pub define class Sink implements core_io.Writer, core_io.Closer as
     let mut Array<int> data = new Array<int>();
     let int limit;
     let mut int used = 0;
@@ -105,7 +142,7 @@ define module io as
       self.limit = capacity_bytes;
       // Reserve the logical capacity once; recoverable writes never grow it.
       // Array<int> is an octet model, NOT byte-compact physical storage.
-      for (let int i = 0; i < capacity_bytes; i = i + 1) {
+      for (let int i = 0; i < capacity_bytes; set i <- i + 1) {
         self.data.add(0);
       }
     }
@@ -123,7 +160,7 @@ define module io as
         return Err("InvalidWriteSize");
       fi
       // Validate all bytes before committing even a partial write.
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -138,13 +175,42 @@ define module io as
       fi
       let int count = bytes.size;
       if count > available; do
-        count = available;
+        set count <- available;
       fi
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         self.data.set(self.used + i, bytes.get(i));
       }
       self.used = self.used + count;
       return Ok(count);
+    }
+
+    pub write(mut self)(core_io.ByteSource source, int offset, int count): Result<int, int> {
+      if self.closed; do
+        return Err(core_io.closed());
+      fi
+      if !core_io.range_valid(source.byte_len(), offset, count); do
+        return Err(core_io.invalid_argument());
+      fi
+      if count == 0; do
+        return Ok(0);
+      fi
+      if self.used == self.limit; do
+        return Err(core_io.would_block());
+      fi
+      let mut int moved = 0;
+      while moved < count && self.used < self.limit do
+        val int octet = source.byte_at(offset + moved);
+        if octet < 0 || octet > 255; do
+          if moved == 0; do
+            return Err(core_io.invalid_argument());
+          fi
+          return Ok(moved);
+        fi
+        self.data.set(self.used, octet);
+        self.used = self.used + 1;
+        set moved <- moved + 1;
+      done
+      return Ok(moved);
     }
 
     // Atomic admission; unlike write(), no partial write occurs on failure.
@@ -155,7 +221,7 @@ define module io as
       if bytes.size > 65536; do
         return Err("InvalidWriteSize");
       fi
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -170,10 +236,10 @@ define module io as
     // Snapshot always copies; it cannot alias mutable sink storage.
     pub snapshot(): Array<int> {
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < self.used; i = i + 1) {
+      for (let int i = 0; i < self.used; set i <- i + 1) {
         out.add(self.data.get(i));
       }
-      return out;
+      return take! out;
     }
 
     pub close(mut self): bool {
@@ -187,7 +253,7 @@ define module io as
 
   // One-owner bounded in-memory stream, never a cross-actor shared channel.
   // Waking a suspended consumer/producer belongs to the scheduler adapter.
-  pub define class BytePipe as
+  pub define class BytePipe implements core_io.Reader, core_io.Writer, core_io.Closer as
     let mut Array<int> slots = new Array<int>();
     let int limit;
     let mut int head = 0;
@@ -200,7 +266,7 @@ define module io as
       fi
       self.limit = capacity_bytes;
       // Allocate the ring once to keep recoverable writes allocation-free.
-      for (let int i = 0; i < capacity_bytes; i = i + 1) {
+      for (let int i = 0; i < capacity_bytes; set i <- i + 1) {
         self.slots.add(0);
       }
     }
@@ -217,7 +283,7 @@ define module io as
       if bytes.size > 65536; do
         return Err("InvalidWriteSize");
       fi
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -232,14 +298,72 @@ define module io as
       fi
       let int count = bytes.size;
       if count > space; do
-        count = space;
+        set count <- space;
       fi
-      for (let int i = 0; i < count; i = i + 1) {
-        let int index = (self.head + self.used + i) % self.limit;
+      for (let int i = 0; i < count; set i <- i + 1) {
+        val int index = ring_index(self.head + self.used + i, self.limit);
         self.slots.set(index, bytes.get(i));
       }
       self.used = self.used + count;
       return Ok(count);
+    }
+
+    pub write(mut self)(core_io.ByteSource source, int offset, int count): Result<int, int> {
+      if self.writer_closed; do
+        return Err(core_io.closed());
+      fi
+      if !core_io.range_valid(source.byte_len(), offset, count); do
+        return Err(core_io.invalid_argument());
+      fi
+      if count == 0; do
+        return Ok(0);
+      fi
+      if self.used == self.limit; do
+        return Err(core_io.would_block());
+      fi
+      let mut int moved = 0;
+      while moved < count && self.used < self.limit do
+        val int octet = source.byte_at(offset + moved);
+        if octet < 0 || octet > 255; do
+          if moved == 0; do
+            return Err(core_io.invalid_argument());
+          fi
+          return Ok(moved);
+        fi
+        self.slots.set(ring_index(self.head + self.used, self.limit), octet);
+        self.used = self.used + 1;
+        set moved <- moved + 1;
+      done
+      return Ok(moved);
+    }
+
+    // An empty pipe is the end of input only after the writer has closed.
+    pub read(mut self)(mut core_io.ByteTarget dest, int offset, int count): Result<Option<int>, int> {
+      if !core_io.range_valid(dest.byte_len(), offset, count); do
+        return Err(core_io.invalid_argument());
+      fi
+      if count == 0; do
+        return Ok(Some(0));
+      fi
+      if self.used == 0; do
+        if self.writer_closed; do
+          return Ok(None);
+        fi
+        return Err(core_io.would_block());
+      fi
+      let mut int moved = 0;
+      while moved < count && self.used > 0 do
+        if !dest.set_byte(offset + moved, self.slots.get(self.head)); do
+          if moved == 0; do
+            return Err(core_io.io_failure());
+          fi
+          return Ok(Some(moved));
+        fi
+        self.head = ring_index(self.head + 1, self.limit);
+        self.used = self.used - 1;
+        set moved <- moved + 1;
+      done
+      return Ok(Some(moved));
     }
 
     // Atomic admission and no implicit waiting: caller may suspend/retry.
@@ -250,7 +374,7 @@ define module io as
       if bytes.size > 65536; do
         return Err("InvalidWriteSize");
       fi
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -274,15 +398,15 @@ define module io as
       fi
       let int count = maximum;
       if count > self.used; do
-        count = self.used;
+        set count <- self.used;
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
-        out.add(self.slots.get((self.head + i) % self.limit));
+      for (let int i = 0; i < count; set i <- i + 1) {
+        out.add(self.slots.get(ring_index(self.head + i, self.limit)));
       }
-      self.head = (self.head + count) % self.limit;
+      self.head = ring_index(self.head + count, self.limit);
       self.used = self.used - count;
-      return Ok(new ReadChunk(out, false));
+      return Ok(new ReadChunk(take! out, false));
     }
 
     // Failure is atomic: no bytes consumed when too few are available.
@@ -297,12 +421,12 @@ define module io as
         return Err("WouldBlock");
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
-        out.add(self.slots.get((self.head + i) % self.limit));
+      for (let int i = 0; i < count; set i <- i + 1) {
+        out.add(self.slots.get(ring_index(self.head + i, self.limit)));
       }
-      self.head = (self.head + count) % self.limit;
+      self.head = ring_index(self.head + count, self.limit);
       self.used = self.used - count;
-      return Ok(out);
+      return Ok(take! out);
     }
 
     // Idempotent stream half-close; remaining bytes can still be drained.
@@ -312,6 +436,11 @@ define module io as
       fi
       self.writer_closed = true;
       return true;
+    }
+
+    // core_io.Closer: closes the writing side, like close_writer().
+    pub close(mut self): bool {
+      return self.close_writer();
     }
   end
 

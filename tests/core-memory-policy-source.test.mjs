@@ -9,7 +9,8 @@ const modules = {
   mem: {
     path: "../stdlib/policy/core/mem.atto",
     names: ["is_power_of_two_alignment", "align_up_checked", "layout_stride",
-      "array_bytes_checked", "span_fits"]
+      "array_bytes_checked", "span_fits"],
+    helpers: ["positive_quotient"]
   },
   ptr: {
     path: "../stdlib/policy/core/ptr.atto",
@@ -27,24 +28,30 @@ for (const [moduleName, module] of Object.entries(modules)) {
   const source = readFileSync(new URL(module.path, import.meta.url), "utf8");
   // Not an Atto grammar: only an auditable straight-line arithmetic subset.
   const stripped = source.replace(/\/\/[^\n]*/g, "");
-  const pattern = /^pub fnc ([a-z_][a-z0-9_]*)\(([^)]*)\): (bool|int) \{([\s\S]*?)^\}/gm;
-  const exports = [...stripped.matchAll(pattern)];
+  const pattern = /^(?:pub )?fnc ([a-z_][a-z0-9_]*)\(([^)]*)\): (bool|int) \{([\s\S]*?)^\}/gm;
+  const entries = [...stripped.matchAll(pattern)];
+  // A private helper is modelled too, but must be a known one.
+  const exports = entries.filter(x => x[0].startsWith("pub "));
+  assert.deepEqual(entries.filter(x => !x[0].startsWith("pub ")).map(x => x[1]),
+    module.helpers ?? [], `unexpected ${moduleName} helpers`);
   assert.deepEqual(exports.map(x => x[1]), module.names, `unexpected ${moduleName} APIs`);
   assert.equal(stripped.replace(pattern, "").trim(), "", `unparsed ${moduleName} source`);
   const compiled = [];
-  for (const entry of exports) {
+  for (const entry of entries) {
     const name = entry[1];
     const formals = entry[2].split(",").filter(Boolean).map(param => {
       const match = /^int ([a-z_][a-z0-9_]*)$/.exec(param.trim());
       assert.ok(match, `unknown ${name} formal: ${param}`);
       return match[1];
     });
-    let body = entry[4].replace(/if ([^\n;]+) then return ([^\n;]+); fi/g,
+    let body = entry[4].replace(/if ([^\n;]+?) (?:then|do) return ([^\n;]+); fi/g,
       "if ($1) return $2;");
     body = body.replace(/val int ([a-z_][a-z0-9_]*) =/g, "const $1 =");
     assert.doesNotMatch(body, /\b(?:fi|then|new|import|rt|await|throw|while|for|fnc|class)\b/,
       `unsupported statement in ${name}`);
     const remainder = body
+      .replace(/\bInteger\.div_trunc\(/g, "(")
+      .replace(/,/g, "")
       .replace(/\b(?:if|return|const|true|false)\b/g, "")
       .replace(/[a-z_][a-z0-9_]*/g, "")
       .replace(/[0-9]+/g, "")
@@ -55,7 +62,8 @@ for (const [moduleName, module] of Object.entries(modules)) {
   }
   const names = exports.map(x => x[1]);
   const impl = runInNewContext(
-    `${compiled.join("\n")}\n({${names.join(",")}})`,
+    // BigInt division truncates toward zero, as Integer.div_trunc does.
+    `const Integer = {div_trunc: (a, b) => a / b};\n${compiled.join("\n")}\n({${names.join(",")}})`,
     Object.create(null),
     { timeout: 1000 }
   );

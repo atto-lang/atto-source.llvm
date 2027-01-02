@@ -365,7 +365,7 @@ jobs:
             native_cgl_linux_host_admission \
             native_cgl_timer_to_user_start_evidence \
             native_cgl_carrier_slice_timestamp_provenance \
-            native_source_i64_os_exit_subset; do
+            native_source_i64_fullwidth_execution; do
             ctest --test-dir build-cgl-source-exact --output-on-failure \
               --no-tests=error -R "^${named_test}$"
           done

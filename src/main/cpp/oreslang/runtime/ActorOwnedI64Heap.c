@@ -12,6 +12,9 @@
  * a compiler/scheduler admission barrier before they may use this backend. */
 #define MAX_SLOTS 4096u
 #define MAX_LOANS 64u
+#define MAX_FIELD_BYTES 65536u
+#define MAX_ACTOR_BYTES 1048576u
+#define MAX_EXTERNAL_LEASES 64u
 
 typedef struct {
     int64_t value;
@@ -20,6 +23,9 @@ typedef struct {
     unsigned char live;
     unsigned char field_mutable;
     unsigned char fixed_field;
+    unsigned char byte_field;
+    char* bytes;
+    size_t byte_count;
 } ActorSlot;
 
 typedef struct {
@@ -27,6 +33,11 @@ typedef struct {
     uint64_t index;
     uint64_t generation;
 } ActorLoanEntry;
+
+typedef struct {
+    uint64_t generation;
+    unsigned char active;
+} ActorExternalLeaseEntry;
 
 struct OresActorI64Heap {
     atomic_flag mutex;
@@ -40,7 +51,10 @@ struct OresActorI64Heap {
     int retiring;
     int upgrading; /* hot-upgrade migration in progress: no new turns */
     uint32_t active_loans;
+    size_t owned_field_bytes;
+    uint32_t active_external_leases;
     ActorLoanEntry loan_entries[MAX_LOANS];
+    ActorExternalLeaseEntry external_leases[MAX_EXTERNAL_LEASES];
     /* Optional, host-owned bounded forensic log. No hot-path allocation. */
     OresActorHeapAccessEvent* trace;
     uint32_t trace_capacity;
@@ -158,6 +172,13 @@ static int valid_turn(OresActorI64Heap* heap, OresActorTurn turn) {
         && heap->domain == turn.domain && heap->turn_epoch == turn.epoch
         && carrier_heap == heap && carrier_epoch == turn.epoch;
 }
+int ores_actor_i64_heap_is_current(OresActorI64Heap* heap, OresActorTurn turn) {
+    if (!heap || carrier_heap != heap || carrier_epoch != turn.epoch) return 0;
+    lock_heap(heap);
+    const int matches = valid_turn(heap, turn);
+    unlock_heap(heap);
+    return matches;
+}
 static void require_turn(OresActorI64Heap* heap, OresActorTurn turn) {
     if (!valid_turn(heap, turn)) rejected();
 }
@@ -165,6 +186,17 @@ static ActorSlot* lookup_slot(OresActorI64Heap* heap, OresActorSlot slot) {
     if (slot.domain != heap->domain || slot.index >= heap->capacity) return NULL;
     ActorSlot* target = &heap->slots[slot.index];
     return target->live && target->generation == slot.generation ? target : NULL;
+}
+
+int ores_actor_i64_heap_matches_turn(OresActorI64Heap* heap, OresActorTurn turn,
+        uint64_t actor_id, uint64_t incarnation) {
+    if (!heap || carrier_heap != heap || carrier_epoch != turn.epoch) return 0;
+    lock_heap(heap);
+    const int matches = !heap->retiring && heap->turn_active &&
+        heap->owner == actor_id && heap->incarnation == incarnation &&
+        heap->domain == turn.domain && heap->turn_epoch == turn.epoch;
+    unlock_heap(heap);
+    return matches;
 }
 static ActorSlot* checked_slot(OresActorI64Heap* heap, OresActorSlot slot) {
     ActorSlot* target = lookup_slot(heap, slot);
@@ -294,7 +326,7 @@ static int access_locked(OresActorI64Heap* heap, OresActorTurn turn,
                          OresActorSlot slot, int64_t* out, int64_t value) {
     if (!valid_turn(heap, turn)) return 0;
     ActorSlot* target = lookup_slot(heap, slot);
-    if (!target) return 0;
+    if (!target || target->byte_field) return 0;
     if (out) {
         *out = target->value;
     } else {
@@ -381,7 +413,7 @@ OresActorLoan ores_actor_i64_heap_borrow(OresActorI64Heap* heap,
     lock_heap(heap);
     require_turn(heap, turn);
     ActorSlot* s = checked_slot(heap, slot);
-    if (s->loans == UINT32_MAX || heap->active_loans >= MAX_LOANS
+    if (s->byte_field || s->loans == UINT32_MAX || heap->active_loans >= MAX_LOANS
         || heap->next_loan_nonce == UINT64_MAX) rejected();
     unsigned found = MAX_LOANS;
     for (unsigned i = 0; i < MAX_LOANS; ++i) {
@@ -438,7 +470,71 @@ int ores_actor_i64_heap_field_try_init(OresActorI64Heap* heap,
     unlock_heap(heap);
     return ok;
 }
+OresActorExternalLease ores_actor_i64_heap_external_acquire(
+    OresActorI64Heap* heap, OresActorTurn turn) {
+    lock_heap(heap);
+    require_turn(heap, turn);
+    if (heap->active_external_leases >= MAX_EXTERNAL_LEASES) rejected();
 
+    unsigned found = MAX_EXTERNAL_LEASES;
+    for (unsigned i = 0; i < MAX_EXTERNAL_LEASES; ++i) {
+        ActorExternalLeaseEntry* candidate = &heap->external_leases[i];
+        /*
+         * Generation exhaustion permanently retires only this bounded lease
+         * slot. Do not recycle its authority, but also do not let one retired
+         * slot deny admission while another slot remains safe to issue.
+         */
+        if (!candidate->active && candidate->generation != UINT64_MAX) {
+            found = i;
+            break;
+        }
+    }
+    if (found == MAX_EXTERNAL_LEASES) rejected();
+
+    ActorExternalLeaseEntry* entry = &heap->external_leases[found];
+    ++entry->generation;
+    entry->active = 1;
+    ++heap->active_external_leases;
+
+    OresActorExternalLease lease = {
+        heap->domain, (uint64_t) found, entry->generation
+    };
+    unlock_heap(heap);
+    return lease;
+}
+
+void ores_actor_i64_heap_external_release(
+    OresActorI64Heap* heap, OresActorExternalLease* lease) {
+    if (!lease) rejected();
+
+    /* Same-token cleanup retry after successful release must not even inspect
+     * heap: CONTROL may already have reclaimed it. The scheduler must serialize
+     * ownership of this mutable token; copied tokens are stale-replay evidence,
+     * not independent lifetime owners. */
+    if (lease->domain == 0 && lease->index == 0 && lease->generation == 0) return;
+
+    lock_heap(heap);
+    if (lease->domain != heap->domain || lease->index >= MAX_EXTERNAL_LEASES
+        || lease->generation == 0) {
+        rejected();
+    }
+
+    ActorExternalLeaseEntry* entry = &heap->external_leases[lease->index];
+    if (lease->generation > entry->generation) rejected();
+
+    /* An older generation cannot affect a newer lease occupying this bounded
+     * slot. Consume the stale token so further cleanup retries become no-ops. */
+    if (lease->generation < entry->generation || !entry->active) {
+        memset(lease, 0, sizeof(*lease));
+        unlock_heap(heap);
+        return;
+    }
+    if (!heap->active_external_leases) rejected();
+    entry->active = 0;
+    --heap->active_external_leases;
+    memset(lease, 0, sizeof(*lease));
+    unlock_heap(heap);
+}
 void ores_actor_i64_heap_field_init(OresActorI64Heap* heap,
         uint64_t domain, uint64_t epoch, uint64_t index, int64_t initial) {
     if (!ores_actor_i64_heap_field_try_init(heap, domain, epoch, index, initial, 0))
@@ -462,7 +558,7 @@ static int field_access(OresActorI64Heap* heap, uint64_t domain, uint64_t epoch,
     int ok = valid_turn(heap, turn) && index < heap->capacity;
     if (ok) {
         ActorSlot* field = &heap->slots[index];
-        ok = field->live && field->fixed_field
+        ok = field->live && field->fixed_field && !field->byte_field
             && (out || (field->field_mutable && !field->loans));
         if (ok) {
             if (out) *out = field->value;
@@ -499,6 +595,77 @@ int64_t ores_actor_i64_heap_field_read(OresActorI64Heap* heap, uint64_t domain,
     return value;
 }
 
+/* Actor-owned immutable byte spans used only by typed UTF-8 state. The
+ * provider copies before committing a replacement, and scalar field APIs
+ * can never expose or overwrite the underlying storage. */
+static int bytes_field_store(OresActorI64Heap* heap, uint64_t domain, uint64_t epoch,
+        uint64_t index, const char* bytes, size_t size, int init, int writable) {
+    if (!heap || carrier_heap != heap || carrier_epoch != epoch || size > MAX_FIELD_BYTES
+            || (size && !bytes) || (writable != 0 && writable != 1)) return 0;
+    OresActorTurn turn = {domain, epoch};
+    lock_heap(heap);
+    int ok = valid_turn(heap, turn) && index < heap->capacity;
+    if (ok) {
+        ActorSlot* field = &heap->slots[index];
+        ok = init ? (!field->live && field->generation == 1)
+                  : (field->live && field->fixed_field && field->byte_field
+                        && field->field_mutable && !field->loans);
+        if (ok) {
+            const size_t remaining = MAX_ACTOR_BYTES - heap->owned_field_bytes + field->byte_count;
+            ok = size <= remaining;
+            char* copy = ok && size ? malloc(size) : NULL;
+            if (size && !copy) ok = 0;
+            if (ok) {
+                if (size) memcpy(copy, bytes, size);
+                heap->owned_field_bytes = heap->owned_field_bytes - field->byte_count + size;
+                if (field->bytes) {
+                    zeroize_bytes(field->bytes, field->byte_count);
+                    free(field->bytes);
+                }
+                field->bytes = copy;
+                field->byte_count = size;
+                if (init) {
+                    field->live = field->fixed_field = field->byte_field = 1;
+                    field->field_mutable = (unsigned char)writable;
+                }
+                record_access(heap, turn, index, field->generation, init
+                    ? ORES_ACTOR_HEAP_ACCESS_FIELD_INIT : ORES_ACTOR_HEAP_ACCESS_FIELD_WRITE);
+            }
+        }
+    }
+    unlock_heap(heap);
+    return ok;
+}
+
+int ores_actor_heap_bytes_field_try_init(OresActorI64Heap* heap, uint64_t domain,
+        uint64_t epoch, uint64_t index, const char* bytes, size_t size, int writable) {
+    return bytes_field_store(heap, domain, epoch, index, bytes, size, 1, writable);
+}
+
+int ores_actor_heap_bytes_field_try_write(OresActorI64Heap* heap, uint64_t domain,
+        uint64_t epoch, uint64_t index, const char* bytes, size_t size) {
+    return bytes_field_store(heap, domain, epoch, index, bytes, size, 0, 0);
+}
+
+int ores_actor_heap_bytes_field_try_view(OresActorI64Heap* heap, uint64_t domain,
+        uint64_t epoch, uint64_t index, const char** bytes, size_t* size) {
+    if (!heap || carrier_heap != heap || carrier_epoch != epoch || !bytes || !size) return 0;
+    OresActorTurn turn = {domain, epoch};
+    lock_heap(heap);
+    int ok = valid_turn(heap, turn) && index < heap->capacity;
+    if (ok) {
+        ActorSlot* field = &heap->slots[index];
+        ok = field->fixed_field && field->live && field->byte_field;
+        if (ok) {
+            *bytes = field->bytes ? field->bytes : "";
+            *size = field->byte_count;
+            record_access(heap, turn, index, field->generation, ORES_ACTOR_HEAP_ACCESS_FIELD_READ);
+        }
+    }
+    unlock_heap(heap);
+    return ok;
+}
+
 void ores_actor_i64_heap_retire(OresActorI64Heap* heap) {
     lock_heap(heap);
     heap->retiring = 1; /* no subsequent actor turn may enter */
@@ -507,12 +674,19 @@ void ores_actor_i64_heap_retire(OresActorI64Heap* heap) {
 int ores_actor_i64_heap_try_destroy(OresActorI64Heap* heap) {
     lock_heap(heap);
     if (!heap->retiring) rejected();
-    if (heap->turn_active || heap->active_loans) {
+    if (heap->turn_active || heap->active_loans || heap->active_external_leases) {
         unlock_heap(heap);
         return 0;
     }
     const size_t bytes = offsetof(OresActorI64Heap, slots)
                        + (size_t) heap->capacity * sizeof(ActorSlot);
+    for (uint64_t i = 0; i < heap->capacity; ++i) {
+        ActorSlot* field = &heap->slots[i];
+        if (field->bytes) {
+            zeroize_bytes(field->bytes, field->byte_count);
+            free(field->bytes);
+        }
+    }
     memset(heap->slots, 0, (size_t) heap->capacity * sizeof(ActorSlot));
     memset(heap->loan_entries, 0, sizeof(heap->loan_entries));
     if (heap->trace) {
@@ -520,6 +694,7 @@ int ores_actor_i64_heap_try_destroy(OresActorI64Heap* heap) {
         free(heap->trace);
         heap->trace = NULL;
     }
+    memset(heap->external_leases, 0, sizeof(heap->external_leases));
     heap->domain = 0;
     /* Release lock before teardown; the supervisor must have fenced all
      * transport, scheduler, timer and callback handles to this heap. */
@@ -540,7 +715,10 @@ int ores_actor_i64_heap_try_destroy(OresActorI64Heap* heap) {
 static int field_layout(const OresActorI64Heap* heap, uint64_t* fields,
                         uint64_t* temporaries) {
     uint64_t k = 0, extra = 0;
-    while (k < heap->capacity && heap->slots[k].live && heap->slots[k].fixed_field) ++k;
+    while (k < heap->capacity && heap->slots[k].live && heap->slots[k].fixed_field) {
+        if (heap->slots[k].byte_field) return 0;
+        ++k;
+    }
     for (uint64_t i = k; i < heap->capacity; ++i) {
         if (heap->slots[i].fixed_field) return 0;
         if (heap->slots[i].live) ++extra;
@@ -556,7 +734,9 @@ static int upgrade_admission(const OresActorI64Heap* heap, uint64_t actor_id,
     if (heap->retiring) return ATTO_ACTOR_HEAP_UPGRADE_RETIRED;
     if (actor_id != heap->owner || incarnation != heap->incarnation)
         return ATTO_ACTOR_HEAP_UPGRADE_IDENTITY;
-    if (heap->turn_active || heap->upgrading || heap->active_loans)
+    /* An external completion still owns this heap's storage, as a loan does. */
+    if (heap->turn_active || heap->upgrading || heap->active_loans
+        || heap->active_external_leases)
         return ATTO_ACTOR_HEAP_UPGRADE_BUSY;
     return ATTO_ACTOR_HEAP_UPGRADE_OK;
 }
@@ -686,7 +866,7 @@ int atto_actor_heap_migrate_budgeted_v1(OresActorI64Heap* old_heap, uint64_t act
     discard_values(old_values, old_capacity);
     discard_values(new_values, new_field_count);
 
-    /* Point of no return. The old heap is quiescent (no turn, no loan, and
+    /* Point of no return. The old heap is quiescent (no turn, loan or lease, and
      * upgrading blocked admission), so destruction cannot be refused. */
     lock_heap(old_heap);
     old_heap->upgrading = 0;

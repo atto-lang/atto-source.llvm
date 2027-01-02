@@ -1,14 +1,22 @@
 name: Native defer direct allocator denial
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'src/main/cpp/oreslang/**'
-      - 'tests/fixtures/native-defer-*'
-      - 'tests/native-defer-allocator-denial.sh'
-      - '.github/workflows/native-defer-allocator-denial.yml'
+      - tests/fixtures/native-defer-*
+      - tests/native-defer-allocator-denial.sh
+      - .github/workflows/native-defer-allocator-denial.yml
+  schedule:
+    - cron: 30 2 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-defer-allocator-denial-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   guest:
     runs-on: ubuntu-24.04

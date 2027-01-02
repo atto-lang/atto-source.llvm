@@ -1,0 +1,5 @@
+import module foo.bar.baz as inner from "./baz.atto";
+
+define module foo.bar {
+  pub fnc four(int n): int { return inner.twice(inner.twice(n)); }
+}

@@ -1,0 +1,59 @@
+name: Shared parameter order cases
+# `int a` and `a: int` must both work in fnc, routine and mtd. The twelve
+# programs and the fourteen field receiver cases come from atto-platform-conformance.
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/shared-parameter-order.yml
+  pull_request:
+    paths:
+      - .github/workflows/shared-parameter-order.yml
+  schedule:
+    - cron: 3 4 * * *
+  workflow_dispatch:
+
+permissions:
+  contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: shared-parameter-order-${{ github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  parameter-order:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: atto-lang/atto-platform-conformance
+          ref: 36f94014ab41e39fc664893bec464b8ef1e6baf6
+          path: conformance
+          persist-credentials: false
+          sparse-checkout: |
+            bin
+            fixtures/parameter-order-v1
+            fixtures/field-receivers-v1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install LLVM 18
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq llvm-18-dev clang-18 cmake
+      - name: Build the compiler
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-18/cmake
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc -j4
+      - name: Run the twelve shared programs
+        run: node conformance/bin/std-async-composition-v1.mjs --backend llvm --suite parameter-order-v1 -- scripts/run-guest-main.sh "$RUNNER_TEMP/build/oreslang-llvmc" clang-18
+      - name: Run the fourteen shared receiver programs
+        if: ${{ !cancelled() }}
+        run: node conformance/bin/std-async-composition-v1.mjs --backend llvm --suite field-receivers-v1 -- scripts/run-guest-main.sh "$RUNNER_TEMP/build/oreslang-llvmc" clang-18

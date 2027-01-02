@@ -15,6 +15,7 @@ on:
       - 'frontend/tests/fixtures/typed-actor-bool-v1/**'
       - 'frontend/src/bin/attoc.rs'
       - 'frontend/tests/typed_actor_receives.rs'
+      - 'frontend/tests/actor_handle_state*'
   push:
     paths:
       - '.github/workflows/typed-actor-receives-frontend.yml'
@@ -28,9 +29,15 @@ on:
       - 'frontend/tests/fixtures/typed-actor-bool-v1/**'
       - 'frontend/src/bin/attoc.rs'
       - 'frontend/tests/typed_actor_receives.rs'
+      - 'frontend/tests/actor_handle_state*'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: typed-actor-receives-frontend-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   checked-rust-frontend-wasm:
     runs-on: ubuntu-24.04
@@ -61,8 +68,9 @@ jobs:
       - name: Compile real typed-actor frontend tests and verify produced Wasm
         run: |
           cargo --version
-          cargo test --offline --locked --manifest-path frontend/Cargo.toml --test typed_actor_receives
+          cargo test --offline --locked --manifest-path frontend/Cargo.toml --test typed_actor_receives --test actor_handle_state
           cargo build --offline --locked --manifest-path frontend/Cargo.toml --bin attoc
+          ATTOC=frontend/target/debug/attoc node frontend/tests/actor_handle_state_guest.mjs
       - name: Execute contextual specialization compiler and real Wasm guests
         env:
           RUST_MIN_STACK: '16777216'

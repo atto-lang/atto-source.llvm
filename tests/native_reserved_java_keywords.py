@@ -123,11 +123,11 @@ CASES = {
     ),
     "raise-statement": (
         "pub fnc main(): int { raise 42; return 0; }",
-        "native exceptional-control boundary unsupported",
+        "raise requires owned non-null canonical std/error.Error",
     ),
     "panic-statement": (
         "pub fnc main(): int { panic 42; return 0; }",
-        "native exceptional-control boundary unsupported",
+        "panic requires owned non-null canonical std/error.Error",
     ),
     "throw-statement": (
         "pub fnc main(): int { throw 42; return 0; }",

@@ -1,9 +1,11 @@
-// #309: Java's detached List[int] state snapshot is not LLVM permission.
-// Until native sealed handle_state reference/ownership lowering exists,
-// native actor state maps MUST fail before LLVM IR emission.
-define actor Snapshot as
-    state { items: List[int] = [1, 2]; }
-    current(): int with state.read {
-        return self.handle_state(|s| -> s.items[0]);
-    }
+// The bounded C++ hosted actor profile does not yet lower owned collection
+// fields. A scoped readonly projection must not bypass that storage proof.
+define actor Snapshot receives String as
+  state { val List<int> items = List.of(1, 2); }
+  susp receive(ActorMail<String> mail): void using state.read {
+    val request = http.claim(mail.value);
+    val int first = self.handle_state(critical-read |s| -> s.items[0]);
+    await request.respond(200 + first, "text/plain", request.target);
+    return;
+  }
 end

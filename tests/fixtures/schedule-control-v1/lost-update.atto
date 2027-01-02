@@ -1,0 +1,28 @@
+// Lost update. A receive reads the balance, awaits, then writes a value
+// computed from the old read. A second withdrawal can run in between.
+define actor Account as
+  state { let int balance = 100; }
+  susp receive(ActorMail<int> mail): void using state.read, state.write {
+    val int before = self.handle_state(critical-read |s| -> s.balance);
+    await process.sleep_async(5);
+    self.handle_state(critical-write |s| -> { s.balance = before - mail.value; });
+  }
+end
+define actor Teller as
+  state { let ActorRef<Account> target; }
+  init(ActorRef<Account> target): void using state.write {
+    self.handle_state(critical-write |s| -> { s.target = target; });
+  }
+  receive(ActorMail<int> mail): void using state.read {
+    val target = self.handle_state(critical-read |s| -> s.target);
+    target.send(30);
+  }
+end
+pub fnc main(): int {
+  val account = spawn Account();
+  val first = spawn Teller(account);
+  val second = spawn Teller(account);
+  first.send(1);
+  second.send(1);
+  return 0;
+}

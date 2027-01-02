@@ -35,5 +35,5 @@ pub fnc valid_strided_slice(int offset, int stride, int count, int length): bool
   fi
   // Last selected index is offset + stride * (count - 1).
   // Compare by division instead: all operands now nonnegative, no overflow.
-  return count - 1 <= (length - 1 - offset) / stride;
+  return count - 1 <= Integer.div_trunc(length - 1 - offset, stride);
 }

@@ -99,7 +99,7 @@ commit of a new page, not the O(1) path.
    actors, or a first slab sized from the compiler-known actor state size).
    Re-run the 10k/100k rows; the gate is "no worse than malloc at 100 objects
    per actor".
-2. **Compiler integration.** Wire `rt take`, `rt borrow`, `rt share`, STOP,
+2. **Compiler integration.** Wire `rt take`, `rt borrow`, `share!`, STOP,
    cancellation, panic cleanup and continuation frames to this allocator, and
    add compiled `.atto` allocation/deallocation fixtures for x86-64, i686 and
    ARMv7. Nothing here is compiled-guest evidence yet.
@@ -161,3 +161,18 @@ fleets of small actors. At about 10 objects per actor the remaining floor (about
 1.4 KB) is host bookkeeping: the heap object, the page-kind table and the minimum
 1 KiB page. Shrinking that, for example by embedding the page-kind table in the
 first page, is the next step.
+
+## General actors (December 2026)
+
+`AttoActorMemoryV1.hpp` puts the state and saved frames of a general `.atto` actor
+in one `ActorSlabHeapSmall` of its own, with a 64 MiB limit (1 MiB on 32-bit
+hosts). The LLVM and Cranelift compilers share this runtime.
+
+It turns on `merge_free_runs_backwards`. By default a freed page run joins only the
+free run after it. A `String` field that grows a little on every turn then leaves
+its old copies as separate runs that are each too small for the next copy, and the
+heap fills up long before its limit. The option is off by default because it changes
+which offset a later allocation gets, and the golden fixtures pin those offsets.
+
+The page-kind table of a heap with its own mapping starts at one commit granule and
+doubles as pages are carved, so a large reservation costs nothing until it is used.

@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-shared-payload-real-scheduler-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   actual-scheduler-sanitizers:
     name: "${{ matrix.compiler }} O${{ matrix.opt }} ASan/UBSan"

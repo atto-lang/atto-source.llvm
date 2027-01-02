@@ -1,13 +1,13 @@
-define actor Worker as {
-  let total: int = 0;
+define serial actor Worker as {
+  state { let total: int = 0; }
   pub fnc on_message(int n): int {
     const temp: owned int = not_yet_declared + n;
-    total = temp;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = temp; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 pub fnc main(): int {
   const worker: ActorRef<Worker> = spawn Worker();
-  stop worker;
+  stop! worker;
   return 43;
 }

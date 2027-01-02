@@ -1,0 +1,29 @@
+{
+  "schema": "atto-tenant-vm-actors-v1",
+  "library_sha256": "5376e918186d82fffdb5c9aef1f9b2320a20ed1d5fe493df055c1e2675e44ea9",
+  "state_bytes": 16384,
+  "actors": [
+    {
+      "name": "Cart",
+      "init": {
+        "type": "init Cart(int)",
+        "schema": "atto.type.v1.edb35c48f7e143d88233c3e42b56bfeb56824b9a5c82a7b3c40e4fc693cdef20",
+        "shape": "T[I]"
+      },
+      "receives": [
+        {
+          "message": {
+            "type": "class Add{val item:String;val count:int;}",
+            "schema": "atto.type.v1.06873c262be50bf8cf5e5ca8bcc1618247030dc987bb5a34446ab5799d9a7815",
+            "shape": "T[S,I]"
+          },
+          "reply": {
+            "type": "class Total{val kinds:int;val count:int;val last:String;}",
+            "schema": "atto.type.v1.c0c46b5c00300a3ddc876476e99dec5223139b733f1f8f81e39ee3c20e86e54b",
+            "shape": "T[I,I,S]"
+          }
+        }
+      ]
+    }
+  ]
+}

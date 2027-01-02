@@ -89,7 +89,7 @@ def validate(doc):
         row = support[backend]
         _require(type(row) is dict and set(row) == expected_fields, f"{backend} support fields differ")
         _require(row["guest_critical_lowering"] == "unsupported", f"{backend} guest lowering promoted")
-        _require(row["rt_share"] == "unsupported", f"{backend} rt share promoted")
+        _require(row["rt_share"] == "unsupported", f"{backend} share! promoted")
         _require(row["exact_head_runtime_evidence"] == "pending", f"{backend} runtime evidence promoted")
     _require(support["llvm"]["host_shared_domain"] == "candidate-host-prototype",
              "LLVM host prototype status differs")

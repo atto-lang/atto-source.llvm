@@ -46,6 +46,15 @@ def test(isolated):
     check('rt fail;', ['E_REMOVED_RT_FAIL'])
     check('throw!x;', ['E_BANG_KEYWORD_WHITESPACE'])
     mismatch, = check('return true;', ['E_TYPE'])
+    assert (mismatch['expected'], mismatch['actual'], mismatch['rule']) == ('int', 'bool', None)
+    other, = check('val int x = true; return x;', ['E_TYPE'])
+    assert other['expected'] is other['actual'] is other['rule'] is None
+    cls = 'define class P as\n    pub int x: 20\nend\n'
+    transfer = 'val a = new P(); val b = a; '
+    moved, = check(transfer + 'return a.x + b.x;', ['E_MOVED'], cls)
+    assert moved['rule'] == 'strict_ownership'
+    assert moved['expected'] is moved['actual'] is None
+    check(transfer + 'return b.x;', ['E_ISOLATED_CORE_PROFILE'] if isolated else [], cls)
     many = ''.join(f'val mut int x{i} = 1;' for i in range(128))
     check(many + 'return 1;', [warn] * 128)
     overflow = 'fnc main() : int { ' + many + 'return missing; }'

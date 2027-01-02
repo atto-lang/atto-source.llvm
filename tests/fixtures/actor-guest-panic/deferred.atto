@@ -1,0 +1,14 @@
+// The failing function has a pending defer. It runs in place, then only this
+// actor fails; its cleanup list must not outlive the turn.
+fnc note(int n): void { return; }
+fnc square(int n): int {
+    defer n |> (|int x| -> || -> { note(x); });
+    return n * n;
+}
+define serial actor Fragile as {
+    state { let total: int = 0; }
+    pub fnc on_message(int amount): int {
+        self.handle_state(critical-write |s| -> { s.total = s.total + square(amount); });
+        return self.handle_state(critical-read |s| -> s.total);
+    }
+}

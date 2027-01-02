@@ -1,0 +1,111 @@
+{
+  "format": "atto-event-sourced-storage-v2",
+  "note": "Integers are decimal strings. Bytes are hex. The rows and the schema come from the Rust journal in atto-eventlog.rs; tests/event-sourced-storage-v2.test.mjs recomputes them from the specification.",
+  "schema": [
+    "CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'events are append-only'); END",
+    "CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT,'events are append-only'); END",
+    "CREATE TRIGGER operations_no_delete BEFORE DELETE ON operations BEGIN SELECT RAISE(ABORT,'receipts are permanent'); END",
+    "CREATE TRIGGER operations_no_update BEFORE UPDATE ON operations BEGIN SELECT RAISE(ABORT,'receipts are permanent'); END",
+    "CREATE TABLE events( stream BLOB NOT NULL REFERENCES streams(id), sequence INTEGER NOT NULL, epoch INTEGER NOT NULL, operation TEXT NOT NULL, kind INTEGER NOT NULL, schema INTEGER NOT NULL, payload BLOB NOT NULL, digest BLOB NOT NULL, PRIMARY KEY(stream,sequence))",
+    "CREATE TABLE operations( stream BLOB NOT NULL REFERENCES streams(id), operation TEXT NOT NULL, request BLOB NOT NULL, head INTEGER NOT NULL, events INTEGER NOT NULL, reply BLOB NOT NULL, PRIMARY KEY(stream,operation))",
+    "CREATE TABLE outbox( entry INTEGER PRIMARY KEY AUTOINCREMENT, stream BLOB NOT NULL, operation TEXT NOT NULL, position INTEGER NOT NULL, payload BLOB NOT NULL, delivered INTEGER NOT NULL DEFAULT 0, UNIQUE(stream,operation,position), FOREIGN KEY(stream,operation) REFERENCES operations(stream,operation))",
+    "CREATE TABLE snapshots( stream BLOB PRIMARY KEY REFERENCES streams(id), sequence INTEGER NOT NULL, epoch INTEGER NOT NULL, schema INTEGER NOT NULL, state BLOB NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID",
+    "CREATE TABLE streams( id BLOB PRIMARY KEY, epoch INTEGER NOT NULL, head INTEGER NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID",
+    "CREATE INDEX outbox_pending ON outbox(stream,entry) WHERE delivered=0"
+  ],
+  "streams": [
+    {
+      "name": "refusals, effects and a second owner",
+      "stream": {"tenant": "tenant-a", "namespace": "demo.bank", "actor_type": "BankAccount.account", "key": "account-42"},
+      "stream_id": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432",
+      "state_type": "record\nbalance:int,owner:string\n",
+      "command_type": "enum\nOpen{owner:string}\nDeposit{amount:int}\nWithdraw{amount:int}\n",
+      "effect_type": "record\namount:int,balance:int,owner:string\n",
+      "steps": [
+        {"do": "take", "epoch": "3", "event_type": "enum\nOpened{owner:string}\nDeposited{amount:int}\nWithdrawn{amount:int}\n", "replay_rules": "1111111111111111111111111111111111111111111111111111111111111111"},
+        {"do": "command", "operation_id": "op-1", "command": {"case": "Open", "fields": {"owner": "Zoë"}}, "answer": {"status": "COMMITTED", "version": "2", "duplicate": false}, "state": {"fields": {"balance": "0", "owner": "Zoë"}}},
+        {"do": "command", "operation_id": "op-2", "command": {"case": "Withdraw", "fields": {"amount": "5"}}, "answer": {"status": "REFUSED", "version": "2", "reason": "not enough money", "duplicate": false}, "state": {"fields": {"balance": "0", "owner": "Zoë"}}},
+        {"do": "command", "operation_id": "op-3", "command": {"case": "Deposit", "fields": {"amount": "100"}}, "answer": {"status": "COMMITTED", "version": "3", "duplicate": false}, "state": {"fields": {"balance": "100", "owner": "Zoë"}}},
+        {"do": "command", "operation_id": "op-2", "command": {"case": "Withdraw", "fields": {"amount": "5"}}, "answer": {"status": "REFUSED", "version": "2", "reason": "not enough money", "duplicate": true}, "state": {"fields": {"balance": "100", "owner": "Zoë"}}},
+        {"do": "command", "operation_id": "op-4", "command": {"case": "Withdraw", "fields": {"amount": "30"}}, "answer": {"status": "COMMITTED", "version": "4", "duplicate": false}, "state": {"fields": {"balance": "70", "owner": "Zoë"}}},
+        {"do": "snapshot"},
+        {"do": "take", "epoch": "8", "event_type": "enum\nOpened{owner:string}\nDeposited{amount:int}\nWithdrawn{amount:int}\n", "replay_rules": "2222222222222222222222222222222222222222222222222222222222222222"},
+        {"do": "command", "operation_id": "op-4", "command": {"case": "Withdraw", "fields": {"amount": "30"}}, "answer": {"status": "COMMITTED", "version": "4", "duplicate": true}, "state": {"fields": {"balance": "70", "owner": "Zoë"}}},
+        {"do": "command", "operation_id": "op-4", "command": {"case": "Withdraw", "fields": {"amount": "31"}}, "answer": {"status": "CONFLICT"}, "state": {"fields": {"balance": "70", "owner": "Zoë"}}},
+        {"do": "command", "operation_id": "op-5", "command": {"case": "Deposit", "fields": {"amount": "9223372036854775807"}}, "answer": {"status": "FAULT", "reason": "E_INTEGER_OVERFLOW"}, "state": {"fields": {"balance": "70", "owner": "Zoë"}}},
+        {"do": "command", "operation_id": "op-6", "command": {"case": "Deposit", "fields": {"amount": "0"}}, "answer": {"status": "COMMITTED", "version": "4", "duplicate": false}, "state": {"fields": {"balance": "70", "owner": "Zoë"}}},
+        {"do": "command", "operation_id": "op-7", "command": {"case": "Withdraw", "fields": {"amount": "70"}}, "answer": {"status": "COMMITTED", "version": "5", "duplicate": false}, "state": {"fields": {"balance": "0", "owner": "Zoë"}}},
+        {"do": "delivered", "operation_id": "op-4", "position": "0", "effect_id": "f7213a940c4d4501d55017c47f6bf6d2d313c1ed97776cd79594ab68e648c706"},
+        {"do": "snapshot"}
+      ],
+      "rows": {
+        "streams": [
+          {"id": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "epoch": "8", "head": "5", "digest": {"blob": "947c44ed1de8cb3bae0e4845c847daee0219db5718326694f2958747a18a29d7"}}
+        ],
+        "events": [
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "sequence": "1", "epoch": "3", "operation": "op-1", "kind": "0", "schema": "1", "payload": {"blob": "656e756d0a4f70656e65647b6f776e65723a737472696e677d0a4465706f73697465647b616d6f756e743a696e747d0a57697468647261776e7b616d6f756e743a696e747d0a"}, "digest": {"blob": "51883cf4616e36d49dc959ed804c97b25085f1f4c80f9629dec4c0d443b395f6"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "sequence": "2", "epoch": "3", "operation": "op-1", "kind": "1", "schema": "1", "payload": {"blob": "000000045a6fc3ab"}, "digest": {"blob": "a23306a22dc180be4b34021737b9ea1a6c07f9fd4d6202ad690b9c2fe13bae53"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "sequence": "3", "epoch": "3", "operation": "op-3", "kind": "2", "schema": "1", "payload": {"blob": "0000000000000064"}, "digest": {"blob": "2d87a3f40554d55f69f4f740c5bc1579714bcb39329c71191bcd8e3c948a7716"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "sequence": "4", "epoch": "3", "operation": "op-4", "kind": "3", "schema": "1", "payload": {"blob": "000000000000001e"}, "digest": {"blob": "3c991c8b6b31e25d6bea03cf81910c112214bc64f901480e0b62177edf9d1e47"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "sequence": "5", "epoch": "8", "operation": "op-7", "kind": "3", "schema": "1", "payload": {"blob": "0000000000000046"}, "digest": {"blob": "947c44ed1de8cb3bae0e4845c847daee0219db5718326694f2958747a18a29d7"}}
+        ],
+        "operations": [
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "operation": "op-1", "request": {"blob": "17892b8afa0b0dc18a89609dea763f0a3484b6c0d5d6d53e73d0cf7d0d8e58d5"}, "head": "2", "events": "2", "reply": {"blob": "01"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "operation": "op-2", "request": {"blob": "b9ddb0ec22b01bac95aa7a5bcc941e63f0c152ded8d18c03d7ca65ae2b693126"}, "head": "2", "events": "0", "reply": {"blob": "02000000106e6f7420656e6f756768206d6f6e6579"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "operation": "op-3", "request": {"blob": "2ed657e09bbb527afdae33b5d7dd0472a798e489f5020211220a6692eacd474b"}, "head": "3", "events": "1", "reply": {"blob": "01"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "operation": "op-4", "request": {"blob": "c9e6c5492c946f51c032f03c5043643ef6887e63ecd0d6f753cad312d84f5e02"}, "head": "4", "events": "1", "reply": {"blob": "01"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "operation": "op-6", "request": {"blob": "9820ced4df2bbaac6d63e83a8da1f48361b10644b56ec25cc5bbe22888a09f70"}, "head": "4", "events": "0", "reply": {"blob": "01"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "operation": "op-7", "request": {"blob": "0fba112cc20153a56aa71b75fc0ba33d8b8cc6a569ee849ee83641a9de74c8eb"}, "head": "5", "events": "1", "reply": {"blob": "01"}}
+        ],
+        "outbox": [
+          {"entry": "1", "stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "operation": "op-4", "position": "0", "payload": {"blob": "0000002b7265636f72640a616d6f756e743a696e742c62616c616e63653a696e742c6f776e65723a737472696e670a000000000000001e0000000000000046000000045a6fc3ab"}, "delivered": "1"},
+          {"entry": "2", "stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "operation": "op-7", "position": "0", "payload": {"blob": "0000002b7265636f72640a616d6f756e743a696e742c62616c616e63653a696e742c6f776e65723a737472696e670a00000000000000460000000000000000000000045a6fc3ab"}, "delivered": "0"}
+        ],
+        "snapshots": [
+          {"stream": {"blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e74010000000a6163636f756e742d3432"}, "sequence": "5", "epoch": "8", "schema": "1", "state": {"blob": "2222222222222222222222222222222222222222222222222222222222222222b84fabdbd4b41d02df4ccbbde9980c9b604e6cc0a24f2aa98a56cede4dfb328c00000001566f77037208942bb237bc29ea13b4c3c6ae1c46f47e5cb079c0e2f4a292efc60000000000000000000000045a6fc3ab"}, "digest": {"blob": "99b50de962c5fd2a6ac8f333ef734f159b12597b6b392cb091aea0bfed246bf3"}}
+        ]
+      }
+    },
+    {
+      "name": "the event type gains a case, and an older program returns",
+      "stream": {"tenant": "tenant-a", "namespace": "demo.count", "actor_type": "Counter.total", "key": "counter-1"},
+      "stream_id": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31",
+      "state_type": "int",
+      "command_type": "int",
+      "steps": [
+        {"do": "take", "epoch": "1", "event_type": "enum\nAdded{amount:int}\n", "replay_rules": "1111111111111111111111111111111111111111111111111111111111111111"},
+        {"do": "command", "operation_id": "add-5", "command": "5", "answer": {"status": "COMMITTED", "version": "2", "duplicate": false}, "state": "5"},
+        {"do": "take", "epoch": "2", "event_type": "enum\nAdded{amount:int}\nReset{}\n", "replay_rules": "2222222222222222222222222222222222222222222222222222222222222222"},
+        {"do": "snapshot"},
+        {"do": "command", "operation_id": "add-6", "command": "6", "answer": {"status": "COMMITTED", "version": "4", "duplicate": false}, "state": "11"},
+        {"do": "take", "epoch": "3", "event_type": "enum\nAdded{amount:int}\n", "replay_rules": "1111111111111111111111111111111111111111111111111111111111111111"},
+        {"do": "command", "operation_id": "add-2", "command": "2", "answer": {"status": "COMMITTED", "version": "6", "duplicate": false}, "state": "13"},
+        {"do": "command", "operation_id": "add-3", "command": "3", "answer": {"status": "COMMITTED", "version": "7", "duplicate": false}, "state": "16"}
+      ],
+      "rows": {
+        "streams": [
+          {"id": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "epoch": "3", "head": "7", "digest": {"blob": "b575873d7c7da5425337b3d5edaccd30130ce2b6f85c73e4de2738010750a0ba"}}
+        ],
+        "events": [
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "sequence": "1", "epoch": "1", "operation": "add-5", "kind": "0", "schema": "1", "payload": {"blob": "656e756d0a41646465647b616d6f756e743a696e747d0a"}, "digest": {"blob": "040193994430ae4156e25e009fb6635d1a691f48e787033bfc316d57fb4ec8cd"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "sequence": "2", "epoch": "1", "operation": "add-5", "kind": "1", "schema": "1", "payload": {"blob": "0000000000000005"}, "digest": {"blob": "7d7c739e333465e8cd2e31f6b1f4c86b7c27835630199062fb766517f51a1de0"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "sequence": "3", "epoch": "2", "operation": "add-6", "kind": "0", "schema": "2", "payload": {"blob": "656e756d0a41646465647b616d6f756e743a696e747d0a52657365747b7d0a"}, "digest": {"blob": "821df49078074e3efd6821f847e402e3a8adb58341b86d46883a60b3d4f83171"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "sequence": "4", "epoch": "2", "operation": "add-6", "kind": "1", "schema": "2", "payload": {"blob": "0000000000000006"}, "digest": {"blob": "b64085c9adc43d1a186bff075e04a9db8d17e977e843d5d2363e9f57d17820a6"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "sequence": "5", "epoch": "3", "operation": "add-2", "kind": "0", "schema": "3", "payload": {"blob": "656e756d0a41646465647b616d6f756e743a696e747d0a"}, "digest": {"blob": "52353f1b91127da57ef26887735cf95431c2d5a83773ad97ba0a41d680d1d349"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "sequence": "6", "epoch": "3", "operation": "add-2", "kind": "1", "schema": "3", "payload": {"blob": "0000000000000002"}, "digest": {"blob": "f41acaeba84d6be3f2ced8e61353230cb075d7b93fd1d1da312bd1e89661e485"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "sequence": "7", "epoch": "3", "operation": "add-3", "kind": "1", "schema": "3", "payload": {"blob": "0000000000000003"}, "digest": {"blob": "b575873d7c7da5425337b3d5edaccd30130ce2b6f85c73e4de2738010750a0ba"}}
+        ],
+        "operations": [
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "operation": "add-5", "request": {"blob": "fd516f9c962e89a4ac1fba9d650185c4ec4ec821f9ed01293e170b8090fdc0fa"}, "head": "2", "events": "2", "reply": {"blob": "01"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "operation": "add-6", "request": {"blob": "cfed4f5f055b79bd77b878226518138dad29f8e96427015b448137204b492e0f"}, "head": "4", "events": "2", "reply": {"blob": "01"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "operation": "add-2", "request": {"blob": "50595f14a496e2d6d23d4bb57be606b6fe413a63d5d02e8496405100dc57d92d"}, "head": "6", "events": "2", "reply": {"blob": "01"}},
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "operation": "add-3", "request": {"blob": "2bc6e8bef71287e0db421dae897f457dfd2b271fb7cba18e0674d615606c86a3"}, "head": "7", "events": "1", "reply": {"blob": "01"}}
+        ],
+        "outbox": [],
+        "snapshots": [
+          {"stream": {"blob": "010000000874656e616e742d610000000a64656d6f2e636f756e740000000d436f756e7465722e746f74616c0100000009636f756e7465722d31"}, "sequence": "2", "epoch": "2", "schema": "1", "state": {"blob": "22222222222222222222222222222222222222222222222222222222222222226da88c34ba124c41f977db66a4fc5c1a951708d285c81bb0d47c3206f4c27ca800000001d7c4eec4ff6579ab2e82a5a1e9357fd02ac645818c373d7653b8a1d768d443fd0000000000000005"}, "digest": {"blob": "b2eaf6260547a502b9c0918e55fea16a17043ef0882ea2f1750e0d5bf3ef1056"}}
+        ]
+      }
+    }
+  ]
+}

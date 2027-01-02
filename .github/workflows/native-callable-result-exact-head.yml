@@ -1,29 +1,35 @@
 name: Exact-head native callable result guests
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   push:
     branches:
       - main
       - feat/closed-nullary-callable-native-20261129
     paths:
-      - 'src/**'
-      - 'tests/native_closed_nullary_callable.sh'
-      - 'tests/closed_scalar_llvm*'
-      - 'tests/gpu_typed_launch_ir_test.cpp'
-      - 'CMakeLists.txt'
-      - '.github/workflows/native-callable-result-exact-head.yml'
+      - tests/native_closed_nullary_callable.sh
+      - tests/closed_scalar_llvm*
+      - tests/gpu_typed_launch_ir_test.cpp
+      - .github/workflows/native-callable-result-exact-head.yml
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/native_closed_nullary_callable.sh'
-      - 'tests/closed_scalar_llvm*'
-      - 'tests/gpu_typed_launch_ir_test.cpp'
-      - 'CMakeLists.txt'
-      - '.github/workflows/native-callable-result-exact-head.yml'
+      - tests/native_closed_nullary_callable.sh
+      - tests/closed_scalar_llvm*
+      - tests/gpu_typed_launch_ir_test.cpp
+      - .github/workflows/native-callable-result-exact-head.yml
+  schedule:
+    - cron: 3 2 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-callable-result-exact-head-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   native-callable:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -39,20 +45,34 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           printf 'ATTO_NATIVE_CALLABLE_HEAD=%s\n' "$(git rev-parse HEAD)"
-          printf 'ATTO_NATIVE_CALLABLE_TREE=%s\n' "$(git rev-parse HEAD^{tree})"
+          printf 'ATTO_NATIVE_CALLABLE_TREE=%s\n' "$(git rev-parse 'HEAD^{tree}')"
       - name: Install native build dependencies
         run: |
+          set -euo pipefail
+          # Ubuntu's default Clang and CMake's first LLVM package may differ.
+          # Select one LLVM major explicitly for IR production and native linking.
           sudo apt-get update
-          sudo apt-get install -y cmake clang llvm-dev
-          clang --version
+          sudo apt-get install -y --no-install-recommends cmake clang-22 llvm-22-dev
+          llvm_config="$(command -v llvm-config-22)"
+          llvm_version="$("$llvm_config" --version)"
+          llvm_clang="$("$llvm_config" --bindir)/clang"
+          test -x "$llvm_clang"
+          clang_version="$("$llvm_clang" -dumpversion)"
+          test "${llvm_version%%.*}" = 22
+          test "${clang_version%%.*}" = "${llvm_version%%.*}"
+          "$llvm_clang" --version
           c++ --version
-          llvm-config --version
+          "$llvm_config" --version
           node --version
+          printf 'ATTO_CALLABLE_LLVM_DIR=%s\n' "$("$llvm_config" --cmakedir)" >> "$GITHUB_ENV"
+          printf 'ATTO_CALLABLE_CLANG=%s\n' "$llvm_clang" >> "$GITHUB_ENV"
       - name: Configure and build compiler and strict GPU host test
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          set -euo pipefail
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DLLVM_DIR="$ATTO_CALLABLE_LLVM_DIR" -DORE_CLANG="$ATTO_CALLABLE_CLANG"
           cmake --build build --parallel 2 --target oreslang-llvmc oreslang-native-gpu-typed-launch-ir-test
       - name: Execute existing GPU host assertions with strict warnings retained
         run: ./build/oreslang-native-gpu-typed-launch-ir-test
       - name: Execute actual compiler IR and linked native guests at O0 and O2
-        run: bash tests/native_closed_nullary_callable.sh ./build/oreslang-llvmc "$(command -v clang)"
+        run: bash tests/native_closed_nullary_callable.sh ./build/oreslang-llvmc "$ATTO_CALLABLE_CLANG"

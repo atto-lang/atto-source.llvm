@@ -1,0 +1,396 @@
+//! Translation validation for `Integer.rem` and `Integer.mod`: reads the LLVM IR
+//! of one function, rejects anything but the exact shape it knows, and has Z3
+//! prove that shape right. Trusts LLVM's meaning and range of `srem`.
+//!
+//!   remainder_proof check REPRESENTATIVE.ll               the checker itself: mutants and bad IR
+//!   remainder_proof prove EMITTED.ll REM_SYMBOL MOD_SYMBOL what the compiler emitted
+//!   remainder_proof smt   INPUT.ll SYMBOL rem|mod          print the queries
+//!
+//! `$Z3` names the solver (default: z3).
+use std::collections::HashMap;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+const MAX_IR: usize = 262_144;
+const MAX_EXPR: usize = 16_384;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Op {
+    Rem,
+    Mod,
+}
+
+impl Op {
+    /// Obligations that must be unsat; three reachability checks follow, all sat.
+    fn obligations(self) -> usize {
+        if self == Op::Rem { 4 } else { 6 }
+    }
+}
+
+type Res<T> = Result<T, String>;
+
+fn require(ok: bool, what: &str) -> Res<()> {
+    if ok { Ok(()) } else { Err(format!("unsupported remainder/modulo IR: {what}")) }
+}
+
+fn is_ident(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"-$._".contains(&c))
+}
+
+/// `%name`, without quotes.
+fn local(s: &str) -> Res<&str> {
+    let name = s.strip_prefix('%').unwrap_or("");
+    require(is_ident(name), "local name")?;
+    Ok(name)
+}
+
+/// Words of an instruction; a comma is a word of its own.
+fn words(line: &str) -> Vec<&str> {
+    line.split_whitespace()
+        .flat_map(|w| match w.strip_suffix(',') {
+            Some(head) => vec![head, ","],
+            None => vec![w],
+        })
+        .collect()
+}
+
+struct Block<'a> {
+    label: &'a str,
+    code: Vec<Vec<&'a str>>,
+}
+
+struct Function<'a> {
+    args: [&'a str; 2],
+    blocks: Vec<Block<'a>>,
+}
+
+/// Finds `define [internal ]i64 @name(i64 %x, i64 %y) {`, with no attributes.
+fn function<'a>(ir: &'a str, name: &str) -> Res<Function<'a>> {
+    require(ir.len() <= MAX_IR && is_ident(name), "size or symbol")?;
+    let symbol = format!("@{name}(");
+    let mut headers = ir.lines().enumerate()
+        .filter(|(_, l)| l.starts_with("define ") && l.contains(&symbol));
+    let (at, header) = headers.next().ok_or(format!("no function @{name}"))?;
+    require(headers.next().is_none(), "symbol defined twice")?;
+    let rest = header.strip_prefix("define ").unwrap();
+    let args = rest.strip_prefix("internal ").unwrap_or(rest)
+        .strip_prefix("i64 ").and_then(|r| r.strip_prefix(&symbol))
+        .and_then(|r| r.strip_suffix(") {")).ok_or("unsupported function header")?;
+    let args = match words(args)[..] {
+        ["i64", a, ",", "i64", b] => [local(a)?, local(b)?],
+        _ => return Err("unsupported parameters".into()),
+    };
+    require(args[0] != args[1], "parameter names")?;
+
+    let mut blocks: Vec<Block> = Vec::new();
+    for line in ir.lines().skip(at + 1) {
+        if line == "}" {
+            return Ok(Function { args, blocks });
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if !line.starts_with(' ') {
+            let (label, comment) = line.split_once(':').ok_or("unsupported line")?;
+            require(is_ident(label), "label")?;
+            require(comment.is_empty() || comment.trim_start().starts_with("; preds = "), "label line")?;
+            require(blocks.iter().all(|b| b.label != label), "label used twice")?;
+            blocks.push(Block { label, code: Vec::new() });
+            continue;
+        }
+        // No metadata, comments or quoted names inside a block.
+        require(!line.contains(['!', ';', '"']), "instruction text")?;
+        blocks.last_mut().ok_or("instruction before the first label")?.code.push(words(line));
+    }
+    Err("function has no end".into())
+}
+
+#[derive(Clone)]
+enum Value {
+    Int(String),
+    Bool(String),
+    /// A stack slot and what was stored in it, once.
+    Slot(Option<String>),
+}
+
+#[derive(Default)]
+struct Scope<'a>(HashMap<&'a str, Value>);
+
+impl<'a> Scope<'a> {
+    fn define(&mut self, name: &'a str, value: Value) -> Res<()> {
+        require(self.0.insert(local(name)?, value).is_none(), "name defined twice")
+    }
+
+    fn int(&self, word: &str) -> Res<String> {
+        if word.starts_with('%') {
+            return match self.0.get(local(word)?) {
+                Some(Value::Int(e)) => Ok(e.clone()),
+                _ => Err(format!("{word} is not a known i64")),
+            };
+        }
+        // `undef` and `poison` end here too.
+        let n: i64 = word.parse().map_err(|_| format!("unsupported constant {word}"))?;
+        Ok(format!("(_ bv{} 64)", n as u64))
+    }
+
+    fn bool(&self, word: &str) -> Res<String> {
+        match self.0.get(local(word)?) {
+            Some(Value::Bool(e)) => Ok(e.clone()),
+            _ => Err(format!("{word} is not a known i1")),
+        }
+    }
+
+    fn step(&mut self, code: &[&'a str], entry: bool) -> Res<()> {
+        let value = match *code {
+            [_, "=", "alloca", "i64", ",", "align", "8"] if entry => Value::Slot(None),
+            ["store", "i64", v, ",", "ptr", slot, ",", "align", "4" | "8"] if entry => {
+                let stored = self.int(v)?;
+                return match self.0.get_mut(local(slot)?) {
+                    Some(Value::Slot(held @ None)) => {
+                        *held = Some(stored);
+                        Ok(())
+                    }
+                    _ => Err("store to something else than a fresh slot".into()),
+                };
+            }
+            [_, "=", "load", "i64", ",", "ptr", slot, ",", "align", "4" | "8"] if entry => {
+                match self.0.get(local(slot)?) {
+                    Some(Value::Slot(Some(held))) => Value::Int(held.clone()),
+                    _ => return Err("load from something else than a stored slot".into()),
+                }
+            }
+            [_, "=", "icmp", test, "i64", x, ",", y] => {
+                let op = match test {
+                    "eq" => "=",
+                    "slt" => "bvslt",
+                    "sgt" => "bvsgt",
+                    _ => return Err(format!("unsupported comparison {test}")),
+                };
+                Value::Bool(expr(op, &[self.int(x)?, self.int(y)?])?)
+            }
+            [_, "=", op @ ("and" | "or"), "i1", x, ",", y] => {
+                Value::Bool(expr(op, &[self.bool(x)?, self.bool(y)?])?)
+            }
+            [_, "=", "select", "i1", c, ",", "i64", x, ",", "i64", y] => {
+                Value::Int(expr("ite", &[self.bool(c)?, self.int(x)?, self.int(y)?])?)
+            }
+            // Exactly this: `add nsw` and the like can give poison.
+            [_, "=", op @ ("add" | "sub"), "i64", x, ",", y] if !entry => {
+                Value::Int(expr(if op == "add" { "bvadd" } else { "bvsub" }, &[self.int(x)?, self.int(y)?])?)
+            }
+            _ => return Err(format!("unsupported instruction: {}", code.join(" "))),
+        };
+        self.define(code[0], value)
+    }
+}
+
+fn expr(op: &str, parts: &[String]) -> Res<String> {
+    let text = format!("({op} {})", parts.join(" "));
+    require(text.len() <= MAX_EXPR, "expression size")?;
+    Ok(text)
+}
+
+/// The queries for one function, or why its IR is not the shape that they cover.
+fn queries(ir: &str, name: &str, op: Op) -> Res<String> {
+    let f = function(ir, name)?;
+    let trap = |l: &&str| l.starts_with("declare ") && l.contains("@llvm.trap(");
+    let declared: Vec<&str> = ir.lines().filter(trap).collect();
+    require(declared.len() == 1, "declaration of llvm.trap")?;
+    let attributes = declared[0].strip_prefix("declare void @llvm.trap()").ok_or("type of llvm.trap")?;
+    require(attributes.is_empty() || attributes.strip_prefix(" #")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())), "llvm.trap")?;
+
+    let [entry, left, right] = &f.blocks[..] else { return Err("expected three blocks".into()) };
+    let mut scope = Scope::default();
+    for (arg, symbol) in f.args.into_iter().zip(["a", "b"]) {
+        scope.0.insert(arg, Value::Int(symbol.into()));
+    }
+    require((1..=32).contains(&entry.code.len()), "entry size")?;
+    let (branch, before) = entry.code.split_last().unwrap();
+    for code in before {
+        scope.step(code, true)?;
+    }
+    let ["br", "i1", c, ",", "label", yes, ",", "label", no] = branch[..] else {
+        return Err("entry does not end in a conditional branch".into());
+    };
+    let guard = scope.bool(c)?;
+    let (bad, good) = match (local(yes)?, local(no)?) {
+        (y, n) if y == left.label && n == right.label => (left, right),
+        (y, n) if y == right.label && n == left.label => (right, left),
+        _ => return Err("branch targets".into()),
+    };
+    require(bad.code == [vec!["call", "void", "@llvm.trap()"], vec!["unreachable"]], "trap block")?;
+
+    require((2..=24).contains(&good.code.len()), "result block size")?;
+    let (last, body) = good.code.split_last().unwrap();
+    let mut srem: Option<(&str, String)> = None;
+    for code in body {
+        if let [name, "=", "srem", "i64", x, ",", y] = code[..] {
+            require(srem.is_none() && scope.int(x)? == "a", "srem")?;
+            srem = Some((name, scope.int(y)?));
+            scope.define(name, Value::Int("r".into()))?;
+        } else {
+            scope.step(code, false)?;
+        }
+    }
+    // Read before `r` exists, so the divisor cannot depend on the result.
+    let (remainder, divisor) = srem.ok_or("no srem")?;
+    let ["ret", "i64", result] = last[..] else { return Err("no i64 result".into()) };
+    require(op == Op::Mod || result == remainder, "result is not the remainder")?;
+    let output = scope.int(result)?;
+
+    let mut text = format!("(set-logic QF_BV)
+(set-option :timeout 10000)
+(declare-const a (_ BitVec 64))
+(declare-const b (_ BitVec 64))
+(declare-const r (_ BitVec 64))
+(define-fun z () (_ BitVec 64) (_ bv0 64))
+(define-fun one () (_ BitVec 64) (_ bv1 64))
+(define-fun negone () (_ BitVec 64) (_ bv18446744073709551615 64))
+(define-fun guard () Bool {guard})
+(define-fun divisor () (_ BitVec 64) {divisor})
+(define-fun output () (_ BitVec 64) {output})
+");
+    text += "(push) (assert (not (= guard (= b z)))) (check-sat) (pop)
+(push) (assert (not guard)) (assert (or (= divisor z) (and (= a (_ bv9223372036854775808 64)) (= divisor negone)))) (check-sat) (pop)
+(push) (assert (not guard)) (assert (not (= b negone))) (assert (not (= divisor b))) (check-sat) (pop)
+(push) (assert (not guard)) (assert (= b negone)) (assert (not (= divisor one))) (check-sat) (pop)
+";
+    if op == Op::Mod {
+        // In 65 bits, where neither |b| nor the correction can overflow.
+        text += "(define-fun bw () (_ BitVec 65) ((_ sign_extend 1) b))
+(define-fun rw () (_ BitVec 65) ((_ sign_extend 1) r))
+(define-fun zw () (_ BitVec 65) (_ bv0 65))
+(define-fun mag () (_ BitVec 65) (ite (bvslt bw zw) (bvneg bw) bw))
+(define-fun reference () (_ BitVec 65) (ite (bvslt rw zw) (bvadd rw mag) rw))
+(define-fun admitted () Bool (and (not (= b z)) (bvslt rw mag) (bvsgt rw (bvneg mag))))
+(push) (assert admitted) (assert (not (= ((_ sign_extend 1) output) reference))) (check-sat) (pop)
+(push) (assert admitted) (assert (not (and (bvsge ((_ sign_extend 1) output) zw) (bvslt ((_ sign_extend 1) output) mag)))) (check-sat) (pop)
+";
+    }
+    text += "(push) (assert guard) (check-sat) (pop)
+(push) (assert (not guard)) (assert (= b negone)) (check-sat) (pop)
+(push) (assert (not guard)) (assert (not (= b negone))) (check-sat) (pop)
+";
+    Ok(text)
+}
+
+/// One answer per query: true for sat. `unknown`, an error or extra output fails.
+fn solve(text: &str, op: Op) -> Res<Vec<bool>> {
+    let z3 = std::env::var("Z3").unwrap_or("z3".into());
+    let mut child = Command::new(&z3).args(["-in", "-smt2", "-T:60"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("{z3}: {e}"))?;
+    // Dropped at the end of the statement, which closes the solver's input.
+    let sent = child.stdin.take().unwrap().write_all(text.as_bytes());
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    if sent.is_err() || !out.status.success() || !out.stderr.is_empty() {
+        return Err(format!("solver failed: {} {said}", out.status));
+    }
+    let answers: Vec<bool> = said.lines().map(|l| match l {
+        "sat" => Ok(true),
+        "unsat" => Ok(false),
+        _ => Err(format!("solver said {l}")),
+    }).collect::<Res<_>>()?;
+    if answers.len() != op.obligations() + 3 {
+        return Err(format!("{} solver answers", answers.len()));
+    }
+    Ok(answers)
+}
+
+fn prove(label: &str, ir: &str, symbol: &str, op: Op) -> Res<()> {
+    let answers = solve(&queries(ir, symbol, op).map_err(|e| format!("{label}: {e}"))?, op)?;
+    let n = op.obligations();
+    if answers[..n].contains(&true) || answers[n..].contains(&false) {
+        return Err(format!("{label}: proof failed, sat = {answers:?}"));
+    }
+    println!("PROVED {label}: {n} obligations, 3 reachability checks");
+    Ok(())
+}
+
+/// Proves the representative function, then that wrong code is found out: by the
+/// solver where the shape is allowed, by the reader where it is not.
+fn check(base: &str) -> Res<()> {
+    let edit = |from: &str, to: &str| -> Res<String> {
+        if base.contains(from) { Ok(base.replace(from, to)) } else { Err(format!("nothing to edit: {from}")) }
+    };
+    let cut = base.find("  %neg =").ok_or("no correction in the representative IR")?;
+    let rem = format!("{}  ret i64 %rem\n}}\n", &base[..cut]);
+    prove("representative mod", base, "modulo", Op::Mod)?;
+    prove("representative rem", &rem, "modulo", Op::Rem)?;
+
+    let wrong = [
+        ("zero guard", "icmp eq i64 %y, 0", "icmp eq i64 %y, 1"),
+        ("replacement of -1", "i64 1, i64 %y", "i64 -1, i64 %y"),
+        ("divisor", "i64 1, i64 %y", "i64 1, i64 1"),
+        ("correction", "i64 %add, i64 %sub", "i64 %add, i64 %add"),
+        ("result", "ret i64 %result", "ret i64 %rem"),
+    ];
+    for (label, from, to) in wrong {
+        let answers = solve(&queries(&edit(from, to)?, "modulo", Op::Mod)?, Op::Mod)?;
+        if !answers[..6].contains(&true) || answers[6..].contains(&false) {
+            return Err(format!("wrong {label} was not found: sat = {answers:?}"));
+        }
+        println!("FOUND wrong {label}");
+    }
+
+    let refused = [
+        ("unsigned", "srem i64", "urem i64"),
+        ("wrong numerator", "srem i64 %x", "srem i64 %y"),
+        ("poison flag", "add i64 %rem", "add nsw i64 %rem"),
+        ("overaligned load", "load i64, ptr %a.slot, align 4", "load i64, ptr %a.slot, align 16"),
+        ("volatile load", "load i64, ptr %a.slot", "load volatile i64, ptr %a.slot"),
+        ("quoted name", "%rem", "%\"quoted rem\""),
+        ("swapped branch", "label %trap, label %ok", "label %ok, label %trap"),
+        ("poison operand", "i64 1, i64 %y", "i64 poison, i64 %y"),
+        ("constant out of range", "icmp eq i64 %y, 0", "icmp eq i64 %y, 18446744073709551616"),
+        ("unknown name", "i64 %add, i64 %sub", "i64 %add, i64 %gone"),
+        ("name defined twice", "%sub = sub", "%add = sub"),
+        ("i1 as i64", "ret i64 %result", "ret i64 %pos"),
+        ("load before store", "  store i64 %a, ptr %a.slot, align 4\n", ""),
+        ("second store", "  %x = load", "  store i64 %b, ptr %a.slot, align 4\n  %x = load"),
+        ("second srem", "  %neg =", "  %again = srem i64 %x, %safe\n  %neg ="),
+        ("other call", "call void @llvm.trap()", "call void @exit()"),
+        ("returning trap block", "  unreachable", "  ret i64 0"),
+        ("fourth block", "  ret i64 %result\n", "  ret i64 %result\nextra:\n  unreachable\n"),
+        ("parameter attribute", "(i64 %a,", "(i64 noundef %a,"),
+        ("function attribute", "i64 %b) {", "i64 %b) #0 {"),
+        ("metadata", "%sub = sub i64 %rem, %y", "%sub = sub i64 %rem, %y, !x !0"),
+        ("no trap declaration", "declare void @llvm.trap()\n", ""),
+        ("symbol defined twice", "declare void", "define i64 @modulo(i64 %a, i64 %b) {\n}\ndeclare void"),
+        ("no end", "\n}", "\n"),
+    ];
+    for (label, from, to) in refused {
+        match queries(&edit(from, to)?, "modulo", Op::Mod) {
+            Ok(_) => return Err(format!("accepted: {label}")),
+            Err(why) => println!("REFUSED {label}: {why}"),
+        }
+    }
+    if queries(base, "modulo", Op::Rem).is_ok() || queries(base, "modul", Op::Mod).is_ok() {
+        return Err("accepted the wrong operation or symbol".into());
+    }
+    println!("REMAINDER_CHECKER_PASS proved=2 wrong_found={} refused={}", wrong.len(), refused.len() + 2);
+    Ok(())
+}
+
+fn main() -> Res<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let read = |path: &str| std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
+    match args[..] {
+        ["check", path] => check(&read(path)?),
+        ["prove", path, rem, modulo] => {
+            let ir = read(path)?;
+            prove("emitted rem", &ir, rem, Op::Rem)?;
+            prove("emitted mod", &ir, modulo, Op::Mod)?;
+            println!("COMPILER_EMITTED_REM_MOD_IR_PROVED");
+            Ok(())
+        }
+        ["smt", path, symbol, op @ ("rem" | "mod")] => {
+            print!("{}", queries(&read(path)?, symbol, if op == "rem" { Op::Rem } else { Op::Mod })?);
+            Ok(())
+        }
+        _ => Err("usage: remainder_proof check FILE | prove FILE REM MOD | smt FILE SYMBOL rem|mod".into()),
+    }
+}

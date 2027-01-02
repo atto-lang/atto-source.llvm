@@ -63,6 +63,10 @@ fn field_name(tokens: &[Token], at: usize, binder: &str) -> Option<String> {
     }
 }
 
+fn guard(write: bool, binder: &str) -> Result<Vec<Token>, String> {
+    crate::actor_init::state_guard(write, binder).map_err(|e| e.to_string())
+}
+
 /// Authenticate the concrete nominal actor field before erasing the binder.
 fn require_state_field(owner: &ActorDecl, name: &str, write: bool) -> Result<(), String> {
     let field = owner.fields.iter().find(|field| field.name == name)
@@ -77,8 +81,10 @@ fn require_state_field(owner: &ActorDecl, name: &str, write: bool) -> Result<(),
 }
 
 /// Single field read or single assignment under an already validated critical
-/// callback. A receiver's guarded read/write is executed only on its own
-/// mailbox worker. There are no exposed state references or suspension points.
+/// callback. It is passed on as a `handle_state` guard, the only way the typed
+/// checker lets an actor reach its fields. A receiver's guarded read/write is
+/// executed only on its own mailbox worker. There are no exposed state
+/// references or suspension points.
 fn lower_callback(tokens: &[Token], open: usize, end: usize,
     params: &[String], owner: &ActorDecl, mutable_receiver: bool) -> Result<(Vec<Token>, usize), String> {
     let close = enclosing_paren(tokens, open, end)?;
@@ -114,8 +120,10 @@ fn lower_callback(tokens: &[Token], open: usize, end: usize,
         let field = field_name(tokens, start, binder)
             .ok_or_else(|| error("E_SEALED", "critical-read requires s.field"))?;
         require_state_field(owner, &field, false)?;
-        return Ok((vec![t(Tok::Ident("self".into()),pos),
-                        t(Tok::Dot,pos),t(Tok::Ident(field),pos)],close+1));
+        let mut out = guard(write, binder)?;
+        out.extend([t(Tok::Ident(binder.into()),pos), t(Tok::Dot,pos),
+                    t(Tok::Ident(field),pos), t(Tok::RParen,pos)]);
+        return Ok((out,close+1));
     }
 
     // Exactly one assignment in a braced critical-write callback.
@@ -137,8 +145,9 @@ fn lower_callback(tokens: &[Token], open: usize, end: usize,
     if rhs >= rhs_end {
         return Err(error("E_UNSUPPORTED_CRITICAL", "empty critical-write RHS"));
     }
-    let mut out = vec![t(Tok::Ident("self".into()),pos),t(Tok::Dot,pos),
-                       t(Tok::Ident(field),pos),t(Tok::Assign,pos)];
+    let mut out = guard(write, binder)?;
+    out.extend([t(Tok::LBrace,pos), t(Tok::Ident(binder.into()),pos), t(Tok::Dot,pos),
+                t(Tok::Ident(field),pos), t(Tok::Assign,pos)]);
     let mut i = rhs;
     while i < rhs_end {
         if let Some(member) = field_name(tokens,i,binder) {
@@ -146,7 +155,7 @@ fn lower_callback(tokens: &[Token], open: usize, end: usize,
             if matches!(tokens.get(i+3).map(|x| &x.tok), Some(Tok::LParen)) {
                 return Err(error("E_UNSUPPORTED_CRITICAL", "protected field projection cannot be invoked"));
             }
-            out.push(t(Tok::Ident("self".into()),tokens[i].pos));
+            out.push(t(Tok::Ident(binder.into()),tokens[i].pos));
             out.push(t(Tok::Dot,tokens[i].pos));
             out.push(t(Tok::Ident(member),tokens[i].pos));
             i+=3;
@@ -169,7 +178,7 @@ fn lower_callback(tokens: &[Token], open: usize, end: usize,
         out.push(tokens[i].clone());
         i+=1;
     }
-    out.push(t(Tok::Semi,pos));
+    out.extend([t(Tok::Semi,pos), t(Tok::RBrace,pos), t(Tok::RParen,pos), t(Tok::Semi,pos)]);
     // Write callbacks are statements. Do not accidentally accept a callback
     // as an expression or silently create a stray second semicolon.
     if !matches!(tokens.get(close+1).map(|x| &x.tok), Some(Tok::Semi)) {

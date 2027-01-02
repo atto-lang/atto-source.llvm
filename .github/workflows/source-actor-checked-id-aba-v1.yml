@@ -11,6 +11,7 @@ on:
       - 'tests/fixtures/source-actor-checked-id-v1/**'
       - 'scripts/test-source-actor-checked-id-aba-v1.sh'
       - 'scripts/test-source-actor-checked-id-guest-v1.sh'
+      - 'scripts/audit_no_gc_ir.rs'
       - '.github/workflows/source-actor-checked-id-aba-v1.yml'
   push:
     paths:
@@ -23,10 +24,16 @@ on:
       - 'tests/fixtures/source-actor-checked-id-v1/**'
       - 'scripts/test-source-actor-checked-id-aba-v1.sh'
       - 'scripts/test-source-actor-checked-id-guest-v1.sh'
+      - 'scripts/audit_no_gc_ir.rs'
       - '.github/workflows/source-actor-checked-id-aba-v1.yml'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: source-actor-checked-id-aba-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   exact-head-real-actor-allocator-aba-asan-ubsan:
     runs-on: ubuntu-24.04
@@ -42,7 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-19
+          sudo apt-get install -y --no-install-recommends clang-19 libclang-rt-19-dev
       - name: Verify exact head and execute actual source actor 127-address reuse
         shell: bash
         env:
@@ -78,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-19 llvm-19-dev cmake ninja-build binutils
+          sudo apt-get install -y --no-install-recommends clang-19 libclang-rt-19-dev llvm-19-dev cmake ninja-build binutils
       - name: Build exact-head LLVM native compiler and Rust IR GC auditor
         shell: bash
         run: |
@@ -105,9 +112,9 @@ jobs:
           bash -n scripts/test-source-actor-checked-id-guest-v1.sh
           bash scripts/test-source-actor-checked-id-guest-v1.sh |
             tee "$RUNNER_TEMP/source-actor-checked-id-guest.txt"
-          grep -Fqx "SOURCE_ACTOR_CHECKED_GUEST_MATRIX_EXECUTED|head=$EXPECTED_HEAD|O0_O2=1|native_runs=32|compiled_cases=8|negative_rejections=4|ready_done_id_callbacks=2_PER_OPT|legacy_pointer_calls=0|linked_zero_gc=NOT_CERTIFIED" \
+          grep -Fqx "SOURCE_ACTOR_CHECKED_GUEST_MATRIX_EXECUTED|head=$EXPECTED_HEAD|O0_O2=1|native_runs=40|compiled_cases=10|negative_rejections=4|ready_done_id_callbacks=2_PER_OPT|legacy_pointer_calls=0|linked_zero_gc=NOT_CERTIFIED" \
             "$RUNNER_TEMP/source-actor-checked-id-guest.txt"
-          test "$(grep -c '^SOURCE_ACTOR_CHECKED_GUEST_EXECUTED|' "$RUNNER_TEMP/source-actor-checked-id-guest.txt")" = 8
+          test "$(grep -c '^SOURCE_ACTOR_CHECKED_GUEST_EXECUTED|' "$RUNNER_TEMP/source-actor-checked-id-guest.txt")" = 10
       - name: Full historical source actor physical-lifecycle regression under native sanitizers
         shell: bash
         env:

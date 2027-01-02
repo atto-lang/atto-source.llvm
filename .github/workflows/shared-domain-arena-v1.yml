@@ -17,6 +17,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: shared-domain-arena-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   source-free-shared-domain:
     runs-on: ubuntu-24.04
@@ -35,9 +40,9 @@ jobs:
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
           test -n "$(git rev-parse 'HEAD^{tree}')"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object contracts/v1/SHARED_DOMAIN_ARENAS_V1.md)" = "faed3d896ca66b1293b0e23b24b20b5038676a6c"
+          test "$(git hash-object contracts/v1/SHARED_DOMAIN_ARENAS_V1.md)" = "be5fc24a85c01e22c3f218266633b84feb43e8e5"
           test "$(git hash-object contracts/v1/shared_domain_arena_v1.json)" = "84594bc0e3e905b0950ac8728997138d66c44b50"
-          test "$(git hash-object scripts/verify_shared_domain_arena_v1.py)" = "ca3f190d1ed89c0800371e226bcf909ce56621bd"
+          test "$(git hash-object scripts/verify_shared_domain_arena_v1.py)" = "c446a7b58324b049828f379351eecc79cf159c4d"
           test "$(git hash-object scripts/test_shared_domain_arena_v1.py)" = "2f7152411d7ee3da51da76b7cd703ba90ab96fe8"
       - name: Execute 49 adversarial shared-domain checks in three rounds
         shell: bash

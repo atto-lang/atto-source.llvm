@@ -2,6 +2,17 @@
 
 # atto-source.llvm
 
+## Guest execution requirements
+
+[Atto execution policy](https://github.com/atto-lang/atto-spec/pull/951) requires **full guest AOT** even during development and debugging. OresVM dispatches compiled entries. No Atto interpreter, first-use compilation or fallback is permitted. Reject unsupported paths before emitting executable code.
+
+JIT may only optimize existing compiled paths or instrument authorized side effects such as logs and traces. Sealed images forbid both forms of JIT. Test the same artifact with JIT disabled first. Compare results, errors, application effects and cleanup after enabling and removing optional probes. Qualify guest and process zero-GC separately.
+
+**Dependency linkage and call dispatch are independent.** Static linkage includes a dependency in the image. Dynamic linkage binds an authenticated, ABI-compatible precompiled module before its initializers run. Either can use a fixed call target or select among admitted compiled targets at runtime. For example, a shared library can export one fixed function, and a static executable can use a vtable. Mixed linkage chooses per dependency. Sealed builds require static guest linkage but still permit closed dynamic dispatch. Neither choice authorizes runtime compilation or live rebinding. Only actors may upgrade under the separate generation protocol. See [package linkage](https://github.com/atto-lang/atto-spec/blob/main/language/package-linkage-profiles-v1.md).
+
+Link a runnable native image with every reachable actor, resume and drop entry. Exercise cold paths with LLVM tools unavailable. A relocatable object alone is insufficient.
+
+
 LLVM-based AttoLang compiler and native runtime for high-performance and real-time systems.
 
 ## Native backend design role
@@ -21,6 +32,12 @@ Forge is the opinionated adaptive production backend; Cranelift is the rapid-com
 - Require exact-head positive and negative guest receipts, named toolchains and targets, nonzero executed steps, and separately identified host/model tests. A bounded model check is not an unbounded implementation proof.
 
 **Roadmap, not current feature support:** these priorities describe the intended architecture, not implemented APIs, measured performance rankings, or certified parity. The existing implementation and evidence sections below remain authoritative about present scope.
+
+## iPhone and Android
+
+**Planned, not working yet.** This is the compiler chosen for both iPhone and Android. Atto code and actors will compile ahead of time to a native library, and a thin Swift or Kotlin app will draw the screens and call into it. Today the Android target accepts only simple integer functions, and there is no iOS target.
+
+The first step is one small actor program on an iPhone simulator and an Android emulator. See the [full plan](https://github.com/atto-lang/atto-platform.mobile/blob/main/docs/IPHONE_ANDROID_PLAN.md).
 
 ## Naming and specification migration
 
@@ -59,6 +76,19 @@ This README describes the repository's intended responsibilities. Feature suppor
 - [Platform conformance](https://github.com/atto-lang/atto-platform-conformance)
 - [Commercial infrastructure](https://github.com/atto-co)
 
+## LLVM ORC JIT (opt-in compiled execution)
+
+`oreslang-llvmc --jit path/to/program.ores` executes the existing
+compiler-generated, verified **host** IR through LLVM ORC LLJIT and returns
+the generated native `main()` status. Default `oreslang-llvmc` still emits IR,
+and `scripts/compile-aot.sh` still produces a separate AOT executable.
+This is **not** Truffle-style self-profiling/tiered compilation, a safe
+untrusted-actor isolate, async lowering or Java/GraalVM behavioral parity.
+Unsupported dependencies and non-host modes fail closed.
+
+See [trusted ORC JIT execution contract](docs/ORC_JIT_HOST_SOURCE.md)
+and the `native_orc_jit_compiled_source` CTest execution gate.
+
 ## Repository ownership and contribution routing
 
 **Belongs here:** LLVM frontend/lowering, native code generation, ownership and borrow checks, tenant/actor heap and stack ABI, native toolchains and sanitizer-backed execution.
@@ -75,7 +105,7 @@ AttoLang is the canonical project identity. Use `.atto` source, `atto-*` package
 
 **Authoritative Rust language frontend and Rust-to-Wasm code generation:** [`atto-source.rs`](https://github.com/atto-lang/atto-source.rs). **WebAssembly execution and Workers:** [`atto-runtime.wasm`](https://github.com/atto-lang/atto-runtime.wasm). **Native C++/LLVM backend:** this repository.
 
-The `frontend/` directory below is a **frozen legacy 16-blob copy** of a 2026-11-14 Rust compiler snapshot, not a second supported source-to-Wasm compiler. It is retained only while the original Rust LLVM AOT bootstrap is transferred to the canonical Rust repository in [draft #468](https://github.com/atto-lang/atto-source.rs/pull/468). The Rust LLVM AOT emitter, target linker and actor runtime have been copied there with their original Git blob SHAs; compilation against the newer canonical frontend is **NOT_EXECUTED**. The legacy copy must not receive new syntax/parser/type-check changes. Run `bash ci/assert_legacy_frontend_frozen.sh` to verify its exact blobs.
+The `frontend/` directory below started as a copy of a 2026-11-14 Rust compiler snapshot. It is not a second supported source-to-Wasm compiler. It is retained only while the original Rust LLVM AOT bootstrap is transferred to the canonical Rust repository in [draft #468](https://github.com/atto-lang/atto-source.rs/pull/468). The Rust LLVM AOT emitter, target linker and actor runtime have been copied there with their original Git blob SHAs; compilation against the newer canonical frontend is **NOT_EXECUTED**. The copy is no longer frozen: it receives language changes, and CI does not compare it with the original snapshot.
 
 The subsequent cleanup must remove `frontend/` and obsolete Rust LLVM bootstrap entrypoints here **only after** source-local compiler and native guest tests pass and all workflow/script consumers are reconciled. The independent C++/LLVM compiler and its native security checks are retained. No private-source export or new CI permission is authorized.
 
@@ -252,7 +282,8 @@ cargo run -q --manifest-path "$T" -- --compiler . check --upstream ../atto-commo
 cargo run -q --manifest-path "$T" -- --compiler . ratio --list 20   # shared fraction and largest local files
 ```
 
-Pinned at atto-common-source `f3a44e2a`: 54 shared units, 47.1% of library code lines.
+Programs compiled by `atto-llvm` can import every file in the lock by its name in
+atto-common-source, for example `import module deque from "atto.alloc/deque";`.
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->

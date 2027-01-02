@@ -1,5 +1,6 @@
 //! cargo run --example diagnostics_v3 -- [--isolated-core] UNIT SHA < source.atto
 //! The caller declares the compiler revision. No guest artifact is written.
+use atto_compiler::diag::DiagnosticDetail;
 use atto_compiler::{compile_with_warnings, COMPILER_VERSION, SOURCE_CAP};
 use std::{fmt::Write, io::Read, process::ExitCode};
 #[path = "../../src/sha256.rs"]
@@ -107,7 +108,23 @@ fn run() -> Option<ExitCode> {
         } else {
             ("null".into(), "unknown")
         };
-        entries.push(format!(r#"{{"code":"{code}","severity":"{severity}","message":{},"position":{pos},"precision":"{precision}","expected":null,"actual":null,"rule":null,"fixes":[]}}"#,json_string(&d.message)));
+        let valid_type = |s: &str| {
+            !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+        };
+        let (expected, actual, rule) = match (code, d.detail.as_deref()) {
+            ("E_TYPE", Some(DiagnosticDetail::TypeMismatch { expected, actual }))
+                if valid_type(expected) && valid_type(actual) && expected != actual =>
+            {
+                (json_string(expected), json_string(actual), "null")
+            }
+            ("E_MOVED", Some(DiagnosticDetail::MovedValueAccess)) => (
+                "null".into(),
+                "null".into(),
+                r#""strict_ownership""#,
+            ),
+            _ => ("null".into(), "null".into(), "null"),
+        };
+        entries.push(format!(r#"{{"code":"{code}","severity":"{severity}","message":{},"position":{pos},"precision":"{precision}","expected":{expected},"actual":{actual},"rule":{rule},"fixes":[]}}"#,json_string(&d.message)));
     }
     let target = if isolated {
         "wasm32-isolated"

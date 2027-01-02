@@ -54,6 +54,12 @@ public:
         return transition(token, Phase::actor, Phase::completed);
     }
 
+    // The authenticated DATA callback can publish a failure without granting
+    // a guest exchange claim. The reactor still reclaims through completion.
+    bool reject_unclaimed(Token token) noexcept {
+        return transition(token, Phase::queued, Phase::completed);
+    }
+
     bool reclaim(Token token) noexcept {
         return transition(token, Phase::completed, Phase::reactor);
     }

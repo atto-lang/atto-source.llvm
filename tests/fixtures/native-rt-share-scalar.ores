@@ -1,1 +1,1 @@
-pub fnc main(): int { return rt share (40 + 2); }
+pub fnc main(): int { return share! (40 + 2); }

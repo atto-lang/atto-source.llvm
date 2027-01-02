@@ -26,6 +26,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "actor_ticket_v1.h"
+#include "actor_address_v1.h"
 #include "actor_send_result_v1.h"
 
 #define ATTO_MAX_ACTORS 32u
@@ -48,7 +49,24 @@ typedef struct TicketSlot {
     int used;
 } TicketSlot;
 
+#ifdef ATTO_ACTOR_RESTART_LIMIT
+#include <setjmp.h>
+#if ATTO_ACTOR_RESTART_LIMIT < 1 || ATTO_ACTOR_RESTART_LIMIT > 128
+#error "restart limit must be in 1..128"
+#endif
+static _Thread_local jmp_buf *receiver_fault;
+#endif
+void atto_actor_overflow(void) {
+#ifdef ATTO_ACTOR_RESTART_LIMIT
+    if (receiver_fault) longjmp(*receiver_fault, 1);
+#endif
+    __builtin_trap();
+}
+
 typedef struct Actor {
+#ifdef ATTO_ACTOR_RESTART_LIMIT
+    uint32_t restarts;
+#endif
     pthread_t thread;
     pthread_mutex_t lock;
     pthread_cond_t ready;
@@ -60,6 +78,11 @@ typedef struct Actor {
     uint32_t queue_head;
     uint32_t queue_len;
     int closing;
+    int resetting; /* 1 requested, 2 initializing. Protected by mailbox lock. */
+    /* Startup values: an immutable copy kept until the actor retires, and the
+     * one-shot slot each incarnation consumes. */
+    uint32_t snapshot_count, input_count, input_cursor;
+    int64_t snapshot[32], inputs[32];
     Mail messages[ATTO_MAILBOX_CAP];
     TicketSlot receipts[ATTO_TICKET_SLOTS];
     uint64_t next_ticket;
@@ -76,6 +99,7 @@ static Actor *registry[ATTO_MAX_ACTORS];
 static uint32_t count = 0;
 static int finishing = 0;
 static _Thread_local Actor *active_actor = NULL;
+static _Thread_local uint32_t running_generation;
 
 static void hard_abort(void) {
     abort();
@@ -98,14 +122,62 @@ static void advance_receipt_locked(Actor *actor, uint64_t id,
     hard_abort();
 }
 
+/* Every incarnation starts from a zeroed arena and the same startup values,
+ * without evaluating the caller's expressions again. */
+static void initialize(Actor *actor) {
+    memset(actor->arena, 0, ATTO_ARENA_BYTES);
+    actor->arena_next = ATTO_STATE_BYTES;
+    actor->input_cursor = 0;
+    actor->input_count = actor->snapshot_count;
+    memcpy(actor->inputs, actor->snapshot, sizeof(actor->inputs));
+    atto_actor_init(actor->type_id);
+    if (actor->input_cursor != actor->input_count) hard_abort();
+    actor->input_cursor = actor->input_count = 0;
+}
+
+/* Recovery is limited to local, unticketed DATA outside the mailbox lock.
+ * Startup and budget exhaustion preserve the normal fatal overflow path. */
+static void deliver(Actor *actor, Mail mail, int64_t sequence) {
+#ifdef ATTO_ACTOR_RESTART_LIMIT
+    jmp_buf fault;
+    if (setjmp(fault)) {
+        receiver_fault = NULL;
+        actor->restarts++;
+        actor->next_seq = 0;
+        initialize(actor);
+        return;
+    }
+    if (actor->snapshot_count && !actor->tenant && !mail.receipt &&
+        actor->restarts < ATTO_ACTOR_RESTART_LIMIT)
+        receiver_fault = &fault;
+#endif
+    atto_actor_receive(actor->type_id, mail.value, sequence);
+#ifdef ATTO_ACTOR_RESTART_LIMIT
+    receiver_fault = NULL;
+#endif
+}
+
 static void *actor_worker(void *arg) {
     Actor *actor = (Actor *)arg;
     active_actor = actor;
-    atto_actor_init(actor->type_id);
+    running_generation = 1;
+    initialize(actor);
     for (;;) {
         pthread_mutex_lock(&actor->lock);
-        while (actor->queue_len == 0 && !actor->closing) {
+        while (actor->queue_len == 0 && !actor->closing && !actor->resetting) {
             pthread_cond_wait(&actor->ready, &actor->lock);
+        }
+        if (actor->resetting) {
+            actor->resetting = 2;
+            running_generation = actor->generation;
+            pthread_mutex_unlock(&actor->lock);
+            /* Only the worker touches guest state. Preserve FIFO and sequence.
+             * An accepted reset also precedes draining during shutdown. */
+            initialize(actor);
+            pthread_mutex_lock(&actor->lock);
+            actor->resetting = 0;
+            pthread_mutex_unlock(&actor->lock);
+            continue;
         }
         if (actor->queue_len == 0 && actor->closing) {
             pthread_mutex_unlock(&actor->lock);
@@ -120,7 +192,7 @@ static void *actor_worker(void *arg) {
         }
         pthread_mutex_unlock(&actor->lock);
         if (sequence > INT64_MAX) hard_abort();
-        atto_actor_receive(actor->type_id, mail.value, (int64_t)sequence);
+        deliver(actor, mail, (int64_t)sequence);
         if (mail.receipt != 0) {
             pthread_mutex_lock(&actor->lock);
             advance_receipt_locked(actor, mail.receipt, ATTO_TICKET_STARTED, ATTO_TICKET_PROCESSED);
@@ -133,7 +205,9 @@ static void *actor_worker(void *arg) {
 
 /* Returns zero on failure. Low 16 bits are 1-based registry slot,
  * high 16 bits are generation. No slot reuse before global shutdown. */
-static int32_t actor_spawn_scoped(int32_t type_id, uint64_t tenant) {
+static int32_t actor_spawn_scoped(int32_t type_id, uint64_t tenant,
+                                  const int64_t *values, uint32_t n) {
+    if (n > 32 || (n && !values)) return 0;
     if (active_actor) return 0; /* actor-child spawning not yet admitted */
     pthread_mutex_lock(&registry_lock);
     if (finishing || type_id < 0 || count >= ATTO_MAX_ACTORS) {
@@ -155,6 +229,8 @@ static int32_t actor_spawn_scoped(int32_t type_id, uint64_t tenant) {
     actor->generation = 1u;
     actor->tenant = tenant;
     actor->type_id = type_id;
+    actor->snapshot_count = n;
+    if (n) memcpy(actor->snapshot, values, n * sizeof(*values));
     if (pthread_mutex_init(&actor->lock, NULL) != 0) {
         free(actor->arena); free(actor);
         pthread_mutex_unlock(&registry_lock);
@@ -187,30 +263,41 @@ static int32_t actor_spawn_scoped(int32_t type_id, uint64_t tenant) {
     return handle;
 }
 
+/* The caller owns the temporary argument array until this function returns.
+ * The worker consumes the copy in schema order before admitting DATA. */
+int32_t atto_actor_spawn_init(int32_t type_id, const int64_t *values, uint32_t n) {
+    return n ? actor_spawn_scoped(type_id, 0, values, n) : 0;
+}
+
+int64_t atto_actor_input(uint32_t slot) {
+    Actor *a = active_actor;
+    if (!a || slot >= a->input_count || slot != a->input_cursor) hard_abort();
+    int64_t value = a->inputs[a->input_cursor++];
+    a->inputs[slot] = 0;
+    return value;
+}
+
 /* Preserve the compiled local guest ABI; local actors have no proxy authority. */
 int32_t atto_actor_spawn(int32_t type_id) {
-    return actor_spawn_scoped(type_id, 0);
+    return actor_spawn_scoped(type_id, 0, NULL, 0);
 }
 
 /* Trusted host only: tenant comes from authenticated placement, never mail. */
 int32_t atto_host_actor_spawn_scoped(int32_t type_id, uint64_t tenant) {
     if (tenant == 0) return 0;
-    return actor_spawn_scoped(type_id, tenant);
+    return actor_spawn_scoped(type_id, tenant, NULL, 0);
 }
 
-/* Linearization point: the enqueue while holding registry and mailbox locks.
- * Returns -1 for closed/stale, -2 for full. Does not block or park. */
-int32_t atto_actor_send(int32_t ref, int64_t value) {
-    uint32_t token = (uint32_t)ref;
-    uint32_t slot = token & UINT32_C(0xffff);
-    uint32_t generation = token >> 16;
-    if (slot == 0 || slot > ATTO_MAX_ACTORS) return -1;
-    pthread_mutex_lock(&registry_lock);
-    Actor *actor = registry[slot - 1];
-    if (finishing || actor == NULL || generation != actor->generation) {
-        pthread_mutex_unlock(&registry_lock);
-        return -1;
-    }
+/* Lock order: registry then mailbox. No handler runs under either lock. */
+static Actor *live_locked(int32_t ref) {
+    uint32_t slot = (uint32_t)ref & 0xffffu;
+    if (finishing || !slot || slot > count) return NULL;
+    Actor *a = registry[slot - 1];
+    return a && a->generation == ((uint32_t)ref >> 16) ? a : NULL;
+}
+
+static int enqueue_locked(Actor *actor, int64_t value) {
+    if (!actor) return -1;
     pthread_mutex_lock(&actor->lock);
     int result = 0;
     if (actor->closing) {
@@ -224,8 +311,215 @@ int32_t atto_actor_send(int32_t ref, int64_t value) {
         pthread_cond_signal(&actor->ready);
     }
     pthread_mutex_unlock(&actor->lock);
+    return result;
+}
+
+int32_t atto_actor_send(int32_t ref, int64_t value) {
+    pthread_mutex_lock(&registry_lock);
+    Actor *target = live_locked(ref);
+    if (active_actor && (active_actor->generation != running_generation ||
+        (target && target->tenant != active_actor->tenant))) target = NULL;
+    int result = enqueue_locked(target, value);
     pthread_mutex_unlock(&registry_lock);
     return result;
+}
+
+/* Bounded process-local Theatre registry. Keeping the existing registry lock
+ * across lookup and enqueue orders transfer, restart and shutdown with sends.
+ * Reverse inspection scans the same table, avoiding a second mutable index. */
+static AttoBinding bindings[ATTO_ADDRESS_CAP];
+static uint64_t last_revision;
+/* A revision is public metadata. Authority comes from the host grant and
+ * the sending worker's actual TLS identity. Guarded by registry_lock. */
+static uint32_t grants[ATTO_ADDRESS_CAP][ATTO_MAX_ACTORS];
+
+static void clear_grants(AttoBinding *b) {
+    memset(grants[b - bindings], 0, sizeof(grants[0]));
+}
+
+static int valid_address(const AttoAddress *key) {
+    if (!key || !key->tenant || !key->ns) return 0;
+    size_t n = strnlen(key->name, sizeof(key->name));
+    if (!n || n > ATTO_NAME_BYTES || key->name[0] < 'a' || key->name[0] > 'z')
+        return 0;
+    for (size_t i = 1; i < n; ++i) {
+        char c = key->name[i];
+        if (c == '.' && key->name[i-1] != '.' && i+1 < n) continue;
+        if (c != '_' && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9'))
+            return 0;
+    }
+    return 1;
+}
+
+static AttoBinding *find_locked(const AttoAddress *key) {
+    for (size_t i = 0; i < ATTO_ADDRESS_CAP; ++i) {
+        AttoBinding *b = &bindings[i];
+        if (b->revision && b->address.tenant == key->tenant &&
+            b->address.ns == key->ns && !strcmp(b->address.name, key->name))
+            return b;
+    }
+    return NULL;
+}
+
+static AttoBinding *current_locked(const AttoBinding *expected) {
+    if (!expected || !valid_address(&expected->address)) return NULL;
+    AttoBinding *b = find_locked(&expected->address);
+    return b && b->revision == expected->revision &&
+        b->logical_slot == expected->logical_slot ? b : NULL;
+}
+
+int atto_host_bind(const AttoAddress *key, int32_t ref, AttoBinding *out) {
+    if (active_actor || !out || !valid_address(key)) return -1;
+    pthread_mutex_lock(&registry_lock);
+    Actor *a = live_locked(ref);
+    int rc = -1;
+    if (a && a->tenant == key->tenant && !find_locked(key)) {
+        rc = -2;
+        for (size_t i = 0; i < ATTO_ADDRESS_CAP && last_revision < UINT64_MAX; ++i) {
+            if (bindings[i].revision) continue;
+            AttoBinding b = {.address = {.tenant = key->tenant, .ns = key->ns},
+                .revision = ++last_revision, .logical_slot = (uint32_t)ref & 0xffffu};
+            strcpy(b.address.name, key->name);
+            bindings[i] = b;
+            *out = b;
+            rc = 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&registry_lock);
+    return rc;
+}
+
+int atto_host_resolve(const AttoAddress *key, AttoBinding *out) {
+    if (active_actor || !out || !valid_address(key)) return -1;
+    pthread_mutex_lock(&registry_lock);
+    AttoBinding *b = find_locked(key);
+    if (b) *out = *b;
+    pthread_mutex_unlock(&registry_lock);
+    return b ? 0 : -1;
+}
+
+int atto_host_transfer_address(const AttoBinding *expected, int32_t ref, AttoBinding *out) {
+    if (active_actor || !out) return -1;
+    pthread_mutex_lock(&registry_lock);
+    AttoBinding *b = current_locked(expected);
+    Actor *a = live_locked(ref);
+    int rc = -1;
+    if (b && a && a->tenant == b->address.tenant &&
+        registry[b->logical_slot-1]->type_id == a->type_id) {
+        rc = -2;
+        if (last_revision < UINT64_MAX) {
+            clear_grants(b);
+            b->logical_slot = (uint32_t)ref & 0xffffu;
+            b->revision = ++last_revision;
+            *out = *b;
+            rc = 0;
+        }
+    }
+    pthread_mutex_unlock(&registry_lock);
+    return rc;
+}
+
+int atto_host_unbind(const AttoBinding *expected) {
+    if (active_actor) return -1;
+    pthread_mutex_lock(&registry_lock);
+    AttoBinding *b = current_locked(expected);
+    if (b) {
+        clear_grants(b);
+        memset(b, 0, sizeof(*b));
+    }
+    pthread_mutex_unlock(&registry_lock);
+    return b ? 0 : -1;
+}
+
+int atto_host_send_address(const AttoBinding *expected, int64_t value) {
+    if (active_actor) return -1;
+    pthread_mutex_lock(&registry_lock);
+    AttoBinding *b = current_locked(expected);
+    int rc = b ? enqueue_locked(registry[b->logical_slot-1], value) : -1;
+    pthread_mutex_unlock(&registry_lock);
+    return rc;
+}
+
+int atto_host_address_access(const AttoBinding *expected, int32_t sender, int allow) {
+    if (active_actor || (allow != 0 && allow != 1)) return -1;
+    pthread_mutex_lock(&registry_lock);
+    AttoBinding *b = current_locked(expected);
+    Actor *a = live_locked(sender);
+    int rc = -1;
+    if (a && b && a->tenant == b->address.tenant) {
+        grants[b - bindings][(sender & 0xffff) - 1] = allow ? a->generation : 0;
+        rc = 0;
+    }
+    pthread_mutex_unlock(&registry_lock);
+    return rc;
+}
+
+int atto_actor_send_revision(uint64_t revision, int64_t value) {
+    if (!active_actor || !revision) return -1;
+    pthread_mutex_lock(&registry_lock);
+    int rc = -1;
+    if (!finishing && active_actor->generation == running_generation) {
+        uint32_t i = 0;
+        while (i < count && registry[i] != active_actor) ++i;
+        for (size_t j = 0; i < count && j < ATTO_ADDRESS_CAP; ++j) {
+            if (bindings[j].revision != revision) continue;
+            if (grants[j][i] == running_generation)
+                rc = enqueue_locked(registry[bindings[j].logical_slot - 1], value);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&registry_lock);
+    return rc;
+}
+
+int atto_host_addresses(uint64_t tenant, uint64_t ns, int32_t ref,
+                        AttoBinding *out, uint32_t capacity) {
+    if (active_actor || !tenant || !ns || !out) return -1;
+    pthread_mutex_lock(&registry_lock);
+    Actor *a = live_locked(ref);
+    int rc = -1;
+    if (a && a->tenant == tenant) {
+        size_t indexes[ATTO_ADDRESS_CAP];
+        uint32_t n = 0;
+        for (size_t i = 0; i < ATTO_ADDRESS_CAP; ++i) {
+            AttoBinding *b = &bindings[i];
+            if (b->address.tenant == tenant && b->address.ns == ns &&
+                b->logical_slot == ((uint32_t)ref & 0xffffu)) indexes[n++] = i;
+        }
+        rc = -2;
+        if (n <= capacity) {
+            for (uint32_t i = 0; i < n; ++i) out[i] = bindings[indexes[i]];
+            rc = (int)n;
+        }
+    }
+    pthread_mutex_unlock(&registry_lock);
+    return rc;
+}
+
+int atto_host_request_restart(uint64_t tenant, int32_t ref, int32_t *fresh) {
+    if (active_actor || !tenant || !fresh) return -1;
+    pthread_mutex_lock(&registry_lock);
+    Actor *a = live_locked(ref);
+    int rc = -1;
+    if (a && a->tenant == tenant) {
+        pthread_mutex_lock(&a->lock);
+        int busy = a->resetting || a->generation >= INT16_MAX;
+        /* v1 tickets pin an exact incarnation until explicitly released. */
+        for (size_t i = 0; !busy && i < ATTO_TICKET_SLOTS; ++i)
+            busy = a->receipts[i].used;
+        rc = -2;
+        if (!busy) {
+            ++a->generation;
+            *fresh = (int32_t)((a->generation << 16) | ((uint32_t)ref & 0xffffu));
+            a->resetting = 1;
+            pthread_cond_signal(&a->ready);
+            rc = 0;
+        }
+        pthread_mutex_unlock(&a->lock);
+    }
+    pthread_mutex_unlock(&registry_lock);
+    return rc;
 }
 
 /* Trusted-host-only receipt bridge. This is not a guest ABI or an
@@ -400,6 +694,8 @@ void atto_actor_finish(void) {
         hard_abort();
     }
     finishing = 1;
+    memset(bindings, 0, sizeof(bindings));
+    memset(grants, 0, sizeof(grants));
     uint32_t n = count;
     for (uint32_t i = 0; i < n; ++i) {
         Actor *a = registry[i];

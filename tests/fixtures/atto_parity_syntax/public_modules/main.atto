@@ -1,0 +1,11 @@
+// `define pub module` is the inline public form (atto-spec namespaced-exports-v1).
+import module shop.rates from "./rates.atto";
+
+pub define module Totals {
+  pub fnc add(int left, int right): int { return left + right; }
+}
+
+fnc main(): int {
+  stdio.stdout.println(Totals.add(35, shop.rates.tax(35)));
+  return Totals.add(35, shop.rates.tax(35));
+}

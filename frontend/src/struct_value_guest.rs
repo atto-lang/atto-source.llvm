@@ -112,7 +112,7 @@ fn constructor_block(
                     return Err(denied(*at, "duplicate constructor initialization"));
                 }
                 let value = member_expr(value, params, initialized)?;
-                out.push(Stmt::Assign { name: slot.clone(), value, pos: *at });
+                out.push(Stmt::Assign { name: slot.clone(), value, arrow: false, pos: *at });
                 initialized.insert(field.clone(), slot.clone());
             }
             Stmt::If { arms, otherwise, pos: at } => {
@@ -154,7 +154,7 @@ fn mutating_statements(m: &Method, fields: &Slots, params: &Slots) -> R<Vec<Stmt
             Stmt::FieldAssign { target, field, value, pos }
                 if matches!(&target.kind, ExprKind::SelfRef) => {
                 let local = fields.get(field).ok_or_else(|| denied(*pos, "unknown mutable receiver field"))?;
-                out.push(Stmt::Assign { name: local.clone(), value: member_expr(value, params, fields)?, pos: *pos });
+                out.push(Stmt::Assign { name: local.clone(), value: member_expr(value, params, fields)?, arrow: false, pos: *pos });
             }
             Stmt::Return(None, _) if index + 1 == m.body.len() => {}
             _ => return Err(denied(m.pos, "mutable method requires closed scalar self assignments and optional final void return")),
@@ -456,7 +456,7 @@ impl MainLower<'_> {
             ExprKind::Binary(op, a, b) => {
                 let (a, b) = (self.scalar_type(a)?, self.scalar_type(b)?);
                 match (op, a, b) {
-                    (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, Type::Int, Type::Int) => Ok(Type::Int),
+                    (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::DivTrunc, Type::Int, Type::Int) => Ok(Type::Int),
                     (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Type::Int, Type::Int) => Ok(Type::Bool),
                     (BinOp::Eq | BinOp::Ne, Type::Int, Type::Int) |
                     (BinOp::Eq | BinOp::Ne | BinOp::And | BinOp::Or, Type::Bool, Type::Bool) => Ok(Type::Bool),
@@ -683,7 +683,7 @@ impl MainLower<'_> {
             let mut fields = Vec::new();
             for (i, (field, ty)) in decl.fields.iter().enumerate() {
                 let scratch = initialized.get(field).ok_or_else(|| denied(pos, "missing constructor field"))?;
-                let local = internal("field", id, i);
+                let local = internal("published", id, i);
                 out.push(field_binding(local.clone(), *ty, variable(scratch, pos), pos, writable));
                 fields.push(local);
             }

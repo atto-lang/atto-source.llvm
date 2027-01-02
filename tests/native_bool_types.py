@@ -107,6 +107,17 @@ def main():
         ('ssa-let-casted-write', 'pub fnc main():int{let x=7 as int;x=(x+35) as int;return x;}'),
         ('ssa-let-from-immutable', 'pub fnc main():int{const base=7;let x=base;x=42;return x;}'),
     ])
+    # The prelude derives Copy recursively from the tagged payload. An inferred
+    # Option<int> copy retains the exact tag and payload type; both values remain
+    # readable. The negative cases below separately require rejection of type
+    # erasure, arithmetic and a mismatched Option payload.
+    sum_positives = [
+        ('inferred-copy-option-some', 'pub fnc main():int{const Option<int> wrapped=Some(7);const x=wrapped;if x.is_some() && wrapped.is_some() do return x.unwrap()+wrapped.unwrap()+28; fi return 0;}'),
+        ('inferred-copy-option-none', 'pub fnc main():int{const Option<int> wrapped=None;const x=wrapped;if x.is_none() && wrapped.is_none() do return 42; fi return 0;}'),
+    ]
+    positive.extend(sum_positives)
+    sum_names = {name for name, _ in sum_positives}
+    runtime = Path(__file__).resolve().parents[1] / 'src/main/cpp/oreslang/runtime'
     negative = [
         ('bool-as-int', 'pub fnc main():int{return true;}'),
         ('five-backend-int-to-bool', 'pub fnc main():int{return 7 as bool;}'),
@@ -128,7 +139,7 @@ def main():
         ('class-field-write', FLAG+'pub fnc main():int{let mut Flag f=new Flag();f.set(1);return 0;}'),
         ('field-into-int', FLAG+'pub fnc main():int{let Flag f=new Flag();return f.read();}'),
         ('main-bool', 'pub fnc main():bool{return true;}'),
-        ('actor-initializer', 'define actor Worker as let count:int=true;pub on_message(int n):int{return n;}end pub fnc main():int{return 0;}'),
+        ('actor-initializer', 'define actor Worker as state { let count:int=true; } pub on_message(int n):int{return n;}end pub fnc main():int{return 0;}'),
         ('array-bool', 'pub fnc main():int{let mut Array<int> a=new Array<int>();a.add(true);return 0;}'),
         ('generic-bool', 'fnc id<T>(T n):T{return n;}pub fnc main():int{return id(true);}'),
     ]
@@ -148,7 +159,10 @@ def main():
         ('cast-does-not-convert', 'pub fnc main():int{const x=7 as bool as int;return 0;}'),
         ('scalar-alias-cast-mismatch', 'declare type Flag=bool;pub fnc main():int{const x=7 as Flag;return 0;}'),
         ('cast-move-use-after-move', 'pub fnc main():int{val x=7;const moved=(rt take x) as int;return x;}'),
-        ('inference-rejects-sum-handle', 'pub fnc main():int{const Option<int> wrapped=Some(7);const x=wrapped;return 0;}'),
+        ('inferred-sum-rejects-int', 'pub fnc main():int{const Option<int> wrapped=Some(7);const int x=wrapped;return x;}'),
+        ('inferred-sum-rejects-bool', 'pub fnc main():int{const Option<int> wrapped=Some(7);const x=wrapped;const bool b=x;return 0;}'),
+        ('inferred-sum-rejects-arithmetic', 'pub fnc main():int{const Option<int> wrapped=Some(7);const x=wrapped;return x+1;}'),
+        ('inferred-sum-rejects-wrong-payload', 'pub fnc main():int{const Option<int> wrapped=Some(7);const x=wrapped;const Option<bool> y=x;return 0;}'),
         ('cast-rejects-sum-handle', 'pub fnc main():int{const Option<int> wrapped=Some(7);const int x=wrapped as int;return 0;}'),
         ('inferred-bool-arithmetic', 'pub fnc main():int{const x=true;return x+1;}'),
         ('cast-false-to-int', 'pub fnc main():int{const x=false as int;return 0;}'),
@@ -220,8 +234,10 @@ def main():
         'cast-does-not-convert': 'impossible native cast: int as bool',
         'scalar-alias-cast-mismatch': 'impossible native cast: int as bool',
         'cast-move-use-after-move': 'use of explicitly moved int',
-        # main rejects the inferred copy of a tagged local before scalar typing.
-        'inference-rejects-sum-handle': 'native local Option/Result initializer cannot implicitly wrap or erase tagged value',
+        'inferred-sum-rejects-int': 'native local Option/Result initializer cannot implicitly wrap or erase tagged value',
+        'inferred-sum-rejects-bool': 'native local Option/Result initializer cannot implicitly wrap or erase tagged value',
+        'inferred-sum-rejects-arithmetic': 'native tagged Option/Result is not an integer arithmetic operand',
+        'inferred-sum-rejects-wrong-payload': 'native local Option/Result initializer cannot implicitly wrap or erase tagged value',
         'cast-rejects-sum-handle': 'native local Option/Result initializer cannot implicitly wrap or erase tagged value',
         'inferred-bool-arithmetic': 'arithmetic requires int, got bool',
         'cast-false-to-int': 'impossible native cast: bool as int',
@@ -274,6 +290,10 @@ def main():
             ir = root / (name + '.ll'); ir.write_text(compiled.stdout)
             binary = root / name
             command = [args.clang, '-O1', str(ir), '-o', str(binary)]
+            if name in sum_names:
+                command.extend(['-I', str(runtime.parents[1]),
+                                str(runtime / 'NativeRecordRegion.c'),
+                                str(runtime / 'NativeStringRegion.c')])
             if args.sanitize: command[1:1] = ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
             linked = run(command); require(linked.returncode == 0, (name, linked.stderr))
             executed = run([str(binary)]); require(executed.returncode == 42, (name, executed))

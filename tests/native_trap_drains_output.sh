@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Output printed before a scalar trap must reach the pipe. The native String
+# Output printed before a scalar trap or abort must reach the pipe. The native String
 # runtime prints from a writer thread, so an undrained trap loses lines at
 # random: each guest prints LINES_PRINTED lines, traps, and is run RUNS times at O0 and
 # O2. Guests that do not print must not import the drain.
@@ -27,7 +27,7 @@ cases='add|return a + 1;|9223372036854775807
 sub|return a - 2;|-9223372036854775807
 mul|return a * 2;|9223372036854775807
 neg|int low = a - 1; return -low;|-9223372036854775807
-div|return 7 / a;|0
+div|return Integer.div_trunc(7, a);|0
 rem|return Integer.rem(7, a);|0
 shift|return 1 <<< a;|64'
 
@@ -51,12 +51,12 @@ build() { # <name>
     echo "compiler rejected $1" >&2; exit 1; }
 }
 
-# repeat_guest <name> <opt> <expected status> <expected output>
+# repeat_guest <name> <opt> <expected status> <expected output> [extra object...]
 # Native stdio admits pipes, not a redirected regular file; with pipefail the
 # pipeline status is the guest status. stderr is merged so either stream counts.
 repeat_guest() {
   local run status
-  "$clang" "-O$2" -w -x ir "$tmp/$1.ll" -x none "$tmp/runtime.o" -pthread -o "$tmp/loud"
+  "$clang" "-O$2" -w -x ir "$tmp/$1.ll" -x none "${@:5}" "$tmp/runtime.o" -pthread -o "$tmp/loud"
   for ((run = 1; run <= RUNS; run++)); do
     status=0
     { "$tmp/loud" 2>&1 | cat >"$tmp/actual"; } 2>/dev/null || status=$?
@@ -106,6 +106,42 @@ for opt in 0 2; do
   repeat_guest stderr "$opt" "$signal" "$tmp/expected-stderr"
 done
 
+# Reading past the end aborts inside the C array runtime, and generated aborts
+# must be drained like traps. The array runtime must link without the String one.
+array_guest() { # <name> <statement run LINES_PRINTED times>
+  cat >"$tmp/$1.atto" <<EOF
+fnc count(int n): int {
+    $2
+    if n == 1 { return 0; }
+    return count(n - 1);
+}
+pub fnc main(): int {
+    let mut Array<int> xs = new Array<int>();
+    xs.add(5);
+    int counted = count($LINES_PRINTED);
+    return xs.get(7) + counted;
+}
+EOF
+  build "$1"
+}
+"$clang" -O2 -std=c11 -I "$root/src/main/cpp" -c \
+  "$root/src/main/cpp/oreslang/runtime/NativeIntArrayRegion.c" -o "$tmp/array.o"
+array_guest array 'stdio.println(n);'
+array_guest array-quiet ''
+awk '/call void @(abort|oreslang_int_array_unhandled_resource_failure)\(/ { exits++; if (previous !~ /call void @ores_string_panic_flush\(\)/) bad++ }
+     { previous = $0 } END { exit !(exits && !bad) }' "$tmp/array.ll" || {
+  echo "array: an abort is not preceded by the output drain" >&2; exit 1; }
+if grep -q 'ores_string' "$tmp/array-quiet.ll"; then
+  echo "array: a guest without output imports the String runtime" >&2; exit 1
+fi
+"$clang" -w -x ir "$tmp/array-quiet.ll" -x none "$tmp/array.o" -pthread -o "$tmp/quiet"
+status=0
+{ "$tmp/quiet"; } 2>/dev/null || status=$?
+[[ "$status" -eq 134 ]] || { echo "array: expected SIGABRT, got status $status" >&2; exit 1; }
+for opt in 0 2; do
+  repeat_guest array "$opt" 134 "$tmp/expected" "$tmp/array.o"
+done
+
 # A guest that uses strings but never prints has no writer to drain.
 source_file "$tmp/silent.atto" 'return a + 1;' 9223372036854775807 'if "a" == "b" { return 1; }'
 build silent
@@ -115,4 +151,4 @@ if grep -q 'ores_string_panic_flush' "$tmp/silent.ll"; then
 fi
 
 test "$checked" -eq 7
-echo "trap output drain: $checked trap kinds x O0/O2 x $RUNS runs and stderr passed"
+echo "trap output drain: $checked trap kinds x O0/O2 x $RUNS runs, stderr and array aborts passed"

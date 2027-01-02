@@ -117,7 +117,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
     }
     ir << "}\n";
     ir << "define i32 @main() {\nentry:\n";
-    const auto expected_offset = invocation_row < permit.logical_length()
+    const auto expected_offset = invocation_row < access.logical_length
         ? layout.cell(invocation_row, column).absolute_offset : 0u;
     ir << "  %value = call i64 @atto_layout_roundtrip(i64 " << invocation_row
        << ", i64 " << expected_offset << ")\n";

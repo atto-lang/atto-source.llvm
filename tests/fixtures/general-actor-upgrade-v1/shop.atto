@@ -1,0 +1,93 @@
+// A program whose actors belong to customers, for a rollout by customer. Each
+// of six customers has two carts and one account, and "all" asks every one of
+// them for its version. "new" makes one more cart for a customer who has some.
+// Two carts are only reserved, and already have mail. "end" starts them and then
+// returns.
+define actor Cart as
+  state { let int asked = 0; let String customer = ""; }
+  init(String customer, int number): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.customer <- copy!(customer); });
+  }
+  receive(ActorMail<int> mail): void using state.write {
+    val String line = self.handle_state(critical-write |s| -> {
+      set s.asked <- s.asked + 1;
+      return s.customer + " " + to_string(s.asked);
+    });
+    stdio.println("v1 cart " + line);
+  }
+end
+define enum Tier { Basic, Gold }
+define actor Account as
+  state { let int customer = 0; }
+  init(int customer, Tier tier): void using state.write {
+    self.handle_state(critical-write |s| -> { s.customer = customer; });
+  }
+  receive(ActorMail<int> mail): void using state.read {
+    val int customer = self.handle_state(critical-read |s| -> { return s.customer; });
+    stdio.println("v1 account " + to_string(customer));
+  }
+end
+pub susp fnc main(): int {
+  val a1 = spawn Cart("ann", 1);
+  val b1 = spawn Cart("bob", 1);
+  val c1 = spawn Cart("chloé", 1);
+  val d1 = spawn Cart("dan", 1);
+  val e1 = spawn Cart("", 1);
+  val f1 = spawn Cart("fay", 1);
+  val a2 = spawn Cart("ann", 2);
+  val b2 = spawn Cart("bob", 2);
+  val c2 = spawn Cart("chloé", 2);
+  val d2 = spawn Cart("dan", 2);
+  val e2 = spawn Cart("", 2);
+  val f2 = spawn Cart("fay", 2);
+  val a3 = spawn Account(0 - 1, Tier.Basic);
+  val b3 = spawn Account(0, Tier.Basic);
+  val c3 = spawn Account(1, Tier.Basic);
+  val d3 = spawn Account(2, Tier.Basic);
+  val e3 = spawn Account(3, Tier.Basic);
+  val f3 = spawn Account(9223372036854775807, Tier.Basic);
+  val slot_ann = ActorSlot<Cart>.reserve();
+  val slot_bob = ActorSlot<Cart>.reserve();
+  val first = slot_ann.actor_ref();
+  first.send(0);
+  val second = slot_bob.actor_ref();
+  second.send(0);
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val order = line.unwrap();
+    if order eq "end" do break; fi
+    if order eq "all" do
+      a1.send(0);
+      b1.send(0);
+      c1.send(0);
+      d1.send(0);
+      e1.send(0);
+      f1.send(0);
+      a2.send(0);
+      b2.send(0);
+      c2.send(0);
+      d2.send(0);
+      e2.send(0);
+      f2.send(0);
+      a3.send(0);
+      b3.send(0);
+      c3.send(0);
+      d3.send(0);
+      e3.send(0);
+      f3.send(0);
+    fi
+    if order eq "new" do
+      val cart = spawn Cart("ann", 3);
+      cart.send(0);
+      val other = spawn Cart("bob", 3);
+      other.send(0);
+    fi
+  }
+  slot_ann.spawn("ann", 4);
+  slot_bob.spawn("bob", 4);
+  return 0;
+}

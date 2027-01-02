@@ -14,6 +14,14 @@ pub struct Diagnostic {
     pub code: &'static str,
     pub message: String,
     pub unresolved_identifier: Option<String>,
+    pub detail: Option<Box<DiagnosticDetail>>,
+}
+
+/// Typed metadata supplied only at actual checker decision sites.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiagnosticDetail {
+    TypeMismatch { expected: String, actual: String },
+    MovedValueAccess,
 }
 
 impl Diagnostic {
@@ -23,6 +31,7 @@ impl Diagnostic {
             code,
             message: message.into(),
             unresolved_identifier: None,
+            detail: None,
         }
     }
 
@@ -30,6 +39,18 @@ impl Diagnostic {
         let mut d = Self::new(pos, "E_UNBOUND", format!("unknown name '{name}'"));
         d.unresolved_identifier = Some(name.to_owned());
         d
+    }
+
+    pub(crate) fn type_mismatch(mut self, expected: String, actual: String) -> Self {
+        if expected != actual {
+            self.detail = Some(Box::new(DiagnosticDetail::TypeMismatch { expected, actual }));
+        }
+        self
+    }
+
+    pub(crate) fn moved_value_access(mut self) -> Self {
+        self.detail = Some(Box::new(DiagnosticDetail::MovedValueAccess));
+        self
     }
 
     /// `E_CODE: message`, the format the playground displays.

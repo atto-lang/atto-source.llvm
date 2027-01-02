@@ -1,0 +1,30 @@
+// A quoted keyword or symbol is text. It never ends a call, block or list.
+fnc show(string left, int count, string right): int {
+    stdio.println(left);
+    stdio.println(right);
+    return count;
+}
+
+fnc pick(int n): string {
+    if n == 0 { return "return"; }
+    if n == 1 { return "{"; }
+    return ";";
+}
+
+fnc main(): int {
+    stdio.println(")");
+    stdio.println("(");
+    stdio.println("}");
+    stdio.println("fnc");
+    stdio.println("end");
+    stdio.println(`,`);
+    stdio.print(".");
+    stdio.print("=");
+    stdio.println(";");
+    const close = "]";
+    stdio.println(close);
+    stdio.println(pick(0));
+    stdio.println(pick(1));
+    stdio.println(pick(2));
+    return show(",", 7, ")") - 7;
+}

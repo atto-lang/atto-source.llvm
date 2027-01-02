@@ -32,6 +32,14 @@ pub fn run_cases(compiler: &Path, clang: &Path) -> Result<(), String> {
         include_str!("../../fixtures/numeric-v1/math-i64-abs-min.ores");
     const SHARED_MATH_NEG_MIN: &str =
         include_str!("../../fixtures/numeric-v1/math-i64-neg-min.ores");
+    const OVERFLOW_CATCH: &str =
+        include_str!("../../fixtures/numeric-v1/i64-overflow-catch.ores");
+    const OVERFLOW_CROSS_FRAME_CATCH: &str =
+        include_str!("../../fixtures/numeric-v1/i64-overflow-cross-frame-catch.ores");
+    const OVERFLOW_TYPED_CATCH: &str =
+        include_str!("../../fixtures/numeric-v1/i64-overflow-typed-catch.ores");
+    const OVERFLOW_UNCAUGHT: &str =
+        include_str!("../../fixtures/numeric-v1/i64-overflow-root-panic.ores");
     use std::{ffi::OsStr, fs, os::unix::process::ExitStatusExt, process::Command};
     let temp = TempDir::new("ores-checked-i64-").map_err(|e| e.to_string())?;
     fs::write(temp.path.join("math-shadow.ores"),
@@ -76,6 +84,13 @@ pub fn run_cases(compiler: &Path, clang: &Path) -> Result<(), String> {
         ("oreslana-zero", "pub fnc main():int{return (4096-64)+(32*2)-4096;}", 0),
         ("oreslana-nonzero", "pub fnc main():int{return 73;}", 73),
         ("oreslana-max-bounded", "pub fnc main():int{return (9223372036854775807-9223372036854775800)*6;}", 42),
+        ("overflow-catch", OVERFLOW_CATCH, 42),
+        ("overflow-cross-frame-catch", OVERFLOW_CROSS_FRAME_CATCH, 42),
+        ("overflow-catch-abs", "pub fnc main():int{try{return Math.abs(-9223372036854775808);}catch(err){return 42;}finally{}}", 42),
+        ("overflow-catch-not-taken", "fnc sum(int a,int b):int{return a+b;} pub fnc main():int{try{return sum(a:40,b:2);}catch(ArithmeticOverflowError e){return 7;}finally{}}", 42),
+        ("overflow-catch-nested-call", "fnc sum(int a,int b):int{return a+b;} pub fnc main():int{val int k=42;try{return 1+sum(b:9223372036854775807,a:2)*3;}catch(Error e){return k;}finally{}}", 42),
+        // An intermediate overflow is caught even when the final value would fit.
+        ("overflow-catch-intermediate", "fnc f(int n):int{try{return (9223372036854775807-n+5)-10;}catch(e){return 42;}finally{}} pub fnc main():int{return f(0);}", 42),
     ];
     let rejects = [
         ("bigint-type", "pub fnc main(bigint x):int{return 0;}"),
@@ -92,6 +107,13 @@ pub fn run_cases(compiler: &Path, clang: &Path) -> Result<(), String> {
         ("math-abs-two-args", "pub fnc main():int{return Math.abs(1,2);}"),
         ("math-neg-two-args", "pub fnc main():int{return Math.neg(1,2);}"),
         ("math-unknown-intrinsic", "pub fnc main():int{return Math.pow(2);}"),
+        // A callee the handler cannot cover is refused; it must never trap instead.
+        ("overflow-catch-recursive", "fnc f(int n):int{return f(n)+1;} pub fnc main():int{try{return f(1);}catch(e){return 42;}finally{}}"),
+        ("overflow-catch-local-in-callee", "fnc f(int n):int{val int m=n+1;return m;} pub fnc main():int{try{return f(1);}catch(e){return 42;}finally{}}"),
+        ("overflow-catch-division", "fnc f(int n):int{return Integer.div_trunc(n,0);} pub fnc main():int{try{return f(1)+1;}catch(e){return 42;}finally{}}"),
+        ("overflow-catch-other-error", "pub fnc main():int{try{return 9223372036854775807+1;}catch(DivisionByZeroError e){return 4;}finally{}}"),
+        ("overflow-catch-reads-error", "pub fnc main():int{try{return 9223372036854775807+1;}catch(e){return e;}finally{}}"),
+        ("overflow-catch-type-test", OVERFLOW_TYPED_CATCH),
     ];
     for (name, source) in rejects {
         let input = temp.path.join(format!("{name}-reject.ores"));
@@ -121,6 +143,7 @@ pub fn run_cases(compiler: &Path, clang: &Path) -> Result<(), String> {
         ("dynamic-negate", "fnc neg(int a):int{return -a;} pub fnc main():int{return neg(-9223372036854775808);}", "llvm.ssub.with.overflow.i64"),
         // Intermediate overflow is not redeemed by a later zero multiply.
         ("oreslana-overflow-before-zero", "pub fnc main():int{return (9223372036854775807+1)*0;}", "llvm.sadd.with.overflow.i64"),
+        ("overflow-uncaught-in-callee", OVERFLOW_UNCAUGHT, "llvm.sadd.with.overflow.i64"),
         ("const-unused-eager", "pub fnc main():int{const unused=9223372036854775807+1;return 7;}", "llvm.sadd.with.overflow.i64"),
     ];
     let mut executions = 0;

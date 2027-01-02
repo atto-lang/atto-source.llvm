@@ -1,0 +1,62 @@
+// The next version of the counter. The types in front of the shared ones give
+// Step and Entry other numbers than they have in the running program, and the
+// counter now also keeps an actor that the running program does not know.
+define enum Mood { Calm { level: int }, Loud }
+define class Note as
+  pub val String text;
+  pub val Mood mood;
+end
+define enum Step {
+  Add { by: int },
+  Slow { ms: int },
+  Fail,
+  Label { text: String },
+}
+define class Money as
+  pub val int amount;
+  pub val int scale;
+end
+define enum Unit { Cents { scale: int }, Whole }
+define enum Price { Free, Is { amount: int, unit: Unit } }
+define class Entry as
+  pub val int total;
+  pub val String text;
+  pub val Money cost;
+end
+define actor Audit as
+  receive(ActorMail<Note> mail): void { stdio.println("audit " + mail.value.text); }
+end
+define actor Log as
+  receive(ActorMail<Entry> mail): void {
+    stdio.println("log2 " + mail.value.text + " " + to_string(mail.value.total));
+  }
+end
+define actor Counter as
+  state { val ActorRef<Log> log; let int total = 0; let String label = "none"; let Price price = Price.Free; }
+  init(ActorRef<Log> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- log; });
+  }
+  on_start(): void { stdio.println("on_start v2"); }
+  susp receive(ActorMail<Step> mail): void using state.read, state.write {
+    do match mail.value over
+      on Add { by } -> { self.handle_state(critical-write |s| -> { set s.total <- s.total + by * 10; }); }
+      on Slow { ms } -> {
+        stdio.println("v2 waits");
+        await process.sleep_async(ms);
+        stdio.println("v2 wakes");
+      }
+      on Fail -> { panic! new Error("asked to fail"); }
+      on Label { text } -> {
+        self.handle_state(critical-write |s| -> { set s.label <- text; });
+        val audit = spawn Audit();
+        audit.send(new Note(text, Mood.Loud));
+      }
+    end
+    val log = self.handle_state(critical-read |s| -> s.log);
+    val total = self.handle_state(critical-read |s| -> s.total);
+    val label = self.handle_state(critical-read |s| -> s.label);
+    log.send(new Entry(total, "v2 " + label, new Money(total, 2)));
+  }
+  tear_down(): void { stdio.println("tear_down v2"); }
+end
+pub fnc main(): int { return 0; }

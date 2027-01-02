@@ -1,0 +1,58 @@
+// Calls web servers through the service that its host starts for it, and keeps the last answer for whoever asks.
+define class HttpHeader as
+  pub val String name;
+  pub val String value;
+end
+define class HttpCall as
+  pub val int id;
+  pub val String method;
+  pub val String url;
+  pub val Array<HttpHeader> headers;
+  pub val String body;
+end
+define enum HttpErrorKind {
+  permission_denied, invalid_request, not_resolved, transport, tls, timeout, invalid_utf8, resource_limit
+}
+define class HttpReply as
+  pub val int status;
+  pub val Array<HttpHeader> headers;
+  pub val String body;
+end
+define class HttpAnswer as
+  pub val int id;
+  pub val Result<HttpReply, HttpErrorKind> outcome;
+end
+// The host does the work of this one. A guest that starts one itself gets an actor that does nothing.
+define actor Http as
+  receive(ActorMail<HttpCall> mail): void { }
+end
+define actor Report as
+  receive(ActorMail<HttpAnswer> mail): void { }
+end
+fnc copy_of(Array<HttpHeader> headers): Array<HttpHeader> {
+  val Array<HttpHeader> out = new Array<HttpHeader>();
+  for (let int i = 0; i < headers.size; i++) { out.add(new HttpHeader(headers[i].name, headers[i].value)); }
+  return out;
+}
+define actor Fetcher as
+  state { val ActorRef<Http> http; val ActorRef<Report> report; }
+  init(ActorRef<Http> http, ActorRef<Report> report): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.http <- http; set s.report <- report; });
+  }
+  receive(ActorMail<HttpCall | HttpAnswer> mail): void using state.read {
+    do match mail.value over
+      on is HttpCall as val call -> {
+        val web = self.handle_state(critical-read |s| -> s.http);
+        web.send(new HttpCall(call.id, call.method, call.url, copy_of(call.headers), call.body));
+      }
+      on is HttpAnswer as val answer -> {
+        val report = self.handle_state(critical-read |s| -> s.report);
+        do match answer.outcome over
+          on Ok(reply) -> { report.send(new HttpAnswer(answer.id, Ok(new HttpReply(reply.status, copy_of(reply.headers), reply.body)))); }
+          on Err(why) -> { report.send(new HttpAnswer(answer.id, Err(why))); }
+        end
+      }
+    end
+  }
+end
+pub fnc main(): int { return 0; }

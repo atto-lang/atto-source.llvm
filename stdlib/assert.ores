@@ -8,7 +8,7 @@ define module Assert as
 
   pub fnc equal_throws(Any a, Any b): bool {
     if !(a eq b); do
-      rt fail("Assert.equal: values are not equal");
+      throw! new Error("Assert.equal: values are not equal");
     fi
     return true;
   }
@@ -19,7 +19,7 @@ define module Assert as
 
   pub fnc not_equal_throws(Any a, Any b): bool {
     if !(a neq b); do
-      rt fail("Assert.not_equal: values are equal");
+      throw! new Error("Assert.not_equal: values are equal");
     fi
     return true;
   }
@@ -30,7 +30,7 @@ define module Assert as
 
   pub fnc same_throws(Any a, Any b): bool {
     if !(a is b); do
-      rt fail("Assert.same: values do not have the same identity");
+      throw! new Error("Assert.same: values do not have the same identity");
     fi
     return true;
   }
@@ -41,7 +41,7 @@ define module Assert as
 
   pub fnc true_throws(bool actual): bool {
     if !(actual); do
-      rt fail("Assert.true: expected true");
+      throw! new Error("Assert.true: expected true");
     fi
     return true;
   }
@@ -52,13 +52,13 @@ define module Assert as
 
   pub fnc false_throws(bool actual): bool {
     if !(!actual); do
-      rt fail("Assert.false: expected false");
+      throw! new Error("Assert.false: expected false");
     fi
     return true;
   }
 
   pub fnc fail(String message): void {
-    rt fail(message);
+    throw! new Error(message);
     return;
   }
 

@@ -1,0 +1,59 @@
+// Rounds that call themselves, throw and clean up. Each loop makes far more
+// text and objects than one call may hold at a time.
+define class Step as
+  pub int at;
+  pub String name;
+  constructor(int at, String name) { self.at = at; self.name = name; }
+end
+define actor Climb as
+  susp receive(ActorMail<int> mail): void {
+    val int all = await climb(mail.value, 2, 0);
+    stdio.println("climbed " + to_string(all));
+    val fail = spawn Fail(); fail.send(150000);
+  }
+end
+define actor Fail as
+  susp receive(ActorMail<int> mail): void {
+    let int caught = 0; let int cleaned = 0; let String last = "none"; let int i = 0;
+    while i < mail.value do
+      try { set last <- await odd(i); } catch (e) { caught++; }
+      i++;
+    done
+    stdio.println("caught " + to_string(caught) + " last " + last);
+  }
+end
+// The outer loop's marks must survive the calls that its rounds make.
+susp fnc climb(int rounds, int depth, int from): int {
+  let int sum = 0; let String kept = "none"; let int i = 0;
+  while i < rounds do
+    val step = new Step(i, "s" + to_string(i));
+    val other = new Step(depth, step.name + "." + to_string(depth));
+    if depth > 0 { sum = sum + await climb(1, depth - 1, from + i); }
+    if Integer.rem(from + i, 30000) == 0 { await process.sleep_async(1); }
+    set kept <- other.name;
+    sum = sum + step.at - i + 1;
+    i++;
+  done
+  if kept != "s" + to_string(rounds - 1) + "." + to_string(depth) { return -1; }
+  return sum;
+}
+susp fnc odd(int n): String {
+  defer { val noise = new Step(n, "d" + to_string(n)); };
+  if n == 7 { await process.sleep_async(1); }
+  if Integer.rem(n, 2) == 1 do throw! new Error("odd " + to_string(n)); fi
+  return "even " + to_string(n);
+}
+fnc halves(int n): int {
+  if Integer.rem(n, 2) == 1 do throw! new Error("odd " + to_string(n)); fi
+  return Integer.div_trunc(n, 2);
+}
+pub fnc main(): int {
+  let int thrown = 0; let int i = 0; let String last = "";
+  while i < 200000 do
+    try { val h = halves(i); set last <- "h" + to_string(h); } catch (e) { thrown++; }
+    i++;
+  done
+  stdio.println("thrown " + to_string(thrown) + " " + last);
+  val climb = spawn Climb(); climb.send(70000);
+  return 0;
+}

@@ -1,0 +1,27 @@
+define class Counter as
+  let mut int n;
+  constructor(int start) { self.n = start; }
+  pub add(mut self, int k): void { set self.n <- self.n + k; }
+  pub get(self): int { return self.n; }
+end
+fnc make(int start): Counter { return new Counter(start); }
+fnc read(Counter c): int { return c.get(); }
+fnc half(int n): Option<int> { if n > 0 do return Some(n); fi return None; }
+pub fnc main(): int {
+  let mut a = make(3);
+  let mut b = new Counter(4);
+  const c = make(5);
+  val d = make(6);
+  let mut scalar = 1;
+  a.add(1);
+  b.add(1);
+  d.add(1);
+  set scalar <- scalar + half(4).unwrap();
+  if scalar == 5 do
+    let mut e = make(10);
+    e.add(1);
+    const f = new Counter(5);
+    set scalar <- scalar + e.get() + f.get();
+  fi
+  return a.get() + b.get() + read(borrow! c) + d.get() + scalar;
+}

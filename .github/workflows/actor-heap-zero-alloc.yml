@@ -4,6 +4,11 @@ on:
     paths: ['src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.*','src/main/cpp/oreslang/runtime/NativeActorDomainId.h','tests/actor_i64_heap_zero_alloc.c','tests/actor_i64_heap_concurrent_retirement.c','tests/actor_heap_tsan_control.c','tests/actor_heap_access_trace_test.c','tests/actor_heap_trace_failure.c','tests/actor_heap_upgrade_test.c','tests/fixtures/actor_heap_upgrade_golden_v1.txt','ci/test_actor_heap_zero_alloc.sh','verification/formal/actor-heap-loan-quiescence-v1.smt2','verification/formal/actor-heap-supervisor-fence-v1.smt2','verification/formal/actor-heap-trace-admission-v1.smt2','.github/workflows/actor-heap-zero-alloc.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-heap-zero-alloc-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-24.04

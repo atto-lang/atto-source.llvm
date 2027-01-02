@@ -281,6 +281,10 @@ inline void apply(Operation op, State& state, std::uint64_t site_id = 0) {
             return;
         case Operation::Kind::ReleaseShared: {
             if (!value.shared_loans) violation(op.place, "unmatched shared loan release");
+            // verify(Graph) names anonymous entry loans; a direct apply() caller
+            // has not, so never erase a loan whose provenance is unknown.
+            if (value.shared_loan_ids.size() != value.shared_loans)
+                violation(op.place, "shared loan release lacks valid provenance");
             if (!op.loan_id && value.shared_loan_ids.size() != 1)
                 violation(op.place, "shared loan release requires unambiguous provenance");
             // value_or eagerly evaluates its argument even for an explicit ID.
@@ -293,6 +297,8 @@ inline void apply(Operation op, State& state, std::uint64_t site_id = 0) {
         }
         case Operation::Kind::ReleaseExclusive:
             if (!value.exclusive_loan) violation(op.place, "unmatched exclusive loan release");
+            if (!value.exclusive_loan_id)
+                violation(op.place, "exclusive loan release lacks provenance");
             if (op.loan_id && op.loan_id != value.exclusive_loan_id)
                 violation(op.place, "exclusive loan release has foreign provenance");
             value.exclusive_loan = false;

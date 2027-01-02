@@ -98,7 +98,7 @@ fn value(expr: &Expr, bindings: &BTreeMap<String, Binding>) -> R<TE> {
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le |
                 BinOp::Gt | BinOp::Ge => (Type::Int, Type::Bool),
                 BinOp::And | BinOp::Or => (Type::Bool, Type::Bool),
-                BinOp::Div => {
+                BinOp::Div | BinOp::DivTrunc => {
                     return Err(blocked(expr.pos,
                         "division in generator continuation is not yet supported"));
                 }
@@ -182,7 +182,7 @@ pub(super) fn lower(f: &Func) -> R<Option<TGenerator>> {
                 });
                 TGenStep::Set { local, value: assigned }
             }
-            Instruction::Evaluate(Stmt::Assign { name, value: rhs, pos }) => {
+            Instruction::Evaluate(Stmt::Assign { name, value: rhs, pos, .. }) => {
                 let binding = bindings.get(&name).ok_or_else(||
                     Diagnostic::new(pos, "E_UNBOUND",
                         format!("assignment to unknown generator local '{name}'")))?;

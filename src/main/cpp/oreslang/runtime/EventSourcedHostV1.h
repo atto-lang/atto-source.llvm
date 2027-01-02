@@ -1,0 +1,113 @@
+/*
+ * Event-sourced durable actors for hosts that are not written in C++.
+ *
+ * Every operation has three parts, so that the host chooses where it waits for the disk:
+ *
+ *     for (more = atto_event_sourced_submit_v1(actor, ...); more; more = atto_event_sourced_next_v1(actor))
+ *         atto_event_sourced_work_v1(actor);
+ *     atto_event_sourced_reply_v1(actor, &reply);
+ *
+ * Only `work` and opening a store block. The others only compute. Use an actor from one
+ * thread at a time. Actors that share a store can work on different threads, but they
+ * wait for each other. Nothing here starts a thread or throws.
+ *
+ * EventSourcedActorV1.hpp explains the meaning of the operations.
+ */
+#ifndef ATTO_EVENT_SOURCED_HOST_V1_H
+#define ATTO_EVENT_SOURCED_HOST_V1_H
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+#if defined(__GNUC__)
+#define ATTO_EVENT_SOURCED_API __attribute__((visibility("default")))
+#else
+#define ATTO_EVENT_SOURCED_API
+#endif
+
+typedef struct atto_event_sourced_store_v1 atto_event_sourced_store_v1;
+typedef struct atto_event_sourced_actor_v1 atto_event_sourced_actor_v1;
+
+/* Not zero-ended. What a function returns stays valid until the next call for the actor. */
+typedef struct {
+    const uint8_t *data;
+    int64_t length;
+} atto_event_sourced_bytes_v1;
+
+typedef struct {
+    /* In the order of `Status` in EventSourcedActorV1.hpp: 0 committed, 1 refused,
+     * 2 conflict, 3 fault, 4 stale, 5 outcome unknown, 6 unavailable. */
+    int32_t status;
+    /* This command was stored before. Then there is no state. */
+    int32_t duplicate;
+    /* The version after the command, if it is stored. */
+    int64_t version;
+    /* The encoded state, with null data if there is none. */
+    atto_event_sourced_bytes_v1 state;
+    /* The reason of a refusal, or a code for what went wrong. */
+    atto_event_sourced_bytes_v1 detail;
+} atto_event_sourced_reply_v1_t;
+
+typedef struct {
+    int64_t position;
+    atto_event_sourced_bytes_v1 id, operation, type, value;
+} atto_event_sourced_effect_v1;
+
+typedef struct {
+    int64_t version, replayed, epoch;
+    atto_event_sourced_bytes_v1 state;
+} atto_event_sourced_state_v1;
+
+/* A SQLite file on a local disk. The path is absolute. Null if it fails, and then `error`,
+ * with room for 64 bytes, holds the zero-ended code. Blocks. */
+ATTO_EVENT_SOURCED_API atto_event_sourced_store_v1 *atto_event_sourced_store_open_v1(
+    atto_event_sourced_bytes_v1 path, atto_event_sourced_bytes_v1 tenant, char *error);
+/* The same journal on several computers. The directory holds journal.conf and the
+ * certificates, which atto-eventlog.rs describes. Null if it fails, and then `error`, with
+ * room for 512 bytes, says why.
+ *
+ * NOT_BUILT_IN means that the library was built without this. Compile EventSourcedHostV1.cpp
+ * with ATTO_EVENT_SOURCED_NODES defined as the header that has EventlogStorage, in quotes,
+ * and link libatto_eventlog_c. Both are in capi/ of atto-eventlog.rs. */
+ATTO_EVENT_SOURCED_API atto_event_sourced_store_v1 *atto_event_sourced_store_open_nodes_v1(
+    atto_event_sourced_bytes_v1 directory, char *error);
+/* Call this several times in each lease if the storage is on other computers. Blocks. */
+ATTO_EVENT_SOURCED_API void atto_event_sourced_store_renew_v1(atto_event_sourced_store_v1 *);
+/* After all its actors are freed. */
+ATTO_EVENT_SOURCED_API void atto_event_sourced_store_close_v1(atto_event_sourced_store_v1 *);
+
+/* `program` is the constant `atto_event_sourced_program_v1` of a compiled actor, and it
+ * must outlive the result. Null and `error` as above. Does not block. */
+ATTO_EVENT_SOURCED_API atto_event_sourced_actor_v1 *atto_event_sourced_actor_new_v1(
+    atto_event_sourced_store_v1 *, const void *program, atto_event_sourced_bytes_v1 key, char *error);
+/* Forgets the actor. It writes nothing: use release first, so the next owner need not wait. */
+ATTO_EVENT_SOURCED_API void atto_event_sourced_actor_free_v1(atto_event_sourced_actor_v1 *);
+
+/* These start an operation. 1 means that there is work, and 0 that the reply is there. */
+
+/* Becomes the only owner and recovers the state. First, and once. The reply is committed
+ * if that worked. Its detail is HELD if another computer still has the actor. */
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_open_v1(atto_event_sourced_actor_v1 *);
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_submit_v1(
+    atto_event_sourced_actor_v1 *, atto_event_sourced_bytes_v1 operation, atto_event_sourced_bytes_v1 command);
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_confirm_v1(
+    atto_event_sourced_actor_v1 *, atto_event_sourced_bytes_v1 operation, int64_t position);
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_save_v1(atto_event_sourced_actor_v1 *);
+/* The actor takes no operation after this one. */
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_release_v1(atto_event_sourced_actor_v1 *);
+
+/* Does the work that waits. Blocks until the data is safe. */
+ATTO_EVENT_SOURCED_API void atto_event_sourced_work_v1(atto_event_sourced_actor_v1 *);
+/* Uses the result. 1 means that there is more work, and 0 that the reply is there. */
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_next_v1(atto_event_sourced_actor_v1 *);
+
+ATTO_EVENT_SOURCED_API void atto_event_sourced_reply_v1(const atto_event_sourced_actor_v1 *, atto_event_sourced_reply_v1_t *);
+ATTO_EVENT_SOURCED_API void atto_event_sourced_state_of_v1(const atto_event_sourced_actor_v1 *, atto_event_sourced_state_v1 *);
+/* Gives the oldest effect to send and forgets it here. 0 if there is none. */
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_take_effect_v1(atto_event_sourced_actor_v1 *, atto_event_sourced_effect_v1 *);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

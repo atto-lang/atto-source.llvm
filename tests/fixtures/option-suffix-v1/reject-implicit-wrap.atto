@@ -1,0 +1,2 @@
+fnc read(int? value): int { return value.unwrap_or(0); }
+pub fnc main(): int { return read(42); }

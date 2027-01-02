@@ -7,9 +7,9 @@ if [[ ! "$expected" =~ ^[0-9a-f]{40}$ ]] || [[ "$(git rev-parse HEAD)" != "$expe
   echo 'M4_LLVM_NOT_EXECUTED: exact carrier commit required' >&2; exit 2
 fi
 git diff --quiet HEAD -- || { echo 'M4_LLVM_NOT_EXECUTED: dirty checkout' >&2; exit 2; }
-fixture=fixtures/m4/shared_actor_counter.atto
+fixture=fixtures/m4/shared_actor_counter_v2.atto
 source_blob="$(git hash-object "$fixture")"
-if [[ "$source_blob" != "0f9aca24deb195d7f604a1bfb944e237629803f4" ]]; then
+if [[ "$source_blob" != "8f0d52dc8ce616e8410871345b9f00cf1ee9585b" ]]; then
   echo 'M4_LLVM_NOT_EXECUTED: cross-backend source Git blob differs' >&2; exit 2
 fi
 echo "ATTO_M4_IDENTICAL_SOURCE_GIT_BLOB=$source_blob"
@@ -27,9 +27,9 @@ for bin in clang clang++ wasm-ld wat2wasm wasm2c python3; do
 done
 out="$build/tenant-vm/lowered/atto_m4_shared_counter"
 test ! -e "$out" || { echo 'M4_LLVM_NOT_EXECUTED: refusing pre-existing guest IR/library' >&2; exit 2; }
-python3 tools/tenant-vm/lower_guest.py "$fixture" --out "$out" \
-  --include "$repo/src/main/cpp" \
-  --adapter "$repo/tools/tenant-vm/guest_adapter.c" \
+lower="$build/tenant-vm/lower-guest/release/atto-lower-guest"
+test -x "$lower" || { echo 'M4_LLVM_NOT_EXECUTED: guest lowering tool missing' >&2; exit 2; }
+"$lower" "$fixture" --out "$out" \
   --wasm-rt-include "$wasm_rt_include" \
   --compiler "$compiler" --clang "$(command -v clang)" \
   --wasm-clang "$(command -v clang)" --wasm-ld "$(command -v wasm-ld)" \

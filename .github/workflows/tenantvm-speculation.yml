@@ -1,0 +1,32 @@
+name: TenantVM speculative clamps
+on:
+  pull_request:
+    paths:
+      - 'tools/tenant-vm/**'
+      - 'tests/tenant-vm/lowered/**'
+      - 'tests/tenant-vm/CMakeLists.txt'
+      - 'src/main/cpp/oreslang/runtime/TenantVm*'
+      - '.github/workflows/tenantvm-speculation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  clamps:
+    # The clamp is separate assembly on each architecture, so each has to run.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang wabt cmake python3 binutils libssl-dev
+      - name: Lower the fixture and run it
+        run: |
+          set -euo pipefail
+          cmake -S tests/tenant-vm -B build/speculation -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/speculation -j 4 --target tenant_vm_speculation_test
+          ctest --test-dir build/speculation --no-tests=error -V -R '^tenant_vm_speculation_test$'

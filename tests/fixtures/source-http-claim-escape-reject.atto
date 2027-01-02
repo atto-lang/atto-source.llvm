@@ -1,0 +1,8 @@
+define serial actor Worker as
+  state { let int status = 0; }
+  susp receive(ActorMail<String> mail): void using state.write {
+    val request = http.claim(mail.value);
+    self.handle_state(critical-write |s| -> { set s.status <- request; });
+    return;
+  }
+end

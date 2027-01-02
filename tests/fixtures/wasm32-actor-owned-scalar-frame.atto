@@ -1,0 +1,12 @@
+// Canonical .atto test: compiled WASM32 actor frame isolation, M2 scalar slice.
+// Synchronous one-actor module only; no actor scheduler, await or external FFI.
+define serial actor Counter as {
+  state { let total: int = 0; }
+  pub fnc on_message(int increment): int {
+    self.handle_state(critical-write |s| -> { s.total = s.total + increment; });
+    return self.handle_state(critical-read |s| -> s.total);
+  }
+}
+pub fnc main(): int {
+  return 42;
+}

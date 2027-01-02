@@ -70,7 +70,28 @@ pub fnc main(): int {
   return one() == 1 ? 42 : 7;
 }
 """, 42),
-    "lazy-selected-arm-only": (PAIR + """
+    "lazy-selected-pure-arm-only": (PAIR + """
+fnc select_true(borrow Pair p): int {
+  return p.first + 9;
+}
+fnc select_false(borrow Pair p): int {
+  return Integer.div_trunc(99, p.first - p.first);
+}
+fnc choose(borrow Pair p): int {
+  return true
+    ? select_true(rt borrow p)
+    : select_false(rt borrow p);
+}
+pub fnc main(): int {
+  val Pair p = new Pair();
+  return choose(rt borrow p);
+}
+""", 10),
+})
+
+
+NEGATIVE = {
+    "reject-mutating-value-arm": (PAIR + """
 fnc select_true(borrow mut Pair p): int {
   p.first = 10;
   return 1;
@@ -89,11 +110,47 @@ pub fnc main(): int {
   choose(rt mut borrow p);
   return p.first;
 }
-""", 10),
-})
-
-
-NEGATIVE = {
+""", "E_IF_EFFECT"),
+    "reject-dead-transitive-local-write": ("""
+fnc inner(): int {
+  let int local = 1;
+  set local <- 9;
+  return local;
+}
+fnc outer(): int { return inner(); }
+pub fnc main(): int { return true ? 42 : outer(); }
+""", "E_IF_EFFECT"),
+    "reject-dead-transitive-array-write": ("""
+fnc inner(): int {
+  let mut Array<int> items = new Array<int>();
+  items.add(1);
+  items.set(0, 42);
+  return items.get(0);
+}
+pub fnc main(): int { return true ? 42 : inner(); }
+""", "E_IF_EFFECT"),
+    "reject-dead-mutating-nominal-factory": ("""
+define class Shelf as
+  pub let mut Array<int> values = new Array<int>();
+end
+fnc fill(): Shelf {
+  val Shelf owner = new Shelf();
+  owner.values.add(42);
+  return owner;
+}
+pub fnc main(): int {
+  val Shelf owner = true ? new Shelf() : fill();
+  return owner.values.size;
+}
+""", "E_IF_EFFECT"),
+    "reject-dead-nominal-constructor-argument-effect": ("""
+define class Value as pub val int code; end
+fnc noisy(): int { stdio.print("wrong"); return 42; }
+pub fnc main(): int {
+  val Value owner = true ? new Value(42) : new Value(noisy());
+  return owner.code;
+}
+""", "E_IF_EFFECT"),
     "reject-empty-arm": ("pub fnc main(): int { return true ? {} : 7; }", "E_VALUE_ARM"),
     "reject-bare-record-arm": ("pub fnc main(): int { return true ? {status: 42} : 7; }", "E_VALUE_ARM"),
     "reject-implicit-tail-arm": ("pub fnc main(): int { return false ? 7 : {42}; }", "E_VALUE_ARM"),
@@ -107,14 +164,14 @@ pub fnc main(): int {
   return true ? 42;
 }
 """, "expected ':'"),
-    "reject-optional-param-still-gated": ("""
+    "reject-optional-param-implicit-wrap": ("""
 fnc choose(int? value): int {
   return value;
 }
 pub fnc main(): int {
   return choose(42);
 }
-""", "E_OPTION_TYPE_ABI_UNSUPPORTED"),
+""", "cannot implicitly wrap or erase Option/Result"),
     "reject-optional-presence-still-gated": ("""
 fnc choose(int value?): int {
   return value;
@@ -150,8 +207,8 @@ def compile_and_run(root, name, source, expected, compiler, clang, sanitize):
     # Tree shaking is part of the semantic gate: callees referenced only
     # from ternary arms must remain reachable even though runtime executes one arm.
     produced = execute([compiler, "--tree-shake", str(src)])
-    # Current main models constructor roots. Exercise tree shaking for
-    # the class-valued effect case too: any denial is now a regression.
+    # Exercise tree shaking for the class-valued pure call as well.
+    # Effectful arms separately fail before IR emission.
     # Do not silently retry without tree shaking.
     assert produced.returncode == 0 and produced.stdout, (name, produced.stderr)
     assert "ternary.true" in produced.stdout, name

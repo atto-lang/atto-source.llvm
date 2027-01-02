@@ -1,0 +1,26 @@
+// A sleep used as synchronization. 50 ms is usually enough for the worker's
+// 5 ms job, but nothing makes the worker finish first.
+define enum Job { Run { ms: int }, Report, }
+define actor Worker as
+  state { let bool ready = false; }
+  susp receive(ActorMail<Job> mail): void using state.read, state.write {
+    do match mail.value over
+      on Run { ms } -> {
+        await process.sleep_async(ms);
+        await process.sleep_async(ms);
+        self.handle_state(critical-write |s| -> { s.ready = true; });
+      }
+      on Report -> {
+        val bool ready = self.handle_state(critical-read |s| -> s.ready);
+        if !ready do panic! new Error("reported before the job was done"); fi
+      }
+    end
+  }
+end
+pub susp fnc main(): int {
+  val worker = spawn Worker();
+  worker.send(Job.Run { ms: 5 });
+  await process.sleep_async(11);
+  worker.send(Job.Report);
+  return 0;
+}

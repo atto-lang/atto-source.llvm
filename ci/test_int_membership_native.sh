@@ -163,8 +163,8 @@ reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, in [5,7] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(bool x): int { return match<int> x over P.Five -> 42, _ -> 0 end; } pub fnc main(): int { return classify(true); }' E_TYPE
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, _ -> false end; } pub fnc main(): int { return classify(5); }' E_TYPE
-test "$positive" = 55
-test "$negative" = 63
+test "$positive" = 58
+test "$negative" = 67
 # Exercise the exact 64-alternative limit, with signed endpoints and a miss.
 pred=''
 for n in $(seq 0 61) -9223372036854775808 9223372036854775807; do
@@ -189,7 +189,7 @@ pass 'define enum P as Small -> on 1..10 end fnc classify(int x): int { return m
 pass 'define enum P as All -> on -9223372036854775808..9223372036854775807 end fnc classify(int x): int { return match<int> x over P.All -> 42 end; } pub fnc main(): int { return classify(0); }'
 pass 'define enum P as High -> on > 4294967296 end fnc classify(int x): int { return match<int> x over P.High -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }'
 pass 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc poison(): int { loop { } } fnc classify(int x): int { return match<int> x over Sign.Negative -> poison(), Sign.Zero -> 42, Sign.Positive -> poison() end; } pub fnc main(): int { return classify(0); }' silent
-reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> (1 / 0), Sign.Zero -> 42, Sign.Positive -> (1 / 0) end; } pub fnc main(): int { return classify(0); }' E_UNSUPPORTED
+reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> Integer.div_trunc(1, 0), Sign.Zero -> 42, Sign.Positive -> Integer.div_trunc(1, 0) end; } pub fnc main(): int { return classify(0); }' E_UNSUPPORTED
 reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42, Sign.Positive -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
 reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42, Sign.Zero -> 42, Sign.Positive -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
 reject 'define enum P as A -> on <= 0 B -> on >= 0 end fnc classify(int x): int { return match<int> x over P.A -> 42, P.B -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
@@ -224,8 +224,8 @@ reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo
 reject 'define enum P as A(int x,int x) -> on x..x end fnc classify(int x): int { return match<int> x over P.A(5,7) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_PATTERN_NAME
 reject 'define enum P as A(int x,int y) -> on y..x end fnc classify(int x): int { return match<int> x over P.A(5,7) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_
 reject 'define enum P as A(int x) -> on x B -> P.A end fnc classify(int x): int { return match<int> x over P.A -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_
-test "$positive" = 82
-test "$negative" = 94
+test "$positive" = 84
+test "$negative" = 96
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the

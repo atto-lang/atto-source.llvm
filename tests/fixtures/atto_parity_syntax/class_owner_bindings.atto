@@ -1,0 +1,16 @@
+define pub class Bag as
+  let mut Array<int> data = new Array<int>();
+  let int n = 0;
+  pub push(mut self)(int v): void { self.data.add(v); self.n = self.n + 1; return; }
+  pub size(): int { return self.data.size; }
+end
+fnc bag(): Bag { let mut Bag b = new Bag(); b.push(4); return b; }
+fnc fwd(): Bag { return bag(); }
+pub fnc main(): int {
+  let Bag a = new Bag();
+  let Bag b = fwd();
+  let mut Bag c = bag();
+  let Bag d = take! c;
+  if a.size() == 0 do let Bag e = fwd(); if e.size() != 1 do return 1; fi fi
+  return 40 + b.size() + d.size() + a.size();
+}

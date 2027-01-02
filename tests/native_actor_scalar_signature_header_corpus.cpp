@@ -24,7 +24,7 @@ static void controls() {
     rejects([&]{return verify_scalar_actor_headers_only(a,c,"namespace billing; pub mtd (Other self) ping(int mut a, bool b): int { return 1; }");});
     rejects([&]{return verify_scalar_actor_headers_only(a,c,"namespace billing; pub mtd (Worker self) ping(int mut a, bool a): int { return 1; }");});
     rejects([&]{return verify_scalar_actor_headers_only(a,c,m+" extra");});
-    rejects([&]{return verify_scalar_actor_headers_only(a,c,"namespace billing; pub mtd (Worker self) ping(take! int a, bool b): int { return 1; }");});
+    rejects([&]{return verify_scalar_actor_headers_only(a,c,"namespace billing; pub mtd (Worker self) ping(rebind int a, bool b): int { return 1; }");});
     rejects([&]{return verify_scalar_actor_headers_only(a,c,"namespace billing; private mtd (Worker self) ping(int mut a, bool b): int { return 1; }");});
 }
 int main() {

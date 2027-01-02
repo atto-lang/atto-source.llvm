@@ -84,7 +84,7 @@ def main() -> None:
                  "-x", "c++", str(test), "-o", str(binary)],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         env = os.environ.copy()
-        env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1"
+        env["ASAN_OPTIONS"] = ("detect_leaks=0" if sys.platform == "darwin" else "detect_leaks=1") + ":halt_on_error=1"
         env["UBSAN_OPTIONS"] = "halt_on_error=1:print_stacktrace=1"
         execute([str(binary)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, env=env)

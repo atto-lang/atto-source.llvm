@@ -57,22 +57,28 @@ do
     executed=$((executed+1))
   fi
 done
-# Historical v1 manifest is byte-pinned and shared with other backends.
-# LLVM #1294 subsequently landed checked signed division. Exercise the exact
-# historical negative source as a current positive without rewriting the
-# historical fixture, relaxing unrelated negatives, or claiming old parity.
+# The manifest lists `7 / 2` as rejected. On two ints '/' gives a double, which
+# this compiler does not have yet, so the source is rejected and no IR is written.
+# Integer.div_trunc is whole-number division.
 grep -Fq '"id": "div-int"' "$manifest"
 grep -Fq '"expression": "7 / 2"' "$manifest"
 grep -Fq '"reason": "unsupported-int-division"' "$manifest"
 printf 'pub fnc main():int{return 7 / 2;}\n' > "$work/div-int.atto"
-"$compiler" "$work/div-int.atto" > "$work/div-int.ll"
-clang -x ir "$work/div-int.ll" -o "$work/div-int"
+if "$compiler" "$work/div-int.atto" > "$work/div-int.ll" 2> "$work/div-int.stderr"; then
+  echo "'/' on two ints was accepted" >&2
+  exit 1
+fi
+test ! -s "$work/div-int.ll"
+grep -Fq E_INT_DIVISION "$work/div-int.stderr"
+printf 'pub fnc main():int{return Integer.div_trunc(7, 2);}\n' > "$work/div-trunc.atto"
+"$compiler" "$work/div-trunc.atto" > "$work/div-trunc.ll"
+clang -x ir "$work/div-trunc.ll" -o "$work/div-trunc"
 status=0
-"$work/div-int" > "$work/div-int.stdout" 2> "$work/div-int.stderr" || status=$?
+"$work/div-trunc" > "$work/div-trunc.stdout" 2> "$work/div-trunc.stderr" || status=$?
 test "$status" -eq 3
-test ! -s "$work/div-int.stdout"
-test ! -s "$work/div-int.stderr"
-echo LLVM_PORTABLE_SCALAR_DIVISION_MIGRATED_PASS historical_negative=div-int current_exit=3
+test ! -s "$work/div-trunc.stdout"
+test ! -s "$work/div-trunc.stderr"
+echo LLVM_PORTABLE_SCALAR_DIVISION_PASS rejected=div-int div_trunc_exit=3
 # The owner-approved merged atto-spec #151 reserves adjacent ^^ for int
 # XOR; infix single ^ remains invalid. Preserve the old manifest bytes and
 # execute its original historical negative as an explicit current positive.

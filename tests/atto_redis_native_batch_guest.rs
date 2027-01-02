@@ -38,17 +38,17 @@ fn field(receipt: &str, name: &str) -> i64 {
     token.parse().unwrap_or_else(|_| panic!("invalid {name} in {receipt}"))
 }
 fn verify_guest_source(source: &str) {
-    assert!(source.contains("define actor NativeBatchedScalarRedis as {"));
+    assert!(source.contains("define serial actor NativeBatchedScalarRedis as {"));
     assert!(source.contains("let stored: int = 0;"));
     assert!(source.contains("let present: int = 0;"));
     assert!(source.contains("let digest: int = 0;"));
-    assert!(source.contains("digit = (remaining >= 5000) ? 5"));
-    assert!(source.contains("remaining = batch;"));
+    assert!(source.contains("s.digit = (s.remaining >= 5000) ? 5"));
+    assert!(source.contains("s.remaining = batch;"));
     assert!(source.contains("let digit: int = 0;"));
-    assert!(source.contains("digest = digest * 1000"));
+    assert!(source.contains("s.digest = s.digest * 1000"));
     assert!(source.contains("pub fnc on_message(int batch): int"));
     assert!(source.contains("await worker.get_ready();"));
-    assert!(source.contains("stop worker;"));
+    assert!(source.contains("worker.graceful_stop();"));
     for line in ["return 207;", "return 209;"] {
         assert!(!source.contains(line),
             "GET results must derive from owned state, not fixed oracle literals");
@@ -81,7 +81,7 @@ fn main() {
     let ir = String::from_utf8(generated.stdout).expect("LLVM IR should be UTF-8");
     assert!(ir.starts_with("; ModuleID"), "real compiler emitted no LLVM IR");
     for symbol in ["oreslang_source_actor_spawn", "oreslang_source_actor_send",
-                   "oreslang_source_actor_stop", "oreslang_source_actor_await_ready"] {
+                   "oreslang_source_actor_graceful_stop_id", "oreslang_source_actor_await_ready"] {
         assert!(ir.contains(symbol), "compiler missing actor lowering {symbol}");
     }
     let ir_file = work.join("atto-redis-native-batched-scalar-actor.ll");
@@ -96,33 +96,50 @@ fn main() {
         .arg("-DORESLANG_SOURCE_ACTOR_TESTING")
         .arg("-o").arg(&executable);
     run_ok(&mut build);
-    let executed = Command::new(&executable).output().expect("run native actor binary");
-    assert_eq!(executed.status.code(), Some(43),
-        "compiled native guest exit mismatch: stderr={}",
-        String::from_utf8_lossy(&executed.stderr));
-    let receipts = String::from_utf8(executed.stderr).expect("actor receipts UTF-8");
-    let vm: Vec<_> = receipts.lines()
-        .filter(|line| line.starts_with("SOURCE_ACTOR_VM_ROUTING_VERIFIED")).collect();
-    assert_eq!(vm.len(), 1, "missing exact native VM routing receipt: {receipts}");
-    assert!(vm[0].contains("domains=4 main=1 cold_carriers=0"));
-    let actor: Vec<_> = receipts.lines()
-        .filter(|line| line.starts_with("SOURCE_ACTOR_SPAWN_STOP_VERIFIED ")).collect();
-    assert_eq!(actor.len(), 1, "missing unique actor terminal receipt: {receipts}");
-    let receipt = actor[0];
-    let accepted = field(receipt, "accepted");
-    let processed = field(receipt, "processed");
-    let abandoned = field(receipt, "abandoned");
-    assert_eq!(accepted, COMMANDS.len() as i64, "native mailbox must admit all three bounded batches");
-    assert_eq!(processed, COMMANDS.len() as i64,
-        "native compiled batch guest must EXECUTE every admitted batch");
-    assert_eq!(abandoned, 0, "all batch mails must physically drain before STOP");
-    assert_eq!(accepted, processed + abandoned,
-        "native actor must not lose or duplicate mailbox admission");
-    assert_eq!(field(receipt, "released"), 1, "actor heap must retire exactly once");
-    assert_eq!(field(receipt, "ready"), 1, "await get_ready must establish readiness");
-    let expected_last = RESPONSES[RESPONSES.len() - 1];
-    assert_eq!(field(receipt, "last"), expected_last,
-        "compiled actor state machine must produce the correct FIFO-prefix reply");
+    let mut counts = None;
+    for _ in 0..32 {
+        let executed = Command::new(&executable).output().expect("run native actor binary");
+        assert_eq!(executed.status.code(), Some(43),
+            "compiled native guest exit mismatch: stderr={}",
+            String::from_utf8_lossy(&executed.stderr));
+        let receipts = String::from_utf8(executed.stderr).expect("actor receipts UTF-8");
+        let vm: Vec<_> = receipts.lines()
+            .filter(|line| line.starts_with("SOURCE_ACTOR_VM_ROUTING_VERIFIED")).collect();
+        assert_eq!(vm.len(), 1, "missing exact native VM routing receipt: {receipts}");
+        assert!(vm[0].contains("domains=4 main=1 cold_carriers=0"));
+        let actor: Vec<_> = receipts.lines()
+            .filter(|line| line.starts_with("SOURCE_ACTOR_SPAWN_STOP_VERIFIED ")).collect();
+        assert_eq!(actor.len(), 1, "missing unique actor terminal receipt: {receipts}");
+        let receipt = actor[0];
+        let accepted = field(receipt, "accepted");
+        let processed = field(receipt, "processed");
+        let abandoned = field(receipt, "abandoned");
+        assert_eq!(accepted, COMMANDS.len() as i64, "native mailbox must admit all three bounded batches");
+        assert_eq!(processed, COMMANDS.len() as i64,
+            "native compiled batch guest must EXECUTE every admitted batch: {receipts}");
+        assert_eq!(abandoned, 0, "all batch mails must physically drain before STOP");
+        assert_eq!(accepted, processed + abandoned,
+            "native actor must not lose or duplicate mailbox admission");
+        assert_eq!(field(receipt, "released"), 1, "actor heap must retire exactly once");
+        assert_eq!(field(receipt, "ready"), 1, "await get_ready must establish readiness");
+        let expected_last = RESPONSES[RESPONSES.len() - 1];
+        assert_eq!(field(receipt, "last"), expected_last,
+            "compiled actor state machine must produce the correct FIFO-prefix reply");
+        counts = Some((accepted, processed, abandoned));
+    }
+    let (accepted, processed, abandoned) = counts.expect("at least one executed native trial");
+    let probe = work.join("graceful-stop-negative.ores");
+    for (label, bad) in [
+        ("missing READY", program.replace("  await worker.get_ready();\n", "")),
+        ("repeated graceful stop", program.replace("  worker.graceful_stop();", "  worker.graceful_stop();\n  worker.graceful_stop();")),
+        ("send after graceful stop", program.replace("  worker.graceful_stop();", "  worker.graceful_stop();\n  worker.send(1353);")),
+    ] {
+        fs::write(&probe, bad).expect("write graceful-stop negative source");
+        let denied = Command::new(&compiler).arg(&probe).output().expect("compile negative source");
+        assert!(!denied.status.success() && denied.stdout.is_empty(), "{label}: invalid source emitted IR");
+        assert!(!denied.stderr.is_empty(), "{label}: missing diagnostic");
+    }
+    println!("ATTO_REDIS_LLVM_GRACEFUL_BATCH_REPEAT=32");
     // Reject production Java-style source instead of silently lowering a
     // fake synchronous socket/host data path. This is a parity *gap* receipt.
     let unsupported = root.join("tests/fixtures/atto-redis-native-binary-full-parity.atto");
@@ -135,7 +152,7 @@ fn main() {
     assert!(rejected.stdout.is_empty(), "unsupported native Redis emitted partial IR");
     // Pin and test the *actual* 100-client batched Atto Redis guest.
     // It must not silently degrade to this scalar-only actor compiler path.
-    const CANONICAL_100_GIT_BLOB: &str = "5b6474bba468eea50a6f3f1a8dd81186ee977172";
+    const CANONICAL_100_GIT_BLOB: &str = "ca343bbcae1e18deae857382221eac35b8d135cd";
     let canonical_100 = root.join("tests/fixtures/atto-redis-native-binary-100-batch-parity.atto");
     let canonical_text = fs::read_to_string(&canonical_100)
         .expect("exact canonical 100-client batched Redis guest");

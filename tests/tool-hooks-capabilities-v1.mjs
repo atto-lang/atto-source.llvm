@@ -11,7 +11,8 @@ const manifest = JSON.parse(execFileSync(compiler, ["--instrument-capabilities"]
 assert.equal(manifest.schema, "atto.tool-hooks.capabilities.v1");
 assert.equal(manifest.contract, "atto.tool-hooks.v1");
 assert.equal(manifest.tools.index.level, "L1");
-for (const tool of ["coverage", "profiler", "debugger", "tracer"])
+assert.deepEqual(manifest.tools.coverage, { modes: ["aot"], level: "L1" });
+for (const tool of ["profiler", "debugger", "tracer"])
   assert.deepEqual(manifest.tools[tool], { modes: [], level: "L0" }, tool);
 assert.equal(Object.keys(manifest.hooks).length, 29, "complete hook catalogue");
 assert.equal(spawnSync(compiler, ["--instrument-capabilities", "extra"]).status, 2);
@@ -27,9 +28,10 @@ try {
     assert.ok(kinds.has(kind), kind);
     assert.equal(manifest.hooks[hook].index, "partial", hook);
   }
+  // Covered (tests/coverage-ir-v1.mjs), but not exported as index facts.
   for (const [hook, kind] of [["stmt", "site"], ["branch.arm", "guard"]]) {
     assert.ok(!kinds.has(kind), kind);
-    assert.equal(manifest.hooks[hook], "unsupported", hook);
+    assert.deepEqual(manifest.hooks[hook], { coverage: "supported", "*": "unsupported" }, hook);
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

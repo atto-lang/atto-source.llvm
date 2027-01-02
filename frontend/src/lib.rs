@@ -17,15 +17,20 @@ pub mod check;
 /// Staged typed V2 call planning; not yet connected to executable lowering.
 pub mod call_presence_v2;
 pub mod diag;
+pub mod event_sourced;
 pub mod directed_pipe;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
+pub mod primitive_spelling;
 pub mod regex_pattern_v1;
 pub mod reactive_plan;
 /// Declaration-only architecture metadata preview; not executable admission.
 pub mod architecture_metadata_v1;
 pub mod parser;
+/// File-local modules, plain or dotted, flattened before parsing.
+pub mod module_lower;
+mod module_names;
 mod contextual_ir;
 mod contextual_specialization;
 mod struct_value_guest;
@@ -76,6 +81,12 @@ pub fn compile_physical_placement_c(source:&str)->Result<String,Diagnostic>{
     physical_placement::compile(source)
 }
 
+/// The checked program that [`compile`] lowers to Wasm, for other backends.
+/// Warnings go to stderr, as in [`compile`].
+pub fn check_source(source: &str) -> Result<check::TProgram, Diagnostic> {
+    check_observed(source, false, false, publish_binding_warnings)
+}
+
 fn publish_binding_warnings(warnings: &[Diagnostic]) {
     for warning in warnings {
         eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col, warning.code, warning.message);
@@ -93,7 +104,7 @@ pub fn compile_with_warnings(source: &str, isolated: bool, observe: impl FnMut(&
     compile_observed(source, false, isolated, observe)
 }
 
-fn compile_struct_tokens(toks: Vec<lexer::Token>, native_c: bool, isolated: bool) -> Result<Vec<u8>, Diagnostic> {
+fn check_struct_tokens(toks: Vec<lexer::Token>) -> Result<check::TProgram, Diagnostic> {
     let pos = toks[0].pos;
     let program = struct_value_guest::lower(toks)?;
     let typed = check::check(&program)?;
@@ -102,17 +113,29 @@ fn compile_struct_tokens(toks: Vec<lexer::Token>, native_c: bool, isolated: bool
         return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
             "scalar struct lowering must not allocate or use actor/generator/global state"));
     }
+    Ok(typed)
+}
+
+fn compile_observed(source: &str, native_c: bool, isolated: bool, observe: impl FnMut(&[Diagnostic]))
+    -> Result<Vec<u8>, Diagnostic>
+{
+    let typed = check_observed(source, native_c, isolated, observe)?;
     if native_c { return native_scalar_c::emit(&typed).map(String::into_bytes); }
     let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };
     if bytes.len() > wasm::MAX_OUTPUT {
-        return Err(Diagnostic::new(pos, "E_OUTPUT_LIMIT",
-            "generated module exceeds 1 MiB"));
+        return Err(Diagnostic::new(
+            Pos { line: 1, col: 1 },
+            "E_OUTPUT_LIMIT",
+            "generated module exceeds 1 MiB",
+        ));
     }
     Ok(bytes)
 }
 
-fn compile_observed(source: &str, native_c: bool, isolated: bool, mut observe: impl FnMut(&[Diagnostic]))
-    -> Result<Vec<u8>, Diagnostic>
+/// Parse and check `source` for one profile. `native_c` admits only attached
+/// scalar structs.
+fn check_observed(source: &str, native_c: bool, isolated: bool, mut observe: impl FnMut(&[Diagnostic]))
+    -> Result<check::TProgram, Diagnostic>
 {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
@@ -125,24 +148,20 @@ fn compile_observed(source: &str, native_c: bool, isolated: bool, mut observe: i
     if reactive_plan::uses_signals(&toks) {
         if native_c || isolated { return Err(Diagnostic::new(toks[0].pos, "E_REACTIVE_PROFILE", "browser profile required")); }
         let scalar = reactive_plan::scalar_body(source).map_err(|e| Diagnostic::new(toks[0].pos, "E_REACTIVE_INT", e))?;
-        return compile_target(&scalar, false, false);
+        return check_source(&scalar);
     }
     if contextual_specialization::present(&toks) && (native_c || isolated) {
         return Err(Diagnostic::new(toks[0].pos, "E_CONTEXT_PROFILE", "contextual specialization is only implemented in the browser Wasm frontend profile"));
     }
     if contextual_specialization::present(&toks) {
-        let typed = contextual_specialization::checked_program(toks)?;
-        let bytes = wasm::emit(&typed);
-        if bytes.len() > wasm::MAX_OUTPUT {
-            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
-        }
-        return Ok(bytes);
+        return contextual_specialization::checked_program(toks);
     }
     parser::Parser::check_named_stage_profile(&toks)?;
     if let Some(pos) = directed_pipe::unlowered_pos(&toks) {
         return Err(Diagnostic::new(pos, "E_UNSUPPORTED_CONTINUOUS_PIPE",
             "typed pipe/rpipe DATA graph is planned but no guest transport or PipeHandle exists"));
     }
+    let toks = module_lower::lower(toks)?;
     // Attached nominal struct syntax has its own target AST. Never route it
     // through identity-bearing class or structural shape lowering. Locate
     // top-level declaration headers using lexer tokens, not source text.
@@ -156,7 +175,7 @@ fn compile_observed(source: &str, native_c: bool, isolated: bool, mut observe: i
     let member = if word(1) == Some("pub") { 2 } else { 1 };
     if word(0) == Some("define") && ((word(1) == Some("struct") && word(3) == Some("as"))
         || (matches!(word(member), Some("constructor" | "mtd")) && word(member + 1) == Some("on"))) {
-        return compile_struct_tokens(toks, native_c, isolated);
+        return check_struct_tokens(toks);
     }
     let mut pending_struct = None;
     for (i, token) in toks.iter().enumerate() {
@@ -187,7 +206,7 @@ fn compile_observed(source: &str, native_c: bool, isolated: bool, mut observe: i
                                 return Err(Diagnostic::new(toks[start].pos, "E_UNSUPPORTED",
                                     "attached struct execution requires leading file-local declarations"));
                             }
-                            return compile_struct_tokens(toks, native_c, isolated);
+                            return check_struct_tokens(toks);
                         }
                     }
                 }
@@ -270,16 +289,7 @@ fn compile_observed(source: &str, native_c: bool, isolated: bool, mut observe: i
         if isolated { return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "fixed Array requires the ordinary browser guest heap")); }
         array_slot_guest::lower(program)?
     } else { program };
-    let typed = check::check(&program)?;
-    let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };
-    if bytes.len() > wasm::MAX_OUTPUT {
-        return Err(Diagnostic::new(
-            Pos { line: 1, col: 1 },
-            "E_OUTPUT_LIMIT",
-            "generated module exceeds 1 MiB",
-        ));
-    }
-    Ok(bytes)
+    check::check(&program)
 }
 
 /// Browser host ABI (`atto-playground` compiler contract v2). One instance is

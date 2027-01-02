@@ -14,7 +14,7 @@ reject() {
     return 1
   fi
   test ! -s "$tmp/$label.ll"
-  grep -F 'native rt fail requires verified exceptional unwind and cleanup lowering' "$tmp/$label.err"
+  grep -F 'E_REMOVED_RT_FAIL: use typed throw! or raise!' "$tmp/$label.err"
 }
 
 reject statement 'rt fail("statement"); return 42;'

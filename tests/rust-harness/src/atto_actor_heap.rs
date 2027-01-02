@@ -121,10 +121,10 @@ pub(super) fn execute(
     // valid actor fixture has already compiled and linked correctly.
     let malformed = temp.path.join("unsupported.atto");
     let text = String::from_utf8(source).map_err(|e| e.to_string())?;
-    require(text.matches("return total;").count() == 1, "mutation site drift")?;
+    require(text.matches("-> s.total);").count() == 1, "mutation site drift")?;
     fs::write(
         &malformed,
-        text.replace("return total;", "return unknown_actor_operation(total);"),
+        text.replace("-> s.total);", "-> unknown_actor_operation(s.total));"),
     )
     .map_err(|e| e.to_string())?;
     let rejected = run(

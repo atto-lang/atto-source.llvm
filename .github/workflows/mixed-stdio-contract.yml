@@ -7,6 +7,11 @@ on:
       - '.github/workflows/mixed-stdio-contract.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: mixed-stdio-contract-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   model:
     runs-on: ubuntu-24.04
@@ -22,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/native_class_string_parity.rs)" = fb2ae024e4bf888051ffc47fbc55b328eff6f03d
+          test "$(git hash-object tests/native_class_string_parity.rs)" = d3446abe9472c215d79603cbf2f30611d6a0d6c0
           test "$(git hash-object tests/formal/mixed-stdio-length-v1.smt2)" = b731a06ba506b68bca3108747bf18eee089d551f
           sudo apt-get update
           sudo apt-get install -y z3

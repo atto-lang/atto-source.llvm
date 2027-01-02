@@ -1,4 +1,5 @@
 #pragma once
+#include "PrimitiveSpelling.hpp"
 #include <cstddef>
 #include <string_view>
 
@@ -23,15 +24,15 @@ inline bool looks_like_channel_int(std::string_view source,
     if (at == source.size() || source[at] != '<') return false;
     ++at;
     skip_space(at);
-    if (source.substr(at, 3) != "int") return false;
-    at += 3;
     // intSuffix is a different, unsupported type. Do not treat prefix matches
     // as built-in Channel<int> instances or guess generic arguments.
-    if (at < source.size() &&
+    const std::size_t word = at;
+    while (at < source.size() &&
         ((source[at] >= 'a' && source[at] <= 'z') ||
          (source[at] >= 'A' && source[at] <= 'Z') ||
          (source[at] >= '0' && source[at] <= '9') ||
-         source[at] == '_')) return false;
+         source[at] == '_')) ++at;
+    if (canonical_primitive(source.substr(word, at - word)) != "int") return false;
     skip_space(at);
     return at < source.size() && source[at] == '>';
 }

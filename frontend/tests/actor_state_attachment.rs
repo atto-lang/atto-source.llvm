@@ -34,7 +34,7 @@ fn nominal_actor_attachment_retains_scalar_schema_but_emits_no_guest() {
 fn inline_external_state_collision_and_invalid_owners_are_refused() {
     for (src,code) in [
         ("define state on actor Missing as { let int count; }","E_UNBOUND"),
-        ("define actor Counter as let int count=0; end define state on actor Counter as { let int count; }","E_DUPLICATE"),
+        ("define actor Counter as state { let int count=0; } end define state on actor Counter as { let int count; }","E_DUPLICATE"),
         ("define actor Counter as end define state on actor Counter as { let int count; } define state on actor Counter as { let bool ready: true; }","E_DUPLICATE"),
         ("define actor Counter as end define state on actor Counter as {}","E_STATE"),
         ("define actor Counter as end define state on actor Counter as { let int count; let int count; }","E_DUPLICATE"),

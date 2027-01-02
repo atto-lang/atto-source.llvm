@@ -1,0 +1,9 @@
+# Adds each message to what it kept, and answers the sum. -1 never ends.
+41544142 06 08 01  01          # version 6, 256 bytes, one turn at a time, one function
+00 00 01 00                    # no parameters or locals, gives an i32, starts no actors
+43 01ffffffff 11 23            # if the message is -1
+  27 0100000000 28 25          #   loop { leave if 0 }
+24 25
+0100000000  0100000000 30  43 02  31   # [0] = [0] + message
+0100000000 30                  # [0]
+ff

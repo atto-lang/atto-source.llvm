@@ -22,13 +22,13 @@ negative() {
 positive "$root/counter.atto" 742 2
 sed 's/count: 3/count: 9/;s/send(4)/send(0)/;s/send(35)/send(2)/' "$root/counter.atto" >"$tmp/change.atto"
 positive "$tmp/change.atto" 911 2
-sed '/  stop worker;/i\  worker.send(8); val third = (await worker.outputs.next()).value.unwrap(); stdio.stdout.write(third.value);' "$root/counter.atto" >"$tmp/three.atto"
+sed '/  stop! worker;/i\  worker.send(8); val third = (await worker.outputs.next()).value.unwrap(); stdio.stdout.write(third.value);' "$root/counter.atto" >"$tmp/three.atto"
 positive "$tmp/three.atto" 74250 3
 negative 's/ under workers//' E_SUPERVISOR_REQUIRED
 negative 's/send(35)/send(9223372036854775801)/' E_OVERFLOW
 negative 's/define serial/define/'
 negative 's/second.value/first.value/'
 negative 's/s.count =/other.count =/'
-negative '/  stop worker;/d'
-negative '/worker.send(35)/i\  stop worker;'
+negative '/  stop! worker;/d'
+negative '/worker.send(35)/i\  stop! worker;'
 echo 'Serial counter passed 3 executions and 7 rejections'

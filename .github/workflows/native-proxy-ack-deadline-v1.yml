@@ -6,6 +6,11 @@ on:
     paths: ['native/**/proxy_ack_*v1*', 'formal/proxy_ack_deadline_v1.smt2', '.github/workflows/native-proxy-ack-deadline-v1.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-proxy-ack-deadline-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   deadlines:
     runs-on: ubuntu-latest

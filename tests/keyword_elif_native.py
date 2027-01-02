@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     for body in positive + negative:
         source = root / "guest.atto"
-        source.write_text("fnc divide(int x): int { return 1 / x; } pub fnc main(): int { " + body + " }")
+        source.write_text("fnc divide(int x): int { return Integer.div_trunc(1, x); } pub fnc main(): int { " + body + " }")
         result = subprocess.run([compiler, source], capture_output=True, timeout=30)
         if body in negative:
             assert result.returncode != 0 and not result.stdout, (body, result.stderr)

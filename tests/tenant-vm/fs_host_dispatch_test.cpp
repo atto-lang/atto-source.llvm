@@ -7,6 +7,7 @@
 #endif
 #include <cassert>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -43,11 +44,13 @@ static void put_file(const char* path, const char* payload) {
 static std::int64_t poll_ready(HostFsDispatch& bridge, const FsTurnAuth& live,
                                std::uint64_t ticket, std::uint32_t output_offset,
                                std::uint32_t capacity) {
-    for (unsigned n = 0; n < 1000000u; ++n) {
+    // Bounded by time: a million polls can pass before a loaded machine finishes one write.
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    do {
         const auto result = bridge.poll(live, ticket, output_offset, capacity);
         if (result != ORES_VM_IO_PENDING) return result;
-        if ((n & 255u) == 0u) sched_yield();
-    }
+        sched_yield();
+    } while (std::chrono::steady_clock::now() < give_up);
     return ORES_VM_IO_HOST_ERROR; // test timeout, never silently assert success
 }
 int main() {

@@ -1,0 +1,11 @@
+define class C as
+  pub let int x = 1;
+  pub let int y = 2;
+end
+fnc eat(rebind C c): int { return c.x; }
+fnc keep(rebind C c): int { let mut C d = take! c; return d.x; }
+pub fnc main(): int {
+  let mut C a = new C();
+  let mut C b = new C();
+  return eat(a) + eat(take! a) + keep(take! b);
+}

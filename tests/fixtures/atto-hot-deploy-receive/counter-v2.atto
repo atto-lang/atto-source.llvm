@@ -1,0 +1,13 @@
+// Counts double. Same state schema as v1, declared in a state block.
+define actor Counter as
+  state {
+    let int total: 0
+  }
+
+  receive(ActorMail<int> message) -> void ::
+    self.handle_state(critical-write |s| -> {
+      s.total = s.total + message.value + message.value
+    })
+    self.send(self.handle_state(critical-read |s| -> s.total))
+  end
+end

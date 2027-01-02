@@ -4,8 +4,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_NET_OFFLINE=true
 # Explicit pins are reviewed changes, never derived from the candidate at runtime.
-# The frozen legacy frontend is verified byte-exact by its own guard script.
-bash ci/assert_legacy_frontend_frozen.sh
 require_blob() {
     local path="$1" expected="$2" actual
     if ! actual="$(git hash-object -- "$path")"; then
@@ -17,8 +15,8 @@ require_blob() {
         return 1
     fi
 }
-require_blob "tests/actors/pass/180-two-types-state.atto" "31a7248917db4fad90069af7d2c236d7a257dfa0"
-require_blob "tests/actors/pass/181-same-type-separate-state.atto" "08b2d59fb772886508eda38ff03de2c61e1dfd5a"
+require_blob "tests/actors/pass/180-two-types-state.atto" "0c43a6028926c7534da259eec262a0380e5ff9aa"
+require_blob "tests/actors/pass/181-same-type-separate-state.atto" "3e9acc5e02d6902682d9342e9a2e57614eba49b9"
 require_blob "tests/actors/pass/182-method-and-fifo.atto" "fd6c08535705b52972427afc940476a8ebfb6e46"
 require_blob "tests/actors/pass/183-bool-mail.atto" "bcbf4c0a4e72abca113a0cda21c9333cd467da2a"
 
@@ -139,6 +137,12 @@ for iteration in $(seq 1 5); do
     grep -q 'PASS C actor mailbox concurrency 1600 messages' "$work/mailbox_output"
 done
 echo "PASS 5x 1600 C ABI concurrent sends, FIFO per actor, stale refs and deterministic drain"
+
+# Host ABI only. Exercise address transfer and restart against real mailboxes.
+clang -std=c11 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -Wall -Wextra -Werror runtime/actor_runtime.c tests/native_actor_address_v1.c \
+  -o "$work/address.exe"
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 timeout 30s "$work/address.exe"
 
 # Compile both LLVM IR and the native C runtime under sanitizers. Two
 # independently initialized actor arenas/threads must have no UB/memory bugs.

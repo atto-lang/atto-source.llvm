@@ -1,0 +1,4 @@
+define pub module shop.rates as
+  pub fnc tax(int price): int { return Integer.div_trunc(price, shares()); }
+  fnc shares(): int { return 5; }
+end

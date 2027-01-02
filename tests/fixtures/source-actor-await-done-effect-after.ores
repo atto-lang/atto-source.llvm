@@ -1,10 +1,10 @@
-define actor Worker as {
-  let total: int = 0;
-  pub fnc on_message(int n): int { return total + n; }
+define serial actor Worker as {
+  state { let total: int = 0; }
+  pub fnc on_message(int n): int { return self.handle_state(critical-read |s| -> s.total + n); }
 }
 pub fnc main(): int {
   const worker = spawn Worker();
-  stop worker;
+  stop! worker;
   await worker.get_done();
   worker.send(1);
   return 43;

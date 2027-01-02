@@ -19,6 +19,7 @@ std    path    stdlib/std/path_posix.atto     posix
 std    path    stdlib/std/path_windows.atto   windows
 alloc  aligned stdlib/alloc/aligned.atto       any  none
 alloc  stats   stdlib/alloc/stats.atto         any
+alloc  contracts stdlib/alloc/contracts.atto   any
 alloc  secure  stdlib/alloc/secure.atto        any
 core   range        core/range.atto                  any
 core   math         stdlib/core/math.atto            any
@@ -26,8 +27,13 @@ core   hash         stdlib/core/hash.atto            any
 core   cell         stdlib/core/cell.atto            any
 core   slice        core/slice.atto                  any
 core   iter         core/iter.atto                   any
+core   perf_policy  core/perf_policy.atto            any
+core   tcp_policy   stdlib/core/tcp_policy.atto      any
 std    sync         stdlib/std/sync.atto             any
 std    telemetry    stdlib/std/telemetry.atto        any
 alloc  heap         stdlib/alloc/heap.atto           any  none
 alloc  region       stdlib/alloc/region.atto         any  none
 alloc  map          stdlib/alloc/map.atto            any  allocator
+core   utf8_width_v1 stdlib/core/utf8_width_v1.atto any
+core   budget_growth_v2 stdlib/core/budget_growth_v2.atto any none
+core   html_text_width_v1 stdlib/core/html_text_width_v1.atto any

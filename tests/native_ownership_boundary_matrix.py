@@ -19,7 +19,7 @@ cases = {
         "fnc read(int x): int { return rt copy (rt borrow x); }",
         "borrowed reference may only be passed"),
     "share cannot box borrowed reference": (
-        "fnc read(int x): int { return rt share (rt borrow x); }",
+        "fnc read(int x): int { return share! (rt borrow x); }",
         "borrowed reference may only be passed"),
     "public owned qualifier": (
         "pub fnc main(): int { const value: owned int = 42; return 0; }",
@@ -46,6 +46,15 @@ cases = {
     "do nb writech": ("pub fnc main(): int { do nb writech messages, 1; return 42; }", "native async/channel/select boundary unsupported"),
     "generator yield": ("generator fnc main(): int { yield 42; return 0; }", "bare native generator declaration requires"),
     "cooperate": ("pub fnc main(): int { return rt cooperate; }", "native rt cooperate requires verified heap-owned continuation lowering"),
+    "pointer ref is gated": (
+        "pub fnc main(int x): int { return rt ref x; }",
+        "pointer-style rt operation is not valid Oreslang source"),
+    "pointer unref is gated": (
+        "pub fnc main(int x): int { return rt unref x; }",
+        "pointer-style rt operation is not valid Oreslang source"),
+    "pointer deref is gated": (
+        "pub fnc main(int x): int { return rt deref x; }",
+        "pointer-style rt operation is not valid Oreslang source"),
     "borrow": ("pub fnc main(int x): int { return rt borrow x; }", "borrowed reference may only be passed"),
     "borrow mut": ("pub fnc main(int x): int { return rt mut borrow x; }", "borrowed reference may only be passed"),
     "take from borrowed parameter": ("fnc view(borrow int x): int { return rt take x; }", "cannot rt take through a borrowed parameter"),
@@ -81,9 +90,11 @@ cases = {
         "fnc use(borrow mut int a): int { return a; } "
         "fnc invoke(int x): int { return use(rt borrow x); }",
         "borrow mode does not match borrowed parameter"),
-    "borrow instead of value": (
+    # A plain parameter accepts a read borrow (atto-spec decision
+    # 2026-12-31-ownership-operators-call-site-only), but never an exclusive one.
+    "exclusive borrow instead of value": (
         "fnc use(int a): int { return a; } "
-        "fnc invoke(int x): int { return use(rt borrow x); }",
+        "fnc invoke(): int { let int x = 1; return use(rt mut borrow x); }",
         "borrowed reference may only be passed"),
     "value instead of borrowed": (
         "fnc use(borrow int a): int { return a; } "

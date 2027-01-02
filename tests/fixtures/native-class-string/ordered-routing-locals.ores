@@ -1,11 +1,11 @@
 fnc mark(String label,int value):int{stdio.print(label);return value;}
 fnc evaluate(bool early):int {
   stdio.print("enter;");
-  if early; then return 7; fi
+  if early do return 7; fi
   let int total=mark("initialize;",0);
   for(let int index=0;index<4;index=index+1){
     let int increment=index;
-    if index==2;then increment=10;fi
+    if index==2 do increment=10;fi
     total=total+increment;
   }
   stdio.print("finish;");

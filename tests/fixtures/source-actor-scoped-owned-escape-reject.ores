@@ -1,5 +1,5 @@
 define actor Worker as {
-  let total: int = 0;
+  state { let total: int = 0; }
   pub fnc on_message(int n): int {
     const temporary: owned int = n + 1;
     return rt borrow temporary;
@@ -7,6 +7,6 @@ define actor Worker as {
 }
 pub fnc main(): int {
   const worker = spawn Worker();
-  stop worker;
+  stop! worker;
   return 43;
 }

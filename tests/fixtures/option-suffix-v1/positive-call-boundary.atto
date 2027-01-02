@@ -1,0 +1,10 @@
+// T? is a required Option<T> slot in parameters and results.
+fnc pick(int? first, Option<int> second): int? {
+  return first.is_some() ? first : second;
+}
+pub fnc main(): int {
+  val int? absent = None;
+  val Option<int> present = Some(42);
+  val int? chosen = pick(absent, present);
+  return chosen.unwrap_or(0);
+}

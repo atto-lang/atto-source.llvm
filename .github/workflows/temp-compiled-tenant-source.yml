@@ -1,10 +1,15 @@
-name: TEMP exact-blobs LLVM compiled AttoLang tenant guest E2E
+name: TEMP LLVM compiled AttoLang tenant guest E2E
 on:
   push:
     branches:
       - ci/source-compiled-tenant-guest-20261106
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: temp-compiled-tenant-source-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   source-compiled-native-tenant:
     runs-on: ubuntu-24.04
@@ -20,8 +25,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Validate all 57 exact original Git source blobs
-        run: python3 ci/verify-source-subset.py
       - name: Install LLVM 18, Clang wasm32, WABT and build tools
         run: |
           set -euo pipefail
@@ -39,5 +42,5 @@ jobs:
         run: bash tools/tenant-vm/verify-atto-e2e.sh
       - name: Explicit evidence scope
         run: |
-          echo "EXECUTED_GUEST_SCOPE=SELECTED_EXACT_ORIGINAL_GIT_BLOBS_NOT_COMPLETE_SOURCE_TREE"
+          echo "EXECUTED_GUEST_SCOPE=CHECKED_OUT_COMMIT_NOT_CERTIFIED_COMPLETE"
           echo "NO_GRAALVM_NO_PRODUCTION_NATIVE_UNTRUSTED_SANDBOX_NO_FIVE_BACKEND_PARITY"

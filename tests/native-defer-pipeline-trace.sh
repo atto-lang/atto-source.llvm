@@ -13,8 +13,8 @@ trap 'rm -rf "$work"' EXIT
 grep -F 'call void @cleanup' "$work/guest.ll" >/dev/null
 for opt in 0 2; do
     "$clang" "-O$opt" -x ir "$work/guest.ll" -x c "$runtime" -std=c11 -pthread -I "$root/src/main/cpp" -o "$work/guest-O$opt"
-    # The runtime deliberately rejects regular-file stdout. Give the guest
-    # a FIFO and capture downstream without changing native NIO policy.
+    # native_stdout_destinations covers regular-file stdout. Give the guest
+    # a FIFO and capture downstream.
     set +e
     "$work/guest-O$opt" | cat > "$work/stdout-O$opt"
     statuses=("${PIPESTATUS[@]}")

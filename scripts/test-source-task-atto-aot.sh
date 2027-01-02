@@ -55,7 +55,13 @@ for name in missing-await double-await producer-call second-task actor-task-no-p
   esac
   artifact="$tmp/rejected-$name"
   code=0
-  timeout 30s "$root/scripts/compile-aot.sh" "$path" "$artifact" > "$tmp/negative-$name.out" 2> "$tmp/negative-$name.err" || code=$?
+  if [[ "$name" == actor-task-no-pool ]]; then
+    # Hosted targets lower this actor Task. A target with no worker pool must refuse it and print no IR.
+    timeout 30s "$compiler" --target=wasm32 "$path" > "$tmp/negative-$name.out" 2> "$tmp/negative-$name.err" || code=$?
+    [[ ! -s "$tmp/negative-$name.out" ]] || { echo "Refused Task source printed IR: $name" >&2; exit 1; }
+  else
+    timeout 30s "$root/scripts/compile-aot.sh" "$path" "$artifact" > "$tmp/negative-$name.out" 2> "$tmp/negative-$name.err" || code=$?
+  fi
   [[ "$code" -gt 0 && "$code" -lt 124 ]] || { echo "Unsafe Task admission succeeded or timed out: $name" >&2; exit 1; }
   grep -Fq "$expected" "$tmp/negative-$name.err" || { echo "Wrong compiler diagnostic for $name" >&2; cat "$tmp/negative-$name.err" >&2; exit 1; }
   [[ ! -e "$artifact" ]] || { echo "Invalid Task source published native guest: $name" >&2; exit 1; }

@@ -1,0 +1,12 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_purity.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_purity.rs
+@@ -112,3 +112,3 @@
+                 }
+-                Instruction::Protect(body, _, _, cleanup) => {
++                Instruction::Protect(body, _, _, cleanup, _) => {
+                     self.statements(body);
+@@ -579,3 +579,3 @@
+ mod tests {
+-    use crate::nominal_frontend::check;
++    use crate::check;
+ 

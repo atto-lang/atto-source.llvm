@@ -1,5 +1,5 @@
 define actor Entry as
-  let counter: int = 0;
+  state { let counter: int = 0; }
 
   pub fnc on_message(int message): int {
     return message;

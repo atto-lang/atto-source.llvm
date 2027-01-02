@@ -1,12 +1,12 @@
 // Native actor handler owns two bounded temporary i64 heap slots.
 // The compiler must drop both before the scheduler admits the next message.
-define actor Worker as {
-  let total: int = 0;
+define serial actor Worker as {
+  state { let total: int = 0; }
   pub fnc on_message(int n): int {
-    const previous: owned int = total + n;
+    const previous: owned int = self.handle_state(critical-read |s| -> s.total + n);
     const doubled: owned int = previous + previous;
-    total = doubled;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = doubled; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 pub fnc main(): int {
@@ -19,6 +19,6 @@ pub fnc main(): int {
   worker.send(6);
   worker.send(7);
   worker.send(8);
-  stop worker;
+  stop! worker;
   return 43;
 }

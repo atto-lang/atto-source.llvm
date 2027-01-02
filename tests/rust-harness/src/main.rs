@@ -1,4 +1,7 @@
 mod checked_i64;
+mod compiler_guests;
+#[cfg(unix)]
+mod host_checks;
 mod atto_source_fuzz;
 mod atto_actor_heap;
 mod retained_guest;
@@ -260,7 +263,7 @@ fn callable_nominal(compiler: &Path) -> Result<(), String> {
         negatives.push((format!("define class {name} as end\n"), Some("nominal class types")));
     }
     negatives.push((
-        "define actor Callable as\n  let count: int = 0;\n  pub fnc on_message(int value): int { return value; }\nend\n".to_string(),
+        "define actor Callable as\n  state { let count: int = 0; }\n  pub fnc on_message(int value): int { return value; }\nend\n".to_string(),
         Some("nominal actor types"),
     ));
     for clause in [
@@ -321,7 +324,7 @@ fn nominal_type_binders(compiler: &Path) -> Result<(), String> {
     let source = temp.path.join("nominal-binder.ores");
     let cases = [
         "define class _ as end\n",
-        "define actor _ as\n  let count: int = 0;\n  pub fnc on_message(int value): int { return value; }\nend\n",
+        "define actor _ as\n  state { let count: int = 0; }\n  pub fnc on_message(int value): int { return value; }\nend\n",
         "define contract _ as\n  fnc execute(int value) => int;\nend\n",
     ];
     for body in cases {
@@ -647,8 +650,8 @@ fn aot_driver(driver: &Path, compiler: &Path, clang: &Path) -> Result<(), String
     let actor_source = temp.path.join("actor.atto");
     for (label, done_await, expected_exit) in [("actor-ready", false, 44), ("actor-done", true, 45)] {
         let program = format!(
-            "define actor Worker as {{\n  let total: int = 0;\n  pub fnc on_message(int n): int {{\n    total = total + n;\n    return total;\n  }}\n}}\n\
-             pub fnc main(): int {{\n  const worker: ActorRef<Worker> = spawn Worker();\n{}  stop worker;\n{}  return {expected_exit};\n}}\n",
+            "define serial actor Worker as {{\n  state {{ let total: int = 0; }}\n  pub fnc on_message(int n): int {{\n    self.handle_state(critical-write |s| -> {{ s.total = s.total + n; }});\n    return self.handle_state(critical-read |s| -> s.total);\n  }}\n}}\n\
+             pub fnc main(): int {{\n  const worker: ActorRef<Worker> = spawn Worker();\n{}  stop! worker;\n{}  return {expected_exit};\n}}\n",
             if done_await { "" } else {
                 "  const Future<void> ready = worker.get_ready();\n  await ready;\n  worker.send(1);\n  worker.send(2);\n"
             },
@@ -671,7 +674,7 @@ fn aot_driver(driver: &Path, compiler: &Path, clang: &Path) -> Result<(), String
     // Canonical spelling shared with the Java frontend: `as ... end`, a
     // type-first field, `self.field`, a bare method and `worker.stop()`.
     // The same bytes must run on both backends.
-    fs::write(&actor_source, "define actor Worker as\n  let int total = 0;\n  pub on_message(int n): int {\n    self.total = self.total + n;\n    return self.total;\n  }\nend\n\
+    fs::write(&actor_source, "define serial actor Worker as\n  state { let int total = 0; }\n  pub on_message(int n): int {\n    self.handle_state(critical-write |s| -> { s.total = s.total + n; });\n    return self.handle_state(critical-read |s| -> s.total);\n  }\nend\n\
 pub fnc main(): int {\n  const worker: ActorRef<Worker> = spawn Worker();\n  worker.stop();\n  await worker.get_done();\n  return 46;\n}\n")
         .map_err(|e| format!("canonical actor: write guest: {e}"))?;
     let built = Command::new(driver)
@@ -1166,12 +1169,24 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
     let ir = temp.path.join("remainder.ll");
     let executable = temp.path.join("remainder-native");
 
-    // % and single ^ are reserved (^^ is bool XOR). Named Integer operations carry the semantics:
+    // % and single ^ are reserved (^^ is XOR on two ints or two bools). Named Integer operations carry the semantics:
     // rem truncates toward zero, mod is never negative, and a zero divisor traps.
     let min = "(-9223372036854775807 - 1)";
     let rem_fn = "fnc r(int a, int b): int { return Integer.rem(a, b); }\n";
     let mod_fn = "fnc m(int a, int b): int { return Integer.mod(a, b); }\n";
+    let div_fn = "fnc d(int a, int b): int { return Integer.div_trunc(a, b); }\n";
     let positives: Vec<(&str, String, i32)> = vec![
+        ("div-literal", "pub fnc main(): int { return Integer.div_trunc(17, 5); }\n".into(), 3),
+        ("div-negative-truncates", "pub fnc main(): int { return Integer.div_trunc(-17, 5) + 10; }\n".into(), 7),
+        ("div-precedence", "pub fnc main(): int { return 4 + Integer.div_trunc(17 + 3, 2 + 3) * 3; }\n".into(), 16),
+        ("div-runtime", format!("{div_fn}pub fnc main(): int {{ return d(85, 2); }}\n"), 42),
+        ("div-runtime-negative-dividend", format!("{div_fn}pub fnc main(): int {{ return d(-5, 2) + 10; }}\n"), 8),
+        ("div-runtime-negative-divisor", format!("{div_fn}pub fnc main(): int {{ return d(5, -2) + 10; }}\n"), 8),
+        ("div-runtime-both-negative", format!("{div_fn}pub fnc main(): int {{ return d(-5, -2); }}\n"), 2),
+        ("div-runtime-min-by-two", format!("{div_fn}pub fnc main(): int {{ return (d({min}, 2) == -4611686018427387904) ? 0 : 1; }}\n"), 0),
+        ("div-runtime-max-minus-one", format!("{div_fn}pub fnc main(): int {{ return (d(9223372036854775807, -1) == -9223372036854775807) ? 0 : 1; }}\n"), 0),
+        ("div-rem-identity", format!("{div_fn}{rem_fn}pub fnc main(): int {{ return (d(-1000003, 17) * 17 + r(-1000003, 17) == -1000003) ? 0 : 1; }}\n"), 0),
+        ("div-exact-above-2-53", format!("{div_fn}pub fnc main(): int {{ return (d(9223372036854775807, 3) == 3074457345618258602) ? 0 : 1; }}\n"), 0),
         ("positive", "pub fnc main(): int { return Integer.rem(17, 5); }\n".into(), 2),
         ("negative-dividend", "pub fnc main(): int { return Integer.rem(-17, 5) + 10; }\n".into(), 8),
         ("precedence", "pub fnc main(): int { return 4 + Integer.rem(17, 5) * 3; }\n".into(), 10),
@@ -1200,8 +1215,10 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
         ("mod-runtime", format!("{mod_fn}pub fnc main(): int {{ return m(-9, 4); }}\n"), 3),
         ("mod-runtime-min-minus-one", format!("{mod_fn}pub fnc main(): int {{ return m({min}, -1) + 5; }}\n"), 5),
         ("mod-full-width", format!("{mod_fn}pub fnc main(): int {{ return (m(-1, {min}) == 9223372036854775807) ? 0 : 1; }}\n"), 0),
-        ("bitxor", "pub fnc main(): int { return Integer.bitXor(5, 3); }\n".into(), 6),
-        ("bitxor-full-width", format!("pub fnc main(): int {{ return (Integer.bitXor({min}, 9223372036854775807) == -1) ? 0 : 1; }}\n"), 0),
+        ("bitxor", "pub fnc main(): int { return Integer.bit_xor(5, 3); }\n".into(), 6),
+        ("bitxor-full-width", format!("pub fnc main(): int {{ return (Integer.bit_xor({min}, 9223372036854775807) == -1) ? 0 : 1; }}\n"), 0),
+        ("double-caret-int", "pub fnc main(): int { return 7 ^^ 3; }\n".into(), 4),
+        ("double-caret-bool", "pub fnc main(): int { return (true ^^ false) ? 0 : 1; }\n".into(), 0),
         ("bool-xor", "pub fnc main(): int { return (Xor(true, false) && !Xor(true, true)) ? 0 : 1; }\n".into(), 0),
     ];
     for (name, program, expected) in &positives {
@@ -1251,6 +1268,8 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
         }
     }
     let traps: Vec<(&str, String)> = vec![
+        ("div-zero-runtime-divisor", format!("{div_fn}pub fnc main(): int {{ return d(5, 0); }}\n")),
+        ("div-min-minus-one-runtime", format!("{div_fn}pub fnc main(): int {{ return d({min}, -1); }}\n")),
         ("zero-literal-divisor", "pub fnc main(): int { return Integer.rem(5, 0); }\n".into()),
         ("zero-runtime-divisor", format!("{rem_fn}pub fnc main(): int {{ return r(5, 0); }}\n")),
         ("mod-zero-runtime-divisor", format!("{mod_fn}pub fnc main(): int {{ return m(5, 0); }}\n")),
@@ -1273,9 +1292,13 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
     let negatives = [
         ("percent", "pub fnc main(): int { return 17 % 5; }\n", "'%' is reserved"),
         ("caret", "pub fnc main(): int { return 5 ^ 3; }\n", "'^' is reserved"),
-        // `^^` is integer XOR (spec ch.16); bool operands are a type error.
-        ("double-caret-bool", "pub fnc main(): int { return true ^^ false; }\n", "boolean '^^' operator is not allowed"),
+        // `^^` takes two ints or two bools (spec ch.16); a mix is a type error.
+        ("double-caret-mixed", "pub fnc main(): int { return 7 ^^ true; }\n", "mixed operands are not allowed"),
         ("pow-unsupported", "pub fnc main(): int { return Integer.pow(2, 3); }\n", "Integer.pow is unsupported"),
+        ("div-zero-literal", "pub fnc main(): int { return Integer.div_trunc(5, 0); }\n", "E_DIVISION_BY_ZERO"),
+        ("div-wrong-literal-type", "pub fnc main(): int { return Integer.div_trunc(true, 2); }\n", "requires integer operands"),
+        ("div-wrong-variable-type", "fnc d(bool a): int { return Integer.div_trunc(a, 2); }\npub fnc main(): int { return d(true); }\n", "arithmetic requires int"),
+        ("div-one-operand", "pub fnc main(): int { return Integer.div_trunc(5); }\n", "expected"),
         ("wrong-type", "pub fnc main(): int { return Integer.rem(true, 2); }\n", "arithmetic requires int"),
         ("xor-shadowing", "fnc Xor(bool a, bool b): bool { return a; }\npub fnc main(): int { return 0; }\n", "expected non-keyword identifier"),
     ];
@@ -1291,7 +1314,7 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
         )?;
     }
     println!(
-        "Native Integer.rem/mod/bitXor: {} compiled cases and {} zero-divisor traps at -O0/-O2, {} reserved-operator negatives",
+        "Native Integer.div_trunc/rem/mod/bit_xor: {} compiled cases and {} divisor traps at -O0/-O2, {} reserved-operator negatives",
         positives.len(), traps.len(), negatives.len()
     );
     Ok(())
@@ -1396,6 +1419,29 @@ fn real_main() -> Result<(), String> {
             let vectors = path_arg(&args, 3, "usage: tagged-message-wire <binary> <vectors>")?;
             tagged_message_wire(&binary, &vectors)
         }
+        Some("removed-rt-fail") => {
+            let usage = "usage: removed-rt-fail <compiler> <clang>";
+            compiler_guests::removed_rt_fail(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        Some("value-elif") => {
+            let usage = "usage: value-elif <compiler> <clang>";
+            compiler_guests::value_elif(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        Some("owned-factory-take") => {
+            let usage = "usage: owned-factory-take <compiler> <clang> <root>";
+            let root = path_arg(&args, 4, usage)?;
+            compiler_guests::owned_factory_take(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?, &root)
+        }
+        #[cfg(unix)]
+        Some("coverage-census") => {
+            let usage = "usage: coverage-census <c-compiler> <root>";
+            host_checks::coverage_census(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        #[cfg(unix)]
+        Some("sql-metadata") => {
+            let usage = "usage: sql-metadata <c++-compiler> <root>";
+            host_checks::sql_metadata(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
         Some("aot-artifact-header-selftest") => aot_artifact_header_selftest(),
         Some("aot-driver") => {
             let driver = path_arg(&args, 2, "usage: aot-driver <driver> <compiler> <clang>")?;
@@ -1404,7 +1450,7 @@ fn real_main() -> Result<(), String> {
             aot_driver(&driver, &compiler, &clang)
         }
         _ => Err(
-            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity> ..."
+            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity|removed-rt-fail|value-elif|owned-factory-take|coverage-census|sql-metadata> ..."
                 .to_string(),
         ),
     }

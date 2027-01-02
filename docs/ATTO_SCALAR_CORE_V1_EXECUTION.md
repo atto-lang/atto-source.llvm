@@ -12,7 +12,7 @@ the signed i64 boundary cases.
 
 Negative cases fail closed:
 
-- immutable rebinding and removed `%`, `^`, `^^` operators must reject
+- immutable rebinding and removed `%` and `^`, and `^^` on mixed bool/int operands, must reject
   before any LLVM IR is published;
 - checked add/sub/mul overflow and eager unused overflow may reject during
   compilation or compile and terminate through the checked runtime trap;
@@ -26,6 +26,6 @@ public parity promotion; GitHub run identity and nonempty executed steps must be
 verified independently.
 
 The parser change also aligns LLVM source admission with the merged scalar-core
-contract by rejecting legacy `%`, `^`, and `^^` spellings. Internal enum
+contract by rejecting legacy `%` and `^` spellings. Internal enum
 kinds remain for compatibility with older generated/internal structures; source
 spelling is what is removed here.

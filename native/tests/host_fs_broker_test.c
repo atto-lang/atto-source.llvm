@@ -81,6 +81,12 @@ int main(void) {
     assert(atto_fs_broker_read(&broker,42,17,"data/blocked.txt",output,sizeof(output),&nread)==-EACCES);
     assert(atto_fs_broker_write(&broker,42,17,"out/locked.txt",(const unsigned char*)"BAD",3)==-EACCES);
     assert(atto_fs_broker_read(&broker,42,17,"data2/file",output,sizeof(output),&nread)==-EACCES);
+    /* A file system may ignore case, so a deny does too. A folder is not a file. */
+    assert(atto_fs_broker_read(&broker,42,17,"data/BLOCKED.txt",output,sizeof(output),&nread)==-EACCES);
+    assert(atto_fs_broker_write(&broker,42,17,"out/Locked.txt",(const unsigned char*)"BAD",3)==-EACCES);
+    assert(atto_fs_broker_read(&broker,42,17,"data/blocked.txt2",output,sizeof(output),&nread)==-ENOENT);
+    assert(atto_fs_broker_read(&broker,42,17,"data",output,sizeof(output),&nread)==-EISDIR);
+    assert(atto_fs_broker_write(&broker,42,17,"out",(const unsigned char*)"BAD",3)==-EISDIR);
     /* Escape probes must never reach outside root. */
     assert(atto_fs_broker_read(&broker,42,17,"data/escape.txt",output,sizeof(output),&nread)!=0);
     assert(atto_fs_broker_read(&broker,42,17,"data/alias.txt",output,sizeof(output),&nread)!=0);
@@ -92,6 +98,11 @@ int main(void) {
     char out_link[512]; join_path(out_link,sizeof(out_link),root,"out/escape.txt");
     assert(symlink(outside,out_link)==0);
     assert(atto_fs_broker_write(&broker,42,17,"out/escape.txt",(const unsigned char*)"BAD",3)!=0);
+    expect_file(outside,"outside");
+    /* Nor one on the way to it, and both are told apart from a file that is missing. */
+    char up[512]; join_path(up,sizeof(up),root,"out/up"); assert(symlink("../..",up)==0);
+    assert(atto_fs_broker_write(&broker,42,17,"out/up/outside.txt",(const unsigned char*)"BAD",3)==-ELOOP);
+    assert(atto_fs_broker_read(&broker,42,17,"data/escape.txt",output,sizeof(output),&nread)==-ELOOP);
     expect_file(outside,"outside");
     /* Actively race symlink replacement against the trusted openat2 reader.
      * A successful read must be solely from the in-root regular file. */

@@ -119,6 +119,7 @@ def main():
     parser.add_argument("--fixture-git-blob")
     parser.add_argument("--ir")
     parser.add_argument("--diagnostic")
+    parser.add_argument("--stdout", help="exact stdout of the compiled native guest")
     parser.add_argument("--parser-diagnostic", action="store_true")
     parser.add_argument("--run", type=int)
     parser.add_argument("--clang")
@@ -156,6 +157,7 @@ def main():
             "--opt-level requires an executable --run and --clang")
     require(not args.sanitizer_runtime_smoke or (args.run is not None and bool(args.clang)),
             "--sanitizer-runtime-smoke requires an executable --run and --clang")
+    require(args.stdout is None or args.run is not None, "--stdout requires --run")
     require(args.native_runtime is None or args.run is not None,
             "--native-runtime requires --run")
     require(not args.verify_object or bool(args.clang),
@@ -344,6 +346,9 @@ def main():
         )
         require(result.returncode == args.run,
                 f"native exit {result.returncode}, expected {args.run}")
+        if args.stdout is not None:
+            require(result.stdout == args.stdout,
+                    f"native stdout {result.stdout!r}, expected {args.stdout!r}")
 
 
 if __name__ == "__main__":

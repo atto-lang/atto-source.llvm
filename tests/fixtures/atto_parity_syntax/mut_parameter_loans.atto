@@ -1,0 +1,28 @@
+// A call lends with borrow!. The parameter decides whether that is a read or a
+// write loan. main returns 42.
+define class Counter as
+  pub let int value;
+  constructor(int v) { self.value = v; }
+end
+
+fnc add(mut Counter counter, int by): void { set counter.value <- counter.value + by; }
+fnc read(Counter counter): int { return counter.value; }
+
+// A mut parameter can lend on.
+fnc add_twice(mut Counter counter, int by): void {
+  add(borrow! counter, by);
+  add(borrow! mut counter, by);
+}
+
+fnc fill(mut Array<int> values, int count): void {
+  for (let int i = 0; i < count; set i <- i + 1) do values.add(i); done
+}
+
+pub fnc main(): int {
+  let mut Counter counter = new Counter(2);
+  add(borrow! counter, 10);
+  add_twice(borrow! counter, 12);
+  let mut Array<int> values = new Array<int>();
+  fill(borrow! values, 6);
+  return read(borrow! counter) + values.size;
+}

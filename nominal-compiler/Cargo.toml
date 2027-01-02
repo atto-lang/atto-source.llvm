@@ -1,0 +1,32 @@
+[package]
+name = "atto-llvm-aot"
+default-run = "atto-llvm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "AttoLang checked nominal source graph to native LLVM IR"
+rust-version = "1.97"
+
+[dependencies]
+atto-compiler-browser = { path = "../frontend" }
+atto-nominal-source = { path = "../frontend/nominal_shared" }
+cranelift-codegen = { version = "=0.137.0", default-features = false, features = ["std"] }
+cranelift-frontend = "=0.137.0"
+cranelift-module = "=0.137.0"
+target-lexicon = "0.13"
+
+[[bin]]
+name = "atto-llvm"
+path = "../src/main.rs"
+
+[[bin]]
+name = "attoc-llvm"
+path = "../src/attoc_llvm.rs"
+test = false
+bench = false
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"

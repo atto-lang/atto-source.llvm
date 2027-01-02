@@ -7,6 +7,7 @@
 //! they can be rejected with a precise diagnostic instead of a generic error.
 
 use crate::diag::{Diagnostic, Pos};
+use crate::primitive_spelling::canonical_after;
 
 // Generated subset of atto-common-source diagnostics.rs
 const E_BANG_KEYWORD_WHITESPACE: &str = "E_BANG_KEYWORD_WHITESPACE";
@@ -57,6 +58,8 @@ pub enum Tok {
     Question,
     Pipe,
     PipeGt,
+    /// Reverse functional application, distinct from '<' and '|'.
+    PipeLt,
     Amp,
     /// Contextual return alias at the beginning of a statement.
     Caret,
@@ -74,7 +77,7 @@ pub const MAX_TOKENS: usize = 32_768;
 pub const MAX_STRING_BYTES: usize = 4_096;
 
 // Match the Java reference's CR, LF and CRLF source position semantics.
-fn advance_source_position(c: char, previous_cr: &mut bool, line: &mut u32, col: &mut u32) {
+pub(crate) fn advance_source_position(c: char, previous_cr: &mut bool, line: &mut u32, col: &mut u32) {
     match c {
         '\r' => { *line += 1; *col = 1; }
         '\n' if *previous_cr => {}
@@ -234,7 +237,17 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
                 bump!();
                 Tok::YieldStar
             } else {
-                Tok::Ident(if s == "susp" { "suspends".to_owned() } else { s })
+                // The dot of `end.` is a terminator, not a member access.
+                let member = match out.as_slice() {
+                    [.., Token { tok: Tok::Ident(end), .. }, Token { tok: Tok::Dot, .. }] => end != "end",
+                    [.., Token { tok: Tok::Dot, .. }] => true,
+                    _ => false,
+                };
+                Tok::Ident(if s == "susp" {
+                    "suspends".to_owned()
+                } else {
+                    canonical_after(member.then_some("."), &s).to_owned()
+                })
             };
             out.push(Token { tok, pos });
             continue;
@@ -410,6 +423,7 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
             ('!', Some('=')) => (Tok::NotEq, 2),
             ('!', _) => (Tok::Bang, 1),
             ('¬', _) => (Tok::UnicodeNot, 1),
+            ('<', Some('|')) => (Tok::PipeLt, 2),
             ('<', Some('=')) => (Tok::Le, 2),
             ('<', _) => (Tok::Lt, 1),
             ('>', Some('=')) => (Tok::Ge, 2),

@@ -1,0 +1,9 @@
+define actor Reply receives String as
+  state { let int count = 0; }
+  susp receive(ActorMail<String> mail): void using state.write {
+    val request = http.claim(mail.value);
+    await request.respond(200, "text/plain", request.target);
+    self.handle_state(critical-write |s| -> { set s.count <- s.count + 1; });
+    return;
+  }
+end

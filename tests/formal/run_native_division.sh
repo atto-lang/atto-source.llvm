@@ -15,7 +15,7 @@ chmod 700 "$work/z3"
 python tests/formal/verify_division.py --solver "$work/z3" --compiler "$ORESLANG_LLVMC"
 export ORESLANG_LLVM_AOT_PROFILE=off
 cat > "$work/normal.atto" <<'ATTO'
-fnc q(int a, int b): int { return a / b; }
+fnc q(int a, int b): int { return Integer.div_trunc(a, b); }
 pub fnc main(): int {
     if q(7, 2) neq 3 do return 1; fi
     if q(-7, 2) neq -3 do return 2; fi
@@ -27,11 +27,11 @@ pub fnc main(): int {
 }
 ATTO
 cat > "$work/zero.atto" <<'ATTO'
-fnc q(int a, int b): int { return a / b; }
+fnc q(int a, int b): int { return Integer.div_trunc(a, b); }
 pub fnc main(): int { return q(1, 0); }
 ATTO
 cat > "$work/overflow.atto" <<'ATTO'
-fnc q(int a, int b): int { return a / b; }
+fnc q(int a, int b): int { return Integer.div_trunc(a, b); }
 pub fnc main(): int { return q((-9223372036854775807 - 1), -1); }
 ATTO
 for opt in 0 2; do

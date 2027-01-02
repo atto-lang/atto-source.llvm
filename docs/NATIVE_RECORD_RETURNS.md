@@ -19,7 +19,8 @@ deferred cleanup checks. A deferred call cannot reuse the returned owner.
 
 Record snapshots allocate bounded native storage and are recorded as allocating
 effects. The region uses deterministic destruction and no tracing GC. It remains
-a synchronous invocation region, limited to 65,536 records with up to 16 fields;
+a synchronous invocation region, limited to 65,536 records with up to 16 fields (loops free those of each round,
+see `NATIVE_SCALAR_SUMS.md`);
 it is not a lifetime policy for an indefinitely running server.
 
 `scripts/compile-aot.sh` now links the record and array runtimes when their

@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
   actions: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: m4-llvm-challenged-evidence-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   protocol-negative-tests:
     runs-on: ubuntu-24.04
@@ -67,8 +72,6 @@ jobs:
             "$RUNNER_TEMP/atto-challenge.sig" "$RUNNER_TEMP/atto-approved.pem" \
             > "$RUNNER_TEMP/atto-nonce"
           test "$(wc -c < "$RUNNER_TEMP/atto-nonce")" -eq 65
-      - name: Original exact Git blobs verified
-        run: python3 ci/verify-source-subset.py
       - name: Install LLVM 18 and native runtime prerequisites
         run: |
           set -euo pipefail

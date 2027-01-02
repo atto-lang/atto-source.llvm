@@ -1,0 +1,19 @@
+// expect-exit: 42
+// Actual compiler-owned source imports; exercise the guard boundaries used by Spin.
+import module budget_growth_v2 from "atto.alloc/budget_growth_v2";
+import module utf8_width_v1 from "atto.core/utf8_width_v1";
+import module html_text_width_v1 from "atto.std/html_text_width_v1";
+
+pub fnc main(): int {
+  val int maximum = 9223372036854775807;
+  if budget_growth_v2.plan(8, 8, 1, 32, 17) != 9 do return 1; fi
+  if budget_growth_v2.plan(8, 8, 1, 32, 16) != -1 do return 2; fi
+  if budget_growth_v2.plan(maximum, maximum, 1, maximum, maximum) != -1 do return 3; fi
+  if utf8_width_v1.scalar_width(128512) != 4 do return 4; fi
+  if utf8_width_v1.scalar_width(55296) != -1 do return 5; fi
+  if !utf8_width_v1.is_octet(255) || utf8_width_v1.is_octet(256) do return 6; fi
+  if html_text_width_v1.checked_step(7, 13, 34) != 13 do return 7; fi
+  if html_text_width_v1.checked_step(7, 12, 34) != -1 do return 8; fi
+  if html_text_width_v1.checked_step(maximum - 1, maximum, 65) != maximum do return 9; fi
+  return 42;
+}

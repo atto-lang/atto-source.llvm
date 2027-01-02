@@ -225,7 +225,7 @@ The **evaluated expression list** is `[3,effect()]`; the immutable
 `callItemIndexByEvaluatedSource` map is `[0,2]`. A formal-to-evaluated
 mapping might be `[0,-1,1]`. Therefore the third formal reads evaluated
 source 1, which resolves to raw AST item 2. A named reordered call such as
-`foo(c: effectC(), b: _, a: effectA())` also produces raw evaluated item
+`foo(c: effect_c(), b: _, a: effect_a())` also produces raw evaluated item
 map `[0,2]`, while the formal-to-evaluated mapping is `[1,-1,0]`.
 The receiver/callee must be evaluated once before all present arguments;
 arguments then evaluate **lexically in source order** regardless of formal

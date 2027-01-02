@@ -1,9 +1,9 @@
 // A second module with the same exports as counter.atto, in the same process.
-define actor Doubler as {
-  let last: int = 1;
+define serial actor Doubler as {
+  state { let int last = 1; }
   pub fnc on_message(int ignored): int {
-    last = last + last;
-    return last;
+    self.handle_state(critical-write |s| -> { s.last = s.last + s.last; });
+    return self.handle_state(critical-read |s| -> s.last);
   }
 }
 pub fnc main(): int {

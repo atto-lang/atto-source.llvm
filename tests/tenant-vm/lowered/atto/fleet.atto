@@ -5,18 +5,18 @@ fnc next_in_order(int seen, int n): int {
   if (n eq seen + 1) { return n; } fi
   return 9223372036854775807 + n;
 }
-define actor Ordered as {
-  let seen: int = 0;
+define serial actor Ordered as {
+  state { let int seen = 0; }
   pub fnc on_message(int n): int {
-    seen = next_in_order(seen, n);
-    return seen;
+    self.handle_state(critical-write |s| -> { s.seen = next_in_order(s.seen, n); });
+    return self.handle_state(critical-read |s| -> s.seen);
   }
 }
-define actor Summer as {
-  let total: int = 0;
+define serial actor Summer as {
+  state { let int total = 0; }
   pub fnc on_message(int n): int {
-    total = total + n;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = s.total + n; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 pub fnc main(): int {
@@ -46,8 +46,8 @@ pub fnc main(): int {
   c.send(100);
   c.send(200);
   c.send(300);
-  stop a;
-  stop b;
-  stop c;
+  stop! a;
+  stop! b;
+  stop! c;
   return 43;
 }

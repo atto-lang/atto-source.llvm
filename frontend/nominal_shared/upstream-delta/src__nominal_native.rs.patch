@@ -1,0 +1,313 @@
+--- a/src/nominal_native.rs
++++ b/src/nominal_native.rs
+@@ -1,2 +1,2 @@
+-//! Independent native code generation for the synchronous nominal graph.
++//! Nominal graph SSA planning pinned from atto-source.cranelift f3ccda8e3651.
+ //! Checked record/String ABI operations are shared with native runtimes; the
+@@ -4,15 +4,12 @@
+ use crate::nominal_frontend::{
+-    Binary, DoubleOp, FlatShape, Function, HttpOp, Instruction, LoopScratch, ProcessOp, Program,
+-    Ty, Unary, Value as Guest, loop_can_exit,
++    loop_can_exit, Binary, DoubleOp, FlatShape, Function, HttpOp, Instruction, LoopScratch,
++    ProcessOp, Program, Ty, Unary, Value as Guest,
+ };
+ use cranelift_codegen::ir::{
+-    AbiParam, AliasRegionData, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData, StackSlotData,
+-    StackSlotKind, Value,
+     condcodes::{FloatCC, IntCC},
+-    types,
++    types, AbiParam, AliasRegionData, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData,
++    StackSlotData, StackSlotKind, Value,
+ };
+-use cranelift_codegen::settings::{self, Configurable};
+ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+-use cranelift_module::{DataDescription, FuncId, Linkage, Module, default_libcall_names};
+-use cranelift_object::ObjectBuilder;
++use cranelift_module::{DataDescription, FuncId, Linkage};
+ use std::collections::{BTreeMap, BTreeSet};
+@@ -45,2 +42,9 @@
+ use control::{Control, Reason};
++#[path = "nominal_actor_sites.rs"]
++pub(crate) mod actor_sites;
++#[path = "nominal_actor_code.rs"]
++mod actor_code;
++#[cfg(test)]
++#[path = "nominal_actor_code_test.rs"]
++mod actor_code_test;
+ #[path = "nominal_mail_native.rs"]
+@@ -49,7 +53,5 @@
+ mod mail_schema;
+-#[path = "nominal_module.rs"]
+-mod object;
++use crate::nominal_llvm_ir::IrModule;
+ use actor_v2::{AccessIds, ChannelProbeImports, LayoutData, PipeImports, V2Imports};
+ use mail::MailImports;
+-use object::ObjectModule;
+ 
+@@ -89,3 +91,3 @@
+ fn declare(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     name: &str,
+@@ -204,2 +206,4 @@
+     end: T,
++    /// The lowest stack address that guest code may reach on this thread.
++    stack_limit: T,
+     rounds: Option<RoundImports<T>>,
+@@ -231,3 +235,3 @@
+     fn declare(
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         program: &Program,
+@@ -428,2 +432,3 @@
+             end: import("ores_record_region_end", 0, I64)?,
++            stack_limit: import("atto_native_stack_limit_v1", 0, I64)?,
+             rounds: if rounds & array_lifetime::RECORDS != 0 {
+@@ -462,3 +467,3 @@
+         &self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         ctx: &mut cranelift_codegen::Context,
+@@ -492,2 +497,3 @@
+             end: reference(self.end),
++            stack_limit: reference(self.stack_limit),
+             rounds: self.rounds.map(|rounds| RoundImports {
+@@ -591,2 +597,4 @@
+     program: &'a Program,
++    /// The functions that each function calls itself.
++    edges: &'a [Vec<usize>],
+     lifetimes: &'a array_lifetime::ArrayLifetimes,
+@@ -610,3 +618,3 @@
+         &self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         ctx: &mut cranelift_codegen::Context,
+@@ -627,3 +635,3 @@
+ fn serve_refs(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     ctx: &mut cranelift_codegen::Context,
+@@ -647,3 +655,3 @@
+ fn task_refs(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     ctx: &mut cranelift_codegen::Context,
+@@ -678,3 +686,3 @@
+ fn v2_refs(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     ctx: &mut cranelift_codegen::Context,
+@@ -729,2 +737,3 @@
+ /// What a function does with `Instruction::Cover`.
++#[allow(dead_code)] // this backend refuses coverage and call counters
+ #[derive(Clone, Copy)]
+@@ -757,3 +766,3 @@
+             let counter = row * 3 + event as u32;
+-            crate::linked_native::count_to(builder, base, counter, CALLS_MAX);
++            unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter} {CALLS_MAX}");
+         }
+@@ -1254,2 +1263,3 @@
+         })?;
++        self.check_stack();
+         let emitted = self.builder.ins().call(function, &args);
+@@ -1360,4 +1370,3 @@
+                     Binary::Rem | Binary::Mod => {
+-                        let valid = self.builder.ins().icmp_imm_s(IntCC::NotEqual, rhs, 0);
+-                        self.check(valid, Reason::ZeroDivisor);
++                        self.fault_unless(rhs, control::ZERO_DIVISOR);
+                         // MIN rem -1 is 0, but a native remainder may trap on
+@@ -1474,3 +1483,3 @@
+                 let equals = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, *expected);
+-                guard(self.builder, equals, self.fail);
++                self.unwrap_or_throw(equals, *schema);
+                 let schema = constant(self.builder, *schema);
+@@ -1528,2 +1537,3 @@
+                             self.functions[*function].ok_or("E_NOMINAL_DYNAMIC_CALL_TARGET")?;
++                        self.check_stack();
+                         let emitted = self.builder.ins().call(function, &actuals);
+@@ -2096,3 +2106,3 @@
+                 let counter = order[site as usize];
+-                crate::linked_native::count_hit(self.builder, base, counter);
++                unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
+             }
+@@ -2243,4 +2253,4 @@
+                 }
+-                Instruction::Protect(body, kind, value, cleanup) => {
+-                    if self.lower_protect(body, *kind, *value, cleanup)? {
++                Instruction::Protect(body, kind, value, cleanup, finally) => {
++                    if self.lower_protect(body, *kind, *value, cleanup, *finally)? {
+                         return Ok(true);
+@@ -2511,3 +2521,3 @@
+             Instruction::Break | Instruction::Continue | Instruction::Cover(_) => {}
+-            Instruction::Protect(body, _, _, cleanup) => {
++            Instruction::Protect(body, _, _, cleanup, _) => {
+                 collect_code(body, texts, calls);
+@@ -2598,3 +2608,3 @@
+ fn emit_function(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     imports: &Imports<FuncId>,
+@@ -2659,4 +2669,4 @@
+     let parameters = parameters.collect::<Vec<_>>();
+-    let bounded = Lower::bounded_depth(&mut builder, depth);
+-    // A call past the depth limit never enters the function.
++    let (bounded, frame_check) = Lower::bounded_depth(&mut builder, depth);
++    // A call past the limit never enters the function.
+     let refused = match counters {
+@@ -2765,2 +2775,3 @@
+     }
++    frame_check.complete(builder.func);
+     builder.finalize(module.target_config());
+@@ -2935,3 +2946,3 @@
+ fn emit_wrapper(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     imports: &Imports<FuncId>,
+@@ -2983,3 +2994,3 @@
+     };
+-    let depth = constant(&mut builder, 0);
++    let depth = control::entry_depth(&mut builder, &refs, 0);
+     let mut args = vec![depth];
+@@ -3023,3 +3034,3 @@
+         | Instruction::Try(yes, _, no)
+-        | Instruction::Protect(yes, _, _, no) => direct_output(yes) || direct_output(no),
++        | Instruction::Protect(yes, _, _, no, _) => direct_output(yes) || direct_output(no),
+         Instruction::For(init, _, step, body, _) => {
+@@ -3032,82 +3043,18 @@
+ 
+-fn object_module() -> Result<ObjectModule, String> {
+-    let mut flags = settings::builder();
+-    flags.set("is_pic", "true").map_err(|e| e.to_string())?;
+-    let isa = cranelift_native::builder()
+-        .map_err(|e| e.to_string())?
+-        .finish(settings::Flags::new(flags))
+-        .map_err(|e| e.to_string())?;
+-    Ok(ObjectModule::new(
+-        ObjectBuilder::new(isa, "atto_nominal_v1", default_libcall_names())
+-            .map_err(|e| e.to_string())?,
+-    ))
++pub(crate) fn emit(program: &Program) -> Result<String, String> {
++    emit_with_address_sanitizer(program, false)
+ }
+ 
+-pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
+-    emit_with(program, |_| Ok(Counters::Refused))
++pub(crate) fn emit_with_address_sanitizer(
++    program: &Program,
++    sanitize_address: bool,
++) -> Result<String, String> {
++    emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
+ }
+ 
+-/// The object of a program from `parse_covered`. Site `i` is counter `order[i]`.
+-#[allow(dead_code)] // used by the CLI, not the library build
+-pub(crate) fn emit_covered(program: &Program, order: &[u32]) -> Result<Vec<u8>, String> {
+-    emit_with(program, |module| {
+-        let name = crate::linked_native::COVERAGE_COUNTERS;
+-        let block = crate::linked_native::counter_block(module, name, order.len())?;
+-        Ok(Counters::At(block, order))
+-    })
+-}
+-
+-/// The object of a program from `parse_covered` that counts calls instead of
+-/// sites: `atto_prof_calls_v1[row * 3 + event]`, for the row of each function.
+-#[allow(dead_code)] // used by the CLI, not the library build
+-pub(crate) fn emit_profiled(program: &Program, rows: &[Option<u32>]) -> Result<Vec<u8>, String> {
+-    emit_with(program, |module| {
+-        let counters = rows.iter().flatten().count() * 3;
+-        let block = crate::linked_native::counter_block(module, "atto_prof_calls_v1", counters)?;
+-        Ok(Counters::Calls(block, rows))
+-    })
+-}
+-
+-/// The object of a program from `parse_covered` whose spawns, sends and failures
+-/// tell the runtime their statement: row `rows[i]` of the list named `digest` for site `i`.
+-#[allow(dead_code)] // used by the CLI, not the library build
+-pub(crate) fn emit_actor_sites(
+-    program: &Program,
+-    digest: [u8; 32],
+-    rows: &[Option<u32>],
+-) -> Result<Vec<u8>, String> {
+-    emit_with(program, |module| {
+-        let name = "atto_source_mail_sites_v1";
+-        let list = module
+-            .declare_data(name, Linkage::Local, false, false)
+-            .map_err(|e| e.to_string())?;
+-        let mut data = DataDescription::new();
+-        data.define(digest.into());
+-        module.define_data(list, &data).map_err(|e| e.to_string())?;
+-        Ok(Counters::Sites(list, rows))
+-    })
+-}
+-
+-/// The same program with the hooks of a fuzzer (docs/FUZZ_OBJECT_V1.md).
+-#[allow(dead_code)] // used by the CLI, not the library build
+-pub(crate) fn emit_hooked(
+-    program: &Program,
+-    coverage: bool,
+-    arrays: bool,
+-) -> Result<Vec<u8>, String> {
+-    emit_with(program, |module| {
+-        if coverage {
+-            module.cover()?;
+-        }
+-        if arrays {
+-            module.watch_arrays()?;
+-        }
+-        Ok(Counters::Refused)
+-    })
+-}
+-
+-/// The same object without its counters: exactly the bytes of the plain program.
+-#[allow(dead_code)] // used by the CLI, not the library build
+-pub(crate) fn emit_uncounted(program: &Program) -> Result<Vec<u8>, String> {
+-    emit_with(program, |_| Ok(Counters::Skipped))
++/// One line for the code outside the actors and one for each actor type: its
++/// name and the SHA-256 of its code, as in `atto_source_mail_code_v1`.
++pub(crate) fn actor_code(program: &Program) -> Result<String, String> {
++    let (_, code) = build(program, |_| Ok(Counters::Refused))?;
++    Ok(code.ok_or("E_ACTOR_CODE: the program has no general actors")?.to_string())
+ }
+@@ -3116,5 +3063,13 @@
+     program: &Program,
+-    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
+-) -> Result<Vec<u8>, String> {
+-    let mut module = object_module()?;
++    sanitize_address: bool,
++    counters: impl FnOnce(&mut IrModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
++) -> Result<String, String> {
++    build(program, counters)?.0.finish_llvm(sanitize_address)
++}
++
++fn build<'a>(
++    program: &Program,
++    counters: impl FnOnce(&mut IrModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
++) -> Result<(IrModule, Option<actor_code::ActorCode>), String> {
++    let mut module = IrModule::new();
+     if module.target_config().pointer_type() != I64 {
+@@ -3359,2 +3314,3 @@
+         program,
++        edges: &edges,
+         lifetimes: &lifetimes,
+@@ -3379,2 +3335,3 @@
+     }
++    let mut code = None;
+     if hosted {
+@@ -3384,2 +3341,10 @@
+             mail::emit_descriptors(&mut module, &graph, program)?;
++            let mut recorder = actor_code::Recorder::default();
++            for (id, function) in module.functions() {
++                recorder.function(*id, function, module.declarations());
++            }
++            for (id, data) in module.data() {
++                recorder.data(*id, data);
++            }
++            code = Some(mail::emit_code(&mut module, &recorder, program)?);
+         }
+@@ -3392,4 +3357,3 @@
+     }
+-    module.close()?;
+-    module.finish().emit().map_err(|e| e.to_string())
+-}
++    Ok((module, code))
++}

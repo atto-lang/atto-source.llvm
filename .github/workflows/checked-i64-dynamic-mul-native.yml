@@ -6,6 +6,11 @@ on:
       - .github/workflows/checked-i64-dynamic-mul-native.yml
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: checked-i64-dynamic-mul-native-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -25,7 +30,7 @@ jobs:
           set -euo pipefail
           ulimit -c 0
           test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
-          test "$(git hash-object tests/checked_i64_dynamic_mul.py)" = 02ea747e897dca38310020c15bc1f929e61e15ae
+          test "$(git hash-object tests/checked_i64_dynamic_mul.py)" = 0aa74cea64da849a10e451aa54f14e5bdbfaf711
           test "$(git hash-object tests/atto_i64_original_guest_probe.c)" = 5ed4fc46e1f18d0d188d9b1d65dd34a70ecce83d
           export CARGO_TARGET_DIR="$RUNNER_TEMP/llvm-target"
           cargo build --locked --offline --release --bin atto-llvm

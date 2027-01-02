@@ -2,6 +2,7 @@
 // Opt-in closed i64 source profile. No ownership, imports, effects, recursive
 // calls, host callbacks or general exception ABI. All failures are SSA status
 // edges. The public output pointer is caller-owned, valid and aligned.
+#include "oreslang/frontend/PrimitiveSpelling.hpp"
 #include "oreslang/backend/LlvmCompat.hpp"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/raw_ostream.h"
@@ -45,10 +46,10 @@ class Compiler {
             const auto start=i;
             if(alpha(src[i])){while(i<src.size()&&word(src[i]))++i;}
             else if(digit(src[i])){while(i<src.size()&&digit(src[i]))++i;}
-            else if(std::string_view("(){};,:+-*/").find(src[i])!=std::string_view::npos)++i;
+            else if(std::string_view("(){};,:.+-*/").find(src[i])!=std::string_view::npos)++i;
             else reject("unsupported token");
             if(tokens.size()>=4096)reject("token budget");
-            tokens.push_back(src.substr(start,i-start));
+            tokens.push_back(oreslang::frontend::canonical_primitive(src.substr(start,i-start)));
         }
     }
     std::string_view peek()const{return at<tokens.size()?tokens[at]:std::string_view{};}
@@ -110,6 +111,12 @@ class Compiler {
         if(eat("(")){auto* v=expr(depth+1);need(")");return v;}
         if(!peek().empty()&&digit(peek().front()))return number(literal(false));
         auto n=name();
+        if(n=="Integer"&&eat(".")){
+            if(params.count(n)||helpers.count(n))reject("Integer is shadowed");
+            need("div_trunc");need("(");
+            auto* a=expr(depth+1);need(",");auto* rhs=expr(depth+1);need(")");
+            return arithmetic('/',a,rhs);
+        }
         if(eat("(")){
             if(params.count(n))reject("call shadowed by parameter");
             auto it=helpers.find(n);if(it==helpers.end())reject("unknown/forward/recursive callee");
@@ -134,8 +141,10 @@ class Compiler {
     llvm::Value* product(unsigned depth){
         auto* a=primary(depth);
         while(peek()=="*"||peek()=="/"){
-            const char op=peek().front();++at;
-            auto* rhs=primary(depth);a=arithmetic(op,a,rhs);
+            if(eat("/"))throw std::runtime_error("E_INT_DIVISION: '/' on two ints gives a double, "
+                "which this profile does not have; whole-number division is Integer.div_trunc(a, b)");
+            ++at;
+            auto* rhs=primary(depth);a=arithmetic('*',a,rhs);
         }
         return a;
     }

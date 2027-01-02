@@ -27,8 +27,8 @@ the captured value. Void functions skip the return snapshot.
 - LLVM LifetimeEnd remains only a lexical lifetime marker for stack
   classes; this does **not** implement general nontrivial class drops.
 - Source exception unwinding, cancellation, pinned continuations,
-  nontrivial branch-local class construction and class-valued ABI moves remain
-  unsupported/fail closed.
+  branch-local construction of classes that own arrays and class-valued ABI
+  moves remain unsupported/fail closed.
 
 ## Executable release gates
 

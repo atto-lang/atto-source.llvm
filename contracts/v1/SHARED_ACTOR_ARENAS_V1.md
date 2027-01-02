@@ -5,7 +5,7 @@ Status: **proposed/runtime-integration pending** (2026-10-17). Applies to Java/G
 ## Architecture
 
 - Every actor incarnation (including a SHARED actor) owns a logically private **persistent arena** for its state and a **scratch arena** for turn-scoped temporaries. An ActorRef conveys mailbox authority, never arena access.
-- SHARED is an **execution/communication domain**, not an exemption from ownership. Sharing data requires an **explicit domain-owned shared arena** and independently validated capability (`rt share` at source level once lowering exists).
+- SHARED is an **execution/communication domain**, not an exemption from ownership. Sharing data requires an **explicit domain-owned shared arena** and independently validated capability (`share!` at source level once lowering exists).
 - Share immutable frozen values by default. Mutable shared regions require capability-scoped synchronization (`critical-read`/`critical-write` or equivalent), not a raw pointer or unsynchronized alias. A shared arena is separate from an actor-local arena.
 - Trusted host/code images and supervisor CONTROL state are not part of guest shared data. UNTRUSTED actors retain their per-actor logical arena inside the **single pooled untrusted Graal isolate**, without new per-actor isolates. Trusted and untrusted address spaces must not exchange pointers.
 

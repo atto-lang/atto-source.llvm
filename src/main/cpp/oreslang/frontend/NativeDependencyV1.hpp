@@ -1,4 +1,5 @@
 #pragma once
+#include "PrimitiveSpelling.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
 #include "../../../../../native-deps/handle_plan.hpp"
 #include <charconv>
@@ -47,6 +48,13 @@ class Parser {
     }
     void take(std::string_view word) {
         skip();
+        if (word == "int") {
+            std::size_t n = 0;
+            while (n < rest.size() && (letter(rest[n]) || digit(rest[n]))) ++n;
+            if (oreslang::frontend::canonical_primitive(rest.substr(0, n)) != word) reject();
+            rest.remove_prefix(n);
+            return;
+        }
         if (rest.substr(0, word.size()) != word) reject();
         rest.remove_prefix(word.size());
         if (letter(word.back()) && !rest.empty() && (letter(rest.front()) || digit(rest.front())))
@@ -62,7 +70,7 @@ class Parser {
         rest.remove_prefix(n);
         for (auto keyword : {"unsafe","mut","susp","suspends","main","int","pub","fnc","import",
                              "from","return","const","let","val"})
-            if (id == keyword) reject();
+            if (oreslang::frontend::canonical_primitive(id) == keyword) reject();
         return id;
     }
     std::int64_t scalar() {
@@ -90,7 +98,8 @@ public:
         if (input.size() > 262144) reject();
         for (unsigned char c : input) if (!c || c >= 127 || c == 27) reject();
     }
-    std::string emit(std::string_view pkg, std::string_view symbol, std::string_view digest, bool session = false) {
+    std::string emit(std::string_view pkg, std::string_view symbol, std::string_view digest, bool session = false, bool buffer = false) {
+        if (session && buffer) reject();
         if (pkg.empty() || !letter(pkg.front()) || pkg.size() > 63 ||
             pkg.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789") != pkg.npos ||
             digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != digest.npos)
@@ -129,7 +138,12 @@ public:
             parameter = name();
             if (parameter == alias) reject();
         }
-        for (auto word : {")",":","int","{","return"}) take(word);
+        if (buffer && !bytes) reject();
+        take(")");
+        take(":");
+        take(buffer ? "Bytes" : "int");
+        take("{");
+        take("return");
         if (name() != alias) reject();
         take(".");
         if (name() != symbol || symbol == "try_publish") reject();
@@ -150,9 +164,10 @@ public:
         constant("symbol",symbol);
         constant("digest",digest);
         if (bytes) {
-            ir << "declare i32 @atto_native_launch_bytes(i32, ptr, ptr, ptr, ptr)\n"
+            const char *callee = buffer ? "@atto_native_launch_buffer" : "@atto_native_launch_bytes";
+            ir << "declare i32 " << callee << "(i32, ptr, ptr, ptr, ptr)\n"
                   "define i32 @main(i32 %argc, ptr %argv) {\n"
-                  "  %status = call i32 @atto_native_launch_bytes(i32 %argc, ptr %argv, ptr @pkg, ptr @symbol, ptr @digest)\n"
+                  "  %status = call i32 " << callee << "(i32 %argc, ptr %argv, ptr @pkg, ptr @symbol, ptr @digest)\n"
                   "  ret i32 %status\n}\n";
             return ir.str();
         }
@@ -167,7 +182,8 @@ public:
 inline int run(int argc, char **argv) {
 #if defined(__linux__) && !defined(ATTO_TENANT_ONLY)
     const bool session = argc == 7 && std::string_view(argv[1]) == "--native-session-v1";
-    if (argc != 7 || (!session && std::string_view(argv[1]) != "--native-dep-v1") ||
+    const bool buffer = argc == 8 && std::string_view(argv[7]) == "bytes->bytes";
+    if ((!buffer && argc != 7) || (!session && std::string_view(argv[1]) != "--native-dep-v1") ||
         std::string_view(argv[2]) != "regular") {
         std::cerr << "E_NATIVE_DENIED\n";
         return 1;
@@ -181,7 +197,7 @@ inline int run(int argc, char **argv) {
         const auto id = ores_source_identity(info);
         const auto source = read_regular_source(argv[6], limit, "limit", nullptr, &id);
         require_valid_source_utf8(source);
-        const auto ir = Parser(source).emit(argv[3],argv[4],argv[5],session);
+        const auto ir = Parser(source).emit(argv[3],argv[4],argv[5],session,buffer);
         std::cout << ir << std::flush;
         return std::cout ? 0 : 1;
     } catch (const std::exception&) {

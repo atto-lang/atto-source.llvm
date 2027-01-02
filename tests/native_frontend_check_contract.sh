@@ -71,8 +71,11 @@ expect_reject 2 'duplicate check option' "$compiler" --check --check "$tmp/good.
 # Reject executable exceptional syntax until typed unwind/cleanup lowering exists.
 for effect in throw raise panic; do
   printf 'fnc main(): int { %s 42; return 0; }\n' "$effect" > "$tmp/unsupported.atto"
-  expect_reject 1 'native exceptional-control boundary unsupported' \
-    "$compiler" --check "$tmp/unsupported.atto"
+  case "$effect" in
+    throw) reason='native exceptional-control boundary unsupported' ;;
+    *) reason="$effect requires owned non-null canonical std/error.Error" ;;
+  esac
+  expect_reject 1 "$reason" "$compiler" --check "$tmp/unsupported.atto"
 done
 
 # A declared signature cannot authorize an unproven transitive call.

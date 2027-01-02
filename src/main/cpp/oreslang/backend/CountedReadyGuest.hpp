@@ -1,6 +1,7 @@
 #pragma once
 // Explicit bounded ready-only source to static C++ AOT profile.
 // No raw source identifiers reach emitted code; no general scheduler ABI.
+#include "oreslang/frontend/PrimitiveSpelling.hpp"
 #include <charconv>
 #include <cstdint>
 #include <map>
@@ -177,7 +178,8 @@ public:
                     }else digits+=raw[j];
                 }
                 tokens.emplace_back(std::move(digits));
-            }else tokens.emplace_back(raw);
+            }else tokens.emplace_back(oreslang::frontend::canonical_primitive_after(
+                tokens.empty()?std::string_view{}:std::string_view(tokens.back()),raw));
         }tokens.emplace_back("<eof>");
     }
     std::string parse(){

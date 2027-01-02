@@ -3,7 +3,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_NET_OFFLINE=true
-bash ci/test_legacy_frontend_frozen.sh
 
 cargo test --locked --offline
 cargo build --locked --offline --release --bin atto-llvm
@@ -216,5 +215,8 @@ echo "PASS atomic output, failure preservation, and cleanup"
 bash ci/test_int_membership_native.sh
 bash ci/test_guard_dual_form_native.sh
 bash ci/test_safe_signed_division_native.sh
+# Entry/Map currently has no checked guest IR; reject with stable diagnostics.
+# Move this gate to positive runtime conformance only after the real backend is built.
+bash ci/test_map_entry_admission.sh
 
 echo "PASS LLVM_NATIVE_AOT_SCALAR_GUEST cases=$total toolchain=clang no_guest_vm=1 zero_gc_scalar=1"

@@ -6,8 +6,8 @@ define class SubscribeUpdates implements StreamRequest<int> as
 end
 
 define actor Publisher receives SubscribeUpdates sends int as
-    receive(SubscribeUpdates request) {
-        const out = reply_to(request);
+    receive(ActorMail<SubscribeUpdates> mail) {
+        const out = reply_to(mail.value);
         out.try_send(1);
         out.try_send(2);
         out.close();
