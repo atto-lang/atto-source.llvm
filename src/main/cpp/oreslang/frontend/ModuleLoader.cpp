@@ -6,6 +6,7 @@
 #include "oreslang/frontend/PathPackageGraph.hpp"
 #include "oreslang/frontend/ScalarExtensionMethods.hpp"
 #include "ImportCycleWarnings.hpp"
+#include <algorithm>
 #include <iostream>
 #include <cstdlib>
 #include "oreslang/types/NativeSumTypes.hpp"
@@ -291,6 +292,34 @@ private:
         return dependency == unit.dependencies.end()
             ? nullptr : find(*units[dependency->second], name.substr(dot + 1));
     }
+    // The package folder of a file and its namespace there. A file without a
+    // `use namespace` header is in the namespace of its folder, whose name is
+    // its path in the package. Without a manifest, the package is the folder
+    // of the entry file. Nothing if the file shares its namespace with no other.
+    std::optional<std::pair<fs::path, std::string>> file_namespace(const Unit& unit) const {
+        const auto& declared = unit.program.namespace_name;
+        if (unit.compiler_owned_library)
+            return declared.empty() ? std::nullopt : std::make_optional(std::make_pair(fs::path{}, declared));
+        auto root = unit.path.parent_path();
+        while (!project_root_import_detail::has_package_marker(root) && root != root.root_path())
+            root = root.parent_path();
+        const bool packaged = project_root_import_detail::has_package_marker(root);
+        if (!packaged) root = units.front()->path.parent_path();
+        if (!declared.empty()) return std::make_pair(root, declared);
+        const auto file = unit.path.lexically_relative(root);
+        if (packaged) {
+            const auto entry = frontend::PathPackageGraph::package_default_entry(root);
+            if (!entry) return std::nullopt;
+            if (*entry == file.generic_string()) return std::make_pair(root, std::string());
+        }
+        std::string name;
+        for (const auto& folder : file.parent_path()) {
+            if (folder == "..") return std::nullopt;
+            name += (name.empty() ? "" : ".") + folder.string();
+        }
+        std::replace(name.begin(), name.end(), '-', '_');
+        return std::make_pair(root, name);
+    }
     // Every file is loaded, so imported declarations can type a receiver.
     void lower_extension_calls(std::size_t index) {
         auto& unit = *units[index];
@@ -319,15 +348,18 @@ private:
                     visible.methods[cls].push_back(&fn);
             }
         }
-        // Files with the same `use namespace` header own each other's types.
         for (const auto& [name, extension] : unit.program.scalar_extensions.declared) {
             const auto& self = scalar_extensions::declaration(unit.program, name)->parameters.front();
             const auto* cls = self.class_name.empty() ? nullptr : class_declaration(unit, self.class_name);
-            if (cls && !unit.program.namespace_name.empty() &&
-                    declared_in.at(cls)->program.namespace_name == unit.program.namespace_name)
-                fail(unit, "E_EXTENSION_OWNED: " + std::string(cls->is_struct ? "struct" : "class") + " '" +
-                     self.class_name + "' is declared in this file's own namespace '" +
-                     unit.program.namespace_name + "' at byte " + std::to_string(extension.offset));
+            if (!cls) continue;
+            const auto own = file_namespace(unit);
+            if (!own || own != file_namespace(*declared_in.at(cls))) continue;
+            fail(unit, "E_EXTENSION_OWNED: " + std::string(cls->is_struct ? "struct" : "class") + " '" +
+                 self.class_name + "' is declared in this file's own namespace" +
+                 (unit.program.namespace_name.empty()
+                     ? ", which files without a 'use namespace' header share with their folder"
+                     : " '" + unit.program.namespace_name + "'") +
+                 " at byte " + std::to_string(extension.offset));
         }
         visible.foreign_class = [&](const void* declaration, const std::string& name) {
             const auto found = declared_in.find(declaration);
