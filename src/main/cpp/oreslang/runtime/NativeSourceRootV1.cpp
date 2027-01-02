@@ -726,6 +726,7 @@ struct Request {
 struct MailActor;
 struct MailImage;
 struct MailRollout;
+struct MailComparison;
 // What the actors of one type gave up because they were late to change their code.
 struct MailLosses {
     uint64_t receives = 0, messages = 0;
@@ -950,6 +951,7 @@ struct OresSourceRootContextV1 {
     uint64_t mail_scarce_check = 0; // when to look again for states to give up; only for the host thread
     uint64_t mail_drain_check = UINT64_MAX; // no migration has to be given up before; guarded by mailbox_mutex
     std::map<size_t, std::shared_ptr<MailRollout>> mail_rollouts; // by actor type; guarded by mailbox_mutex
+    std::map<size_t, std::shared_ptr<MailComparison>> mail_comparisons; // the same
     std::map<size_t, MailLosses> mail_losses;                     // the same
     std::map<int64_t, LocalActor> actors;
     size_t mail_unspawned = 0; // reserved slots without a start
@@ -4443,6 +4445,10 @@ extern "C" int32_t ores_source_cli_write(int64_t channel, int64_t text, int64_t 
     if (newline)
         caller.pending->output += '\n';
     caller.pending->deadline = now_ns() + output_deadline_ns;
+    if (active_task && active_task->home && active_task->home->mail->hidden) {
+        caller.pending->completed = true; // and nobody sees it
+        return ORES_SOURCE_AWAIT_READY;
+    }
     return complete_pending(*ctx, *caller.pending) ? ORES_SOURCE_AWAIT_READY : ORES_SOURCE_AWAIT_PARKED;
 }
 extern "C" int32_t ores_source_cli_write_result(OresSourceErrorV1 *error) {
@@ -6421,6 +6427,15 @@ static bool mail_admit(OresSourceRootContextV1 &context, LocalActor &actor, uint
         !ores::source_transfer::freeze_owned(descriptor->messages[ordinal], access, payload, message.payload))
         return false;
     message.bytes = mail_bytes(message.payload);
+    auto *const home = active_task ? active_task->home : nullptr;
+    if (home && home->mail->hidden) {
+        // It gets the answer that the running version got for the same send.
+        const auto &twin = *home->mail->twin;
+        const auto at = home->outbox.size();
+        sequence = at < twin.size() ? static_cast<int64_t>(twin[at].message.sequence) : 0;
+        home->outbox.push_back({&actor, std::move(message)});
+        return true;
+    }
     const auto most = context.config.actor_mailbox_bytes;
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
@@ -6466,6 +6481,8 @@ static bool mail_admit(OresSourceRootContextV1 &context, LocalActor &actor, uint
         ATTO_SCHEDULE_RECORD("S %lld %lld -1 %llu %lld", (long long)(active_task ? active_task->id : 0),
                              (long long)actor.id, (unsigned long long)ordinal, (long long)refused.code);
     }
+    if (home)
+        mail_sample_drop(context, *home->mail);
     wipe(message.payload);
     return true;
 }

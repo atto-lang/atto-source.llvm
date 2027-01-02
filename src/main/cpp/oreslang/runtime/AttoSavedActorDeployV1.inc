@@ -177,17 +177,18 @@ class SavedDeploy {
             released_ = waiting_;
             return waiting_ ? ATTO_DEPLOY_OK : ATTO_DEPLOY_BUSY;
         }
+        if (request.kind == ATTO_DEPLOY_OP_COMPARE)
+            return refuse(ATTO_DEPLOY_INVALID_ARGUMENT, "the versions of saved actors cannot be compared");
         if (canary)
             return refuse(ATTO_DEPLOY_BUSY, "a canary is running");
         switch (request.kind) {
         case ATTO_DEPLOY_OP_STAGE: return stage(request);
         case ATTO_DEPLOY_OP_SET_TRAFFIC: return traffic(request, routing);
         case ATTO_DEPLOY_OP_CANARY_START: return start_canary(request);
-        default: break;
+        case ATTO_DEPLOY_OP_PROMOTE: return request.expected_epoch == epoch_ ? promote() : ATTO_DEPLOY_STALE_EPOCH;
+        case ATTO_DEPLOY_OP_ABORT: return request.expected_epoch == epoch_ ? abort() : ATTO_DEPLOY_STALE_EPOCH;
+        default: return refuse(ATTO_DEPLOY_INVALID_ARGUMENT, "this operation is not known");
         }
-        if (request.expected_epoch != epoch_)
-            return ATTO_DEPLOY_STALE_EPOCH;
-        return request.kind == ATTO_DEPLOY_OP_PROMOTE ? promote() : abort();
     }
     static AttoDeployStatusV1 run(void *target, const AttoDeployRequestV1 *request, AttoDeployRoutingReceiptV1 *routing) {
         auto &deploy = self(target);
@@ -274,7 +275,7 @@ class SavedDeploy {
     }
 
   public:
-    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, nullptr, reason, "shard", nullptr, code};
+    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, nullptr, reason, "shard", nullptr, code, nullptr};
 
     SavedDeploy(AttoSavedHostV1 &host, std::string actor) : host_(host), actor_(std::move(actor)) {
         if (atto_deploy_receipts_open_v1(&receipts_) != ATTO_DEPLOY_OK)
