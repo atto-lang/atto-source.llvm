@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 const cli=resolve(process.env.ATTO_LLVM_COMPILER||'build/oreslang-llvmc');
 const dir=mkdtempSync(join(tmpdir(),'atto-llvm-durable-'));
-const source='define durable actor Counter as state count: int = 0; receive(ActorMail<int> mail) -> void { self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; }); } end';
+const source='define durable actor Counter as state { let int count = 0; } receive(ActorMail<int> mail) -> void { self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; }); } end';
 function run(bin,args,input){
   const r=spawnSync(bin,args,{cwd:dir,input,encoding:'utf8',timeout:60000,maxBuffer:1<<20});
   assert.equal(r.error,undefined);return r;
@@ -23,7 +23,7 @@ try{
   assert.notEqual(ir,emit(source.replaceAll('count','balance')));
   for(const bad of [
     source.replace('durable actor','actor'),source.replace('durable actor','persistent actor'),
-    source.replace('= 0;','= 1;'),source.replace('state count','pub state count'),
+    source.replace('= 0;','= 1;'),source.replace('state {','pub state {'),source.replace('state { let int count = 0; }','state count: int = 0;'),
     source.replace('s.count + mail.value','s.count - mail.value'),
     source.replace('mail.value','9'),source.replace('ActorMail<int>','ActorMail<bool>'),
     source.replace('s.count =','s.unknown ='),source.replace('receive(','pub receive('),

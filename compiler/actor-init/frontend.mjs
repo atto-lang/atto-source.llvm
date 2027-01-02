@@ -54,24 +54,26 @@ export function lower(source) {
     need(';');
   }
   if (!fields.size) fail('E_INIT_SCHEMA', 'empty schema');
-  need('let int');
+  need('state { let int');
   const state = id();
-  need(';');
+  need('; }');
+  // Every actor reaches its state through handle_state, on_start included.
+  if (tokens.some((t, j) => t === state && tokens[j - 1] === '.' && tokens[j - 2] === 'self'))
+    fail('E_SEALED', 'use self.handle_state to reach ' + state);
+  // self.handle_state(critical-MODE |s| -> ; returns the guarded field, s.state
+  function guarded(mode, ...taken) {
+    need('self . handle_state ( critical - ' + mode + ' |');
+    const loan = id();
+    if (taken.includes(loan) || loan === state) fail('E_DUPLICATE', loan);
+    need('| - >');
+    return loan + ' . ' + state;
+  }
   if (tokens.filter((t, j) => t === 'take_init' && tokens[j + 1] === '(').length !== 1)
     fail('E_INIT_TAKE', 'expected one take');
   need('on_start ( ) : void {', 'E_INIT_TAKE');
   if (!eat('const') && !eat('val')) fail('E_INIT_TAKE', 'immutable binding required');
   const binding = id();
   need('= self . take_init ( ) ;', 'E_INIT_TAKE');
-  // Actor fields are sealed. Open one state callback and return its binder.
-  function callback(mode) {
-    need('self .');
-    if (tokens[i] === state) fail('E_SEALED', 'direct actor field ' + state);
-    need('handle_state ( critical - ' + mode + ' |');
-    const binder = id();
-    need('| - >');
-    return binder;
-  }
   const conditional = eat('if');
   function projection() {
     need(binding + ' .');
@@ -86,9 +88,7 @@ export function lower(source) {
     guard = { slot, excluded: number() };
     need('; do');
   }
-  const writer = callback('write');
-  if (writer === binding) fail('E_SEALED', 'binder shadows ' + binding);
-  need('{ ' + writer + ' . ' + state + ' =');
+  need('{ ' + guarded('write', binding) + ' =');
   const expression = [];
   let op = '+';
   do {
@@ -104,19 +104,20 @@ export function lower(source) {
   need('>');
   const mail = id();
   need(') : void {');
-  function write(operation) {
-    const field = callback('write') + ' . ' + state;
-    need('{ ' + field + ' = ' + operation(field) + ' ; } ) ;');
-  }
   if (counter) {
     // Admit the explicit faulting counter operation only as a whole.
+    const update = (next) => {
+      const field = guarded('write', mail);
+      need('{ ' + field + ' = ' + next(field) + ' ; } ) ;');
+    };
     need('if ' + mail + ' . value == 0 ; do');
-    write((field) => 'Integer . div_trunc ( ' + field + ' , ' + mail + ' . value )');
+    // `/` gives a double, so the faulting integer operation is div_trunc.
+    update((field) => 'Integer . div_trunc ( ' + field + ' , ' + mail + ' . value )');
     need('fi');
-    write((field) => field + ' + ' + mail + ' . value');
+    update((field) => field + ' + ' + mail + ' . value');
   }
   need('self . send (');
-  need(callback('read') + ' . ' + state + ' ) ) ;');
+  need(guarded('read', mail) + ' ) ) ;');
   if (!counter) need('self . end ( ) ;');
   need('return ; } end');
   const schema = { actor, isolated, fields: [...fields.keys()], expression, guard, counter };

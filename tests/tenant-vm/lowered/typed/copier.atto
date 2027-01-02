@@ -33,8 +33,7 @@ fnc name_of(FsErrorKind kind): String {
   end
 }
 define actor Copier as
-  val ActorRef<Files> files;
-  let String target = "";
+  state { val ActorRef<Files> files; let String target = ""; }
   init(ActorRef<Files> files): void using state.write {
     self.handle_state(critical-write |s| -> { set s.files <- files; });
   }

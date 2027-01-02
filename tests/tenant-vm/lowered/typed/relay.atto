@@ -44,8 +44,7 @@ fnc name_of(HttpErrorKind kind): String {
   end
 }
 define actor Relayer as
-  val ActorRef<Http> server;
-  let String target = "";
+  state { val ActorRef<Http> server; let String target = ""; }
   init(ActorRef<Http> server): void using state.write {
     self.handle_state(critical-write |s| -> { set s.server <- server; });
   }
