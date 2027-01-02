@@ -8,7 +8,7 @@ pub fnc main(): int {
   while iteration < 7 do
     const worker = spawn Worker();
     stop! worker;
-    iteration = iteration + 1;
+    set iteration <- iteration + 1;
   done
   return iteration;
 }

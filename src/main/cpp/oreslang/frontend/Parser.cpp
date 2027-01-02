@@ -13223,15 +13223,17 @@ private:
                 auto scan=lexer_;auto tok=token_;
                 while(tok.kind!=Kind::End&&tok.text!="{")tok=scan.next();
                 if(tok.kind==Kind::End)fail("E_VERIFY_UNSUPPORTED: loop block required");
+                // `name = value` and `set name <- value` both write; an update that is
+                // not counted here would keep a range that the loop no longer has.
                 unsigned nesting=1;std::unordered_set<std::string> writes;
-                tok=scan.next();
+                tok=scan.next(); bool after_set=false;
                 while(nesting&&tok.kind!=Kind::End){
                     auto next=scan.next();
                     if(tok.text=="{")++nesting;
                     else if(tok.text=="}")--nesting;
-                    else if(tok.kind==Kind::Identifier&&next.text=="="&&mutable_types.count(std::string(tok.text)))
+                    else if(tok.kind==Kind::Identifier&&(next.text=="="||(after_set&&next.text=="<"))&&mutable_types.count(std::string(tok.text)))
                         writes.emplace(tok.text);
-                    tok=next;
+                    after_set=tok.text=="set";tok=next;
                 }
                 if(nesting)fail("E_VERIFY_UNSUPPORTED: unterminated loop");
                 auto header=verified_locals_;
@@ -13347,8 +13349,11 @@ private:
                 stmt.receiver=slot.name;stmt.expression=std::move(value.expression);
                 function.locals.push_back(std::move(slot));body.push_back(std::move(stmt));continue;
             }
-            if(token_.kind==Kind::Identifier&&peek_next().text=="="){
-                const auto key=identifier();require("=");
+            const bool arrow=token_.text=="set"&&peek_next().kind==Kind::Identifier;
+            if(arrow||(token_.kind==Kind::Identifier&&peek_next().text=="=")){
+                if(arrow)require("set");
+                const auto key=identifier();
+                if(arrow)require_binding_arrow();else require("=");
                 const auto found=mutable_types.find(key);
                 if(found==mutable_types.end())fail("E_VERIFY_UNSUPPORTED: assignment requires mutable scalar");
                 auto value=verified_expression(0);require(";");
@@ -18868,6 +18873,16 @@ private:
                          payload_place->kind == Expression::Kind::Share) &&
                         payload_place->left)
                         payload_place = payload_place->left.get();
+                    // An ActorRef is a capability, never a record of the actor's fields.
+                    // Resolve the root before accepting a projection as a scalar message.
+                    if (payload_place->kind == Expression::Kind::Field) {
+                        const Expression* root = payload_place;
+                        while (root->kind == Expression::Kind::Field && root->left)
+                            root = root->left.get();
+                        if (root->kind == Expression::Kind::Variable && references.count(root->name))
+                            throw std::runtime_error(
+                                "E_STATE_ACCESS: an ActorRef cannot expose another actor's state");
+                    }
                     if (payload_place->kind == Expression::Kind::Variable) {
                         const auto local = std::find_if(fn.locals.begin(), fn.locals.end(),
                             [&](const LocalBinding& binding) {
@@ -19276,7 +19291,8 @@ private:
                     if (permission == assignable.end() || !permission->second)
                         throw std::runtime_error(
                             "E_IMMUTABLE_REBIND: cannot reassign immutable scalar local '" + stmt.receiver + "'");
-                    if (stmt.scalar_update_arrow) {
+                    // A new Option or Result has no earlier owner; it is checked below.
+                    if (stmt.scalar_update_arrow && stmt.expression->kind != Expression::Kind::SumConstruct) {
                         require_intrinsic_binding(stmt.receiver, env, nominals);
                         check_update_rhs(*stmt.expression, env, nominals);
                     }

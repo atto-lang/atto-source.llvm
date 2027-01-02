@@ -407,6 +407,7 @@ impl Checker<'_> {
             if name != "reserve" || !args.is_empty() {
                 return Err(error("ActorSlot<A> has reserve()"));
             }
+            self.spawned_without_host(actor)?;
             self.only_started(actor)?;
             let ordinal = self.declarations.mail_index(actor);
             let slot = self

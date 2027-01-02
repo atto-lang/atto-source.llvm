@@ -12,8 +12,8 @@ pub fnc main(): int {
   let int k = 0;
   while k < 5 {
     let mut C c = make(k + 2);
-    k = k + bump(rt mut borrow c);
-    if k > 3 { let mut C d = take! c; k = k + look(rt borrow d); }
+    set k <- k + bump(rt mut borrow c);
+    if k > 3 { let mut C d = take! c; set k <- k + look(rt borrow d); }
   }
   return k;
 }
