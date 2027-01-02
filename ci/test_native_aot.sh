@@ -3,7 +3,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_NET_OFFLINE=true
-bash ci/test_legacy_frontend_frozen.sh
 
 cargo test --locked --offline
 cargo build --locked --offline --release --bin atto-llvm

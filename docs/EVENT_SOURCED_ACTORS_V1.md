@@ -146,6 +146,14 @@ compiled code stay the same. What changes for the host:
   several actors can write at the same time.
 - A command can be too large for this journal. It is then a `Fault`, and the actor goes on.
 
+The C interface opens this journal with `atto_event_sourced_store_open_nodes_v1`. Build it
+with the header and the library of atto-eventlog.rs, or the call says `NOT_BUILT_IN`:
+
+```sh
+clang++ -std=c++17 -c src/main/cpp/oreslang/runtime/EventSourcedHostV1.cpp \
+  '-DATTO_EVENT_SOURCED_NODES="atto_eventlog_storage.hpp"' -I path/to/atto-eventlog.rs/capi/include
+```
+
 An actor that the next owner has taken can write nothing more, also if its computer was
 only frozen and wakes up. Its next command gets `Stale`.
 
@@ -161,8 +169,8 @@ only frozen and wakes up. Its next command gets `Stale`.
 
 - Atto code cannot start or call these actors yet. A C++ host does it.
 - Each command, or each transaction, is its own disk write.
-- Transactions work with `Actor` and one `Store`. `Service`, the C interface and
-  `EventlogStorage` do not have them yet. Actors in different files or on different
+- Transactions work with `Actor` and one `Store` or `EventlogStorage`. `Service` and the C
+  interface do not have them yet. Actors in different files or in different groups of
   computers cannot change together yet.
 - The host sends the effects. Atto code cannot name their receiver yet.
 - Files of version 1 are refused, and there is no program that converts them.

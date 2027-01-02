@@ -101,6 +101,9 @@ pub enum FieldMode {
     Constructor,
     /// Actor `let T name = e`: mailbox-owned state, assigned only inside `handle_state(critical-write ...)`.
     ActorState,
+    /// Actor `let T name;`: like `ActorState`, but `on_start` gives the first value.
+    /// The field's `init` holds the zero that the slot has until then.
+    ActorStart,
 }
 
 #[derive(Clone, Debug)]
@@ -177,6 +180,27 @@ pub enum ActorSendEffect {
 }
 
 /// `define actor Name as ... end` or `actor Name ... end` (Java Parser).
+/// `init { int a; }` and `on_start(): void { ... }` of an actor.
+#[derive(Clone, Debug)]
+pub struct Start {
+    pub pos: Pos,
+    /// Starting values that every spawn must supply, all of type int.
+    pub values: Vec<String>,
+    /// The name that `const name = self.take_init();` binds. Present when
+    /// `values` is not empty.
+    pub data: Option<String>,
+    /// What follows that statement.
+    pub body: Vec<Stmt>,
+}
+
+/// One `name = expr;` of `spawn A() with { init { ... } }`.
+#[derive(Clone, Debug)]
+pub struct StartValue {
+    pub name: String,
+    pub pos: Pos,
+    pub value: Expr,
+}
+
 #[derive(Clone, Debug)]
 pub struct ActorDecl {
     pub name: String,
@@ -187,6 +211,7 @@ pub struct ActorDecl {
     pub sends: Option<ActorSendEffect>,
     pub fields: Vec<Field>,
     pub receive: Option<Receive>,
+    pub start: Option<Start>,
     pub methods: Vec<Method>,
 }
 
@@ -417,7 +442,8 @@ pub enum ExprKind {
     /// `new Class(args)`
     New(String, Vec<Expr>),
     /// `spawn Actor()`
-    Spawn(String),
+    /// The actor type and its starting values, in source order.
+    Spawn(String, Vec<StartValue>),
     /// `base.name`: field read, `Enum.Variant`, or `mail.value`.
     Member(Box<Expr>, String),
     /// `base.name(args)`: method, `Class.static(args)` or `ref.send(v)`.

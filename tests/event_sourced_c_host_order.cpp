@@ -1,4 +1,6 @@
 // Calls of the C interface in an unusual order, and from several threads.
+//   order DATABASE          the library was built without a journal on several computers
+//   order DATABASE nodes    it was built with event_sourced_nodes_fixture.hpp, and opens that
 #include "EventSourcedHostV1.h"
 
 #include <cstdint>
@@ -24,13 +26,18 @@ static std::string finish(atto_event_sourced_actor_v1* actor, std::int32_t more)
     return said(actor);
 }
 
-int main(int, char** args) {
-    char error[64];
+int main(int count, char** args) {
+    char error[64], why[512];
+    const bool nodes = count > 2;
     const std::string file = args[1], tenant = "tenant-a", key = "account-42", bad = "a\nb", nothing;
     const std::string deposit("\0\0\0\2\0\0\0\0\0\0\0\7", 12);
     CHECK(!atto_event_sourced_store_open_v1(view("relative.db"), view(tenant), error) && error == std::string("INVALID_PATH"));
     CHECK(!atto_event_sourced_store_open_v1(view(file), view(bad), error) && error == std::string("INVALID_NAME"));
-    auto* store = atto_event_sourced_store_open_v1(view(file), view(tenant), error);
+    CHECK(!atto_event_sourced_store_open_nodes_v1(view("no-such"), why));
+    // All of a long reason is there.
+    if (nodes) CHECK(std::string(why).rfind("JOURNAL_CONFIGURATION: no-such", 0) == 0 && std::string(why).find(" end") != std::string::npos);
+    else CHECK(why == std::string("NOT_BUILT_IN"));
+    auto* store = nodes ? atto_event_sourced_store_open_nodes_v1(view(file), why) : atto_event_sourced_store_open_v1(view(file), view(tenant), error);
     CHECK(store);
     CHECK(!atto_event_sourced_actor_new_v1(store, atto_event_sourced_program_v1, view(nothing), error) && error == std::string("INVALID_NAME"));
     auto* actor = atto_event_sourced_actor_new_v1(store, atto_event_sourced_program_v1, view(key), error);
