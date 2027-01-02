@@ -190,7 +190,7 @@ impl<'a> Actor<'a> {
     fn keeps(&mut self, words: &[&'a str]) -> Result<bool, Refused> {
         match (words, self.blocks.last_mut()) {
             (["field", name, forms, literal @ ("0" | "1")], None)
-                if forms.bytes().all(|form| b"IBS".contains(&form)) =>
+                if forms.bytes().all(|form| b"IBSAT".contains(&form)) =>
             {
                 self.fields.push(Field { name: named(name)?, forms, has_literal: *literal == "1" });
             }
@@ -478,6 +478,11 @@ mod tests {
             without.contract(|_| true).unwrap().split_once("ATTO_VM_MIGRATE_AT").unwrap().0,
             contract.split_once("ATTO_VM_MIGRATE_AT").unwrap().0
         );
+
+        // Arrays of numbers and of strings.
+        let arrays = text("field\tcounts:Array<int>\tA\t1\nfield\tnames:Array<String>\tT\t0\n");
+        let arrays = Interface::read(&arrays).unwrap().contract(|_| true).unwrap();
+        assert!(arrays.contains("1, \"A\", 1}") && arrays.contains("1, \"T\", 0}"), "{arrays}");
 
         let many = |count: usize| (0..count).map(|n| format!("field\tf{n}:int\tI\t0\n")).collect::<String>();
         assert!(Interface::read(&text(&many(MAX_FIELDS))).is_ok());

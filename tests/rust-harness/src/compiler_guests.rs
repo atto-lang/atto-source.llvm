@@ -421,7 +421,7 @@ pub fn procedural_dispatch(compiler: &Path, clang: &Path) -> Result<(), String> 
          default -> { return 99; } end; return 0;"
             .to_string(),
         "do match |6 * 7| over on _ -> { return 42; } end; return 0;".to_string(),
-        "let int n = 0; do switch |true| over case true -> { n = 42; } default -> { n = 99; } end; return n;".to_string(),
+        "let int n = 0; do switch |true| over case true -> { set n <- 42; } default -> { set n <- 99; } end; return n;".to_string(),
     ] {
         bench.returns_42(&bench.accept(&body(&text))?.1, "-O0", &[])?;
     }

@@ -5,7 +5,7 @@
 +                | CliOp::MailRequest(..)
 +                | CliOp::MailReply(..)
                  | CliOp::MailReserve(_)
-@@ -329,3 +331,8 @@
+@@ -330,3 +332,8 @@
              | CliOp::Write(..)
 +            | CliOp::MailSpawn(..)
              | CliOp::MailSend(..)

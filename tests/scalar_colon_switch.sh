@@ -99,7 +99,7 @@ if [[ ${3:-} == --binding-arrow-only ]]; then
     negative arrow-call-nominal 'scalar assignment type' 'fnc value(): Option<int> { return Some(1); } pub fnc main(): int { let int a = 0; set a <- value(); return a; }'
     negative arrow-string-type 'scalar assignment' 'pub fnc main(): int { let String a = "text"; set a <- 42; return 42; }'
     negative arrow-nominal-source 'E_OWNERSHIP: native update arrow requires an int, bool or String binding' 'pub fnc main(): int { let Option<int> a = Some(1); let int b = 0; set b <- a; return b; }'
-    negative arrow-nominal-target 'E_OWNERSHIP: native update arrow requires an int, bool or String binding' 'pub fnc main(): int { let Option<int> a = Some(1); set a <- 42; return 42; }'
+    negative arrow-nominal-target 'native scalar type mismatch: scalar assignment type' 'pub fnc main(): int { let Option<int> a = Some(1); set a <- 42; return 42; }'
     negative arrow-for-wrong-counter 'native index loop must update its own counter' 'pub fnc main(): int { let int n = 0; for (let int i = 0; i < 7; set n <- n + 1) { } return n; }'
     test "$ok" -eq 34
     test "$reject" -eq 15

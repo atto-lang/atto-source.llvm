@@ -36,8 +36,8 @@ cat > "$work/while.atto" <<'ATTO'
 fnc count(int mut n): int {
     let int sum = 0;
     while n > 0 do
-        sum = sum + n;
-        n = n - 1;
+        set sum <- sum + n;
+        set n <- n - 1;
     done
     return sum;
 }
@@ -51,10 +51,10 @@ run_guest while 42
 cat > "$work/for-continue.atto" <<'ATTO'
 pub fnc main(): int {
     let int sum = 0;
-    for (let int i = 0; i < 10; i = i + 1) {
+    for (let int i = 0; i < 10; set i <- i + 1) {
         if i < 4 then continue; fi
         if i eq 8 then break; fi
-        sum = sum + i;
+        set sum <- sum + i;
     }
     return sum + 20;
 }
@@ -65,14 +65,14 @@ pub fnc main(): int {
     let int sum = 0;
     let int i = 0;
     while i < 5 do
-        i = i + 1;
+        set i <- i + 1;
         if i eq 2 then continue; fi
         let int j = 0;
         loop {
-            j = j + 1;
+            set j <- j + 1;
             if j eq 2 then continue; fi
             if j eq 4 then break; fi
-            sum = sum + i;
+            set sum <- sum + i;
         }
         if i eq 4 then break; fi
     done
@@ -84,7 +84,7 @@ cat > "$work/early-return.atto" <<'ATTO'
 fnc pick(bool early): int {
     let int n = 0;
     loop {
-        if early then return 42; else n = n + 1; fi
+        if early then return 42; else set n <- n + 1; fi
         if n eq 2 then break; fi
     }
     return 40 + n;
@@ -100,7 +100,7 @@ fnc less(int n): bool { return n < 6; }
 pub fnc main(): int {
     let int i = 0;
     while less(i) && i < 7 do
-        i = i + 1;
+        set i <- i + 1;
     done
     return i + 36;
 }
@@ -109,7 +109,7 @@ run_guest condition-call 42
 cat > "$work/overflow.atto" <<'ATTO'
 pub fnc main(): int {
     let int n = 9223372036854775807;
-    while n > 0 do n = n + 1; done
+    while n > 0 do set n <- n + 1; done
     return 42;
 }
 ATTO
@@ -118,7 +118,7 @@ for name in break continue immutable nonbool; do
   case "$name" in
     break) source='pub fnc main(): int { break; return 42; }';;
     continue) source='pub fnc main(): int { continue; return 42; }';;
-    immutable) source='pub fnc main(): int { const n = 0; while n < 1 do n = n + 1; done return 42; }';;
+    immutable) source='pub fnc main(): int { const n = 0; while n < 1 do set n <- n + 1; done return 42; }';;
     nonbool) source='pub fnc main(): int { while 1 do break; done return 42; }';;
   esac
   printf '%s\n' "$source" > "$work/bad.atto"

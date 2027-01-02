@@ -208,10 +208,10 @@ with tempfile.TemporaryDirectory() as tmp:
 with tempfile.TemporaryDirectory() as tmp:
     source=pathlib.Path(tmp)/"mutable.atto"
     cases=[
-        ("fnc main(): int { let int x = 10; set x = x + x; return x; }",
+        ("fnc main(): int { let int x = 10; set x <- x + x; return x; }",
          [("x",True)],[("x","write"),("x","read"),("x","read"),("x","write"),("x","read")],
          [("x","x","DERIVED_FROM"),("return","x","COPIED_FROM")]),
-        ("fnc main(): int { let int x = 10; val int y = x; set x = y; return x; }",
+        ("fnc main(): int { let int x = 10; val int y = x; set x <- y; return x; }",
          [("x",True),("y",False)],[("x","write"),("x","read"),("y","write"),("y","read"),("x","write"),("x","read")],
          [("y","x","COPIED_FROM"),("x","y","COPIED_FROM"),("return","x","COPIED_FROM")]),
     ]
@@ -231,8 +231,8 @@ with tempfile.TemporaryDirectory() as tmp:
         require(len(body)==len(bindings)+len(refs)+len(flows),body)
         require(result.stdout==run("--index-facts-v1",source,"src/mutable.atto").stdout,"nondeterministic facts")
     for code in [
-        "fnc main(): int { val int x = 1; set x = 2; return x; }",
-        "fnc main(): int { set x = 1; return x; }",
+        "fnc main(): int { val int x = 1; set x <- 2; return x; }",
+        "fnc main(): int { set x <- 1; return x; }",
         "fnc main(): int { let int x = x; return x; }",
     ]:
         source.write_text(code,encoding="utf-8")
