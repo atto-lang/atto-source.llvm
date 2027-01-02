@@ -221,7 +221,7 @@ pub async routine main(): void {
     if observed.value != 42 then
       panic FaultError("witness actor isolation failure");
     fi
-    mode = mode + 1;
+    set mode <- mode + 1;
   end
 
   // The independent runner must ALSO inspect hook count/absence, actor heap

@@ -35,8 +35,7 @@ fnc copy_of(Array<HttpHeader> headers): Array<HttpHeader> {
   return out;
 }
 define actor Fetcher as
-  val ActorRef<Http> http;
-  val ActorRef<Report> report;
+  state { val ActorRef<Http> http; val ActorRef<Report> report; }
   init(ActorRef<Http> http, ActorRef<Report> report): void using state.write {
     self.handle_state(critical-write |s| -> { set s.http <- http; set s.report <- report; });
   }

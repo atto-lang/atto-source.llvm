@@ -165,6 +165,23 @@ int32_t mail_scope_finish(OresSourceTaskContextV1 &parent, int64_t scope, int64_
     ATTO_SCHEDULE_RECORD("H %lld %d %lld", (long long)parent.id, static_cast<int>(pending.kind), (long long)scope);
     return ORES_SOURCE_AWAIT_READY;
 }
+int32_t mail_hand_over(OresSourceTaskContextV1 &parent, int64_t id) {
+    if (parent.pending.kind != PendingKind::none)
+        return ORES_SOURCE_OP_DENIED;
+    const auto &stack = parent.scope_stack;
+    auto *const task = mail_own_task(parent, id);
+    if (stack.empty() || !task || task->scope_id != stack.back())
+        return ORES_SOURCE_OP_OK;
+    task->scope_id = stack.size() > 1 ? stack[stack.size() - 2] : 0;
+    const auto scope = parent.own_scopes.find(task->scope_id);
+    if (scope == parent.own_scopes.end() || !joins_failed_scope(scope->second, *task))
+        return ORES_SOURCE_OP_OK;
+    auto &mail = *parent.home->mail;
+    for (auto &[child, frame] : mail.frames)
+        if (frame.role == MailRole::task && frame.task->owner_task == parent.id && frame.task->scope_id == task->scope_id)
+            mail_cancel_task(*parent.owner, mail, child);
+    return ORES_SOURCE_OP_OK;
+}
 int32_t mail_scope_close(OresSourceTaskContextV1 &parent, int64_t scope_id, bool cancel, int64_t pc) {
     auto &mail = *parent.home->mail;
     auto &pending = parent.pending;
@@ -314,6 +331,8 @@ void mail_returned(OresSourceRootContextV1 &context, LocalActor &actor, int64_t 
     frame.status = status;
     if (frame.role != MailRole::task)
         mail_commit(context, actor);
+    if (frame.role == MailRole::receive)
+        ATTO_BOUNDARY(mail, suspend(mail.name));
     mail_cancel_tasks(context, mail, id);
 }
 void mail_task_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, int64_t status) {

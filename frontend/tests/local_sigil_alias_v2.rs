@@ -24,7 +24,7 @@ fn explicit_scalar_replacement_arrow_preserves_checker_authority() {
         let src=format!("pub fnc main(): int {{ {d} set x <- 42; return x; }}");
         assert_eq!(compile(&src).unwrap_err().code,"E_IMMUTABLE","{d}");
     }
-    let expected=compile("pub fnc main(): int { let x=1; set x=42; return x; }").unwrap();
+    let expected=compile("pub fnc main(): int { let x=1; set x <- 42; return x; }").unwrap();
     assert_eq!(compile("pub fnc main(): int { let x=1; set x<-42; return x; }").unwrap(),expected);
     for src in ["let x=1; set x< -42; return x;", "let x=1; set x<-; return x;",
       "let x=1; set x<-true; return x;",

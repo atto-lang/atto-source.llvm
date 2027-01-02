@@ -107,14 +107,14 @@
       "id": "type-first-reassignment",
       "kind": "negative",
       "path": "contracts/atto-scalar-v1/negative/type-first-reassignment.atto",
-      "git_blob_sha1": "b118f53e68565dcb9e6acd58deb8ee47dca67606",
+      "git_blob_sha1": "b3fd88c54a84b7b24383f08e44acbb26b54af312",
       "diagnostic_family": "immutable-binding"
     },
     {
       "id": "typed-const-reassignment",
       "kind": "negative",
       "path": "contracts/atto-scalar-v1/negative/typed-const-reassignment.atto",
-      "git_blob_sha1": "784ebd47a50211e6f00cb732cc74319ed1e58fac",
+      "git_blob_sha1": "c2260a4afa1788fccd1717597522d239c16f4e64",
       "diagnostic_family": "immutable-binding"
     },
     {

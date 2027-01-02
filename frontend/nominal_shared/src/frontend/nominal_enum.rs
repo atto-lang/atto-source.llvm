@@ -331,6 +331,14 @@ impl Parser {
         self.cover_close();
         Ok(Expr::Match(result, Box::new(subject), arms))
     }
+    /// `Msg.Run({ id: 7 })`, which means `Msg.Run { id: 7 }`.
+    pub(super) fn braced_case(&self, callee: &Expr) -> bool {
+        let token = |at: usize| self.tokens.get(self.at + at).map_or("", String::as_str);
+        matches!(callee, Expr::Member(_, name) if name.starts_with(char::is_uppercase))
+            && token(0) == "("
+            && token(1) == "{"
+            && token(3) == ":"
+    }
     /// `Msg.Run { id: 7 }`. A block never starts with `name :`.
     pub(super) fn variant_fields(
         &mut self,
@@ -801,6 +809,25 @@ impl Checker<'_> {
             BindingFlavor::Read,
             None,
         )
+    }
+    /// A local that each way through the code gives its value once, to read at the end.
+    pub(super) fn chosen_local(&mut self, ty: Ty) -> Result<usize, String> {
+        let chosen = self.bind(
+            &mut Scope::new(),
+            format!("$match{}", self.locals),
+            ty,
+            if ty.owner() {
+                Access::Own
+            } else {
+                Access::Copy
+            },
+            BindingFlavor::Read,
+            None,
+        )?;
+        if let Some(audit) = self.audit.as_mut().filter(|_| ty.owner()) {
+            audit.hand_over(chosen);
+        }
+        Ok(chosen)
     }
     pub(super) fn enum_of(&self, scope: &Scope, expr: &Expr) -> Result<Option<usize>, String> {
         let hidden = |name: &str| scope.contains_key(name);
@@ -1468,21 +1495,7 @@ impl Checker<'_> {
         let ty = value_type(result);
         loans.after(self, ty);
         // Only the selected arm runs, so an arm may read state or send.
-        let chosen = self.bind(
-            &mut Scope::new(),
-            format!("$match{}", self.locals),
-            ty,
-            if ty.owner() {
-                Access::Own
-            } else {
-                Access::Copy
-            },
-            BindingFlavor::Read,
-            None,
-        )?;
-        if let Some(audit) = self.audit.as_mut().filter(|_| ty.owner()) {
-            audit.hand_over(chosen);
-        }
+        let chosen = self.chosen_local(ty)?;
         // Every variant is covered, so the last arm needs no test.
         let (_, last) = lowered
             .pop()
