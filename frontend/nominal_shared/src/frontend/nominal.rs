@@ -9933,6 +9933,15 @@ impl<'d> Checker<'d> {
                             _ => None,
                         };
                         if let Some(success) = success {
+                            // A value without a name ends here, with what it holds.
+                            if receiver.access == Access::Own
+                                && receiver.place.is_none()
+                                && let Some(unused) = self.declarations.must_use(receiver.ty)
+                            {
+                                return Err(error(format!(
+                                    "{unused}; {name} only looks at it, so give it a name first"
+                                )));
+                            }
                             return Ok(TypedValue::plain(
                                 Ty::Bool,
                                 Value::SumTest(
