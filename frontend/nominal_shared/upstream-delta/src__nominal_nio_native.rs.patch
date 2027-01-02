@@ -14,11 +14,3 @@
 -            pub(super) fn references(&self, module: &mut ObjectModule, ctx: &mut cranelift_codegen::Context) -> $imports<FuncRef> {
 +            pub(super) fn references(&self, module: &mut IrModule, ctx: &mut cranelift_codegen::Context) -> $imports<FuncRef> {
                  $imports { $($field: module.declare_func_in_func(self.$field, &mut ctx.func),)+ }
-@@ -24,2 +24,7 @@
-     write_text_result: "atto_source_fs_write_text_result", 1;
-+}
-+nio_imports! {
-+    DurableCallImports;
-+    call: "atto_source_actors_call", 2;
-+    call_result: "atto_source_actors_call_result", 2;
- }

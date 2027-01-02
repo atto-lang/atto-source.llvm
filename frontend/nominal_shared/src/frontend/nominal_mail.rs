@@ -410,6 +410,9 @@ impl FirstValues<'_> {
         mut set: Assigned,
     ) -> Result<Option<Assigned>, String> {
         for statement in body {
+            if let Some(state) = state {
+                attempts::refuse_first_values(statement, state, self.open)?;
+            }
             let ends: Vec<Option<Assigned>> = match statement {
                 Stmt::Eval(Expr::StateGuard(true, binding, body, _))
                 | Stmt::Let(_, _, Expr::StateGuard(true, binding, body, _), _) => {
@@ -1169,6 +1172,9 @@ impl Checker<'_> {
         self.exclusive_arms(scope, vec![], lowered, false, None)
     }
     /// `do match result over on Ok(v) -> {...} on Err(e) -> {...} end`.
+    /// A named result is lent to its arms, and `match take! result` gives it to
+    /// them. One with a payload that has to be used, such as a thread handle, is
+    /// still taken by its name alone.
     pub(super) fn result_match(
         &mut self,
         scope: &mut Scope,
@@ -1181,6 +1187,7 @@ impl Checker<'_> {
                     binding.access == Access::Read
                         || matches!(binding.ty, Ty::Owning(_))
                         || self.declarations.copy_sum(binding.ty)
+                        || self.declarations.enum_owns(binding.ty)
                 }) =>
             {
                 self.consume(scope, name)?
@@ -1400,6 +1407,7 @@ impl Checker<'_> {
     /// local.
     pub(super) fn mail_state_owner(
         &mut self,
+        scope: &Scope,
         index: usize,
         ty: Ty,
         mutable: bool,
@@ -1407,6 +1415,13 @@ impl Checker<'_> {
         let write = self.state_guard.as_ref().is_some_and(|(_, write)| *write);
         let local = self.state_local(index, ty, mutable && write)?;
         let root = MAX_LOCALS + index;
+        if self.temporary_exclusive.contains(&root)
+            || scope
+                .values()
+                .any(|other| other.borrows(root) && other.access == Access::Write)
+        {
+            return Err(error("E_BORROW: read conflicts with exclusive object loan"));
+        }
         self.temporary_loans.insert(root);
         Ok(TypedValue {
             ty,
@@ -1690,7 +1705,12 @@ impl Checker<'_> {
         let ordinal = self.declarations.mail_index(id);
         Ok(self.cli_value(
             Ty::ActorRef(id),
-            CliOp::MailSpawn(ordinal, selection, self.site, self.declarations.mail(id).unwrap().mailbox_capacity),
+            CliOp::MailSpawn(
+                ordinal,
+                selection,
+                self.site,
+                self.declarations.mail(id).unwrap().mailbox_capacity,
+            ),
             operands,
         ))
     }
@@ -1771,7 +1791,9 @@ impl Checker<'_> {
             }
             ("get_done", []) => Ok(TypedValue::owned(Ty::DoneFuture, receiver)),
             ("get_ready", []) => Ok(TypedValue::owned(Ty::SpawnFuture(actor), receiver)),
-            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
+            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => {
+                Err(error("E_TYPE: ActorRef method arity"))
+            }
             _ => Err(error(
                 "E_PRIVATE: ActorRef exposes send, get_ready and get_done only",
             )),
