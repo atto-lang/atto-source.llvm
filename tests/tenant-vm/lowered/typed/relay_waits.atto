@@ -11,7 +11,7 @@ susp fnc got(String url): String {
     val text = await page.text();
     return to_string(page.status) + "-" + text;
   } catch (http.HttpError e) {
-    val parts = e.message.split(": "); // the last one names the kind of error
+    val parts = e.message.split_literal(": "); // the last one names the kind of error
     return parts.get(parts.size - 1);
   }
 }
