@@ -81,6 +81,11 @@ typedef struct {
      * call atto_saved_move for this table. */
     struct AttoDeployControlV1 *deploy;
     const char *deploy_name; /* null: the name of the actor */
+    /* How long a message ID is recognized after the message was accepted, so that it
+     * does not run twice: 0 for 7 days, negative for ever. Later its receipt is removed
+     * from the file, a few at a time, while the host starts messages. A receipt stays
+     * until the message has run and its outputs were delivered. */
+    int64_t remember_ms;
 } AttoSavedTableOptionsV1;
 /* Without `deploy`, refused if this version cannot take up what the file holds. */
 AttoSavedStatusV1 atto_saved_table_open(AttoSavedHostV1 *host, const AttoSavedTableOptionsV1 *options, AttoSavedTableV1 **out);
