@@ -276,6 +276,8 @@ struct OresNativeActorScheduler {
      * so a woken carrier does not immediately block on the lock its waker
      * still holds. Always sent before this thread waits or leaves. */
     size_t deferred_ready_signals;
+    /* A parked carrier was signaled to watch timers and I/O and has not run yet. */
+    int keeper_called;
     size_t carriers_checked_in; /* carriers that reached their run loop */
     int observe_carriers;
     size_t observed_running, observed_peak_running;
@@ -343,6 +345,7 @@ struct OresNativeActorScheduler {
     int32_t* io_next;
     int* io_fd;
     /* Bit per descriptor with a live watch. Grows with the largest one. */
+    int io_polling; /* a carrier polls without the lock */
     uint64_t* io_watched;
     size_t io_watched_words;
     uint32_t* io_generation;
@@ -647,6 +650,14 @@ static void wake_one_locked(OresNativeActorScheduler* s) {
         /* The only idle carrier is the keeper: hand it the work. */
         keeper_signal_locked(s);
     }
+}
+/* Something has to be watched and no carrier does: call one that is parked. The
+ * signal follows the critical section, and one call at a time is enough: whoever
+ * wakes becomes the keeper, or takes work and then calls the next one. */
+static void call_keeper_locked(OresNativeActorScheduler* s) {
+    if (s->timer_keeper_waiting || s->keeper_called || s->spinners || !s->idle_waiters) return;
+    s->keeper_called = 1;
+    if (s->deferred_ready_signals < s->idle_waiters) ++s->deferred_ready_signals;
 }
 /* Lifecycle/gate changes every carrier must observe. */
 static void wake_all_locked(OresNativeActorScheduler* s) {
@@ -1096,6 +1107,7 @@ static void run_carrier(CarrierSlot* slot,
         int kind = 0;
         int gate_held = 0;
         int spun = 0;
+        int woken = 0;
         for (;;) {
             /* TIMERS: expired deadlines become READY wakes before dispatch. */
             if (s->timer_wheel && s->timer_wheel->size) {
@@ -1186,9 +1198,8 @@ static void run_carrier(CarrierSlot* slot,
                     s->timer_wait_until = UINT64_MAX;
                     /* If this keeper leaves for work, let an idle carrier
                      * take over the deadline/readiness watch. */
-                    if (((s->timer_wheel && s->timer_wheel->size) || s->io_armed)
-                            && s->idle_waiters && !s->spinners
-                            && pthread_cond_signal(&s->ready) != 0) abort();
+                    if ((s->timer_wheel && s->timer_wheel->size) || s->io_armed)
+                        call_keeper_locked(s);
                 }
                 spun = 0;
                 continue;
@@ -1197,6 +1208,8 @@ static void run_carrier(CarrierSlot* slot,
             flush_ready_signals_locked(s);
             if (pthread_cond_wait(&s->ready, &s->lock) != 0) abort();
             --s->idle_waiters;
+            s->keeper_called = 0;
+            woken = 1;
             spun = 0;
             if (waiting_on_gate) {
                 atomic_fetch_sub_explicit(&gate->waiting, 1, memory_order_acq_rel);
@@ -1334,6 +1347,9 @@ static void run_carrier(CarrierSlot* slot,
         /* Chain wake: if other lanes are still runnable, make sure another
          * carrier is coming for them instead of waiting for this turn. */
         if (rq_any_locked(s)) wake_one_locked(s);
+        /* Perhaps it was called as the keeper, and found work instead. */
+        if (woken && ((s->timer_wheel && s->timer_wheel->size) || s->io_armed))
+            call_keeper_locked(s);
         unlock(s);
 
         // Actor identity is authorized only by the physical execution claim.
@@ -3171,8 +3187,8 @@ static int arm_timer_at_locked(OresNativeActorScheduler* s,
     atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
     if (s->timer_keeper_waiting) {
         if (deadline < s->timer_wait_until) keeper_signal_locked(s);
-    } else if (s->spinners == 0 && s->idle_waiters > 0) {
-        if (pthread_cond_signal(&s->ready) != 0) abort();
+    } else {
+        call_keeper_locked(s);
     }
     return 1;
 }
@@ -3493,7 +3509,7 @@ static size_t poll_io_nonblocking_locked(OresNativeActorScheduler* s, uint64_t* 
     /* The parked keeper owns the poller even while outside the scheduler
      * lock. Only take the nonblocking poll role when that lease is free: a
      * second reader could also take the keeper's signal (EV_CLEAR). */
-    if (s->timer_keeper_waiting) return 0;
+    if (s->timer_keeper_waiting || s->io_polling) return 0;
     const uint64_t now = timer_now_locked(s);
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
     /* Virtual time stands still inside a turn. */
@@ -3503,7 +3519,18 @@ static size_t poll_io_nonblocking_locked(OresNativeActorScheduler* s, uint64_t* 
     s->io_last_poll = now;
     if (polls) ++*polls;
     IoEvent ev[IO_BATCH];
+#if defined(ORES_SCHED_IO_EPOLL)
+    /* The other carriers need not wait for this system call. The keeper's signal
+     * is level-triggered and only the keeper drains it, so a carrier that becomes
+     * the keeper meanwhile still sees it. Delivery checks each token again. */
+    s->io_polling = 1;
+    unlock(s);
     const int n = io_wait(s, ev, IO_BATCH, 0);
+    lock(s);
+    s->io_polling = 0;
+#else
+    const int n = io_wait(s, ev, IO_BATCH, 0);
+#endif
     return n > 0 ? io_deliver_locked(s, ev, n) : 0;
 }
 
@@ -3587,15 +3614,18 @@ int ores_native_actor_scheduler_configure_io(
 }
 
 static int arm_io_request(OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
-        int fd, uint32_t events, int observe_only, int timed, uint64_t delay_ns) {
+        int fd, uint32_t events, int any_mode, int timed, uint64_t delay_ns) {
     if (!s || fd < 0 || !(events & (ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE))
             || (events & ~(uint32_t)(ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE)))
         return 0;
     /* Readiness may be stale by dispatch time. Never arm a descriptor whose
      * retry can park the actor, or change flags shared with its owner. A pure
-     * observer performs no retry, so its descriptor may be blocking. */
-    const int flags = fcntl(fd, F_GETFL);
-    if (flags < 0 || (!observe_only && !(flags & O_NONBLOCK))) return 0;
+     * observer performs no retry, so its descriptor may be blocking, and an
+     * owned socket was opened nonblocking. The kernel refuses a closed one. */
+    if (!any_mode) {
+        const int flags = fcntl(fd, F_GETFL);
+        if (flags < 0 || !(flags & O_NONBLOCK)) return 0;
+    }
     lock(s);
     WakeCredit* w = s->io_enabled ? matching_wake_locked(s, ticket) : NULL;
     int ok = w && w->state == WAKE_TRANSFERRED && !w->io_watch && !w->channel_queue
@@ -3612,7 +3642,17 @@ static int arm_io_request(OresNativeActorScheduler* s, OresNativeWakeTicket tick
     if (ok && (io_is_watched_locked(s, fd) || !io_reserve_watched_locked(s, fd))) ok = 0;
     if (ok) {
         const uint32_t i = (uint32_t)s->io_free;
-        if (io_register(s, fd, events, io_token(s, i))) {
+        const uint64_t token = io_token(s, i);
+#if defined(ORES_SCHED_IO_EPOLL)
+        /* Within the producer's own turn nothing else can wait for fd before that
+         * turn ends, so the system call can follow the critical section. */
+        const int later = executing == s && executing_actor.scheduler_domain == s->domain
+            && executing_actor.actor_slot == ticket.producer.actor_slot
+            && executing_actor.generation == ticket.producer.generation;
+#else
+        const int later = 0;
+#endif
+        if (later || io_register(s, fd, events, token)) {
             s->io_free = s->io_next[i];
             s->io_fd[i] = fd;
             s->io_watched[(size_t)fd / 64] |= UINT64_C(1) << ((unsigned)fd % 64);
@@ -3634,8 +3674,26 @@ static int arm_io_request(OresNativeActorScheduler* s, OresNativeWakeTicket tick
             /* A parked keeper already watches the new descriptor (kernel
              * interest sets apply to in-progress waits). Without a keeper,
              * promote an idle carrier. */
-            if (!s->timer_keeper_waiting && s->spinners == 0 && s->idle_waiters > 0
-                    && pthread_cond_signal(&s->ready) != 0) abort();
+            call_keeper_locked(s);
+            if (later) {
+                unlock(s);
+                /* A deadline or cancel may already have released the watch. Its
+                 * generation has then moved on, and this one-shot event is ignored. */
+                if (io_register(s, fd, events, token)) return 1;
+                lock(s);
+                if (s->io_fd[i] != fd || io_token(s, i) != token) {
+                    unlock(s);
+                    return 1; /* the other outcome has the ticket */
+                }
+                io_release_watch_locked(s, i + 1);
+                w->io_watch = 0;
+                w->reason = ORES_NATIVE_REASON_UNKNOWN_WAIT;
+                if (w->timer) {
+                    (void)ores_timer_wheel_cancel(s->timer_wheel, w->timer);
+                    w->timer = 0;
+                }
+                ok = 0;
+            }
         } else {
 #if defined(ORES_SCHED_IO_KQUEUE)
             /* A failed changelist can still have installed one filter. */
@@ -3663,6 +3721,12 @@ int ores_native_actor_scheduler_arm_wake_io_timeout(
         OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events,
         uint64_t delay_ns) {
     return arm_io_request(s, ticket, fd, events, 0, 1, delay_ns);
+}
+
+int ores_native_actor_scheduler_arm_wake_io_owned(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events,
+        uint64_t delay_ns) {
+    return arm_io_request(s, ticket, fd, events, 1, 1, delay_ns);
 }
 
 int ores_native_actor_scheduler_arm_wake_io_observe_timeout(

@@ -567,6 +567,13 @@ int ores_native_actor_scheduler_arm_wake_io_observe(
 int ores_native_actor_scheduler_arm_wake_io_timeout(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd,
     uint32_t events, uint64_t delay_ns);
+/* arm_wake_io_timeout for a socket that the caller opened O_NONBLOCK itself and
+ * that no other code can change. The flag is not looked up again for each wait;
+ * that system call is the only difference. Never pass a descriptor that came
+ * from elsewhere: if it blocks, the retry would park a carrier. */
+int ores_native_actor_scheduler_arm_wake_io_owned(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd,
+    uint32_t events, uint64_t delay_ns);
 /* arm_wake_io_observe with a deadline, such as for a private readiness queue
  * (epoll or kqueue) that an actor owns and only drains without waiting. */
 int ores_native_actor_scheduler_arm_wake_io_observe_timeout(

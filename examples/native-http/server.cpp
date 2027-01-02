@@ -1872,12 +1872,12 @@ public:
             if (wait.kind == http_client::WaitKind::poller)
                 armed = ores_native_actor_scheduler_arm_wake_io_observe_timeout(pool, waiting.wake, wait.fd, ORES_NATIVE_IO_READABLE, remaining);
             else if (wait.kind == http_client::WaitKind::either)
-                armed = ores_native_actor_scheduler_arm_wake_io_timeout(pool, waiting.wake, wait.fd,
+                armed = ores_native_actor_scheduler_arm_wake_io_owned(pool, waiting.wake, wait.fd,
                     ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE, remaining);
             else if (wait.kind == http_client::WaitKind::pool)
                 armed = ores_native_actor_scheduler_arm_wake_timer(pool, waiting.wake, remaining);
             else if (wait.kind == http_client::WaitKind::readable || wait.kind == http_client::WaitKind::writable)
-                armed = ores_native_actor_scheduler_arm_wake_io_timeout(pool, waiting.wake, wait.fd,
+                armed = ores_native_actor_scheduler_arm_wake_io_owned(pool, waiting.wake, wait.fd,
                     wait.kind == http_client::WaitKind::readable ? ORES_NATIVE_IO_READABLE : ORES_NATIVE_IO_WRITABLE, remaining);
             if (!armed || !waiting.invocation->arm_client_pool(pool, waiting.wake))
                 (void)ores_native_actor_scheduler_publish_wake(pool, waiting.wake, ORES_NATIVE_WAKE_FAILED);
@@ -2334,7 +2334,7 @@ public:
                 slot, generation, 1, generation, &ticket));
         require(ores_native_actor_scheduler_transfer_wake(scheduler, ticket));
         const bool armed = timed
-            ? ores_native_actor_scheduler_arm_wake_io_timeout(scheduler, ticket, fd, direction, request_timeout_ns)
+            ? ores_native_actor_scheduler_arm_wake_io_owned(scheduler, ticket, fd, direction, request_timeout_ns)
             : ores_native_actor_scheduler_arm_wake_io(scheduler, ticket, fd, direction);
         if (!armed) {
             require(ores_native_actor_scheduler_abort_transferred_wake(scheduler, ticket));
