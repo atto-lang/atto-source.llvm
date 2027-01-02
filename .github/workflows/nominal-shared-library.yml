@@ -39,7 +39,7 @@ jobs:
         env:
           # A commit of atto-common-source. Move it when
           # contracts/stdlib-guests-v1/results/llvm-nominal.tsv is recorded again.
-          COMMON_COMMIT: 60b0b163f4fcf3e950bee3526b5dec3dc937e8b9
+          COMMON_COMMIT: 5ed9850d7a9a6990f930b7ef62e5029701243ab1
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq libsqlite3-dev
@@ -54,5 +54,5 @@ jobs:
           cd "$common"
           cargo +1.97.0 build --release --locked --manifest-path tools/atto-guests/Cargo.toml --target-dir "$RUNNER_TEMP/guests"
           guests="$RUNNER_TEMP/guests/release/atto-guests"
-          "$guests" run --backend cranelift --compiler "$compiler" --revision "$GITHUB_SHA" --jobs 4 --timeout 120 --out "$RUNNER_TEMP/llvm-nominal.tsv"
+          "$guests" run --backend llvm-nominal --compiler "$compiler" --revision "$GITHUB_SHA" --jobs 4 --timeout 120 --out "$RUNNER_TEMP/llvm-nominal.tsv"
           "$guests" gate --baseline contracts/stdlib-guests-v1/results/llvm-nominal.tsv --results "$RUNNER_TEMP/llvm-nominal.tsv"
