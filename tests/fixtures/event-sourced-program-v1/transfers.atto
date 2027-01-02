@@ -1,5 +1,6 @@
 // Opens four accounts with 100 each and moves money between them, 40 times. Every step has
-// an operation ID of its own, so the program can be stopped anywhere and started again.
+// an operation ID of its own, so the program can be stopped anywhere and started again. It
+// stops by itself when it cannot know what a step did, because the next one may need it.
 import class BankAccount from "./bank_account.atto";
 import enum AccountCommand from "./bank_account.atto";
 import transaction from std.distributed.transaction;
@@ -12,6 +13,14 @@ fnc shown(transaction.CommitResult result): String {
     on Fault { reason } -> "fault " + reason,
     on Unavailable { reason } -> "unavailable " + reason,
     on OutcomeUnknown -> "unknown"
+  end;
+}
+
+fnc is_open(transaction.CommitResult result): bool {
+  return match result over
+    on Unavailable { reason } -> true,
+    on OutcomeUnknown -> true,
+    on _ -> false
   end;
 }
 
@@ -32,8 +41,10 @@ pub susp fnc main(): int {
   for (let int i = 0; i < 4; set i <- i + 1) {
     const opened = await transaction.submit("open", account(i).command(AccountCommand.Open({ owner: "Zoë " + to_string(i) })));
     stdio.println("open " + to_string(i) + " " + shown(opened));
+    if is_open(opened) { return 3; }
     const paid = await transaction.submit("first", account(i).command(AccountCommand.Deposit({ amount: 100 })));
     stdio.println("first " + to_string(i) + " " + shown(paid));
+    if is_open(paid) { return 3; }
   }
   for (let int i = 0; i < 40; set i <- i + 1) {
     const from = rest(i, 4);
@@ -44,6 +55,7 @@ pub susp fnc main(): int {
       account(to).command(AccountCommand.Deposit({ amount: amount })),
     ]);
     stdio.println("transfer " + to_string(i) + " " + shown(moved));
+    if is_open(moved) { return 3; }
   }
   return 0;
 }
