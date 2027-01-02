@@ -284,7 +284,7 @@ fn the_step_of_a_for_starts_where_the_body_ends() {
     // The body fills `a` again, so the step may use it.
     accept(
         "let mut a = new Box(4); let int n = eat(take! a); \
-         for (let int i = 0; i < 3; set i <- i + show(a)) { set a <- new Box(1); n = n + 10; } return n;",
+         for (let int i = 0; i < 3; set i <- i + show(a)) { set a <- new Box(1); set n <- n + 10; } return n;",
         34,
     );
     // A `continue` can skip that.
@@ -295,11 +295,11 @@ fn the_step_of_a_for_starts_where_the_body_ends() {
     // The step runs again after the next body.
     refuse(
         "let mut a = new Box(4); let int n = 0; \
-         for (let int i = 0; i < 3; set i <- i + eat(take! a)) { n = n + 1; } return n;",
+         for (let int i = 0; i < 3; set i <- i + eat(take! a)) { set n <- n + 1; } return n;",
     );
     // `c` borrows `b` when the step runs.
     refuse(
         "let mut a = new Box(4); let mut b = new Box(5); let int n = 0; let c <- a; \
-         for (let int i = 0; i < 3; set n <- n + show(c)) { i = i + 1; set c <- b; b.grow(); } return n;",
+         for (let int i = 0; i < 3; set n <- n + show(c)) { set i <- i + 1; set c <- b; b.grow(); } return n;",
     );
 }

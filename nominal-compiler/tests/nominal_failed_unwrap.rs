@@ -72,7 +72,7 @@ fn objects_survive_many_failed_unwraps() {
            val kept = new Box(5);
            let int rounds = 0;
            while rounds < 20000 do
-             try { val b = box(false).unwrap(); return 1; } catch (e) { rounds = rounds + 1; }
+             try { val b = box(false).unwrap(); return 1; } catch (e) { set rounds <- rounds + 1; }
            done
            val b = box(true).unwrap();
            return kept.n * 10 + b.n;

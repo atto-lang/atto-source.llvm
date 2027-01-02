@@ -139,7 +139,6 @@ fn walk_value<'a>(value: &'a Guest, visit: &mut dyn FnMut(Node<'a>)) {
         | Guest::ArrayGetCopy(_, a, b)
         | Guest::ArrayAdd(a, b, _)
         | Guest::FlatArrayAdd(_, a, b)
-        | Guest::SumUnwrapOr(_, a, b)
         | Guest::Row(a, b) => {
             walk_value(a, visit);
             walk_value(b, visit);
@@ -311,7 +310,6 @@ fn makes_no_array(program: &Program, value: &Guest) -> bool {
         | Guest::Sum(..)
         | Guest::SumTest(..)
         | Guest::SumUnwrap(..)
-        | Guest::SumUnwrapOr(..)
         | Guest::Print(..)
         | Guest::ToText(..)
         | Guest::TrapCall(..)
@@ -480,7 +478,6 @@ impl<'a> Region<'a> {
             Guest::New(class, ..) => types.class(*class),
             Guest::Field(class, field, _) => types.field(*class, *field),
             Guest::Choose(_, yes, no) => self.free(yes) && self.free(no),
-            Guest::SumUnwrapOr(_, _, fallback) => self.free(fallback),
             Guest::Sum(_, _, payload) => payload.as_ref().is_none_or(|payload| self.free(payload)),
             Guest::Block(_, value) => self.free(value),
             _ => false,

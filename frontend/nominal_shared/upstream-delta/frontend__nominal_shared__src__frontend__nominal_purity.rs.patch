@@ -1,17 +1,17 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_purity.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_purity.rs
-@@ -281,3 +281,3 @@
+@@ -280,3 +280,3 @@
                      self.rooted
 -                        .get_or_insert("a file, database, channel, network or request operation");
 +                        .get_or_insert("a file, database, channel or network operation");
                  }
-@@ -302,3 +302,4 @@
+@@ -301,3 +301,4 @@
                      }
 -                    CliOp::MailSend(actor, message, _, site) => {
 +                    CliOp::MailSend(actor, message, _, site)
 +                    | CliOp::MailRequest(actor, message, site) => {
                          self.mail.push((self.site, *site));
-@@ -447,3 +448,9 @@
+@@ -449,3 +450,9 @@
                  | CliOp::Write(..)
 +                | CliOp::ActorSpawn(_, SupervisorSelection::InheritedLegacy)
 +                | CliOp::ActorSpawnV2(_, SupervisorSelection::InheritedLegacy)
@@ -21,16 +21,16 @@
 +                | CliOp::ActorAwaitRequest(_)
 +                | CliOp::ActorAwaitRequestV2(_)
                  | CliOp::ActorAwaitDone
-@@ -452,2 +459,4 @@
+@@ -454,2 +461,4 @@
                  | CliOp::MailSend(..)
 +                | CliOp::MailRequest(..)
 +                | CliOp::MailReply(..)
                  | CliOp::MailReserve(_)
-@@ -474,2 +483,3 @@
+@@ -476,2 +485,3 @@
          CliOp::MailSend(..)
 +        | CliOp::MailReply(..)
          | CliOp::MailStateGet(_)
-@@ -478,5 +488,12 @@
+@@ -480,5 +490,12 @@
          | CliOp::MailStateAssign(_) => None,
 -        CliOp::MailSpawn(..) | CliOp::MailReserve(_) | CliOp::MailStart(_) => {
 -            Some("starting an actor")
@@ -46,7 +46,7 @@
 +        | CliOp::ActorAwaitRequest(_)
 +        | CliOp::ActorAwaitRequestV2(_) => Some("a request to another actor"),
          CliOp::MailTargets | CliOp::MailBroadcast(_) => Some("a broadcast"),
-@@ -729,3 +746,3 @@
+@@ -731,3 +748,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;
