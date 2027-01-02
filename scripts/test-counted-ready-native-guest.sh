@@ -15,7 +15,7 @@ for c in cases:
     raw=(root/c['path']).read_bytes()
     assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==c['gitBlobSha1']
 PY
-for name in counted-distinct-alias-projection counted-three counted-zero counted-one counted-alias counted-dynamic counted-dynamic-zero counted-mixed-future-alias counted-multi-channel-fair counted-mixed-zero; do
+for name in counted-distinct-alias-projection counted-three counted-zero counted-one counted-alias counted-dynamic-zero counted-mixed-future-alias counted-multi-channel-fair counted-mixed-zero; do
   "$compiler" --counted-ready-v1 "$corpus/$name.atto" > "$work/guest.cpp"
   clang++ -std=c++17 -O1 -pthread -I src/main/cpp -S -emit-llvm "$work/guest.cpp" -o "$work/guest.ll"
   clang++ -O1 -pthread "$work/guest.ll" -o "$work/guest"
@@ -69,8 +69,10 @@ for body in \
   grep -F E_COUNTED_READY_PROFILE "$work/err"
 done
 # A variable changes with `set name <- value`; the old forms with `=` are refused.
-batch='const Array[int] values = await select<int>(1) { when readch a: int n -> { return n; } }; return values[0] + more; }'
-printf '%s%s%s\n' "$prefix" 'let int more = 0; set more <- 22; ' "$batch" > "$work/write.atto"
+# The count is read when the select starts, so a later write does not change it. The shared
+# program counted-dynamic checks the same, but its recorded text still has `count = 1`.
+batch='const Future<Array<int>> pending = select<int>(more) { when readch a: int n -> { return n; } }; set more <- 22; const Array[int] values = await pending; return values[0] + more; }'
+printf '%s%s%s\n' "$prefix" 'let int more = 0; set more <- 1; ' "$batch" > "$work/write.atto"
 "$compiler" --counted-ready-v1 "$work/write.atto" > "$work/guest.cpp"
 clang++ -std=c++17 -O1 -pthread -I src/main/cpp "$work/guest.cpp" -o "$work/guest"
 test "$("$work/guest")" = 42
