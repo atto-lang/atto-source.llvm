@@ -2251,8 +2251,8 @@ impl Lower<'_, '_> {
                         return Ok(true);
                     }
                 }
-                Instruction::Protect(body, kind, value, cleanup) => {
-                    if self.lower_protect(body, *kind, *value, cleanup)? {
+                Instruction::Protect(body, kind, value, cleanup, finally) => {
+                    if self.lower_protect(body, *kind, *value, cleanup, *finally)? {
                         return Ok(true);
                     }
                 }
@@ -2519,7 +2519,7 @@ fn collect_code(code: &[Instruction], texts: &mut BTreeMap<String, ()>, calls: &
             }
             Instruction::Loop(body, _) => collect_code(body, texts, calls),
             Instruction::Break | Instruction::Continue | Instruction::Cover(_) => {}
-            Instruction::Protect(body, _, _, cleanup) => {
+            Instruction::Protect(body, _, _, cleanup, _) => {
                 collect_code(body, texts, calls);
                 collect_code(cleanup, texts, calls);
             }
@@ -3032,7 +3032,7 @@ fn direct_output(code: &[Instruction]) -> bool {
         Instruction::Eval(Guest::Print(..)) => true,
         Instruction::If(_, yes, no)
         | Instruction::Try(yes, _, no)
-        | Instruction::Protect(yes, _, _, no) => direct_output(yes) || direct_output(no),
+        | Instruction::Protect(yes, _, _, no, _) => direct_output(yes) || direct_output(no),
         Instruction::For(init, _, step, body, _) => {
             direct_output(init) || direct_output(step) || direct_output(body)
         }

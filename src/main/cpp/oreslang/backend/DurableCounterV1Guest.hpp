@@ -33,10 +33,10 @@ inline std::string emit_durable_counter_v1_ir(std::string_view src) {
     auto take=[&](std::initializer_list<std::string_view> words){
         for(auto w:words){if(peek()!=w)deny();++i;}
     };
-    take({"define","durable","actor","Counter","as","state"});
+    take({"define","durable","actor","Counter","as","state","{","let","int"});
     auto field=peek();
     if(field!="count"&&field!="balance")deny();
-    take({field,":","int","=","0",";","receive","(","ActorMail","<","int",">"});
+    take({field,"=","0",";","}","receive","(","ActorMail","<","int",">"});
     auto mail=peek();
     if(mail!="mail"&&mail!="event")deny();
     take({mail,")","->","void","{"});

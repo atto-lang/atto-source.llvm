@@ -1,0 +1,7 @@
+// The two differ only in the receiver, which is not part of the slot.
+pub mtd (Tally self) value(): int { return 1; }
+define class Tally as
+  let int total = 41;
+  value(): int { return 2; }
+end
+pub fnc main(): int { return 0; }
