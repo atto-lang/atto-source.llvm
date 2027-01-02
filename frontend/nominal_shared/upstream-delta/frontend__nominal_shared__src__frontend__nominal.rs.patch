@@ -91,9 +91,8 @@
 +                    value = Expr::Index(Box::new(value), Box::new(start));
 +                }
                  continue;
-@@ -1777,2 +1796,34 @@
-             return Ok(Stmt::Let(name, None, value, flavor));
-+        }
+@@ -1778,2 +1797,34 @@
+         }
 +        // An immutable, nonempty fixed literal has the same bounded native
 +        // layout as a homogeneous product. Retain both the declared element
 +        // type and arity for checking before any object is emitted.
@@ -125,25 +124,39 @@
 +            };
 +            let value = Expr::Call(Box::new(Expr::Name("tuple".into())), items);
 +            return Ok(Stmt::Let(name, Some(ty), value, BindingFlavor::Read));
-         }
-@@ -2006,2 +2057,3 @@
++        }
+         let annotation = self.tokens.get(self.at + 1).map(String::as_str);
+@@ -1820,2 +1871,12 @@
+         let header = self.at;
++        if self.peek() != "(" {
++            let name = self.name()?;
++            self.need("in")?;
++            let source = self.at;
++            let array = self.expr(0, 0)?;
++            self.cover_guard("for-in", header - 1, source);
++            let body = self.loop_body(depth)?;
++            self.cover_close();
++            return Ok(Stmt::ForEach(name, false, array, body));
++        }
+         self.need("(")?;
+@@ -2006,2 +2067,3 @@
                              suspends: true,
 +                            finally: true,
                          },
-@@ -2104,2 +2156,3 @@
+@@ -2104,2 +2166,3 @@
                  suspends,
 +                finally: false,
              });
-@@ -2126,2 +2179,3 @@
+@@ -2126,2 +2189,3 @@
              suspends,
 +            finally: false,
          })
-@@ -3467,3 +3521,3 @@
+@@ -3467,3 +3531,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3641,8 @@
+@@ -3587,6 +3651,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +/// The schemas of `Result` types start here, those of `Option` types below.
@@ -154,22 +167,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3723,3 @@
+@@ -3667,3 +3733,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +3731,3 @@
+@@ -3675,3 +3741,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3760,3 @@
+@@ -3704,3 +3770,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3766,9 @@
+@@ -3710,9 +3776,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -184,7 +197,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +3852,10 @@
+@@ -3796,10 +3862,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -201,29 +214,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +3865,3 @@
+@@ -3809,3 +3875,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3834,4 +3890,4 @@
+@@ -3834,4 +3900,4 @@
      /// Statements, then the locals that keep the pending exit and its value
 -    /// while the cleanup runs, then the cleanup.
 -    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
 +    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
 +    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
      Return(Option<Value>),
-@@ -3842,3 +3898,3 @@
+@@ -3842,3 +3908,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3848,3 +3904,3 @@
+@@ -3848,3 +3914,3 @@
          }
 -        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
 +        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
          _ => false,
-@@ -3852,17 +3908,17 @@
+@@ -3852,17 +3918,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -255,27 +268,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +3927,3 @@
+@@ -3871,3 +3937,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +3935,3 @@
+@@ -3879,3 +3945,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +3947,3 @@
+@@ -3891,3 +3957,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +3952,3 @@
+@@ -3896,3 +3962,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +3959,35 @@
+@@ -3903,35 +3969,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -340,7 +353,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4191,21 @@
+@@ -4135,21 +4201,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -380,22 +393,22 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4348,3 +4404,3 @@
+@@ -4348,3 +4414,3 @@
              Ty::Option(index) => Some((1 << 20) + index as i64),
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -4507,3 +4563,3 @@
+@@ -4507,3 +4573,3 @@
              }
 -            if name == "Array" {
 +            if name == "Array" || (name == "Vector" && !self.class_names.contains_key(&(unit, name.clone()))) {
                  let [element] = ty.args.as_slice() else {
-@@ -6124,2 +6180,4 @@
+@@ -6124,2 +6190,4 @@
  struct Binding {
 +    // Absolute offset and checked length slots for a borrowed range.
 +    window: Option<(usize, usize)>,
      ty: Ty,
-@@ -6148,2 +6206,11 @@
+@@ -6148,2 +6216,11 @@
  type Scope = HashMap<String, Binding>;
 +
 +struct ArrayWindow {
@@ -407,11 +420,11 @@
 +}
 +
  /// Formals are bound first, so a method's receiver is always local 0.
-@@ -6695,2 +6762,3 @@
+@@ -6695,2 +6772,3 @@
              Binding {
 +                window: None,
                  ty,
-@@ -6718,2 +6786,9 @@
+@@ -6718,2 +6796,9 @@
      fn local<'a>(scope: &'a Scope, name: &str) -> Result<&'a Binding, String> {
 +        let binding = Self::live_binding(scope, name)?;
 +        if binding.window.is_some() {
@@ -421,7 +434,7 @@
 +    }
 +    fn live_binding<'a>(scope: &'a Scope, name: &str) -> Result<&'a Binding, String> {
          let binding = scope
-@@ -6961,5 +7036,5 @@
+@@ -6961,5 +7046,5 @@
          let before = on_exit.clone();
 -        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
 +        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
@@ -429,7 +442,7 @@
 -            cleanup.push(Instruction::Eval(Value::Cli(
 +            code.push(Instruction::Eval(Value::Cli(
                  CliOp::TaskScopeClose,
-@@ -7004,3 +7079,9 @@
+@@ -7004,3 +7089,9 @@
          self.record_exceptional_ownership(scope);
 -        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
 +        result.push(Instruction::Protect(
@@ -440,11 +453,11 @@
 +            cleanup.finally,
 +        ));
          Ok(body_returns || cleanup_ends)
-@@ -7038,2 +7119,3 @@
+@@ -7038,2 +7129,3 @@
              suspends: true,
 +            finally: false,
          };
-@@ -7286,2 +7368,274 @@
+@@ -7286,2 +7378,402 @@
      }
 +    // Only pure integer arithmetic may be duplicated by the range checks.
 +    fn window_operand(&mut self, scope: &mut Scope, expr: &Expr) -> Result<Value, String> {
@@ -503,6 +516,9 @@
 +                return Ok(None);
 +            };
 +            match (method.as_str(), args.len()) {
++                ("slice_mut", 2) if operation == "bind" && ranges.is_empty() => {
++                    ranges.push((method.as_str(), args.as_slice()));
++                }
 +                ("#slice", 1 | 2) | ("slice", 2) => ranges.push((method.as_str(), args.as_slice())),
 +                _ => return Ok(None),
 +            }
@@ -519,11 +535,20 @@
 +            return Ok(None);
 +        }
 +        let stored = binding.window;
++        if operation == "bind" && ranges.is_empty() && stored.is_some() && binding.access == Access::Write {
++            return Err(error("E_BORROW: cannot alias an exclusive slice"));
++        }
++        let exclusive = ranges.first().is_some_and(|(method, _)| *method == "slice_mut");
++        if exclusive {
++            if ranges.len() != 1 || stored.is_some() || !matches!(ty, Ty::Array(_)) {
++                return Err(error("E_BORROW: slice_mut needs a named array owner"));
++            }
++        }
 +        if ranges.is_empty()
 +            && stored.is_none()
-+            && (operation == "bind"
++            && (matches!(operation, "bind" | "iterate")
 +                || operation == "index"
-+                || matches!(operation, "get_copy" | "first" | "last")
++                || matches!(operation, "get_copy" | "first" | "last" | "to_array")
 +                || (operation == "get" && matches!(ty, Ty::Array(_))))
 +        {
 +            return Ok(None);
@@ -547,6 +572,9 @@
 +            if let Some(audit) = &mut self.audit {
 +                audit.read(binding);
 +            }
++            if binding.loan_root.is_some_and(|root| self.temporary_exclusive.contains(&root)) {
++                return Err(error("E_BORROW: slice already used for writing in this call"));
++            }
 +            let mut value = TypedValue::borrowed(ty, Value::Local(binding.index));
 +            value.root = binding.loan_root;
 +            value.place = Some(binding.index);
@@ -554,6 +582,10 @@
 +                self.temporary_loans.insert(root);
 +            }
 +            value
++        } else if exclusive {
++            let before = self.temporary_loans.clone();
++            let owner = self.expression(scope, base)?;
++            self.acquire_write(scope, owner, &before)?
 +        } else {
 +            self.expression(scope, base)?
 +        };
@@ -623,6 +655,118 @@
 +        }))
 +    }
 +
++    // Validate both endpoints before the first iteration, including empty
++    // windows. A body may change the original bound variables.
++    fn window_traversal(
++        &mut self,
++        window: ArrayWindow,
++        counter: usize,
++        body: impl FnOnce(Value) -> Vec<Instruction>,
++    ) -> Result<Instruction, String> {
++        if self.locals + 2 > MAX_LOCALS {
++            return Err(error("array window traversal local limit"));
++        }
++        let length = self.locals;
++        let offset = length + 1;
++        self.locals += 2;
++        self.local_types.extend([Ty::Int, Ty::Int]);
++        let binary = |op, a, b| Value::Binary(op, Box::new(a), Box::new(b));
++        let absolute = binary(Binary::Add, Value::Local(offset), Value::Local(counter));
++        let item = Self::window_at(&window.owner, window.count, absolute);
++        Ok(Instruction::For(
++            vec![
++                Instruction::Let(length, window.length),
++                Instruction::Let(offset, window.offset),
++                Instruction::Let(counter, Value::Int(0)),
++            ],
++            binary(Binary::Lt, Value::Local(counter), Value::Local(length)),
++            vec![Instruction::Set(
++                counter,
++                binary(Binary::Add, Value::Local(counter), Value::Int(1)),
++            )],
++            body(item),
++            LoopScratch::None,
++        ))
++    }
++
++    fn copy_window(&mut self, window: ArrayWindow) -> Result<TypedValue, String> {
++        if self.locals + 2 > MAX_LOCALS || window.element.owner() {
++            return Err(error("to_array needs Copy elements and two locals"));
++        }
++        let ty = self.declarations.array_type(window.element);
++        let persistent = window.element.persistent_array_element();
++        let target = self.locals;
++        let counter = target + 1;
++        self.locals += 2;
++        self.local_types.extend([ty, Ty::Int]);
++        self.uses_arrays = true;
++        let traversal = self.window_traversal(window, counter, |item| {
++            vec![Instruction::Eval(Value::ArrayAdd(
++                Box::new(Value::Local(target)),
++                Box::new(item),
++                persistent,
++            ))]
++        })?;
++        Ok(TypedValue::owned(
++            ty,
++            Value::Block(
++                vec![Instruction::Let(target, Value::ArrayNew(Vec::new())), traversal],
++                Box::new(Value::Local(target)),
++            ),
++        ))
++    }
++
++    // Check the relative index before adding the offset. A miss must
++    // never wrap into an otherwise valid cell of the backing array.
++    fn window_index(offset: Value, length: Value, i: Value) -> Value {
++        let bin = |op, a, b| Value::Binary(op, Box::new(a), Box::new(b));
++        let within = bin(
++            Binary::And,
++            bin(Binary::Ge, i.clone(), Value::Int(0)),
++            bin(Binary::Lt, i.clone(), length),
++        );
++        Value::Choose(
++            Box::new(within),
++            Box::new(bin(Binary::Add, offset, i)),
++            Box::new(Value::Int(-1)),
++        )
++    }
++
++    fn window_store(
++        &mut self,
++        scope: &mut Scope,
++        base: &Expr,
++        index: &Expr,
++        rhs: &Expr,
++    ) -> Result<Option<TypedValue>, String> {
++        let Expr::Name(name) = base else { return Ok(None) };
++        let Some(binding) = scope.get(name).filter(|b| b.window.is_some()) else {
++            return Ok(None);
++        };
++        if binding.access != Access::Write {
++            return Err(error("E_BORROW: cannot write through a shared slice"));
++        }
++        let before = self.temporary_loans.clone();
++        let mut w = self.window_plan(scope, base, "set")?.expect("stored slice");
++        let i = self.window_operand(scope, index)?;
++        let absolute = Self::window_index(w.offset, w.length, i);
++        let value = self.expression_expected(scope, rhs, Some(w.element))?;
++        let value = self.expect_value(value, w.element, false)?;
++        w.owner.writable = true;
++        let receiver = self.acquire_write(scope, w.owner, &before)?;
++        self.audit_write(scope, base);
++        self.uses_array_set = true;
++        Ok(Some(TypedValue::plain(
++            Ty::Void,
++            Value::ArraySet(
++                Box::new(receiver.value),
++                Box::new(absolute),
++                Box::new(value),
++                w.element,
++            ),
++        )))
++    }
++
 +    fn window_read(
 +        &mut self,
 +        scope: &mut Scope,
@@ -631,8 +775,11 @@
 +        let (base, operation, index) = match expr {
 +            Expr::Index(base, index) => (base.as_ref(), "index", Some(index.as_ref())),
 +            Expr::Call(callee, args) => match (callee.as_ref(), args.as_slice()) {
-+                (Expr::Member(base, m), []) if matches!(m.as_str(), "len" | "is_empty" | "first" | "last") => {
++                (Expr::Member(base, m), []) if matches!(m.as_str(), "len" | "is_empty" | "first" | "last" | "to_array") => {
 +                    (base.as_ref(), m.as_str(), None)
++                }
++                (Expr::Member(base, m), [index, rhs]) if m == "set" => {
++                    return self.window_store(scope, base, index, rhs);
 +                }
 +                (Expr::Member(base, m), [index]) if m == "get" || m == "get_copy" => {
 +                    (base.as_ref(), m.as_str(), Some(index))
@@ -644,6 +791,9 @@
 +        let Some(w) = self.window_plan(scope, base, operation)? else {
 +            return Ok(None);
 +        };
++        if operation == "to_array" {
++            return self.copy_window(w).map(Some);
++        }
 +        let bin = |op, a, b| Value::Binary(op, Box::new(a), Box::new(b));
 +        let result = if index.is_some() || matches!(operation, "first" | "last") {
 +            let i = match index {
@@ -651,16 +801,7 @@
 +                None if operation == "last" => bin(Binary::Sub, w.length.clone(), Value::Int(1)),
 +                None => Value::Int(0),
 +            };
-+            let within = bin(
-+                Binary::And,
-+                bin(Binary::Ge, i.clone(), Value::Int(0)),
-+                bin(Binary::Lt, i.clone(), w.length),
-+            );
-+            let absolute = Value::Choose(
-+                Box::new(within),
-+                Box::new(bin(Binary::Add, w.offset, i)),
-+                Box::new(Value::Int(-1)),
-+            );
++            let absolute = Self::window_index(w.offset, w.length, i);
 +            if operation == "index" {
 +                TypedValue::plain(w.element, Self::window_at(&w.owner, w.count, absolute))
 +            } else {
@@ -707,7 +848,7 @@
 +            scope,
 +            name.to_owned(),
 +            w.owner.ty,
-+            Access::Read,
++            if w.owner.access == Access::Write { Access::Write } else { Access::Read },
 +            BindingFlavor::Read,
 +            root,
 +        )?;
@@ -719,24 +860,24 @@
 +    }
 +
      fn array_get(
-@@ -7954,2 +8308,5 @@
+@@ -7954,2 +8446,5 @@
          if let Some(value) = self.enum_literal(scope, expr)? {
 +            return Ok(value);
 +        }
 +        if let Some(value) = self.window_read(scope, expr)? {
              return Ok(value);
-@@ -9339,2 +9696,5 @@
+@@ -9339,2 +9834,5 @@
                                  self.uses_text = true;
 +                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
                              }
-@@ -9436,3 +9796,3 @@
+@@ -9436,3 +9934,3 @@
                              }
 -                            "add" => {
 +                            "add" | "push" => {
                                  let [element] = args else {
-@@ -10347,2 +10707,9 @@
+@@ -10347,2 +10845,9 @@
                  Stmt::Let(name, annotation, expression, flavor) => {
 +                    if let Some(window) = self.window_plan(scope, expression, "bind")? {
 +                        if annotation.is_some() || flavor.rebinds() {
@@ -746,22 +887,81 @@
 +                        continue;
 +                    }
                      let (expression, lent) = arrow::lent(expression);
-@@ -11289,3 +11656,3 @@
+@@ -10612,2 +11117,6 @@
+                     Expr::Index(rows, index) => {
++                        if let Some(write) = self.window_store(scope, rows, index, value)? {
++                            result.push(Instruction::Eval(write.value));
++                            continue;
++                        }
+                         // `set rows[i] <- row` replaces every column of one row.
+@@ -10701,3 +11210,11 @@
+                     let before = self.temporary_loans.clone();
+-                    let mut array = self.expression(scope, array)?;
++                    let (mut array, range) = match self.window_plan(scope, array, "iterate")? {
++                        Some(w) => {
++                            if *exclusive {
++                                return Err(error("E_BORROW: cannot mutate a shared window"));
++                            }
++                            (w.owner, Some((w.element, w.count, w.offset, w.length)))
++                        }
++                        None => (self.expression(scope, array)?, None),
++                    };
+                     if *exclusive {
+@@ -10712,6 +11229,7 @@
+                     }
+-                    let Ty::Array(kind) = array.ty else {
+-                        return Err(error("for-of requires Array"));
++                    let element = match (&range, array.ty) {
++                        (Some((element, ..)), _) => *element,
++                        (None, Ty::Array(kind)) => self.declarations.array_element(kind),
++                        _ => return Err(error("for-of requires Array or a slice")),
+                     };
+-                    let element = self.declarations.array_element(kind);
+                     if *exclusive && (!matches!(element, Ty::Class(_)) || array.root.is_none()) {
+@@ -10772,10 +11290,19 @@
+                     }
+-                    self.uses_arrays = true;
+-                    result.push(Instruction::ForEach(
+-                        array_index,
+-                        counter_index,
+-                        element_index,
+-                        array.value,
+-                        body,
+-                    ));
++                    if let Some((element, count, offset, length)) = range {
++                        let window = ArrayWindow { owner: array, element, count, offset, length };
++                        result.push(self.window_traversal(window, counter_index, |item| {
++                            let mut iteration = vec![Instruction::Let(element_index, item)];
++                            iteration.extend(body);
++                            iteration
++                        })?);
++                    } else {
++                        self.uses_arrays = true;
++                        result.push(Instruction::ForEach(
++                            array_index,
++                            counter_index,
++                            element_index,
++                            array.value,
++                            body,
++                        ));
++                    }
+                 }
+@@ -11289,3 +11816,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11663,3 @@
+@@ -11296,3 +11823,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11678,3 @@
+@@ -11311,3 +11838,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12491,2 +12858,48 @@
+@@ -12491,2 +13018,48 @@
      #[test]
 +    fn every_case_of_a_match_may_reply_once() {
 +        let actor = |body: &str| {
