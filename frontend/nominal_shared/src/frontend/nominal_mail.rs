@@ -7,6 +7,11 @@ use super::*;
 
 /// Runtime kind of an array in actor state (NativeSourceMailActorsV1.h).
 pub const STATE_ARRAY: u64 = 4;
+/// The same for an array of text, which the actor keeps a copy of.
+pub const STATE_TEXT_ARRAY: u64 = 5;
+pub fn is_state_array(kind: u64) -> bool {
+    matches!(kind, STATE_ARRAY | STATE_TEXT_ARRAY)
+}
 
 pub struct MailActorSignature {
     mailbox_capacity: Option<u32>,
@@ -82,13 +87,13 @@ impl MailActorSignature {
     /// Position among all arrays of the actor of the one in `cell`.
     fn state_array(&self, cell: usize) -> usize {
         let before = &self.state_kinds[..cell];
-        before.iter().filter(|kind| **kind == STATE_ARRAY).count()
+        before.iter().filter(|kind| is_state_array(**kind)).count()
     }
 }
 impl MailActorProgram {
     pub fn state_arrays(&self) -> usize {
         let kinds = self.state_kinds.iter();
-        kinds.filter(|kind| **kind == STATE_ARRAY).count()
+        kinds.filter(|kind| is_state_array(**kind)).count()
     }
 }
 
@@ -477,9 +482,12 @@ impl Declarations {
         self.mail_actors.contains(&actor)
     }
     /// The arrays a state field of type `ty` owns: one, or one per column.
-    /// The actor keeps them apart from the memory of its messages, so an
-    /// element cannot refer to anything.
     pub(super) fn state_arrays(&self, ty: Ty) -> Result<usize, String> {
+        Ok(self.state_array_kinds(ty)?.len())
+    }
+    /// The runtime kind of each of them. The actor keeps them apart from the
+    /// memory of its messages, so an element cannot refer to anything there.
+    fn state_array_kinds(&self, ty: Ty) -> Result<Vec<u64>, String> {
         let elements: Vec<Ty> = match ty {
             Ty::Array(element) => vec![self.array_element(element)],
             Ty::Class(store) => match self.classes[store].rows {
@@ -487,19 +495,18 @@ impl Declarations {
                     let fields = self.classes[class].fields.iter();
                     fields.map(|field| field.ty).collect()
                 }
-                None => return Ok(0),
+                None => return Ok(vec![]),
             },
-            _ => return Ok(0),
+            _ => return Ok(vec![]),
         };
-        if elements
-            .iter()
-            .any(|ty| !matches!(ty, Ty::Int | Ty::Double | Ty::Bool | Ty::Enum(_)))
-        {
-            return Err(error(
-                "E_STATE: an array in actor state holds int, double, bool or plain enum values",
-            ));
-        }
-        Ok(elements.len())
+        let kind = |ty: &Ty| match ty {
+            Ty::Int | Ty::Double | Ty::Bool | Ty::Enum(_) => Ok(STATE_ARRAY),
+            Ty::Text => Ok(STATE_TEXT_ARRAY),
+            _ => Err(error(
+                "E_STATE: an array in actor state holds int, double, bool, String or plain enum values",
+            )),
+        };
+        elements.iter().map(kind).collect()
     }
     /// Whether a value of this type names a running actor.
     fn holds_actor(&self, ty: Ty) -> bool {
@@ -656,10 +663,17 @@ impl Declarations {
                 ty,
                 cell: state_kinds.len(),
             });
-            match self.state_arrays(ty)? {
-                0 => state_kinds.extend(self.state_kinds(ty)?),
-                arrays => state_kinds.extend(std::iter::repeat_n(STATE_ARRAY, arrays)),
+            let mut kinds = self.state_array_kinds(ty)?;
+            if actor.durable && kinds.contains(&STATE_TEXT_ARRAY) {
+                return Err(error(format!(
+                    "E_NON_PERSISTABLE_STATE: an array of String cannot be stored yet: {}",
+                    field.name
+                )));
             }
+            if kinds.is_empty() {
+                kinds = self.state_kinds(ty)?;
+            }
+            state_kinds.extend(kinds);
             let kept = field
                 .init
                 .as_ref()

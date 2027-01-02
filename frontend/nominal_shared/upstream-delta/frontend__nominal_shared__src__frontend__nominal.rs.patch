@@ -37,54 +37,51 @@
 -pub(crate) use interface::{ActorInterface, ActorKind, ActorType};
 +pub use interface::{ActorInterface, ActorKind, ActorType};
  #[path = "nominal_export.rs"]
-@@ -70,2 +73,4 @@
- mod mail;
-+#[path = "nominal_messages.rs"]
-+mod messages;
- #[path = "nominal_migration.rs"]
-@@ -74,3 +79,3 @@
+@@ -76,3 +79,3 @@
  mod namespace;
 -pub(crate) use namespace::{published_names, shared_names};
 +pub use namespace::{published_names, shared_names};
  #[path = "nominal_pair.rs"]
-@@ -83,4 +88,4 @@
+@@ -85,4 +88,4 @@
  mod targets;
 -pub(crate) use errors::ERROR_HAS_FIELDS;
 -pub(crate) use generic_actor::{
 +pub use errors::ERROR_HAS_FIELDS;
 +pub use generic_actor::{
      ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA,
-@@ -88,5 +93,6 @@
+@@ -90,7 +93,6 @@
  };
--pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA};
+-pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
+-#[allow(unused_imports)] // used by the CLI, not the library build
+-pub(crate) use messages::actor_messages;
 -pub(crate) use migration::{MailDefault, MailField};
 -pub(crate) use stream::StreamStage;
-+pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA};
++pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
 +pub use messages::actor_messages;
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
  
-@@ -372,2 +378,3 @@
+@@ -376,2 +378,3 @@
  struct RawActor {
 +    mailbox_capacity: Option<u32>,
      name: String,
-@@ -417,3 +424,4 @@
+@@ -421,3 +424,4 @@
      PipeBuffer(TypeSyntax, Box<Expr>),
 -    Task(TypeSyntax, Vec<Stmt>),
 +    /// Without a type, the result comes from where the task is used.
 +    Task(Option<TypeSyntax>, Vec<Stmt>),
      List(Vec<Expr>),
-@@ -445,3 +453,3 @@
+@@ -449,3 +453,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -519,2 +527,4 @@
+@@ -523,2 +527,4 @@
      suspends: bool,
 +    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
 +    finally: bool,
  }
-@@ -529,2 +539,30 @@
+@@ -533,2 +539,30 @@
      }
 +}
 +const TASK_OWNER: &str = "E_TASK_OWNER: a task stays with the function that started it, so it cannot become this Future; await it there";
@@ -115,7 +112,7 @@
 +        _ => false,
 +    })
  }
-@@ -1021,2 +1059,15 @@
+@@ -1025,2 +1059,15 @@
      }
 +    /// The capacity of a new channel, after any spelling of its type.
 +    fn channel_of(
@@ -131,7 +128,7 @@
 +        }
 +    }
      fn arguments(&mut self, depth: usize) -> Result<Vec<Expr>, String> {
-@@ -1246,7 +1297,25 @@
+@@ -1250,7 +1297,25 @@
              self.need("bounded")?;
 -            let mut args = self.arguments(depth + 1)?;
 -            if args.len() != 1 {
@@ -162,7 +159,7 @@
 +            };
 +            self.channel_of(channel, "Channel.new", depth)?
          } else if self.target_type_name() || self.store_type_name() {
-@@ -1254,5 +1323,9 @@
+@@ -1258,5 +1323,9 @@
          } else if self.eat("task") {
 -            self.need("<")?;
 -            let result = self.ty(0)?;
@@ -175,7 +172,7 @@
 +                None
 +            };
              self.need("{")?;
-@@ -1378,6 +1451,10 @@
+@@ -1382,6 +1451,10 @@
              let ty = self.ty(0)?;
 -            let args = self.arguments(depth + 1)?;
 -            let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
@@ -190,19 +187,19 @@
 +                Expr::New(ty, args)
 +            }
          } else if self.peek() == "-"
-@@ -2011,2 +2088,3 @@
+@@ -2015,2 +2088,3 @@
                              suspends: true,
 +                            finally: true,
                          },
-@@ -2109,2 +2187,3 @@
+@@ -2113,2 +2187,3 @@
                  suspends,
 +                finally: false,
              });
-@@ -2131,2 +2210,3 @@
+@@ -2135,2 +2210,3 @@
              suspends,
 +            finally: false,
          })
-@@ -2677,4 +2757,39 @@
+@@ -2681,4 +2757,39 @@
          let mut has_state = false;
 +        let mut mailbox_capacity = None;
          let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
@@ -242,16 +239,16 @@
 +                continue;
 +            }
              if self.at_migration() {
-@@ -2781,2 +2896,3 @@
+@@ -2785,2 +2896,3 @@
          Ok(RawActor {
 +            mailbox_capacity,
              name,
-@@ -3508,3 +3624,3 @@
+@@ -3512,3 +3624,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3628,6 +3744,8 @@
+@@ -3632,6 +3744,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +/// The schemas of `Result` types start here, those of `Option` types below.
@@ -262,22 +259,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3708,3 +3826,3 @@
+@@ -3712,3 +3826,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3716,3 +3834,3 @@
+@@ -3720,3 +3834,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3745,3 +3863,3 @@
+@@ -3749,3 +3863,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3751,9 +3869,9 @@
+@@ -3755,9 +3869,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -292,7 +289,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3837,10 +3955,10 @@
+@@ -3841,10 +3955,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -309,29 +306,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3850,3 +3968,3 @@
+@@ -3854,3 +3968,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3875,4 +3993,4 @@
+@@ -3879,4 +3993,4 @@
      /// Statements, then the locals that keep the pending exit and its value
 -    /// while the cleanup runs, then the cleanup.
 -    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
 +    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
 +    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
      Return(Option<Value>),
-@@ -3883,3 +4001,3 @@
+@@ -3887,3 +4001,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3889,3 +4007,3 @@
+@@ -3893,3 +4007,3 @@
          }
 -        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
 +        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
          _ => false,
-@@ -3893,17 +4011,17 @@
+@@ -3897,17 +4011,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -363,27 +360,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3912,3 +4030,3 @@
+@@ -3916,3 +4030,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3920,3 +4038,3 @@
+@@ -3924,3 +4038,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3932,3 +4050,3 @@
+@@ -3936,3 +4050,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3937,3 +4055,3 @@
+@@ -3941,3 +4055,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3944,35 +4062,35 @@
+@@ -3948,35 +4062,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -448,13 +445,13 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4038,2 +4156,5 @@
+@@ -4042,2 +4156,5 @@
                  return Err(error(double::NO_INT));
 +            }
 +            if task_as_future(self.ty, expected) {
 +                return Err(error(TASK_OWNER));
              }
-@@ -4176,21 +4297,21 @@
+@@ -4180,21 +4297,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -494,27 +491,27 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4389,3 +4510,3 @@
+@@ -4393,3 +4510,3 @@
              Ty::Option(index) => Some((1 << 20) + index as i64),
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -6200,2 +6321,4 @@
+@@ -6204,2 +6321,4 @@
      lender_gone: bool,
 +    /// A task that was declared as a `Future`, so it has no task controls.
 +    task_as_future: bool,
      returned_read_loan: bool,
-@@ -6441,2 +6564,5 @@
+@@ -6490,2 +6609,5 @@
          }
 +        if task_as_future(value.ty, expected) {
 +            return Err(error(TASK_OWNER));
 +        }
          if matches!(value.ty, Ty::Row(_)) {
-@@ -6764,2 +6890,3 @@
+@@ -6813,2 +6935,3 @@
                  lender_gone: false,
 +                task_as_future: false,
                  returned_read_loan: false,
-@@ -7016,5 +7143,5 @@
+@@ -7065,5 +7188,5 @@
          let before = on_exit.clone();
 -        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
 +        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
@@ -522,7 +519,7 @@
 -            cleanup.push(Instruction::Eval(Value::Cli(
 +            code.push(Instruction::Eval(Value::Cli(
                  CliOp::TaskScopeClose,
-@@ -7059,3 +7186,9 @@
+@@ -7108,3 +7231,9 @@
          self.record_exceptional_ownership(scope);
 -        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
 +        result.push(Instruction::Protect(
@@ -533,11 +530,11 @@
 +            cleanup.finally,
 +        ));
          Ok(body_returns || cleanup_ends)
-@@ -7093,2 +7226,3 @@
+@@ -7142,2 +7271,3 @@
              suspends: true,
 +            finally: false,
          };
-@@ -7388,2 +7522,8 @@
+@@ -7437,2 +7567,8 @@
          }
 +        if let (Expr::Task(None, body), Some(Ty::Future(at) | Ty::TaskFuture(at))) =
 +            (expr, expected)
@@ -546,7 +543,7 @@
 +            return self.generic_task(scope, result, body);
 +        }
          if matches!(expr, Expr::Name(name) if name == "None") {
-@@ -8042,3 +8182,14 @@
+@@ -8125,3 +8261,14 @@
              }
 -            Expr::Task(ty, body) => return self.generic_task(scope, ty, body),
 +            Expr::Task(Some(ty), body) => {
@@ -562,13 +559,13 @@
 +                return self.generic_task(scope, Ty::Void, body);
 +            }
              Expr::ChannelNew(ty, capacity) => return self.cli_channel_new(scope, ty, capacity),
-@@ -9399,2 +9550,5 @@
+@@ -9482,2 +9629,5 @@
                                  self.uses_text = true;
 +                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
                              }
-@@ -10422,4 +10576,8 @@
+@@ -10513,4 +10663,8 @@
                      let value = self.expression_expected(scope, expression, annotation)?;
 +                    // The name keeps the task, and with it every rule about where
 +                    // a task may go. It only loses the controls.
@@ -577,11 +574,11 @@
                          (Ty::Row(row), Some(Ty::Class(class))) if row == class => value.ty,
 +                        _ if as_future => value.ty,
                          (found, annotation) => annotation.unwrap_or(found),
-@@ -10503,2 +10661,3 @@
+@@ -10594,2 +10748,3 @@
                      scope.get_mut(name).expect("checked binding").named_loan = root.is_some();
 +                    scope.get_mut(name).expect("checked binding").task_as_future = as_future;
                      if returned_read_loan {
-@@ -10964,8 +11123,18 @@
+@@ -11055,8 +11210,18 @@
                  }
 +                // Outside an actor's own turn, a sleep of zero does the same: it ends
 +                // the turn and lets the other tasks run.
@@ -604,22 +601,22 @@
 -                    {
 +                    if !self.can_suspend() || self.state_guard.is_some() {
                          return Err(error("rt cooperate requires a suspendable actor frame"));
-@@ -11352,3 +11521,3 @@
+@@ -11443,3 +11608,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11359,3 +11528,3 @@
+@@ -11450,3 +11615,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11374,3 +11543,3 @@
+@@ -11465,3 +11630,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -11906,2 +12075,33 @@
+@@ -11997,2 +12162,33 @@
      #[test]
 +    fn actor_ask_keeps_reply_ownership_and_type_checks() {
 +        let source = r#"
@@ -653,7 +650,7 @@
 +
 +    #[test]
      fn actor_requests_cannot_be_abandoned() {
-@@ -12553,2 +12753,48 @@
+@@ -12644,2 +12840,48 @@
          assert!(failure.contains("E_LIFETIME"), "{failure}");
 +    }
 +
