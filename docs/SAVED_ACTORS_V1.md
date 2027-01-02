@@ -115,6 +115,7 @@ atto_deploy_control_started_v1(control);
   then no new key of the table can start: they start one after another.
 - With a store, the next process starts on the promoted version. If that fails, it
   starts on `options.version` and `atto_saved_error` says why.
+- `compare` is refused: a hidden copy of an actor would need the stored state.
 - `--key-argument` and `--drain-policy` are refused, as both are for actors that
   live in memory.
 
