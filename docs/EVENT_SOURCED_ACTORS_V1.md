@@ -10,7 +10,45 @@ atto-source.cranelift write the same files, so an actor can move between the thr
 A saved state is used only by the compiler that wrote it, so the first start after such a
 move reads all events.
 
-## Use
+## From Atto code
+
+A program imports the actor and sends it commands:
+
+```atto
+import class BankAccount from "./bank_account.atto";
+import enum AccountCommand from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+pub susp fnc main(): int {
+  const alice = BankAccount.ref_for("alice");
+  const bob = BankAccount.ref_for("bob");
+  const paid = await transaction.submit("salary-1", alice.command(AccountCommand.Deposit({ amount: 100 })));
+  const moved = await transaction.commit("transfer-17", [
+    alice.command(AccountCommand.Withdraw({ amount: 5 })),
+    bob.command(AccountCommand.Deposit({ amount: 5 })),
+  ]);
+  return match moved over on Committed -> 0, on Refused { refusals } -> 1, on Conflict -> 2,
+    on Fault { reason } -> 3, on Unavailable { reason } -> 4, on OutcomeUnknown -> 5 end;
+}
+```
+
+```sh
+atto-llvm --emit-nominal-llvm-v1 main.atto -o main.ll
+clang -c -O1 main.ll -o main.o
+scripts/build-native-source-cli.sh main.o out
+out/native-cli --journal bank.db
+```
+
+- The compiler puts the actors into the same program. `--journal` names the file that keeps
+  them, and the program does not start without it.
+- `submit` is for one command. `commit` does all of them, or none. Both wait until the answer
+  is stored, and other tasks go on in the meantime.
+- After a crash, send the same command with the same operation ID again. It is not done twice.
+- Several running programs can use one journal. Each of them opens an actor when it needs it.
+- The actor and its command type must be `pub` to be used from another package.
+- `tests/fixtures/event-sourced-program-v1` has two complete programs.
+
+## From C++
 
 ```sh
 atto-llvm --event-sourced-actor-v1 bank_account.atto -o bank_account.ll
@@ -164,10 +202,17 @@ only frozen and wakes up. Its next command gets `Stale`.
 - `EventSourcedStorageV2.hpp` has the encoding and the journal in SQLite.
 - `EventSourcedActorV1.hpp` has recovery and the commit of one command.
 - `EventSourcedTransactionV1.hpp` has the commit of one command for each of several actors.
+- `frontend/nominal_shared/src/event_sourced_calls.rs` writes the class with `ref_for` and
+  `command` that an importing program sees.
+- `EventSourcedCallsV1.hpp` reads the commands of such a program and opens the actors. It runs on
+  the thread that also reads and writes files for `std.fs`.
 
 ## Limits
 
-- Atto code cannot start or call these actors yet. A C++ host does it.
+- Atto code cannot read the state of these actors yet. It gets only the answer to a command.
+- A command from Atto code is an enum, `int`, `bool` or `string`, not a record. An actor that
+  sends messages needs a C++ host.
+- Commands from Atto code run one after the other.
 - Each command, or each transaction, is its own disk write.
 - Transactions work with `Actor` and one `Store` or `EventlogStorage`. `Service` and the C
   interface do not have them yet. Actors in different files or in different groups of

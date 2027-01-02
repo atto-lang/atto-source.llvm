@@ -43,14 +43,16 @@ const program = (file, change) => queue = queue.catch(() => {}).then(async () =>
 const transfers = program('transfers.atto'), answers = program('answers.atto');
 for (const one of [transfers, answers]) one.catch(() => {});
 
-/// Runs a program to its end, or kills it after `kill` milliseconds.
+/// Runs a program to its end, or kills it `after` milliseconds after it has printed `lines` lines.
 async function start(path, args, kill) {
   const child = spawn(path, args, {stdio: ['ignore', 'pipe', 'pipe']});
   running.add(child);
   let out = '', errors = '';
-  child.stdout.on('data', text => { out += text; });
+  let timer;
+  const look = () => { if (kill && !timer && out.split('\n').length > kill.lines) timer = setTimeout(() => child.kill('SIGKILL'), kill.after); };
+  child.stdout.on('data', text => { out += text; look(); });
   child.stderr.on('data', text => { errors += text; });
-  const timer = kill === undefined ? undefined : setTimeout(() => child.kill('SIGKILL'), kill);
+  look();
   const code = await new Promise(done => child.on('close', (code, signal) => done(signal ?? code)));
   clearTimeout(timer);
   running.delete(child);
@@ -114,12 +116,11 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
 
   test('killed at random moments, it never loses, repeats or halves a transfer', async () => {
     const db = fresh('.db'), path = await transfers;
-    const full = Date.now();
-    await start(path, ['--journal', fresh('.db')]);
-    const whole = Date.now() - full;
     let kills = 0, most = 0, seen = [];
     for (; kills < 400 && seen.length < expected.lines.length; ++kills) {
-      const {lines} = await start(path, ['--journal', db], Math.random() * whole * 1.2);
+      const {lines} = await start(path, ['--journal', db],
+        // While it starts and repeats old steps, or in the middle of new ones.
+        kills % 4 === 0 ? {lines: 0, after: Math.random() * 60} : {lines: seen.length + Math.floor(Math.random() * 2), after: Math.random() * 4});
       assert.deepEqual(lines, expected.lines.slice(0, lines.length), 'every answer stays the same');
       if (lines.length > seen.length) seen = lines;
       if (!existsSync(db)) continue;
@@ -131,7 +132,7 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
       // Each account gets its first 100 in a step of its own.
       assert.equal(sum(now.balances) % 100, 0, 'money appeared or disappeared');
     }
-    assert(kills > 3 && seen.length === expected.lines.length, `${kills} kills, ${seen.length} answers`);
+    assert(kills > 15 && seen.length === expected.lines.length, `${kills} kills, ${seen.length} answers`);
     assert.equal((await start(path, ['--journal', db])).code, 0);
     assert.deepEqual(stored(db), {balances: expected.balances, operations: 88, half: 0});
   });
@@ -171,7 +172,7 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
     const again = {'copy.atto': bank, 'main.atto': `import class BankAccount as One from "./bank_account.atto";
 import class BankAccount as Two from "./copy.atto";
 pub fnc main(): int { return 0; }`};
-    assert.match(await refusal(again, 'main.atto'), /two files define the actor demo\.bank\.BankAccount/);
+    assert.match(await refusal(again, 'main.atto'), /E_DUPLICATE_NAME: BankAccount is declared in two files of one namespace/);
   });
 });
 

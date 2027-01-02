@@ -4,20 +4,20 @@ import enum AccountCommand from "./bank_account.atto";
 import transaction from std.distributed.transaction;
 
 fnc shown(transaction.CommitResult result): String {
-  return match result over
-    on Committed -> "committed",
+  do match result over
+    on Committed -> { return "committed"; }
     on Refused { refusals } -> {
       let String all = "refused";
       for (let int i = 0; i < refusals.size; set i <- i + 1) {
         set all <- all + " " + to_string(refusals.get(i).index) + ":" + refusals.get(i).reason;
       }
-      all
-    },
-    on Conflict -> "conflict",
-    on Fault { reason } -> "fault " + reason,
-    on Unavailable { reason } -> "unavailable " + reason,
-    on OutcomeUnknown -> "unknown"
-  end;
+      return all;
+    }
+    on Conflict -> { return "conflict"; }
+    on Fault { reason } -> { return "fault " + reason; }
+    on Unavailable { reason } -> { return "unavailable " + reason; }
+    on OutcomeUnknown -> { return "unknown"; }
+  end
 }
 
 pub susp fnc main(): int {

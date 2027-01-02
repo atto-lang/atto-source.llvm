@@ -19,6 +19,15 @@ fnc account(int number): BankAccount {
   return BankAccount.ref_for("account-" + to_string(number));
 }
 
+// What is left of value after taking away part as often as possible.
+fnc rest(int value, int part): int {
+  let int left = value;
+  while left >= part do
+    set left <- left - part;
+  done
+  return left;
+}
+
 pub susp fnc main(): int {
   for (let int i = 0; i < 4; set i <- i + 1) {
     const opened = await transaction.submit("open", account(i).command(AccountCommand.Open({ owner: "Zoë " + to_string(i) })));
@@ -27,9 +36,9 @@ pub susp fnc main(): int {
     stdio.println("first " + to_string(i) + " " + shown(paid));
   }
   for (let int i = 0; i < 40; set i <- i + 1) {
-    const from = i % 4;
-    const to = (from + 1 + i % 3) % 4;
-    const amount = (i * 37) % 90 + 1;
+    const from = rest(i, 4);
+    const to = rest(from + 1 + rest(i, 3), 4);
+    const amount = rest(i * 37, 90) + 1;
     const moved = await transaction.commit("transfer-" + to_string(i), [
       account(from).command(AccountCommand.Withdraw({ amount: amount })),
       account(to).command(AccountCommand.Deposit({ amount: amount })),
