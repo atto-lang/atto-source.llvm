@@ -63,36 +63,55 @@
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -3467,3 +3470,3 @@
+@@ -514,2 +517,4 @@
+     suspends: bool,
++    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
++    finally: bool,
+ }
+@@ -2006,2 +2011,3 @@
+                             suspends: true,
++                            finally: true,
+                         },
+@@ -2104,2 +2110,3 @@
+                 suspends,
++                finally: false,
+             });
+@@ -2126,2 +2133,3 @@
+             suspends,
++            finally: false,
+         })
+@@ -3467,3 +3475,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3590,6 @@
+@@ -3587,6 +3595,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
++/// The schemas of `Result` types start here, those of `Option` types below.
++pub const RESULT_SCHEMAS: i64 = 1 << 21;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
  
  impl Ty {
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3670,3 @@
+@@ -3667,3 +3677,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +3678,3 @@
+@@ -3675,3 +3685,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3707,3 @@
+@@ -3704,3 +3714,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3713,9 @@
+@@ -3710,9 +3720,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -107,7 +126,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +3799,10 @@
+@@ -3796,10 +3806,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -124,17 +143,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +3812,3 @@
+@@ -3809,3 +3819,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3842,3 +3845,3 @@
+@@ -3834,4 +3844,4 @@
+     /// Statements, then the locals that keep the pending exit and its value
+-    /// while the cleanup runs, then the cleanup.
+-    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
++    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
++    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
+     Return(Option<Value>),
+@@ -3842,3 +3852,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3852,17 +3855,17 @@
+@@ -3848,3 +3858,3 @@
+         }
+-        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
++        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
+         _ => false,
+@@ -3852,17 +3862,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -166,27 +197,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +3874,3 @@
+@@ -3871,3 +3881,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +3882,3 @@
+@@ -3879,3 +3889,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +3894,3 @@
+@@ -3891,3 +3901,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +3899,3 @@
+@@ -3896,3 +3906,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +3906,35 @@
+@@ -3903,35 +3913,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -251,7 +282,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4138,21 @@
+@@ -4135,21 +4145,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -291,18 +322,101 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -11289,3 +11292,3 @@
+@@ -4348,3 +4358,3 @@
+             Ty::Option(index) => Some((1 << 20) + index as i64),
+-            Ty::Result(index) => Some((1 << 21) + index as i64),
++            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
+             _ => None,
+@@ -6961,5 +6971,5 @@
+         let before = on_exit.clone();
+-        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
++        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
+         if let Some(handle) = ends {
+-            cleanup.push(Instruction::Eval(Value::Cli(
++            code.push(Instruction::Eval(Value::Cli(
+                 CliOp::TaskScopeClose,
+@@ -7004,3 +7014,9 @@
+         self.record_exceptional_ownership(scope);
+-        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
++        result.push(Instruction::Protect(
++            body,
++            pending[0],
++            pending[1],
++            code,
++            cleanup.finally,
++        ));
+         Ok(body_returns || cleanup_ends)
+@@ -7038,2 +7054,3 @@
+             suspends: true,
++            finally: false,
+         };
+@@ -9339,2 +9356,5 @@
+                                 self.uses_text = true;
++                            }
++                            if let Some(audit) = &mut self.audit {
++                                audit.may_throw(scope);
+                             }
+@@ -11289,3 +11309,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11299,3 @@
+@@ -11296,3 +11316,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11314,3 @@
+@@ -11311,3 +11331,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
+@@ -12491,2 +12511,48 @@
+     #[test]
++    fn every_case_of_a_match_may_reply_once() {
++        let actor = |body: &str| {
++            format!(
++                "define class N implements UnaryRequest<R> as pub val int n; end define class R as pub val int r; end
++                 define enum Way {{ Up, Down }}
++                 fnc half(int n): Option<int> {{ if n > 3 {{ return Some(n); }} return None; }}
++                 fnc way(int n): Way {{ if n > 3 {{ return Way.Up; }} return Way.Down; }}
++                 define serial actor A receives N sends R as
++                   state {{ let int n = 0; }}
++                   receive(ActorMail<N> mail): void using state.read, state.write {{ {body} }}
++                 end
++                 pub fnc main(): int {{ return 0; }}"
++            )
++        };
++        for (head, first, second) in [
++            ("do match half(mail.value.n) over", "on Some(v)", "on None"),
++            ("do match way(mail.value.n) over", "on Up", "on Down"),
++        ] {
++            let both = |one: &str, other: &str, after: &str| {
++                actor(&format!(
++                    "{head} {first} -> {{ {one} }} {second} -> {{ {other} }} end {after}"
++                ))
++            };
++            let reply = "mail.respond_with(new R(1));";
++            let leaving = "mail.respond_with(new R(1)); return;";
++            for accepted in [
++                both(reply, reply, ""),
++                both(leaving, "", reply),
++                both("", leaving, reply),
++                both(leaving, leaving, ""),
++            ] {
++                parse(&accepted, &[]).unwrap_or_else(|failure| panic!("{accepted}: {failure}"));
++            }
++            for refused in [
++                both(reply, "", reply),
++                both("", reply, reply),
++                both(reply, reply, reply),
++                both(leaving, reply, reply),
++            ] {
++                let failure = parse(&refused, &[]).err().unwrap();
++                assert!(failure.contains("explicit reply"), "{refused}: {failure}");
++            }
++        }
++    }
++
++    #[test]
+     fn owner_moves_follow_break_continue_and_exception_edges() {

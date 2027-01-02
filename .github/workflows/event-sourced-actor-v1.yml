@@ -28,11 +28,11 @@ jobs:
       matrix:
         include:
           - {sanitize: "address,undefined", tests: tests/event_sourced_actor_v1.test.mjs}
-          - {sanitize: "address,undefined", tests: "tests/event_sourced_actor_v1_syntax.test.mjs tests/event_sourced_service_v1.test.mjs"}
+          - {sanitize: "address,undefined", tests: "tests/event_sourced_actor_v1_syntax.test.mjs tests/event_sourced_service_v1.test.mjs tests/event_sourced_transaction_v1.test.mjs"}
           - {sanitize: "address,undefined", host: c, tests: tests/event_sourced_actor_v1.test.mjs}
           - {sanitize: thread, tests: tests/event_sourced_service_v1.test.mjs}
           - {sanitize: thread, host: c, tests: tests/event_sourced_actor_v1.test.mjs}
-          - {sanitize: "", tests: "tests/event_sourced_actor_v1.test.mjs tests/event_sourced_service_v1.test.mjs", power_cuts: 40}
+          - {sanitize: "", tests: "tests/event_sourced_actor_v1.test.mjs tests/event_sourced_service_v1.test.mjs tests/event_sourced_transaction_v1.test.mjs", power_cuts: 40}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

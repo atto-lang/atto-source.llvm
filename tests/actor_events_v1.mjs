@@ -140,7 +140,8 @@ const checks = {
     const failed = (mail) => [`receive ${mail}`, 'spawn Sink', 'panic_notice'];
     assert.deepEqual(history('Fragile'), ['receive 0', 'spawn Sink', 'send Sink 0',
       ...[1, 2, 3].flatMap((mail) => [...failed(mail), 'restart']), ...failed(4), 'stop']);
-    assert.deepEqual(history('Sink'), ['receive 0', 'stop', 'stop', 'stop', 'stop', 'stop']);
+    // They end together, when the actor that spawned them has ended.
+    assert.deepEqual(history('Sink').sort(), ['receive 0', 'stop', 'stop', 'stop', 'stop', 'stop']);
     assert.deepEqual([...actors.values()].map(({ name }) => name).sort(), ['Fragile', 'Sink', 'Sink', 'Sink', 'Sink', 'Sink', 'main']);
   },
   // The failure of main comes before the end of the actors that it ends.

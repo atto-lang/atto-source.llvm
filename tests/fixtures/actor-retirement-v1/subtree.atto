@@ -1,0 +1,80 @@
+// Root creates Middle, and Middle creates Leaf. Root fails once and is then told
+// to stop. That ends all three, and each first handles what it has accepted.
+define KIND Leaf receives int as
+  susp receive(ActorMail<int> mail): void {
+    await process.sleep_async(20);
+    stdio.println("leaf handles " + to_string(mail.value));
+    return;
+  }
+  tear_down(): void { stdio.println("leaf tear_down"); return; }
+end
+define serial actor Middle receives Ask as
+  state { val ActorRef<Leaf> leaf; }
+  init(): void using state.write {
+    val leaf = spawn Leaf();
+    self.handle_state(critical-write |s| -> { s.leaf = leaf; });
+    return;
+  }
+  receive(ActorMail<Ask> mail): void using state.read {
+    val leaf = self.handle_state(critical-read |s| -> s.leaf);
+    for (let int i = 1; i < 4; set i <- i + 1) { leaf.send(i); }
+    mail.value.watcher.send(new Found(leaf));
+    return;
+  }
+  tear_down(): void using state.read {
+    self.handle_state(critical-read |s| -> s.leaf).send(4);
+    stdio.println("middle tear_down");
+    return;
+  }
+end
+define class Ask as
+  pub val ActorRef<Watcher> watcher;
+end
+define class Found as
+  pub val ActorRef<Leaf> leaf;
+end
+define class Order as
+  pub val bool fail;
+  pub val ActorRef<Watcher> watcher;
+end
+define serial actor Root receives Order as
+  state { val ActorRef<Middle> middle; }
+  init(): void using state.write {
+    val middle = spawn Middle();
+    self.handle_state(critical-write |s| -> { s.middle = middle; });
+    return;
+  }
+  receive(ActorMail<Order> mail): void using state.read {
+    if mail.value.fail { panic! new Error("crash"); }
+    val middle = self.handle_state(critical-read |s| -> s.middle);
+    if middle.send(new Ask(mail.value.watcher)).is_err() do stdio.println("middle refuses mail"); fi
+    return;
+  }
+end
+define actor Watcher receives Found as
+  state { val ActorRef<Gate> gate; }
+  init(ActorRef<Gate> gate): void using state.write { self.handle_state(critical-write |s| -> { s.gate = gate; }); return; }
+  susp receive(ActorMail<Found> mail): void using state.read {
+    val leaf = mail.value.leaf;
+    await leaf.get_done();
+    stdio.println("leaf done");
+    stop! self.handle_state(critical-read |s| -> s.gate);
+    return;
+  }
+end
+define actor Gate receives int as
+  receive(ActorMail<int> mail): void { return; }
+end
+pub susp fnc main(): int {
+  val gate = await spawn Gate();
+  val watcher = await spawn Watcher(gate);
+  val root = await spawn Root();
+  root.send(new Order(true, watcher));
+  root.send(new Order(false, watcher));
+  stop! root;
+  await root.get_done();
+  stdio.println("root done");
+  await gate.get_done();
+  stdio.println("main ends");
+  return 0;
+}

@@ -8334,7 +8334,14 @@ private:
         if (token_.text == "structural")
             fail("native structural callable requires verified shape constraints and ABI lowering");
         if (token_.text == "pure") {
-            fail("native pure modifier awaits transitive observable-effect verification");
+            if (!owner.empty())
+                fail("E_UNSUPPORTED: pure is supported only on free functions, not on methods");
+            if (source_async || value.foreign_import)
+                fail("E_PURE: async and extern functions cannot be pure");
+            advance();
+            if (token_.text != "fnc" && token_.text != "routine" && !scalar_return_prefix_ahead())
+                fail("expected fnc, routine or a scalar return-first callable after pure");
+            value.declared_pure = true;
         }
         if (exceptional_control(token_.text))
             fail("native exception/control effect unsupported");
@@ -17204,19 +17211,124 @@ private:
         return type == ScalarType::String ? "string" : type == ScalarType::Bool ? "bool" : "int";
     }
 
+    static void check_conditional_effects(const Expression& root, const NativeSignatures& functions) {
+        check_effects({&root}, nullptr, functions);
+    }
+
+    // Two contracts share one proof. Without `declared`, `pending` holds a value
+    // conditional, which may call any function whose body is proven pure. With
+    // it, the whole body of that `pure fnc` is checked: it may call only other
+    // `pure fnc`s, and may reassign its own scalar locals, which no caller sees.
+    //
     // Inspect even statically dead edges. Resolve each overload by name and
     // arity, following recursive call graphs without recursion on the host.
-    static void check_conditional_effects(const Expression& root, const NativeSignatures& functions) {
+    static void check_effects(std::vector<const Expression*> pending, const Function* declared,
+                              const NativeSignatures& functions) {
         using Kind = Expression::Kind;
-        std::vector<const Expression*> pending{&root};
         std::unordered_set<const Function*> seen;
+        auto deny = [&](std::size_t offset) {
+            if (declared)
+                throw std::runtime_error("E_PURE: pure fnc '" + declared->name +
+                    "' cannot perform I/O, use shared state, or call an impure function at byte "
+                    + std::to_string(offset));
+            throw std::runtime_error("E_IF_EFFECT: value conditional requires proven pure scalar expressions at byte "
+                + std::to_string(offset));
+        };
+        auto inspect = [&](const Function& fn, std::size_t at) {
+            const bool own_locals = &fn == declared;
+            if ((!fn.result && fn.statements.empty() && fn.early_returns.empty()) ||
+                fn.foreign_import || fn.async_source_i64 || fn.scalar_while ||
+                fn.bounded_actor_churn ||
+                !fn.actor_spawns.empty() || !fn.source_tasks.empty() || !fn.future_pipelines.empty() ||
+                !fn.actor_task_await_name.empty() || !fn.ready_await_actor.empty() ||
+                !fn.done_await_actor.empty() || !fn.ready_future_name.empty() ||
+                !fn.actor_sends.empty() || !fn.actor_stops.empty() || !fn.actor_actions.empty() ||
+                !fn.actor_field_writes.empty() || fn.caught_throw_value ||
+                !fn.caught_throw_defers.empty()) deny(at);
+            auto add = [&](const std::unique_ptr<Expression>& expression) {
+                if (expression) pending.push_back(expression.get());
+            };
+            // Immutable owner initialization and transfer are allowed; the
+            // initializer and each constructor argument must pass this same
+            // proof. No subsequent field or array write is admitted, and only a
+            // declared pure function may write its own scalar locals.
+            auto checked_local = [&](const LocalBinding& local) {
+                if (local.heap_owned || local.native_box_i64 || (local.assignable && !own_locals) ||
+                    !local.task_await_name.empty() || !local.future_await_name.empty()) deny(at);
+                if (local.new_class) {
+                    for (const auto& argument : local.constructor_arguments) add(argument);
+                    return;
+                }
+                if (local.move_class) return;
+                if (!local.initializer && !local.int_array) deny(at);
+                add(local.initializer);
+            };
+            for (const auto& local : fn.locals) checked_local(local);
+            for (const auto& guard : fn.early_returns) {
+                add(guard.condition);
+                add(guard.lhs);
+                add(guard.rhs);
+                add(guard.result);
+            }
+            // Pure helper functions may contain ordinary control flow.
+            // Inspect both arms without granting write/defer effects.
+            std::vector<const Statement*> statements;
+            for (const auto& statement : fn.statements) statements.push_back(&statement);
+            while (!statements.empty()) {
+                const auto& statement = *statements.back();
+                statements.pop_back();
+                switch (statement.kind) {
+                    case Statement::Kind::Conditional:
+                        add(statement.condition);
+                        add(statement.condition_lhs);
+                        add(statement.condition_rhs);
+                        for (const auto& child : statement.then_statements) statements.push_back(&child);
+                        for (const auto& child : statement.else_statements) statements.push_back(&child);
+                        break;
+                    case Statement::Kind::Return:
+                    case Statement::Kind::Call:
+                        add(statement.expression);
+                        break;
+                    case Statement::Kind::ScopedLocal:
+                        if (!statement.branch_local) deny(at);
+                        checked_local(*statement.branch_local);
+                        break;
+                    case Statement::Kind::ScalarWrite:
+                        // The type pass has already bound the target to an
+                        // assignable local of this function.
+                        if (!own_locals) deny(at);
+                        add(statement.expression);
+                        break;
+                    case Statement::Kind::Loop:
+                    case Statement::Kind::ForIndex:
+                        // Purity does not promise termination.
+                        if (!own_locals) deny(at);
+                        if (statement.branch_local) checked_local(*statement.branch_local);
+                        add(statement.condition);
+                        add(statement.loop_step);
+                        for (const auto& child : statement.then_statements) statements.push_back(&child);
+                        break;
+                    case Statement::Kind::Break:
+                    case Statement::Kind::Continue:
+                        if (!own_locals) deny(at);
+                        break;
+                    default:
+                        deny(at);
+                }
+            }
+            add(fn.result);
+        };
+        if (declared) {
+            if (declared->has_declared_effects)
+                throw std::runtime_error("E_UNSUPPORTED: pure fnc '" + declared->name +
+                    "' cannot also have a using clause yet at byte " + std::to_string(declared->offset));
+            seen.insert(declared);
+            inspect(*declared, declared->offset);
+        }
         while (!pending.empty()) {
             const Expression& e = *pending.back();
             pending.pop_back();
-            auto reject = [&] {
-                throw std::runtime_error("E_IF_EFFECT: value conditional requires proven pure scalar expressions at byte "
-                    + std::to_string(e.offset));
-            };
+            auto reject = [&] { deny(e.offset); };
             scalar_children(e, [&](const Expression& child) { pending.push_back(&child); });
             switch (e.kind) {
                 case Kind::Integer: case Kind::Boolean: case Kind::String: case Kind::Variable:
@@ -17268,71 +17380,16 @@ private:
             auto slot = entry->second.find(e.arguments.size());
             if (slot == entry->second.end() || !slot->second.target) reject();
             const auto& fn = *slot->second.target;
+            // The ordinary pass has checked that a pure fnc's own body is pure.
+            if (fn.declared_pure && !fn.returns_void) continue;
+            // Source names cannot contain '$'. These helpers are parts of the
+            // calling body that the parser moved out, so look inside them.
+            if (declared && !fn.declared_pure && fn.name.rfind("$atto_", 0) != 0) reject();
             if (!seen.insert(&fn).second) continue;
             if (fn.returns_void)
                 throw std::runtime_error("void call cannot be used as an int expression at byte "
                     + std::to_string(e.offset));
-            if ((!fn.result && fn.statements.empty() && fn.early_returns.empty()) ||
-                fn.foreign_import || fn.async_source_i64 || fn.scalar_while ||
-                fn.bounded_actor_churn ||
-                !fn.actor_spawns.empty() || !fn.source_tasks.empty() || !fn.future_pipelines.empty() ||
-                !fn.actor_task_await_name.empty() || !fn.ready_await_actor.empty() ||
-                !fn.done_await_actor.empty() || !fn.ready_future_name.empty() ||
-                !fn.actor_sends.empty() || !fn.actor_stops.empty() || !fn.actor_actions.empty() ||
-                !fn.actor_field_writes.empty() || fn.caught_throw_value ||
-                !fn.caught_throw_defers.empty()) reject();
-            auto add = [&](const std::unique_ptr<Expression>& expression) {
-                if (expression) pending.push_back(expression.get());
-            };
-            // Immutable owner initialization and transfer are allowed; the
-            // initializer and each constructor argument must pass this same
-            // proof. No subsequent field, array or local write is admitted.
-            auto immutable_local = [&](const LocalBinding& local) {
-                if (local.heap_owned || local.native_box_i64 || local.assignable ||
-                    !local.task_await_name.empty() || !local.future_await_name.empty()) reject();
-                if (local.new_class) {
-                    for (const auto& argument : local.constructor_arguments) add(argument);
-                    return;
-                }
-                if (local.move_class) return;
-                if (!local.initializer && !local.int_array) reject();
-                add(local.initializer);
-            };
-            for (const auto& local : fn.locals) immutable_local(local);
-            for (const auto& guard : fn.early_returns) {
-                add(guard.condition);
-                add(guard.lhs);
-                add(guard.rhs);
-                add(guard.result);
-            }
-            // Pure helper functions may contain ordinary control flow.
-            // Inspect both arms without granting write/defer/loop effects.
-            std::vector<const Statement*> statements;
-            for (const auto& statement : fn.statements) statements.push_back(&statement);
-            while (!statements.empty()) {
-                const auto& statement = *statements.back();
-                statements.pop_back();
-                switch (statement.kind) {
-                    case Statement::Kind::Conditional:
-                        add(statement.condition);
-                        add(statement.condition_lhs);
-                        add(statement.condition_rhs);
-                        for (const auto& child : statement.then_statements) statements.push_back(&child);
-                        for (const auto& child : statement.else_statements) statements.push_back(&child);
-                        break;
-                    case Statement::Kind::Return:
-                    case Statement::Kind::Call:
-                        add(statement.expression);
-                        break;
-                    case Statement::Kind::ScopedLocal:
-                        if (!statement.branch_local) reject();
-                        immutable_local(*statement.branch_local);
-                        break;
-                    default:
-                        reject();
-                }
-            }
-            add(fn.result);
+            inspect(fn, e.offset);
         }
     }
 
@@ -19220,6 +19277,7 @@ private:
             if (fn.result && !fn.returns_void)
                 require_scalar(*fn.result, fn.return_type,
                     "native function return", scalar_types);
+            if (fn.declared_pure) check_effects({}, &fn, functions);
         }
     }
 
