@@ -36,20 +36,20 @@ code dependency.
 
 The graph planner and descriptor emission were adapted from the same exact
 source revision as the typed frontend, atto-source.cranelift
-`f3ccda8e3651f4f8b9e7f8cea6c746314dbf77d9` (tree
-`d919d6ab2aa135e904d6aaa9435cff87c17527f1`), updated from the initial 435a83d extraction. Their original blobs are:
+`1bc27e2968a1ebc15e2c4707c5256fcd8e09fe96` (tree
+`68e7a6f0bcfd18fb240c98193d435bd9fa8d6e5e`), updated from the initial 435a83d extraction. Their original blobs are:
 `920625165702df27b0d31471512f7db087ff53de` (tree
 `0c12e109ec84e4f4a9e90dab8461b2a16a6bc9d8`), updated from the initial 435a83d extraction. Their original blobs are:
 
 | Upstream file | Git blob |
 | --- | --- |
-| `src/nominal_native.rs` | `3e1c616c824c1d39e4ea9c036bd95cd2b11ed9bb` |
+| `src/nominal_native.rs` | `c8d46bd48db148b1a24d6be328b98df5dbb107c1` |
 | `src/nominal_http_native.rs` | `dab80d00a740cdbbfa1b30006baa5c20fde0e404` |
 | `src/nominal_http_program.rs` | `ced2085c41e47a43ef49473f06de3c4b1c759d8b` |
-| `src/nominal_cli_native.rs` | `d13286d129e0a44f658c75ec7a3316757aae2223` |
+| `src/nominal_cli_native.rs` | `35acdb45ef43b77e1e627b015cdbf1b037e043f8` |
 | `src/nominal_actor_native.rs` | `621be41939e66f305fe0ff0d76eab9b25eacc5ad` |
 | `src/nominal_actor_v2_native.rs` | `b9b9785c8309c483e546c81900c3920ee2334a50` |
-| `src/nominal_mail_native.rs` | `f60b9aa640daeb7ea20dcc86b98a2fae5b8ba439` |
+| `src/nominal_mail_native.rs` | `9ae26a6981a7ee78cedaf4295ce3e9f44a731f8b` |
 | `src/nominal_nio_native.rs` | `436b982f521a90835d607f17ba77dd07cdc8ee66` |
 | `src/nominal_control_native.rs` | `45af76cfc0a21b3ba9cc9a5427bb8a453c4d76fd` |
 `606d649df8ea20cea03991806c1a23487a6425e4` (tree
@@ -96,7 +96,7 @@ source revision as the typed frontend, atto-source.cranelift
 | `src/nominal_mail_native.rs` | `a7545351817c74d63858fad401c3a0ec95dcb549` |
 | `src/nominal_nio_native.rs` | `436b982f521a90835d607f17ba77dd07cdc8ee66` |
 | `src/nominal_mail_schema_native.rs` | `bad6b7941391ac0d32ae2e5cef07e74d42c01803` |
-| `src/nominal_array_lifetime.rs` | `4feba58c61f2cd9e4a9032eb85db3a66f36e4de6` |
+| `src/nominal_array_lifetime.rs` | `7f2e617b4b17c5b9dbcb644275de5a01f8ffa7d6` |
 | `src/nominal_array_programs.rs` | `ba65c3a8a6c8c9552fb0381576f027426e53e865` |
 | `src/nominal_array_lifetime.rs` | `3bd8ec23781482cc8d73b3cbde57c450b300a5bd` |
 | `src/nominal_array_lifetime.rs` | `3bd8ec23781482cc8d73b3cbde57c450b300a5bd` |
