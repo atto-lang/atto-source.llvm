@@ -199,12 +199,72 @@
          Ok(RawActor {
 +            mailbox_capacity,
              name,
-@@ -3467,3 +3568,3 @@
+@@ -3466,5 +3567,54 @@
+ 
++/// A distinct source integer whose entire range fits the signed runtime word.
++/// u64 needs unsigned comparisons and arithmetic and cannot use this lowering.
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
++pub enum Narrow {
++    I8, I16, I32, U8, U16, U32,
++}
++
++impl Narrow {
++    pub fn bounds(self) -> (i64, i64) {
++        match self {
++            Self::I8 => (i8::MIN.into(), i8::MAX.into()),
++            Self::I16 => (i16::MIN.into(), i16::MAX.into()),
++            Self::I32 => (i32::MIN.into(), i32::MAX.into()),
++            Self::U8 => (0, u8::MAX.into()),
++            Self::U16 => (0, u16::MAX.into()),
++            Self::U32 => (0, u32::MAX.into()),
++        }
++    }
++
++    // Only contextually typed integer constants can acquire a narrower type.
++    // Check every intermediate, including unary minus on the minimum literal.
++    fn constant(self, expr: &Value) -> Result<i64, String> {
++        let range = || error(format!("E_INTEGER_RANGE: constant outside {self:?} range"));
++        let n = match expr {
++            Value::Int(n) => *n,
++            Value::Unary(Unary::Negate, inner) => {
++                let magnitude = match inner.as_ref() {
++                    Value::Int(n) if *n >= 0 => *n,
++                    other => self.constant(other)?,
++                };
++                magnitude.checked_neg().ok_or_else(range)?
++            }
++            Value::Binary(op, left, right) => {
++                let (a, b) = (self.constant(left)?, self.constant(right)?);
++                match op {
++                    Binary::Add => a.checked_add(b),
++                    Binary::Sub => a.checked_sub(b),
++                    Binary::Mul => a.checked_mul(b),
++                    _ => return Err(error("unsupported sized constant operation")),
++                }.ok_or_else(range)?
++            }
++            _ => return Err(error("implicit conversion between integer widths")),
++        };
++        let (lo, hi) = self.bounds();
++        (lo..=hi).contains(&n).then_some(n).ok_or_else(range)
++    }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 +pub enum Ty {
      Int,
-@@ -3587,6 +3688,8 @@
++    Narrow(Narrow),
+     /// IEEE 754 binary64, kept as its 64 bits wherever an int could be.
+@@ -3563,2 +3713,8 @@
+         "int" => Ty::Int,
++        "i8" | "int8" => Ty::Narrow(Narrow::I8),
++        "i16" | "int16" => Ty::Narrow(Narrow::I16),
++        "i32" | "int32" => Ty::Narrow(Narrow::I32),
++        "u8" | "uint8" => Ty::Narrow(Narrow::U8),
++        "u16" | "uint16" => Ty::Narrow(Narrow::U16),
++        "u32" | "uint32" => Ty::Narrow(Narrow::U32),
+         "double" | "f64" => Ty::Double,
+@@ -3587,6 +3743,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +/// The schemas of `Result` types start here, those of `Option` types below.
@@ -215,22 +275,23 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3770,3 @@
+@@ -3667,3 +3825,4 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
++    CheckWidth(Narrow),
      Not,
-@@ -3675,3 +3778,3 @@
+@@ -3675,3 +3834,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3807,3 @@
+@@ -3704,3 +3863,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3813,9 @@
+@@ -3710,9 +3869,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -245,7 +306,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +3899,10 @@
+@@ -3796,10 +3955,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -262,29 +323,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +3912,3 @@
+@@ -3809,3 +3968,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3834,4 +3937,4 @@
+@@ -3834,4 +3993,4 @@
      /// Statements, then the locals that keep the pending exit and its value
 -    /// while the cleanup runs, then the cleanup.
 -    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
 +    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
 +    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
      Return(Option<Value>),
-@@ -3842,3 +3945,3 @@
+@@ -3842,3 +4001,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3848,3 +3951,3 @@
+@@ -3848,3 +4007,3 @@
          }
 -        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
 +        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
          _ => false,
-@@ -3852,17 +3955,17 @@
+@@ -3852,17 +4011,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -316,27 +377,30 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +3974,3 @@
+@@ -3871,3 +4030,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +3982,3 @@
+@@ -3879,5 +4038,5 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +3994,3 @@
+-            Ty::Int | Ty::Double | Ty::Bool | Ty::Text | Ty::Void | Ty::Enum(_) => true,
++            Ty::Int | Ty::Narrow(_) | Ty::Double | Ty::Bool | Ty::Text | Ty::Void | Ty::Enum(_) => true,
+             // The fields of an error are an int, a bool or a String.
+@@ -3891,3 +4050,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +3999,3 @@
+@@ -3896,3 +4055,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +4006,35 @@
+@@ -3903,35 +4062,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -401,7 +465,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4238,21 @@
+@@ -4135,21 +4294,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -441,22 +505,26 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4348,3 +4451,3 @@
+@@ -4348,3 +4507,3 @@
              Ty::Option(index) => Some((1 << 20) + index as i64),
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -4507,3 +4610,3 @@
+@@ -4507,3 +4666,3 @@
              }
 -            if name == "Array" {
 +            if name == "Array" || (name == "Vector" && !self.class_names.contains_key(&(unit, name.clone()))) {
                  let [element] = ty.args.as_slice() else {
-@@ -6124,2 +6227,4 @@
+@@ -4674,2 +4833,3 @@
+                         Ty::Int
++                        | Ty::Narrow(_)
+                         | Ty::Bool
+@@ -6124,2 +6284,4 @@
  struct Binding {
 +    // Absolute offset and checked length slots for a borrowed range.
 +    window: Option<(usize, usize)>,
      ty: Ty,
-@@ -6148,2 +6253,11 @@
+@@ -6148,2 +6310,11 @@
  type Scope = HashMap<String, Binding>;
 +
 +struct ArrayWindow {
@@ -468,11 +536,40 @@
 +}
 +
  /// Formals are bound first, so a method's receiver is always local 0.
-@@ -6695,2 +6809,3 @@
+@@ -6376,3 +6547,28 @@
+     }
++    fn narrow_binary(op: &str, width: Narrow, lhs: Value, rhs: Value) -> Result<TypedValue, String> {
++        let operation = match op {
++            "+" => Binary::Add,
++            "-" => Binary::Sub,
++            "*" => Binary::Mul,
++            "==" | "eq" => Binary::Eq,
++            "!=" | "neq" => Binary::Ne,
++            "<" => Binary::Lt,
++            "<=" => Binary::Le,
++            ">" => Binary::Gt,
++            ">=" => Binary::Ge,
++            _ => return Err(error("unsupported sized integer operator")),
++        };
++        let result = Value::Binary(operation, Box::new(lhs), Box::new(rhs));
++        if matches!(operation, Binary::Add | Binary::Sub | Binary::Mul) {
++            let checked = Value::Unary(Unary::CheckWidth(width), Box::new(result));
++            Ok(TypedValue::plain(Ty::Narrow(width), checked))
++        } else {
++            Ok(TypedValue::plain(Ty::Bool, result))
++        }
++    }
++
+     fn coerce(&self, value: TypedValue, expected: Ty) -> Result<TypedValue, String> {
++        if let (Ty::Int, Ty::Narrow(width)) = (value.ty, expected) {
++            return Ok(TypedValue::plain(expected, Value::Int(width.constant(&value.value)?)));
++        }
+         if value.ty == expected {
+@@ -6695,2 +6891,3 @@
              Binding {
 +                window: None,
                  ty,
-@@ -6718,2 +6833,9 @@
+@@ -6718,2 +6915,9 @@
      fn local<'a>(scope: &'a Scope, name: &str) -> Result<&'a Binding, String> {
 +        let binding = Self::live_binding(scope, name)?;
 +        if binding.window.is_some() {
@@ -482,7 +579,7 @@
 +    }
 +    fn live_binding<'a>(scope: &'a Scope, name: &str) -> Result<&'a Binding, String> {
          let binding = scope
-@@ -6961,5 +7083,5 @@
+@@ -6961,5 +7165,5 @@
          let before = on_exit.clone();
 -        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
 +        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
@@ -490,7 +587,7 @@
 -            cleanup.push(Instruction::Eval(Value::Cli(
 +            code.push(Instruction::Eval(Value::Cli(
                  CliOp::TaskScopeClose,
-@@ -7004,3 +7126,9 @@
+@@ -7004,3 +7208,9 @@
          self.record_exceptional_ownership(scope);
 -        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
 +        result.push(Instruction::Protect(
@@ -501,11 +598,11 @@
 +            cleanup.finally,
 +        ));
          Ok(body_returns || cleanup_ends)
-@@ -7038,2 +7166,3 @@
+@@ -7038,2 +7248,3 @@
              suspends: true,
 +            finally: false,
          };
-@@ -7286,2 +7415,402 @@
+@@ -7286,2 +7497,402 @@
      }
 +    // Only pure integer arithmetic may be duplicated by the range checks.
 +    fn window_operand(&mut self, scope: &mut Scope, expr: &Expr) -> Result<Value, String> {
@@ -908,24 +1005,41 @@
 +    }
 +
      fn array_get(
-@@ -7954,2 +8483,5 @@
+@@ -7954,2 +8565,5 @@
          if let Some(value) = self.enum_literal(scope, expr)? {
 +            return Ok(value);
 +        }
 +        if let Some(value) = self.window_read(scope, expr)? {
              return Ok(value);
-@@ -9339,2 +9871,5 @@
+@@ -8618,2 +9232,5 @@
+                         double::negate(inner)
++                    } else if let Ty::Narrow(width) = inner.ty {
++                        let negated = Value::Unary(Unary::Negate, Box::new(inner.value));
++                        TypedValue::plain(inner.ty, Value::Unary(Unary::CheckWidth(width), Box::new(negated)))
+                     } else {
+@@ -8673,2 +9290,10 @@
+                     audit.join(right, skipped);
++                }
++                if let Ty::Narrow(width) = lhs.ty {
++                    let rhs = self.coerce(rhs, lhs.ty)?;
++                    return Self::narrow_binary(op, width, lhs.value, rhs.value);
++                }
++                if let Ty::Narrow(width) = rhs.ty {
++                    let lhs = self.coerce(lhs, rhs.ty)?;
++                    return Self::narrow_binary(op, width, lhs.value, rhs.value);
+                 }
+@@ -9339,2 +9964,5 @@
                                  self.uses_text = true;
 +                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
                              }
-@@ -9436,3 +9971,3 @@
+@@ -9436,3 +10064,3 @@
                              }
 -                            "add" => {
 +                            "add" | "push" => {
                                  let [element] = args else {
-@@ -10347,2 +10882,9 @@
+@@ -10347,2 +10975,9 @@
                  Stmt::Let(name, annotation, expression, flavor) => {
 +                    if let Some(window) = self.window_plan(scope, expression, "bind")? {
 +                        if annotation.is_some() || flavor.rebinds() {
@@ -935,14 +1049,14 @@
 +                        continue;
 +                    }
                      let (expression, lent) = arrow::lent(expression);
-@@ -10612,2 +11154,6 @@
+@@ -10612,2 +11247,6 @@
                      Expr::Index(rows, index) => {
 +                        if let Some(write) = self.window_store(scope, rows, index, value)? {
 +                            result.push(Instruction::Eval(write.value));
 +                            continue;
 +                        }
                          // `set rows[i] <- row` replaces every column of one row.
-@@ -10701,3 +11247,11 @@
+@@ -10701,3 +11340,11 @@
                      let before = self.temporary_loans.clone();
 -                    let mut array = self.expression(scope, array)?;
 +                    let (mut array, range) = match self.window_plan(scope, array, "iterate")? {
@@ -955,7 +1069,7 @@
 +                        None => (self.expression(scope, array)?, None),
 +                    };
                      if *exclusive {
-@@ -10712,6 +11266,7 @@
+@@ -10712,6 +11359,7 @@
                      }
 -                    let Ty::Array(kind) = array.ty else {
 -                        return Err(error("for-of requires Array"));
@@ -966,7 +1080,7 @@
                      };
 -                    let element = self.declarations.array_element(kind);
                      if *exclusive && (!matches!(element, Ty::Class(_)) || array.root.is_none()) {
-@@ -10772,10 +11327,19 @@
+@@ -10772,10 +11420,19 @@
                      }
 -                    self.uses_arrays = true;
 -                    result.push(Instruction::ForEach(
@@ -994,22 +1108,22 @@
 +                        ));
 +                    }
                  }
-@@ -11289,3 +11853,3 @@
+@@ -11289,3 +11946,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11860,3 @@
+@@ -11296,3 +11953,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11875,3 @@
+@@ -11311,3 +11968,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -11841,2 +12405,33 @@
+@@ -11841,2 +12498,33 @@
      #[test]
 +    fn actor_ask_keeps_reply_ownership_and_type_checks() {
 +        let source = r#"
@@ -1043,7 +1157,7 @@
 +
 +    #[test]
      fn actor_requests_cannot_be_abandoned() {
-@@ -12488,2 +13083,48 @@
+@@ -12488,2 +13176,48 @@
          assert!(failure.contains("E_LIFETIME"), "{failure}");
 +    }
 +
