@@ -938,7 +938,9 @@ if(BUILD_TESTING)
         add_test(NAME native_sharded_counter_guest
             COMMAND "${counter_test}" "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_COUNTER_CLANGXX}"
                 "$<TARGET_FILE:atto_hosted_counter>" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
-        set_tests_properties(native_sharded_counter_guest PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED counter_test)
+        # This is a complete corpus with separate Clang links at -O0 and -O2,
+        # plus diagnostics and worker-count cases, all under one CTest timer.
+        set_tests_properties(native_sharded_counter_guest PROPERTIES TIMEOUT 600 FIXTURES_REQUIRED counter_test)
     endif()
     # Canonical if/then guest through the real compiler and Clang, run by the
     # StateGraph workflow. The script needs GNU timeout and sha256sum.

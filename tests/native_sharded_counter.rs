@@ -44,10 +44,10 @@ impl Harness {
     }
 
     fn execute(&self, ir: &str, opt: &str) -> Output {
-        self.with_workers(ir, opt, 2)
+        Self::with_workers(&self.link(ir, opt), 2)
     }
 
-    fn with_workers(&self, ir: &str, opt: &str, workers: usize) -> Output {
+    fn link(&self, ir: &str, opt: &str) -> PathBuf {
         let file = self.work.join("guest.ll");
         let bin = self.work.join("guest");
         fs::write(&file, ir).unwrap();
@@ -61,6 +61,10 @@ impl Harness {
                 .output()
                 .unwrap(),
         );
+        bin
+    }
+
+    fn with_workers(bin: &Path, workers: usize) -> Output {
         Command::new(bin)
             .env("ATTO_COUNTER_WORKERS", workers.to_string())
             .output()
@@ -75,6 +79,17 @@ impl Harness {
                 .lines()
                 .any(|l| l.contains("call i64 @__ores_module_") && l.contains(".wrapping_add(")));
             assert!(ir.contains("call i64 @atto_counter_load_shard_i64"));
+            if source.ends_with("tasks.atto") {
+                // The two tasks borrow one handle. Its owner must release it
+                // exactly once, after both joins and the last guest reduction.
+                let join = "call void @atto_counter_join(";
+                let drop = "call void @atto_counter_drop_i64(";
+                assert_eq!(ir.matches(join).count(), 2);
+                assert_eq!(ir.matches(drop).count(), 1);
+                let read = ir.rfind("call i64 @sharded_counter.value_int(").unwrap();
+                assert!(ir.rfind(join).unwrap() < read);
+                assert!(read < ir.find(drop).unwrap());
+            }
         }
         for level in ["-O0", "-O2"] {
             assert_eq!(
@@ -148,18 +163,21 @@ fn main() {
     }
     // Two tasks on a single carrier share slot one, even with four shards.
     let slots = h.compile(&cases.join("worker_slots.atto"));
-    assert_eq!(success(h.with_workers(&slots, "-O2", 1)), b"3|18|0|21|4");
+    let slot_binary = h.link(&slots, "-O2");
+    assert_eq!(success(Harness::with_workers(&slot_binary, 1)), b"3|18|0|21|4");
     let auto = h.compile(&h.program(
         "val Future<void> f = cpu task { c.add_int(count, 4); return; };
          await f; stdio.stdout.write(count.retained_shards());
          stdio.stdout.write(count.load_shard(1));",
     ));
+    // Worker count is a runtime setting. Exercise all widths on one binary.
+    let binary = h.link(&auto, "-O2");
     for workers in [1, 2, 8, 32] {
-        let out = success(h.with_workers(&auto, "-O2", workers));
+        let out = success(Harness::with_workers(&binary, workers));
         assert_eq!(out, format!("{}4", workers + 1).as_bytes());
     }
     for workers in [0, 33] {
-        let out = h.with_workers(&auto, "-O2", workers);
+        let out = Harness::with_workers(&binary, workers);
         assert_eq!(out.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&out.stderr).contains("invalid ATTO_COUNTER_WORKERS"));
     }
