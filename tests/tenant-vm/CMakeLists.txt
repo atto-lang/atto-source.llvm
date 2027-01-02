@@ -380,6 +380,10 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND CARGO)
         endif()
         file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/waits_next.atto" CONTENT "${changed}" @ONLY)
         lower_guest(atto_typed_waits_next "${CMAKE_CURRENT_BINARY_DIR}/waits_next.atto" --typed-compiler "${TENANT_VM_TYPED_COMPILER}")
+        add_test(NAME tenant_vm_durable_actor_is_refused COMMAND "${LOWER}" "${CMAKE_CURRENT_LIST_DIR}/lowered/typed/durable.atto"
+            --out "${GEN}/durable" ${LOWER_ARGS} --typed-compiler "${TENANT_VM_TYPED_COMPILER}")
+        set_tests_properties(tenant_vm_durable_actor_is_refused PROPERTIES TIMEOUT 60
+            PASS_REGULAR_EXPRESSION "the durable actor Counter")
     endif()
 
     set(ATTO_DEFINITION "")
