@@ -496,6 +496,15 @@ impl Declarations {
     pub(super) fn mail(&self, actor: usize) -> Option<&MailActorSignature> {
         self.actors.get(actor)?.mail.as_ref()
     }
+    /// Can an ownership graph show this actor's hooks and methods? State that owns
+    /// objects or arrays is not in a graph.
+    pub(super) fn records_actor(&self, actor: usize) -> bool {
+        self.mail(actor).is_some()
+            && !self.actors[actor]
+                .fields
+                .iter()
+                .any(|field| field.ty.owner())
+    }
     /// Runtime kind of every cell of a state field.
     pub(super) fn state_kinds(&self, ty: Ty) -> Result<Vec<u64>, String> {
         if let Some(cells) = self.enum_cells(ty) {
@@ -761,6 +770,12 @@ impl Checker<'_> {
         let declared = &self.declarations.actors[actor];
         let mail = declared.mail.as_ref().expect("mail actor hook");
         let start = self.signature.name.starts_with("$actor_init_");
+        let outside = self.signature.params.iter().any(|formal| formal.ty.owner())
+            || start && mail.on_start.is_some()
+            || self.declarations.migration_of(self.signature).is_some();
+        if let Some(audit) = self.audit.as_mut().filter(|_| outside) {
+            audit.unsupported("actor hook outside bounded ownership observation");
+        }
         if let Some(body) = self.migration_body()? {
             return self.mail_task(actor, vec![], body);
         }
@@ -783,6 +798,12 @@ impl Checker<'_> {
                 [message] => *message,
                 _ => Ty::Int,
             };
+            if let Some(audit) = &mut self.audit {
+                match mail.messages.as_slice() {
+                    [message] => audit.message(0, *message),
+                    _ => audit.unsupported("mail of several types outside ownership observation"),
+                }
+            }
             self.local_types.extend([Ty::Int, Ty::Int]);
             self.locals += 2;
             captures.extend((0..3).map(|index| (index, self.local_types[index])));
@@ -823,6 +844,9 @@ impl Checker<'_> {
         if once {
             if on_start.is_none() && !returned {
                 code.push(Instruction::Return(None));
+                if let Some(audit) = &mut self.audit {
+                    audit.return_scope(scope);
+                }
             }
             let first = self.unless_restarted(code);
             code = first;
@@ -845,6 +869,9 @@ impl Checker<'_> {
         }
         if !returned {
             code.push(Instruction::Return(None));
+            if let Some(audit) = self.audit.as_mut().filter(|_| !once) {
+                audit.return_scope(scope);
+            }
         }
         self.mail_task(actor, captures, code)
     }
@@ -900,6 +927,13 @@ impl Checker<'_> {
                     [message] => *message,
                     members => self.union_type(members),
                 };
+                if let Some(audit) = &mut self.audit {
+                    if take {
+                        audit.take_message();
+                    } else {
+                        audit.read_message();
+                    }
+                }
                 if moved {
                     return Err(error("use after move: mail.value was taken"));
                 }

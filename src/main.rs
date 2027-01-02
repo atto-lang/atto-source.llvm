@@ -149,6 +149,13 @@ impl<'a> FunctionEmitter<'a> {
         })
     }
 
+    /// An actor's code is only in its own functions, named `Actor.function`,
+    /// and no other function can have such a name.
+    fn in_actor(&self) -> bool {
+        self.func.name.split_once('.')
+            .is_some_and(|(owner, _)| self.program.actors.iter().any(|a| a.name == owner))
+    }
+
     // Audit every statement in lexical/branch bodies. Unknown IR is
     // conservatively memory-backed; the existing emitter still rejects it.
     fn scan_parameter_writes(body: &[TStmt], direct: &mut [bool]) {
@@ -397,6 +404,11 @@ impl<'a> FunctionEmitter<'a> {
                     self.instr(format!("%{tmp} = call {rty} @{symbol}({})", pieces.join(", ")));
                     Ok(format!("%{tmp}"))
                 }
+            }
+            // The runtime refuses a spawn or send once `main` has finished, even
+            // from a turn that is still running, so these would depend on timing.
+            TExpr::Spawn(_) | TExpr::Send { .. } if self.in_actor() => {
+                Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor that starts actors or sends messages".into())
             }
             TExpr::Spawn(actor_type) => {
                 if self.program.actors.is_empty() {
@@ -1801,6 +1813,17 @@ fn cli() -> Result<(), String> {
         }
     }
 
+    // What the code of each actor type is, for `atto deploy changed`.
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--print-actor-code-v1") {
+        let [_, src] = args.as_slice() else {
+            return Err("E_ARGS: --print-actor-code-v1 source.atto".into());
+        };
+        let program = nominal_frontend::parse_file(std::path::Path::new(src))?;
+        print!("{}", nominal_native::actor_code(&program)?);
+        return Ok(());
+    }
+
     // The same program for atto-debugger: spawns and sends name their statement.
     #[cfg(atto_nominal_graph)]
     if args.first().is_some_and(|a| a == "--emit-debug-nominal-object-v1") {
@@ -2018,6 +2041,24 @@ mod tests {
                 }
                 assert!(compile_ir(&source.replace(".add(41)", ".one()")).unwrap_err().contains("E_PRIVATE"));
             }
+        }
+    }
+
+    #[test]
+    fn only_main_and_its_functions_may_start_and_message_actors() {
+        let program = |turn: &str| format!("define actor Child as
+              receive(ActorMail<int> mail): void {{ stdio.println(mail.value); return; }}
+            end
+            define actor Parent as
+              fnc help(): int {{ {turn} return 0; }}
+              receive(ActorMail<int> mail): void {{ self.help(); return; }}
+            end
+            fnc start(): int {{ val p = spawn Parent(); p.send(1); return 0; }}
+            pub fnc main(): int {{ return start(); }}");
+        assert!(compile_ir(&program("")).unwrap().contains("call i32 @atto_actor_send("));
+        for turn in ["val c = spawn Child();", "val c = spawn Child(); c.send(1);"] {
+            let error = compile_ir(&program(turn)).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor that"), "{error}");
         }
     }
 

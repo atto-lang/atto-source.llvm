@@ -1679,7 +1679,10 @@ void validate_i64_ownership(Program& program) {
                         moved_since(entry, leaving));
                 return;
             }
-            if (stmt.kind == Statement::Kind::Throw) return; // the process ends here
+            if (stmt.kind == Statement::Kind::Throw) {
+                if (stmt.expression) check_value(*stmt.expression, state, functions);
+                return; // the process ends here
+            }
             // The next iteration can use every name of the loop again.
             ast_names::Names after_loop;
             if (named_loans && ast_names::repeats(stmt)) {

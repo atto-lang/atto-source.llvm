@@ -257,6 +257,7 @@ struct MailImage {
     const AttoSourceMailContractV1 *contracts = nullptr; // only in a program that takes upgrades
     const AttoSourceMailSchemaV1 *schemas = nullptr;     // missing from an image built before migrations existed
     const AttoSourceMailArgumentsV1 *arguments = nullptr; // missing from an object of an older compiler
+    const AttoSourceMailCodeV1 *code = nullptr;           // the same
     std::vector<size_t> types; // the process-wide number of each descriptor's actor name
     std::vector<const OresSourceMailActorDescriptorV1 *> by_type;
     std::vector<const MailType *> messages_by_type; // empty in a program that takes no upgrades
@@ -474,6 +475,18 @@ void mail_failure_event([[maybe_unused]] OresSourceRootContextV1 &context, [[may
         site = mail_named_site_locked(image, fault.sites, fault.row);
     }
     actor.mail->events.add(context.mail_event_sequence, image.id, MailEventKind::panic_notice, 0, 0, site, static_cast<uint8_t>(fault.reason));
+#endif
+}
+// Records that main failed, before its actors are ended for it. A signal to the
+// process is no failure of main. mailbox_mutex is held.
+void mail_main_end_locked([[maybe_unused]] OresSourceRootContextV1 &context, [[maybe_unused]] bool success) {
+#if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
+    const auto *image = context.mail_program;
+    if (success || context.config.actor_events < 0 || !image || context.cancellation.load(std::memory_order_acquire))
+        return;
+    const auto &fault = context.mail_fault;
+    const auto site = fault.reason ? mail_named_site_locked(*image, fault.sites, fault.row) : 0;
+    context.mail_events.add(context.mail_event_sequence, image->id, MailEventKind::panic_notice, 0, 0, site, static_cast<uint8_t>(fault.reason));
 #endif
 }
 void mail_kick_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
@@ -1481,6 +1494,7 @@ bool load_mail_descriptors(OresSourceRootContextV1 &context) {
     program->contracts = atto_source_mail_contract_table_v1;
     program->schemas = atto_source_mail_schema_table_v1;
     program->arguments = static_cast<const AttoSourceMailArgumentsV1 *>(dlsym(RTLD_DEFAULT, "atto_source_mail_arguments_v1"));
+    program->code = static_cast<const AttoSourceMailCodeV1 *>(dlsym(RTLD_DEFAULT, "atto_source_mail_code_v1"));
 #endif
     if (!mail_admit_table(context, *program, oreslang_source_mail_actor_table_v1, oreslang_source_mail_actor_count_v1))
         return false;

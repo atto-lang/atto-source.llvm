@@ -15,7 +15,7 @@ export const option = (name, value) => {
   return at < 0 ? value : process.argv[at + 1];
 };
 export const root = resolve(import.meta.dirname, '..');
-const forProgram = { compiler: resolve(option('compiler')), emit: option('emit') };
+export const forProgram = { compiler: resolve(option('compiler')), emit: option('emit') };
 export const forImages = option('image-compiler') ? { compiler: resolve(option('image-compiler')), emit: option('image-emit') } : forProgram;
 export const clang = option('cc', 'clang');
 export const sanitize = option('sanitize', '0');

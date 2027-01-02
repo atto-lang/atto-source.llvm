@@ -538,7 +538,7 @@ private:
 };
 
 const AttoDeployTargetV1 Program::operations{load_entry,   retire_entry, epoch_entry, health_entry, tick_entry, issue_entry,
-                                             submit_entry, status_entry, nullptr,     reason_entry, "tenant",   nullptr};
+                                             submit_entry, status_entry, nullptr,     reason_entry, "tenant",   nullptr, nullptr};
 
 } // namespace
 

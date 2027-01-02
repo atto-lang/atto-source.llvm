@@ -301,6 +301,12 @@ impl Checker<'_> {
         };
         let mut value = self.hoist_numeric_continuations(value.value, code)?;
         let old = &scope[name];
+        if old.access == Access::Own
+            && !old.moved
+            && let Some(unused) = self.unfinished(ty)
+        {
+            return Err(error(format!("{unused} before {name} is set")));
+        }
         if matches!(ty, Ty::Array(_)) && old.access == Access::Own && !old.moved {
             // The right side may still read the old array.
             let new = self.bind(
