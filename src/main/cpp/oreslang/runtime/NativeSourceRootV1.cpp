@@ -3387,6 +3387,7 @@ void write_actor_events(const OresSourceRootContextV1 &context) {
 #if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
 #include "AttoSourceActorUpgradeV1.inc"
 #endif
+void expire_cleanup(OresSourceRootContextV1 &context);
 void retire(OresSourceRootContextV1 &context, bool success) {
     bool mail_failed = false;
     std::string failed_task;
@@ -3438,6 +3439,11 @@ void retire(OresSourceRootContextV1 &context, bool success) {
             }
         }
     }
+#if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
+    if (atto_schedule_active())
+        ores_native_actor_scheduler_control_limit(context.scheduler, now_ns() + cleanup_deadline_ns,
+            [](void *raw) { expire_cleanup(*static_cast<OresSourceRootContextV1 *>(raw)); }, &context);
+#endif
     oreslang_source_main_retire(&context);
     context.bytes.clear();
     context.network.retire_owner(0);
@@ -3678,19 +3684,7 @@ void wake(void *raw, size_t slot, OresNativeWakeTicket ticket, OresNativeWakeOut
 }
 // Cleanup of an ending process stops at a deadline or at a second signal. The
 // root and its tasks are then dropped where they are suspended.
-void limit_cleanup(OresSourceRootContextV1 &context, const sigset_t &signals, bool root_ended, uint64_t &deadline) {
-    if (context.cleanup_over.load(std::memory_order_acquire))
-        return;
-    const bool signalled = context.cancellation.load(std::memory_order_acquire) != 0;
-    if (!signalled && !root_ended)
-        return;
-    if (!deadline)
-        deadline = now_ns() + cleanup_deadline_ns;
-    const int again = stop_request(context, signals);
-    if (again && !signalled)
-        context.cancellation.store(again, std::memory_order_release);
-    if (!again && now_ns() < deadline)
-        return;
+void expire_cleanup(OresSourceRootContextV1 &context) {
     std::lock_guard<std::mutex> wake_lock(context.wake_mutex);
     context.cleanup_over.store(true, std::memory_order_release);
     if (context.ticket.slot_generation && context.unwinding.cleans())
@@ -3706,6 +3700,25 @@ void limit_cleanup(OresSourceRootContextV1 &context, const sigset_t &signals, bo
         if (actor.mail && actor.mail->forced && !actor.mail->ended)
             mail_kick_locked(context, actor); // its lane drops the frames
     }
+}
+void limit_cleanup(OresSourceRootContextV1 &context, const sigset_t &signals, bool root_ended, uint64_t &deadline) {
+    if (context.cleanup_over.load(std::memory_order_acquire))
+        return;
+    const bool signalled = context.cancellation.load(std::memory_order_acquire) != 0;
+    if (!signalled && !root_ended)
+        return;
+    if (!deadline)
+        deadline = now_ns() + cleanup_deadline_ns;
+    const int again = stop_request(context, signals);
+    if (again && !signalled)
+        context.cancellation.store(again, std::memory_order_release);
+#if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
+    if (atto_schedule_active() && !signalled && !again)
+        return; // see retire: this loop runs at any moment of the virtual clock
+#endif
+    if (!again && now_ns() < deadline)
+        return;
+    expire_cleanup(context);
 }
 int retained_cleanup(void *, size_t, OresNativeRetainedDataTicket) {
     // The trusted process root always retires its retained DATA in its own
