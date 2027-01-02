@@ -1,5 +1,6 @@
 //! General actor calls and the exported descriptor table read by the runtime
 //! (NativeSourceMailActorsV1.h).
+use super::actor_code::{ActorCode, Recorder};
 use super::actor_v2::{data, fill_layout, put32, put64, reloc_layout, LayoutData};
 use super::*;
 use crate::nominal_frontend::{CliOp, MailActorProgram, SupervisorSelection, SEND_ERROR_SCHEMA};
@@ -12,6 +13,7 @@ const CONTRACT: usize = 56;
 #[derive(Clone, Copy)]
 pub(super) struct MailImports<T> {
     spawn: T,
+    bounded_spawn: T,
     send: T,
     reserve: T,
     restarted: T,
@@ -41,6 +43,7 @@ impl MailImports<FuncId> {
         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
         Ok(Self {
             spawn: import("ores_source_mail_spawn", 6)?,
+            bounded_spawn: import("ores_source_mail_spawn_bounded", 7)?,
             send: import("ores_source_mail_send", 6)?,
             restarted: import("ores_source_mail_restarted", 1)?,
             commit: import("ores_source_mail_commit", 1)?,
@@ -83,6 +86,7 @@ impl MailImports<FuncId> {
         let mut r = |id| module.declare_func_in_func(id, &mut ctx.func);
         MailImports {
             spawn: r(self.spawn),
+            bounded_spawn: r(self.bounded_spawn),
             send: r(self.send),
             restarted: r(self.restarted),
             commit: r(self.commit),
@@ -198,7 +202,7 @@ impl Lower<'_, '_> {
     pub(super) fn mail_operation(&mut self, op: CliOp, args: Vec<Value>) -> Result<Value, String> {
         let runtime = self.imports.mail.ok_or("E_MAIL_ACTOR_RUNTIME")?;
         match op {
-            CliOp::MailSpawn(ordinal, selection, site) => {
+            CliOp::MailSpawn(ordinal, selection, site, capacity) => {
                 self.mail_site(site)?;
                 let access = self.value_access()?;
                 let ptr = if args.is_empty() {
@@ -212,7 +216,13 @@ impl Lower<'_, '_> {
                     self.builder,
                     i64::from(selection == SupervisorSelection::Workers),
                 );
-                Ok(self.http_out(runtime.spawn, vec![ordinal, ptr, count, access, workers]))
+                let mut values = vec![ordinal, ptr, count, access, workers];
+                if let Some(capacity) = capacity {
+                    values.push(constant(self.builder, i64::from(capacity)));
+                    Ok(self.http_out(runtime.bounded_spawn, values))
+                } else {
+                    Ok(self.http_out(runtime.spawn, values))
+                }
             }
             CliOp::MailSend(_, ordinal, schema, site) => {
                 self.mail_site(site)?;
@@ -336,6 +346,27 @@ pub(super) fn export(
         .declare_data(name, Linkage::Export, false, false)
         .map_err(|e| e.to_string())?;
     module.define_data(id, desc).map_err(|e| e.to_string())
+}
+
+/// AttoSourceMailCodeV1: what the code of each actor type is. Written last,
+/// because it covers everything else.
+pub(super) fn emit_code(
+    module: &mut IrModule,
+    recorder: &Recorder,
+    program: &Program,
+) -> Result<ActorCode, String> {
+    let actors = program.mail_actors.iter();
+    let names: Vec<_> = actors.map(|actor| actor.name.clone()).collect();
+    let code = recorder.finish(module.declarations(), &names)?;
+    let mut bytes = vec![0; 8];
+    put32(&mut bytes, 0, 1);
+    put32(&mut bytes, 4, names.len() as u32);
+    bytes.extend(code.main);
+    bytes.extend(code.actors.iter().flat_map(|(_, digest)| digest));
+    let mut table = DataDescription::new();
+    table.define(bytes.into_boxed_slice());
+    export(module, "atto_source_mail_code_v1", &mut table)?;
+    Ok(code)
 }
 
 /// AttoSourceMailArgumentsV1: one text.

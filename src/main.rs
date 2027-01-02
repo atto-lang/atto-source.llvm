@@ -152,6 +152,13 @@ impl<'a> FunctionEmitter<'a> {
         })
     }
 
+    /// An actor's code is only in its own functions, named `Actor.function`,
+    /// and no other function can have such a name.
+    fn in_actor(&self) -> bool {
+        self.func.name.split_once('.')
+            .is_some_and(|(owner, _)| self.program.actors.iter().any(|a| a.name == owner))
+    }
+
     // Audit every statement in lexical/branch bodies. Unknown IR is
     // conservatively memory-backed; the existing emitter still rejects it.
     fn scan_parameter_writes(body: &[TStmt], direct: &mut [bool]) {
@@ -401,7 +408,12 @@ impl<'a> FunctionEmitter<'a> {
                     Ok(format!("%{tmp}"))
                 }
             }
-            TExpr::Spawn(actor_type) => {
+            // The runtime refuses a spawn or send once `main` has finished, even
+            // from a turn that is still running, so these would depend on timing.
+            TExpr::Spawn(..) | TExpr::Send { .. } if self.in_actor() => {
+                Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor that starts actors or sends messages".into())
+            }
+            TExpr::Spawn(actor_type, _) => {
                 if self.program.actors.is_empty() {
                     return Err("E_UNSUPPORTED_NATIVE_ACTOR: no actor table".into());
                 }
@@ -1390,6 +1402,12 @@ fn admit_ir_impl(
     if !native_actor_mode && (!typed.imports.is_empty() || !typed.globals.is_empty()) {
         return Err("E_UNSUPPORTED_NATIVE_RUNTIME: standalone I/O and actor state require actor runtime".into());
     }
+    // This compiler lowers starting values itself, for one shape of actor
+    // (src/actor_init.rs). Without this check, other actors would compile
+    // to a program that never runs on_start.
+    if typed.actors.iter().any(|a| a.start.is_some()) {
+        return Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start outside the integer startup profile".into());
+    }
     for import in &typed.imports {
         if !native_actor_mode || !matches!(import,
             Import::ActorSpawn | Import::ActorSend | Import::PrintI64 |
@@ -1878,6 +1896,17 @@ fn cli() -> Result<(), String> {
         }
     }
 
+    // What the code of each actor type is, for `atto deploy changed`.
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--print-actor-code-v1") {
+        let [_, src] = args.as_slice() else {
+            return Err("E_ARGS: --print-actor-code-v1 source.atto".into());
+        };
+        let program = nominal_frontend::parse_file(std::path::Path::new(src))?;
+        print!("{}", nominal_native::actor_code(&program)?);
+        return Ok(());
+    }
+
     // The same program for atto-debugger: spawns and sends name their statement.
     #[cfg(atto_nominal_graph)]
     if args.first().is_some_and(|a| a == "--emit-debug-nominal-object-v1") {
@@ -2116,6 +2145,43 @@ mod tests {
                 }
                 assert!(compile_ir(&source.replace(".add(41)", ".one()")).unwrap_err().contains("E_PRIVATE"));
             }
+        }
+    }
+
+    #[test]
+    fn only_main_and_its_functions_may_start_and_message_actors() {
+        let program = |turn: &str| format!("define actor Child as
+              receive(ActorMail<int> mail): void {{ stdio.println(mail.value); return; }}
+            end
+            define actor Parent as
+              fnc help(): int {{ {turn} return 0; }}
+              receive(ActorMail<int> mail): void {{ self.help(); return; }}
+            end
+            fnc start(): int {{ val p = spawn Parent(); p.send(1); return 0; }}
+            pub fnc main(): int {{ return start(); }}");
+        assert!(compile_ir(&program("")).unwrap().contains("call i32 @atto_actor_send("));
+        for turn in ["val c = spawn Child();", "val c = spawn Child(); c.send(1);"] {
+            let error = compile_ir(&program(turn)).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor that"), "{error}");
+        }
+    }
+
+    #[test]
+    fn on_start_outside_the_startup_profile_is_refused_not_skipped() {
+        let program = |init: &str, take: &str, with: &str| format!("define actor First as
+              receive(ActorMail<int> mail): void {{ return; }}
+            end
+            define actor Worker as
+              {init}
+              state {{ let int count; }}
+              on_start(): void {{ {take} self.handle_state(critical-write |s| -> {{ s.count = 7; }}); return; }}
+              receive(ActorMail<int> mail): void {{ stdio.println(self.handle_state(critical-read |s| -> s.count)); return; }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(){with}; w.send(1); return 0; }}");
+        for source in [program("", "", ""),
+            program("init { int seed; }", "const data = self.take_init();", " with { init { seed = 1; } }")] {
+            let error = compile_ir(&source).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start"), "{error}");
         }
     }
 
@@ -2389,7 +2455,7 @@ mod incoming_scalar_ssa_tests {
 
     #[test]
     fn conditional_write_retains_slot_and_caller_value() {
-        let source = "fnc bump(int mut n): int { if n > 0 then n = n + 2; fi return n; } pub fnc main(): int { val int n = 20; return bump(n) + n; }";
+        let source = "fnc bump(int mut n): int { if n > 0 then set n <- n + 2; fi return n; } pub fnc main(): int { val int n = 20; return bump(n) + n; }";
         let ir = compile_ir(source).expect("legacy writable copied scalar");
         assert!(ir.contains("%local0 = alloca i64"), "{ir}");
         assert!(ir.contains("store i64 %arg0, ptr %local0"), "{ir}");
@@ -2398,7 +2464,7 @@ mod incoming_scalar_ssa_tests {
 
     #[test]
     fn fixed_parameter_assignment_still_rejected() {
-        let source = "fnc bump(int n): int { n = n + 2; return n; } pub fnc main(): int { return bump(40); }";
+        let source = "fnc bump(int n): int { set n <- n + 2; return n; } pub fnc main(): int { return bump(40); }";
         assert!(compile_ir(source).is_err());
     }
 }

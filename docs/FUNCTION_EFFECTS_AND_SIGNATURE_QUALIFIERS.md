@@ -23,6 +23,31 @@
   and nested-continuation ownership property. Do not lower a critical method
   to an OS mutex held across suspension.
 
+### Update, 2027-01-01: `pure fnc` in the native compiler
+
+`oreslang-llvmc` now accepts `pure` on free functions and checks the body
+(`check_effects` in `Parser.cpp`, diagnostic `E_PURE`):
+
+- It may call only other `pure` functions.
+- It may declare, reassign and loop over its own scalar locals. Writing a
+  field, an array or a borrowed object is refused, and so is I/O.
+- It may trap or fail to terminate. Purity promises neither success nor an end.
+- A value conditional may call it. Undeclared functions that the compiler
+  proves pure by itself are still accepted there, as before.
+
+Not supported yet, even where the spec allows it:
+
+- `pure` on methods, and `pure` together with `using`.
+- Calling a method or an extension method.
+- A `pure` function that returns nothing.
+- `throw!`.
+- Building an object inside a branch, with an argument that calls a function,
+  or with a constructor that does more than fill in fields.
+- Writing to an object or array that the function itself created.
+
+Functions in the standard library are not marked `pure` yet, so a `pure`
+function cannot call them.
+
 ## Selected proposed surface syntax
 
 ```oreslang
@@ -65,8 +90,8 @@ critical fnc update(): int
 }
 ```
 
-**All examples using `using`, `requires`, `pure`, or `critical`
-above are target syntax, not assertions that either compiler accepts them.**
+**Except for `pure fnc` in the native compiler (see the update above), all
+examples using `using`, `requires`, `pure`, or `critical` above are target syntax, not assertions that either compiler accepts them.**
 `using` and `requires` should be contextual *signature* keywords where
 unambiguous; preserve `with` as an independent existing construct.
 `pure` follows the existing draft PURE.md requirement to become globally

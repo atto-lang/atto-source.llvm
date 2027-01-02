@@ -1,13 +1,14 @@
 name: Native scalar mask compiled guest qualification
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'frontend/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/native_scalar_mask_guest.mjs'
-      - '.github/workflows/native-scalar-mask-guests.yml'
+      - tests/native_scalar_mask_guest.mjs
+      - .github/workflows/native-scalar-mask-guests.yml
+  schedule:
+    - cron: 0 3 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -22,11 +23,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Exact head and actual native guest execution
         env:
-          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"

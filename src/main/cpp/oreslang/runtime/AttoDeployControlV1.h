@@ -59,6 +59,19 @@ typedef struct AttoDeployDrainReportV1 {
     uint64_t messages_lost;      /* the same: accepted, but only the code before could read them */
 } AttoDeployDrainReportV1;
 
+/* What came of running a new version on copies of live messages. Each comparison
+ * counts once, under the first of these that holds. */
+typedef struct AttoDeployComparisonV1 {
+    uint64_t wanted;   /* how many receives to compare; over when all counts but left_out add up to it */
+    uint64_t same;     /* the same state and messages, or both failed */
+    uint64_t state;    /* the same messages, another state */
+    uint64_t messages; /* other messages */
+    uint64_t failed;   /* only the new version failed */
+    uint64_t repaired; /* only the running version failed */
+    uint64_t left_out; /* chosen, but it could not be compared, such as one that waits */
+    const char* field; /* the field that differed first, or empty. Valid until the next call */
+} AttoDeployComparisonV1;
+
 /* Actors of another runtime. An entry means what the cohort function of the same
  * name means, and a runtime that cannot do something returns its error there.
  * An image pointer is the target's own handle: the endpoint only passes it on
@@ -88,6 +101,12 @@ typedef struct AttoDeployTargetV1 {
     const char* member_kind;
     /* NULL: the members have no such drain. */
     void (*drain)(void* target, AttoDeployDrainReportV1* out);
+    /* The digest that the compiler gave the code of this actor type in the stable
+     * version, or in the candidate. NULL: not known. The entry itself may be NULL. */
+    const uint8_t* (*code)(void* target, int candidate);
+    /* The latest comparison of this candidate (ATTO_DEPLOY_OP_COMPARE). 0: there is
+     * none. NULL: the members cannot do that. */
+    int (*comparison)(void* target, AttoDeployComparisonV1* out);
 } AttoDeployTargetV1;
 
 /* Like add_cohort_v1. An actor type may also contain dots here. The target must
@@ -95,6 +114,10 @@ typedef struct AttoDeployTargetV1 {
 AttoDeployStatusV1 atto_deploy_control_add_target_v1(
     AttoDeployControlV1* control, const char* name, const char* actor_type,
     const AttoDeployTargetV1* operations, void* target);
+
+/* The digest that the compiler gave the code outside the actors. `inspect` then
+ * shows it as `main_code`. */
+void atto_deploy_control_main_code_v1(AttoDeployControlV1* control, const uint8_t sha256[32]);
 
 /* What "healthy" means for this cohort during an automatic canary, beyond
  * messages that fail: see AttoCanaryPolicyV1.healthy. It must be quick and must

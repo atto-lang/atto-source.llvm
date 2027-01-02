@@ -41,10 +41,14 @@ pub enum Import {
     ActorSpawn,
     /// `actor_send(ref: i32, value: i64)`: enqueue one message
     ActorSend,
+    /// `actor_init_put(value: i64, index: i32)`: a starting value for the next spawn
+    ActorInitPut,
+    /// `actor_init_get(index: i32) -> i64`: a starting value of this actor
+    ActorInitGet,
 }
 
 impl Import {
-    pub const ALL: [Import; 7] = [
+    pub const ALL: [Import; 9] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
@@ -52,6 +56,8 @@ impl Import {
         Import::PrintF64,
         Import::ActorSpawn,
         Import::ActorSend,
+        Import::ActorInitPut,
+        Import::ActorInitGet,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -62,6 +68,8 @@ impl Import {
             Import::PrintF64 => "print_f64",
             Import::ActorSpawn => "actor_spawn",
             Import::ActorSend => "actor_send",
+            Import::ActorInitPut => "actor_init_put",
+            Import::ActorInitGet => "actor_init_get",
         }
     }
 }
@@ -160,8 +168,9 @@ pub enum TExpr {
     GlobalGet(u32),
     /// bump-allocate a zeroed object of `n` bytes; panics when the heap is full
     Alloc(u32),
-    /// start an actor of the given type
-    Spawn(u32),
+    /// start an actor of the given type with these `(index, value)` starting
+    /// values. They are evaluated in this order, which is the source's.
+    Spawn(u32, Vec<(u32, TE)>),
     /// enqueue `value` (int, or bool widened to i64) on an actor's mailbox
     Send {
         target: Box<TE>,
@@ -275,6 +284,17 @@ pub struct TActor {
     pub inits: Vec<(u32, TE)>,
     /// Function index of `receive(value: i64, sequence: i64)`.
     pub receive: Option<u32>,
+    pub start: Option<TStart>,
+}
+
+/// `on_start`: runs once, after `inits` and before the first message. It only
+/// reads its starting values and sets state, so a host that keeps the state of
+/// a failed actor does not run it again.
+#[derive(Clone, Copy, Debug)]
+pub struct TStart {
+    /// Function index. It takes the starting values, in declaration order.
+    pub func: u32,
+    pub values: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -338,7 +358,10 @@ struct ActorInfo {
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     receive_idx: Option<u32>,
+    start_idx: Option<u32>,
     payload: Type,
+    /// Names of the starting values.
+    values: Vec<String>,
 }
 
 /// Program-wide declaration tables shared by every body check.
@@ -387,6 +410,10 @@ struct Local {
     /// the state loan of a `handle_state` guard; it has no slot and is no value
     state: bool,
 }
+
+/// What a name with a payload in `Local::mail` stands for: the starting values
+/// in `on_start`, which are no message, have the payload `void`.
+const START_VALUES: Option<Type> = Some(Type::Void);
 
 struct FnCx<'a> {
     g: &'a Globals<'a>,
@@ -1124,6 +1151,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_prov
             ));
         }
         let receive_idx = a.receive.as_ref().map(|_| take());
+        let start_idx = a.start.as_ref().map(|_| take());
         for m in &mut methods {
             m.idx = take();
         }
@@ -1169,7 +1197,9 @@ fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_prov
             fields,
             methods,
             receive_idx,
+            start_idx,
             payload,
+            values: a.start.as_ref().map_or(Vec::new(), |s| s.values.clone()),
         });
     }
     let total = next as usize;
@@ -1538,6 +1568,23 @@ fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_prov
                 body: body.0,
             });
         }
+        if let (Some(s), Some(sidx)) = (&a.start, info.start_idx) {
+            let label = format!("{}.on_start", a.name);
+            let named = vec![("$start", Type::Int, false); s.values.len()];
+            let (body, locals) = body_check(&g, owner, None, &named, s.data.as_deref().map(|d| (d, Type::Void)),
+                Type::Void, &s.body, &label, s.pos, &mut imports, &mut data)?;
+            StartCheck { actor: info, pos: s.pos }.run(&body)?;
+            if !s.values.is_empty() {
+                imports.push(Import::ActorInitGet);
+            }
+            funcs[sidx as usize] = Some(TFunc {
+                name: label,
+                params: vec![Type::Int; s.values.len()],
+                ret: Type::Void,
+                locals,
+                body,
+            });
+        }
         for (m, mi) in a.methods.iter().zip(&info.methods) {
             for (q, t) in m.params.iter().zip(&mi.params).map(|(q, t)| (q, *t)).chain(std::iter::once((
                 &Param {
@@ -1572,6 +1619,8 @@ fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_prov
             name: a.name.clone(),
             inits,
             receive: info.receive_idx,
+            start: a.start.as_ref().zip(info.start_idx)
+                .map(|(s, func)| TStart { func, values: s.values.len() as u32 }),
         });
     }
 
@@ -1667,12 +1716,13 @@ fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &[EnumDecl
     }
 }
 
-/// Actors are isolated from sibling classes, enums and other actors.
+/// Actors are isolated from sibling classes and enums. An actor may name a
+/// sibling actor, as in the Java reference: starting and messaging one shares
+/// no state.
 fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     match t {
         Type::Class(i) => Err(isolation(pos, actor, "sibling class", &g.classes[i as usize].name)),
         Type::Enum(i) => Err(isolation(pos, actor, "sibling enum", &g.enums[i as usize].name)),
-        Type::ActorRef(i) => Err(isolation(pos, actor, "actor", &g.actors[i as usize].name)),
         _ => Ok(()),
     }
 }
@@ -1786,6 +1836,134 @@ fn returns(body: &[TStmt]) -> bool {
     })
 }
 
+/// Checks a typed `on_start`: it only computes and sets fields, and on every way
+/// out each field declared without a value has one.
+struct StartCheck<'a> {
+    actor: &'a ActorInfo,
+    pos: Pos,
+}
+
+impl StartCheck<'_> {
+    fn run(&self, body: &[TStmt]) -> R<()> {
+        let mut set = BTreeSet::new();
+        if self.stmts(body, &mut set)? {
+            self.finished(&set)?;
+        }
+        Ok(())
+    }
+
+    fn field(&self, slot: u32) -> &FieldInfo {
+        self.actor.fields.iter().find(|f| f.slot == slot).expect("a state slot of this actor")
+    }
+
+    fn finished(&self, set: &BTreeSet<u32>) -> R<()> {
+        match self.actor.fields.iter().find(|f| f.mode == FieldMode::ActorStart && !set.contains(&f.slot)) {
+            Some(f) => Err(Diagnostic::new(self.pos, "E_UNINITIALIZED",
+                format!("on_start of actor '{}' must set the field '{}' on every path", self.actor.name, f.name))),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether control can reach the end. `set` then holds the fields that
+    /// certainly have a value there.
+    fn stmts(&self, body: &[TStmt], set: &mut BTreeSet<u32>) -> R<bool> {
+        for s in body {
+            let goes_on = match s {
+                TStmt::GlobalSet(slot, value) => {
+                    self.expr(value, set)?;
+                    let f = self.field(*slot);
+                    if f.mode != FieldMode::ActorStart {
+                        return Err(Diagnostic::new(self.pos, "E_UNSUPPORTED",
+                            format!("on_start sets '{0}', which already has a first value; declare it without one: let {1} {0};",
+                                f.name, if f.ty == Type::Bool { "bool" } else { "int" })));
+                    }
+                    set.insert(*slot);
+                    true
+                }
+                TStmt::Expr(TE { e: TExpr::InlineTask { body, value }, .. }) => {
+                    let goes_on = self.stmts(body, set)?;
+                    if let Some(v) = value {
+                        self.expr(v, set)?;
+                    }
+                    goes_on
+                }
+                TStmt::Set(_, e) | TStmt::Expr(e) => {
+                    self.expr(e, set)?;
+                    true
+                }
+                TStmt::Block(b) => self.stmts(b, set)?,
+                TStmt::If(arms, other) => {
+                    let mut ends: Vec<BTreeSet<u32>> = Vec::new();
+                    for (cond, b) in arms {
+                        self.expr(cond, set)?;
+                        let mut end = set.clone();
+                        if self.stmts(b, &mut end)? {
+                            ends.push(end);
+                        }
+                    }
+                    let mut end = set.clone();
+                    if self.stmts(other.as_deref().unwrap_or(&[]), &mut end)? {
+                        ends.push(end);
+                    }
+                    let goes_on = !ends.is_empty();
+                    if let Some(first) = ends.pop() {
+                        *set = ends.iter().fold(first, |all, e| &all & e);
+                    }
+                    goes_on
+                }
+                // What a loop sets does not count: it may not run at all.
+                TStmt::Loop { cond, body, update } => {
+                    if let Some(c) = cond {
+                        self.expr(c, set)?;
+                    }
+                    let mut inside = set.clone();
+                    self.stmts(body, &mut inside)?;
+                    self.stmts(update, &mut set.clone())?;
+                    true
+                }
+                TStmt::Return(None) => {
+                    self.finished(set)?;
+                    false
+                }
+                TStmt::Break | TStmt::Continue | TStmt::Unreachable => false,
+                _ => return Err(self.only_state()),
+            };
+            if !goes_on {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn only_state(&self) -> Diagnostic {
+        Diagnostic::new(self.pos, "E_UNSUPPORTED",
+            format!("on_start of actor '{}' may only compute values and set fields yet: no calls, output, send or spawn", self.actor.name))
+    }
+
+    fn expr(&self, e: &TE, set: &BTreeSet<u32>) -> R<()> {
+        let effect = any_in(e, &|n| !matches!(n.e,
+            TExpr::I64(_) | TExpr::Bool(_) | TExpr::Local(_) | TExpr::GlobalGet(_) | TExpr::Neg(_) | TExpr::Not(_)
+            | TExpr::Bin(..) | TExpr::Xor(..) | TExpr::Ternary(..) | TExpr::InlineTask { .. }));
+        let writes = any_in(e, &|n| matches!(&n.e, TExpr::InlineTask { body, .. } if !body.is_empty()));
+        if effect || writes {
+            return Err(self.only_state());
+        }
+        let early = std::cell::Cell::new(None);
+        any_in(e, &|n| match n.e {
+            TExpr::GlobalGet(slot) if self.field(slot).mode == FieldMode::ActorStart && !set.contains(&slot) => {
+                early.set(Some(slot));
+                true
+            }
+            _ => false,
+        });
+        match early.get() {
+            Some(slot) => Err(Diagnostic::new(self.pos, "E_UNINITIALIZED",
+                format!("on_start of actor '{}' reads the field '{}' before it has a value", self.actor.name, self.field(slot).name))),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Whether any expression node in `body` satisfies `f`.
 fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
     body.iter().any(|s| match s {
@@ -1822,6 +2000,7 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::Print { value, .. } | TExpr::PrintStrVal { value, .. } => any_in(value, f),
         TExpr::FieldGet { obj, .. } | TExpr::PrintObj { obj, .. } => any_in(obj, f),
         TExpr::Send { target, value } => any_in(target, f) || any_in(value, f),
+        TExpr::Spawn(_, values) => values.iter().any(|(_, v)| any_in(v, f)),
         _ => false,
     }
 }
@@ -2891,7 +3070,7 @@ impl<'a> FnCx<'a> {
         }
         let f = self.state_field(field, pos)?;
         let (global, ty, mode) = (f.slot, f.ty, f.mode);
-        if mode != FieldMode::ActorState {
+        if !matches!(mode, FieldMode::ActorState | FieldMode::ActorStart) {
             return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                 format!("actor field '{field}' is not declared with 'let' and cannot be reassigned")));
         }
@@ -3599,6 +3778,10 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_ESCAPE",
                         format!("the state loan '{name}' cannot be copied, captured or returned; read {name}.field")))
                 }
+                Some(l) if l.mail == START_VALUES => {
+                    return Err(Diagnostic::new(pos, "E_INIT_TAKE",
+                        format!("the starting values '{name}' as a value; read {name}.field")))
+                }
                 Some(l) if l.mail.is_some() => {
                     return Err(Diagnostic::new(
                         pos,
@@ -3683,14 +3866,7 @@ impl<'a> FnCx<'a> {
                 })
             }
             ExprKind::New(class, args) => self.new_object(class, args, pos)?,
-            ExprKind::Spawn(actor) => {
-                if let Some(me) = self.actor_name() {
-                    return Err(Diagnostic::new(
-                        pos,
-                        "E_UNSUPPORTED",
-                        format!("spawning from inside actor '{me}' is not supported by the browser compiler yet"),
-                    ));
-                }
+            ExprKind::Spawn(actor, values) => {
                 if matches!(self.owner, Owner::FieldInit { .. }) {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "spawn in a field initializer"));
                 }
@@ -3704,9 +3880,10 @@ impl<'a> FnCx<'a> {
                     }
                     None => return Err(Diagnostic::new(pos, "E_UNBOUND", format!("unknown actor '{actor}'"))),
                 };
+                let values = self.start_values(a, values, pos)?;
                 self.imports.push(Import::ActorSpawn);
                 TE {
-                    e: TExpr::Spawn(a),
+                    e: TExpr::Spawn(a, values),
                     ty: Type::ActorRef(a),
                 }
             }
@@ -3919,7 +4096,7 @@ impl<'a> FnCx<'a> {
     fn guard_admits(&self, e: &Expr) -> R<()> {
         let (code, what) = match &e.kind {
             ExprKind::HandleState { .. } => ("E_BORROW", "a nested handle_state"),
-            ExprKind::Spawn(_) => ("E_BORROW", "spawn"),
+            ExprKind::Spawn(..) => ("E_BORROW", "spawn"),
             ExprKind::MethodCall(base, ..) if matches!(base.kind, ExprKind::SelfRef) =>
                 ("E_BORROW", "a call to the actor's own methods"),
             ExprKind::Call(name, _) if matches!(name.as_str(), "And" | "Or" | "Xor") => return Ok(()),
@@ -3930,6 +4107,31 @@ impl<'a> FnCx<'a> {
             _ => return Ok(()),
         };
         Err(Diagnostic::new(e.pos, code, format!("{what} is not allowed inside handle_state; do it before or after the guard")))
+    }
+
+    /// The values of `spawn A() with { init { ... } }`, in source order.
+    fn start_values(&mut self, a: u32, given: &[StartValue], pos: Pos) -> R<Vec<(u32, TE)>> {
+        let g = self.g;
+        let actor = &g.actors[a as usize];
+        let mut values = Vec::new();
+        for v in given {
+            let index = actor.values.iter().position(|n| *n == v.name).ok_or_else(|| Diagnostic::new(
+                v.pos, "E_INIT_UNKNOWN", format!("init of actor '{}' declares no '{}'", actor.name, v.name)))?;
+            let value = self.value(&v.value)?;
+            if value.ty != Type::Int {
+                return Err(Diagnostic::new(v.value.pos, "E_INIT_TYPE",
+                    format!("the starting value '{}' is an int, not {}", v.name, self.tn(value.ty))));
+            }
+            values.push((index as u32, value));
+        }
+        if let Some(missing) = actor.values.iter().find(|n| !given.iter().any(|v| v.name == **n)) {
+            return Err(Diagnostic::new(pos, "E_INIT_MISSING",
+                format!("spawn {}() needs the starting value '{missing}': spawn {}() with {{ init {{ {missing} = ...; }} }}", actor.name, actor.name)));
+        }
+        if !values.is_empty() {
+            self.imports.push(Import::ActorInitPut);
+        }
+        Ok(values)
     }
 
     /// Field `name` of the actor being checked.
@@ -3946,6 +4148,13 @@ impl<'a> FnCx<'a> {
                 if l.state {
                     let f = self.state_field(name, pos)?;
                     return Ok(TE { e: TExpr::GlobalGet(f.slot), ty: f.ty });
+                }
+                if l.mail == START_VALUES {
+                    let Owner::Actor { a } = self.owner else { unreachable!("starting values exist only in an actor") };
+                    let actor = &self.g.actors[a as usize];
+                    let index = actor.values.iter().position(|v| v == name).ok_or_else(|| Diagnostic::new(
+                        pos, "E_INIT_UNKNOWN", format!("init of actor '{}' declares no '{name}'", actor.name)))?;
+                    return Ok(TE { e: TExpr::Local(index as u32), ty: Type::Int });
                 }
                 if let Some(payload) = l.mail {
                     return match name {
@@ -4117,6 +4326,14 @@ impl<'a> FnCx<'a> {
                 }
                 Owner::Actor { a } => {
                     let actor = &self.g.actors[a as usize];
+                    if name == "take_init" {
+                        return Err(Diagnostic::new(pos, "E_INIT_TAKE",
+                            "only the first statement of on_start can take the starting values: const data = self.take_init();"));
+                    }
+                    if name == "on_start" {
+                        return Err(Diagnostic::new(pos, "E_ACTOR",
+                            "on_start runs only when the actor starts; it cannot be called"));
+                    }
                     if name == "receive" {
                         return Err(Diagnostic::new(
                             pos,

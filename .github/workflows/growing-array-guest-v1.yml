@@ -1,10 +1,24 @@
 name: LLVM bounded growable Array guests
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  pull_request:
-    paths: ['src/**','frontend/**','Cargo.toml','Cargo.lock','tests/growing-array*','.github/workflows/growing-array-guest-v1.yml']
   push:
-    branches: [main]
-    paths: ['src/**','frontend/**','Cargo.toml','Cargo.lock','tests/growing-array*','.github/workflows/growing-array-guest-v1.yml']
+    branches:
+      - main
+    paths:
+      - tests/growing-array*
+      - .github/workflows/growing-array-guest-v1.yml
+      - tests/growing-array-ir-state.mjs
+      - tests/growing-array-native-corpus-v1.mjs
+  pull_request:
+    paths:
+      - tests/growing-array*
+      - .github/workflows/growing-array-guest-v1.yml
+      - tests/growing-array-ir-state.mjs
+      - tests/growing-array-native-corpus-v1.mjs
+  schedule:
+    - cron: 42 1 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

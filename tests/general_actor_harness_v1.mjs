@@ -15,7 +15,7 @@ export const option = (name, value) => {
   return at < 0 ? value : process.argv[at + 1];
 };
 export const root = resolve(import.meta.dirname, '..');
-const forProgram = { compiler: resolve(option('compiler')), emit: option('emit') };
+export const forProgram = { compiler: resolve(option('compiler')), emit: option('emit') };
 export const forImages = option('image-compiler') ? { compiler: resolve(option('image-compiler')), emit: option('image-emit') } : forProgram;
 export const clang = option('cc', 'clang');
 export const sanitize = option('sanitize', '0');
@@ -50,7 +50,7 @@ export async function image(name, source, edit) {
 }
 export async function program(name, source, edit) {
   await run('bash', [join(root, 'scripts/build-native-source-cli.sh'), await compile(name, source, forProgram, edit), join(work, name)],
-    { env: { ...process.env, ATTO_ACTOR_UPGRADE: '1', SANITIZE: sanitize, ATTO_RUNTIME_OBJECTS: process.env.ATTO_RUNTIME_OBJECTS ?? join(work, 'runtime') } });
+    { env: { ...process.env, ATTO_ACTOR_UPGRADE: '1', ATTO_ACTOR_BOUNDARY: '1', SANITIZE: sanitize, ATTO_RUNTIME_OBJECTS: process.env.ATTO_RUNTIME_OBJECTS ?? join(work, 'runtime') } });
   return join(work, name, 'native-cli');
 }
 

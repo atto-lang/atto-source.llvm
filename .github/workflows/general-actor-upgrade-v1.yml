@@ -1,4 +1,5 @@
 name: General actor hot upgrade v1
+# Runs nightly, and on a change to its own files.
 on:
   pull_request:
     paths:
@@ -8,9 +9,15 @@ on:
       - frontend/nominal_shared/**
       - scripts/build-native-source-cli.sh
       - scripts/build-actor-image.sh
+      - tests/actor_boundary_v1_test.cpp
+      - tests/actor_boundary_v1.mjs
+      - tests/fixtures/actor-boundary-v1/**
       - tests/general_actor_harness_v1.mjs
       - tests/general_actor_upgrade_v1.mjs
+      - tests/general_actor_upgrade_trial_v1.mjs
       - tests/general_actor_upgrade_rules_v1.mjs
+      - tests/atto_deploy_general_actors_v1.mjs
+      - tests/atto_deploy_release_v1.mjs
       - tests/fixtures/general-actor-upgrade-v1/**
       - tests/schedule_control_v1.mjs
       - tests/fixtures/schedule-control-v1/**
@@ -23,13 +30,20 @@ on:
       - tests/actor_events_v1.mjs
       - tests/actor_events_upgrade_v1.mjs
       - tests/fixtures/actor-events-v1/**
+      - tests/actor_retirement_v1.mjs
+      - tests/fixtures/actor-retirement-v1/**
       - tests/saved_actor_v1_test.cpp
       - tests/saved_actor_host_v1_test.cpp
       - tests/saved_actor_host_v1.mjs
       - tests/fixtures/saved-actors-v1/**
       - .github/workflows/general-actor-upgrade-v1.yml
+  schedule:
+    - cron: 51 4 * * *
+  workflow_dispatch:
 permissions:
   contents: read
+env:
+  ATTO_ACTOR_BOUNDARY: "1" # stop at what the shared supervisor state machines do not allow
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
   group: general-actor-upgrade-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
@@ -60,6 +74,23 @@ jobs:
           sudo apt-get install -y clang libsqlite3-dev
           cargo build --release --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Check the check of the supervisor state machines
+        if: matrix.sanitize == '0'
+        run: |
+          set -euo pipefail
+          cargo run --release --locked --manifest-path _common/tools/supervisor-boundary/Cargo.toml -- \
+            --c _common/contracts/v1/supervisor-boundary/boundary-machine-v1.tsv | diff - src/main/cpp/oreslang/runtime/AttoSupervisorBoundaryV1.h
+          clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -I src/main/cpp \
+            tests/actor_boundary_v1_test.cpp -o "$RUNNER_TEMP/actor-boundary-v1-test"
+          "$RUNNER_TEMP/actor-boundary-v1-test"
+      - name: Fail and stop while new code waits, and stop during a start
+        run: |
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/actor_boundary_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Go back to the code and state from before an upgrade
+        run: |
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_trial_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Compare waiting actors with the shared rules
         run: |
@@ -93,3 +124,56 @@ jobs:
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
           node tests/actor_events_upgrade_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Release what ended actors held
+        run: |
+          node tests/actor_retirement_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitize: ["0", "1"]
+    env:
+      DEPLOY_COMMIT: aa3af2cc7cab3902e10904391ce449fa404eb529
+      # Also builds images for processes of this compiler, and says who sends what.
+      CRANELIFT_COMMIT: 46da201a7ca0887798f8e765f659d308339c1fb5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-deploy.rs
+          ref: ${{ env.DEPLOY_COMMIT }}
+          path: _deploy
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-source.cranelift
+          ref: ${{ env.CRANELIFT_COMMIT }}
+          path: _cranelift
+          persist-credentials: false
+      - name: Build both compilers and atto-deploy
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y clang libsqlite3-dev
+          cargo build --locked --workspace --manifest-path _deploy/Cargo.toml --target-dir "$RUNNER_TEMP/deploy"
+          cargo build --release --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
+          cargo build --locked --manifest-path _cranelift/Cargo.toml --bin attoc-cranelift
+      - name: Deploy to live actors with atto-deploy
+        run: |
+          node tests/atto_deploy_general_actors_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler nominal-compiler/target/release/atto-llvm --carriers 1,4 --rounds 1 --sanitize ${{ matrix.sanitize }}
+      - name: Deploy an image of the other compiler
+        run: |
+          node tests/atto_deploy_general_actors_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler nominal-compiler/target/release/atto-llvm \
+            --image-compiler _cranelift/target/debug/attoc-cranelift --image-emit emit-hosted-nominal-object-v1 \
+            --carriers 1 --rounds 1 --only "new source changes" --sanitize ${{ matrix.sanitize }}
+      - name: Release a new version of a whole program
+        run: |
+          node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler _cranelift/target/debug/attoc-cranelift --emit emit-hosted-nominal-object-v1 --sanitize ${{ matrix.sanitize }}

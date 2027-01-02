@@ -17,6 +17,8 @@ class DeployType {
     AttoDeployDrainPolicyV1 drain_ = ATTO_DEPLOY_DRAIN_DEFAULT; // for the actors that this deploy moves
     MailLosses before_; // what was lost before the last stage
     std::string arguments_; // the last answer of arguments()
+    std::string reason_;    // why the last request was refused
+    std::string field_;     // the last answer of comparison()
     ActorCanaries canary_;
     AttoDeployReceiptsV1 receipts_{};
 
@@ -100,6 +102,8 @@ class DeployType {
             RolloutMoves moves;
             if (const auto status = route(*stable_, *candidate_, request.candidate_bps, &moves); status != ATTO_DEPLOY_OK)
                 return status;
+            if (request.candidate_bps)
+                stop_comparing();
             routing.moved_to_candidate = moves.to_candidate;
             routing.moved_to_stable = moves.to_stable;
         }
@@ -130,7 +134,27 @@ class DeployType {
                 return status;
         return settled();
     }
+    AttoDeployStatusV1 refuse(AttoDeployStatusV1 status, std::string why) {
+        reason_ = std::move(why);
+        return status;
+    }
+    // Every actor is still on the stable version, so what is compared with is
+    // what all of them run.
+    AttoDeployStatusV1 compare(const AttoDeployRequestV1 &request) {
+        if (request.expected_epoch != epoch_)
+            return ATTO_DEPLOY_STALE_EPOCH;
+        if (!candidate_)
+            return ATTO_DEPLOY_NO_CANDIDATE;
+        if (share_)
+            return refuse(ATTO_DEPLOY_BUSY, "actors run the new version already");
+        std::string why;
+        const auto status = mail_compare_start(context_, type_, *stable_, candidate_, request.compare_receives, request.compare_every, why);
+        return status == ATTO_UPGRADE_OK ? ATTO_DEPLOY_OK : refuse(deployed(status), std::move(why));
+    }
+    // Once actors move to the new version there is nothing left to compare.
+    void stop_comparing() { (void)mail_compare_stop(context_, type_); }
     AttoDeployStatusV1 settled() {
+        stop_comparing();
         candidate_ = nullptr;
         keep_candidate_ = {};
         share_ = 0;
@@ -172,7 +196,10 @@ class DeployType {
             return ATTO_DEPLOY_BUSY;
         auto generation = rollout_;
         const auto status = deployed(canary_.start(context_, stable_->id, candidate_->id, std::move(policy), salt(*candidate_), generation, name_, argument_, drain_));
-        return status == ATTO_DEPLOY_OK ? follow_canary() : status;
+        if (status != ATTO_DEPLOY_OK)
+            return status;
+        stop_comparing();
+        return follow_canary();
     }
     AttoDeployStatusV1 continue_canary(uint64_t expected_epoch) {
         if (canary_.view(type_).phase != ATTO_CANARY_RUNNING)
@@ -203,6 +230,8 @@ class DeployType {
             return stage(request);
         if (request.kind == ATTO_DEPLOY_OP_SET_TRAFFIC)
             return traffic(request, routing);
+        if (request.kind == ATTO_DEPLOY_OP_COMPARE)
+            return compare(request);
         if (request.expected_epoch != epoch_)
             return ATTO_DEPLOY_STALE_EPOCH;
         return request.kind == ATTO_DEPLOY_OP_PROMOTE ? promote() : abort();
@@ -221,6 +250,7 @@ class DeployType {
     static AttoDeployStatusV1 load(void *target, const char *path, const uint8_t sha256[32], const char *, AttoActorImageV1 **image,
                                    uint64_t *id) {
         auto &type = self(target);
+        type.reason_.clear();
         return guarded([&] {
             char text[65];
             atto_deploy_hex_v1(sha256, text);
@@ -282,19 +312,38 @@ class DeployType {
         deploy.arguments_ = argument_list(*deploy.stable_, deploy.type_);
         return deploy.arguments_.c_str();
     }
+    static const uint8_t *code(void *target, int candidate) {
+        const auto &deploy = self(target);
+        const auto &image = candidate ? deploy.candidate_ : deploy.stable_;
+        return image ? code_digest(*image, deploy.type_) : nullptr;
+    }
+    static int comparison(void *target, AttoDeployComparisonV1 *out) {
+        auto &deploy = self(target);
+        std::lock_guard<std::mutex> guard(deploy.context_.mailbox_mutex);
+        const auto found = deploy.context_.mail_comparisons.find(deploy.type_);
+        if (found == deploy.context_.mail_comparisons.end())
+            return 0;
+        const auto &now = *found->second;
+        deploy.field_ = now.first_state;
+        *out = {now.wanted, now.same, now.state, now.messages, now.failed, now.repaired, now.left_out, deploy.field_.c_str()};
+        return 1;
+    }
+    static const char *reason(void *target) { return self(target).reason_.c_str(); }
     static AttoDeployStatusV1 issue(void *target, AttoDeployOperationIdV1 *out) {
         return atto_deploy_receipts_issue_v1(&self(target).receipts_, out);
     }
     static AttoDeployStatusV1 submit(void *target, AttoDeployOperationIdV1 id, const AttoDeployRequestV1 *request,
                                      AttoDeployOperationReceiptV1 *out) {
+        self(target).reason_.clear();
         return atto_deploy_receipts_submit_v1(&self(target).receipts_, id, request, run, target, out);
     }
     static AttoDeployStatusV1 status(void *target, AttoDeployOperationIdV1 id, AttoDeployOperationReceiptV1 *out) {
+        self(target).reason_.clear();
         return atto_deploy_receipts_status_v1(&self(target).receipts_, id, out);
     }
 
   public:
-    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, arguments, nullptr, nullptr, drain};
+    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, arguments, reason, nullptr, drain, code, comparison};
 
     DeployType(OresSourceRootContextV1 &context, std::string name, size_t type)
         : context_(context), name_(std::move(name)), type_(type), stable_(context.mail_images.front()), keep_stable_(*stable_) {
@@ -363,6 +412,8 @@ class ActorDeploy {
                 atto_deploy_control_trust_v1(control_, config.actor_deploy_trust.c_str(), &line) != ATTO_DEPLOY_OK)
                 throw std::runtime_error("--actor-control-trust needs a file that only its owner can write, with 1 to " + std::to_string(ATTO_DEPLOY_TRUSTED_KEYS_MAX) +
                                          " lines \"p256 KEY NAME\"" + (line ? ": line " + std::to_string(line) + " is not one, or is one too many" : ""));
+            if (const auto &program = *context.mail_images.front(); code_known(program))
+                atto_deploy_control_main_code_v1(control_, program.code->main);
             const bool store = !config.actor_store.empty();
             if (store) {
                 const auto status = atto_deploy_control_use_store_v1(control_, config.actor_store.c_str(), program_digest().c_str());

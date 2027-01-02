@@ -403,6 +403,32 @@ static void caller_buffer_and_retire() {
     REQUIRE(mapped.free(forge(1)) == SlabStatus::Retired);
 }
 
+// trim() gives free pages back to the OS, whose pages can be larger than those of
+// the heap. Live blocks on both sides of a free run keep their bytes wherever the
+// run starts and ends. Only an OS that clears such pages at once, as Linux does,
+// can show a mistake here.
+static void trim_keeps_neighbours() {
+    using Heap = oreslang::runtime::ActorSlabHeapSmall;
+    for (std::size_t lead = 0; lead < 8; ++lead) {
+        for (std::size_t pages = 1; pages <= 24; ++pages) {
+            Heap heap(config(1 << 20, 1 << 20));
+            REQUIRE(heap.ok());
+            for (std::size_t i = 0; i < lead; ++i) REQUIRE(heap.allocate(900)); // a page each
+            const std::size_t size = 3000;
+            const auto before = heap.allocate(size), hole = heap.allocate(pages * Heap::kPageBytes - 64),
+                       after = heap.allocate(size);
+            REQUIRE(before && hole && after);
+            for (const auto ref : {before.value, after.value}) std::memset(heap.resolve(ref, size).value, 0x5a, size);
+            REQUIRE(heap.free(hole.value) == SlabStatus::Ok);
+            heap.trim();
+            for (const auto ref : {before.value, after.value}) {
+                const auto* bytes = static_cast<const unsigned char*>(heap.resolve(ref, size).value);
+                for (std::size_t i = 0; i < size; ++i) REQUIRE(bytes[i] == 0x5a);
+                REQUIRE(heap.free(ref) == SlabStatus::Ok);
+            }
+        }
+    }
+}
 
 #if defined(ORES_SLAB_HEAP_HAS_MMAP)
 // Region-pool slots are per-actor exclusive. A second STOP/release must not
@@ -746,6 +772,7 @@ int main() {
     mixed_release_authority();
     stress_fragmentation();
     caller_buffer_and_retire();
+    trim_keeps_neighbours();
 #if defined(ORES_SLAB_HEAP_HAS_MMAP)
     pool_rejects_double_release_and_forgery();
     scoped_pool_rejects_stale_incarnations();

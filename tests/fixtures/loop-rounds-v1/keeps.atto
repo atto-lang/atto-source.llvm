@@ -13,7 +13,7 @@ define actor Work as
       val noise = "noise" + to_string(i);
       i++;
     done
-    i = 0;
+    set i <- 0;
     while i < 1000 do all.add("item" + to_string(i)); val noise = "noise" + to_string(i); i++; done
     stdio.println(box.text + " " + all.get(0) + " " + all.get(500) + " " + all.get(999));
     val parts = "x,y,z".split_literal(","); let String joined = "";

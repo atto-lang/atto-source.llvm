@@ -103,6 +103,8 @@ struct AttoDeployControlV1 {
     int store;   /* -1: none */
     char store_path[PATH_MAX - 80];   /* leaves room for a file name */
     char base[ATTO_DEPLOY_STORE_TEXT + 1];
+    uint8_t main_code[32];
+    int main_code_known;
 #ifdef ATTO_DEPLOY_CONTROL_TESTING
     unsigned drop;
 #endif
@@ -378,7 +380,7 @@ static AttoDeployStatusV1 cohort_status(void* cohort, AttoDeployOperationIdV1 id
 }
 static const AttoDeployTargetV1 cohort_ops = {
     cohort_load, cohort_retire, cohort_epoch, cohort_health, cohort_canary_tick, cohort_issue, cohort_submit, cohort_status,
-    NULL, NULL, NULL, NULL};
+    NULL, NULL, NULL, NULL, NULL, NULL};
 #endif
 
 static uint64_t epoch_of(const Cohort* e) { return e->ops->epoch(e->target); }
@@ -620,6 +622,13 @@ static void put_image(Reply* r, const char* key, const ImageName* image, int cur
     put(r, "%s\t%s\n", key, hex);
 }
 
+static void put_code(Reply* r, const char* key, const uint8_t* sha) {
+    char hex[65];
+    if (!sha) return;
+    atto_deploy_hex_v1(sha, hex);
+    put(r, "%s\t%s\n", key, hex);
+}
+
 /* What the next process will run. */
 static void put_after_restart(const Cohort* e, Reply* r) {
     static const ImageName host = {.known = 1, .from_host = 1};
@@ -630,9 +639,15 @@ static void put_after_restart(const Cohort* e, Reply* r) {
 
 static void head(Reply* r, AttoDeployStatusV1 st) { put(r, PROTOCOL "\t%d\t%s\n", (int)st, status_name(st)); }
 
+void atto_deploy_control_main_code_v1(AttoDeployControlV1* c, const uint8_t sha256[32]) {
+    memcpy(c->main_code, sha256, sizeof c->main_code);
+    c->main_code_known = 1;
+}
+
 static void inspect(AttoDeployControlV1* c, Reply* r) {
     head(r, ATTO_DEPLOY_OK);
-    put(r, "pid\t%ld\nheld_canary\t1\nrollout_key\t1\ndrain_policy\t1\nimages\t%zu\n", (long)getpid(), atto_deploy_control_images_v1(c));
+    put(r, "pid\t%ld\nheld_canary\t1\nrollout_key\t1\ndrain_policy\t1\ncompare\t1\nimages\t%zu\n", (long)getpid(), atto_deploy_control_images_v1(c));
+    put_code(r, "main_code", c->main_code_known ? c->main_code : NULL);
     for (size_t i = 0; i < c->count; ++i) {
         const Cohort* e = &c->cohorts[i];
         AttoDeployHealthReportV1 h = {0};
@@ -654,10 +669,22 @@ static void inspect(AttoDeployControlV1* c, Reply* r) {
         if (*arguments) put(r, "arguments\t%s\n", arguments);
         put_image(r, "stable", &e->stable, epoch == e->epoch);
         put_image(r, "candidate", &e->candidate, epoch == e->epoch);
+        if (e->ops->code && epoch == e->epoch) {
+            put_code(r, "stable_code", e->ops->code(e->target, 0));
+            if (e->candidate.known) put_code(r, "candidate_code", e->ops->code(e->target, 1));
+        }
         if (epoch == e->epoch && e->candidate.known && e->key_argument) put(r, "key\targument:%" PRIu64 "\n", e->key_argument);
         if (epoch == e->epoch && e->candidate.known && e->drain_policy)
             put(r, "drain\t%s\n", e->drain_policy == ATTO_DEPLOY_DRAIN_CANCEL ? "cancel" : "roll-back");
         put_after_restart(e, r);
+        AttoDeployComparisonV1 now = {0};
+        if (e->ops->comparison && e->ops->comparison(e->target, &now)) {
+            put(r, "comparison\t%" PRIu64 "/%" PRIu64 "\ncomparison_same\t%" PRIu64 "\ncomparison_state\t%" PRIu64 "\ncomparison_messages\t%" PRIu64
+                "\ncomparison_failed\t%" PRIu64 "\ncomparison_repaired\t%" PRIu64 "\ncomparison_left_out\t%" PRIu64 "\n",
+                now.same + now.state + now.messages + now.failed + now.repaired, now.wanted,
+                now.same, now.state, now.messages, now.failed, now.repaired, now.left_out);
+            if (*now.field) put(r, "comparison_field\t%s\n", now.field);
+        }
         if (e->canary.phase != ATTO_CANARY_IDLE) {
             static const char* const phases[] = {"idle", "running", "rolling-back", "promoted", "rolled-back", "halted"};
             put(r, "canary\t%s\ncanary_step\t%" PRIu32 "/%" PRIu32 "\ncanary_samples\t%" PRIu64 "\ncanary_failures\t%" PRIu64 "\n",
@@ -682,13 +709,13 @@ static const char* reason_for(Cohort* e, AttoDeployStatusV1 st, const AttoDeploy
 /* A receipt means the operation ran (perhaps earlier). No receipt lines mean
  * that nothing ran for this request. */
 static void put_receipt(Reply* r, Cohort* e, AttoDeployStatusV1 st, const AttoDeployOperationReceiptV1* got) {
-    static const char* const kinds[] = {"none", "stage", "traffic", "promote", "abort", "canary-start", "canary-cancel", "canary-continue"};
+    static const char* const kinds[] = {"none", "stage", "traffic", "promote", "abort", "canary-start", "canary-cancel", "canary-continue", "compare"};
     head(r, st);
     const char* const reason = reason_for(e, st, got);
     if (*reason) put(r, "reason\t%s\n", reason);
     if (!got->operation.sequence) { put(r, "ran\t0\n"); return; }
     put(r, "ran\t1\nreplayed\t%d\nkind\t%s\noperation\t%" PRIu64 ":%" PRIu64 "\nresult\t%s\n", got->replayed != 0,
-        got->kind >= 1 && got->kind <= 7 ? kinds[got->kind] : "unknown",
+        got->kind >= 1 && got->kind <= 8 ? kinds[got->kind] : "unknown",
         got->operation.namespace_id, got->operation.sequence, status_name(got->status));
     put(r, "epoch\t%" PRIu64 "\ncandidate_bps\t%" PRIu32 "\nmembers\t%zu\non_candidate\t%zu\n",
         got->routing.routing_epoch, got->routing.candidate_bps, got->routing.members, got->routing.on_candidate);
@@ -901,7 +928,8 @@ static int answer(AttoDeployControlV1* c, char* line, Reply* r) {
                 put_receipt(r, e, st, &got);
                 return 1;
             }
-            if (n == 7 && strcmp(verb, "traffic") == 0 && parse_u64(f[6], &bps) && bps <= ATTO_DEPLOY_BPS_TOTAL) {
+            if (n == 8 && strcmp(verb, "compare") == 0 && parse_u64(f[6], &q.compare_receives) && parse_u64(f[7], &q.compare_every)) q.kind = ATTO_DEPLOY_OP_COMPARE;
+            else if (n == 7 && strcmp(verb, "traffic") == 0 && parse_u64(f[6], &bps) && bps <= ATTO_DEPLOY_BPS_TOTAL) {
                 q.kind = ATTO_DEPLOY_OP_SET_TRAFFIC;
                 q.candidate_bps = (uint32_t)bps;
             } else if (n == 6 && strcmp(verb, "canary-continue") == 0) q.kind = ATTO_DEPLOY_OP_CANARY_CONTINUE;

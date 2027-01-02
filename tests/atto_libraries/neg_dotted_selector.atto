@@ -1,4 +1,5 @@
 // expect-reject
-// Dotted strings are package identities, never library selectors.
-import module fs from "std.fs";
+// expect-error: unknown compiler-owned atto.std module
+// A dotted library name must be in the registry.
+import module nope from std.nope;
 pub fnc main(): int { return 0; }

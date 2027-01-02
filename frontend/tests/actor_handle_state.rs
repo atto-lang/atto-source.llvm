@@ -6,9 +6,7 @@ use atto_compiler::{check::{TExpr, TStmt}, check_source, compile};
 /// One actor with an `int` and a `bool` in state and a fixed `limit`.
 fn actor(receive: &str) -> String {
     format!("define actor Counter as
-  let int total = 0;
-  let bool seen = false;
-  val int limit = 10;
+  state {{ let int total = 0; let bool seen = false; val int limit = 10; }}
   pub fnc current(): int {{ return self.handle_state(critical-read |s| -> s.total); }}
   receive(ActorMail<int> mail): void {{ {receive} return; }}
 end
@@ -54,7 +52,7 @@ fn everything_else_is_refused() {
         ("self.handle_state(critical-read |s| -> { set s.total <- 1; });", "E_READONLY"),
         ("self.handle_state(critical-read |s| -> { s.total += 1; });", "E_READONLY"),
         ("self.handle_state(critical-write |s| -> { s.limit = 1; });", "E_IMMUTABLE"),
-        ("self.handle_state(critical-write |s| -> { s = 1; });", "E_IMMUTABLE"),
+        ("self.handle_state(critical-write |s| -> { set s <- 1; });", "E_IMMUTABLE"),
         // the loan does not escape
         ("val x = self.handle_state(critical-read |s| -> s);", "E_ESCAPE"),
         ("self.handle_state(critical-write |s| -> { val x = s; });", "E_ESCAPE"),
@@ -80,7 +78,7 @@ fn everything_else_is_refused() {
 #[test]
 fn handle_state_belongs_to_actors() {
     let own = "define actor A as
-  let int n = 0;
+  state { let int n = 0; }
   pub fnc handle_state(int x): int { return x; }
   receive(ActorMail<int> mail): void { return; }
 end
@@ -95,6 +93,61 @@ end
 pub fnc main(): int { val b = new Box(); return b.handle_state(0); }").unwrap();
 }
 
+/// An actor may start and message the actors of its file, as in the Java
+/// reference. It still may not reach its classes, enums and functions, and a
+/// guard still lends nothing to other code.
+#[test]
+fn actors_reach_only_the_actors_of_their_file() {
+    let program = |receive: &str| format!("define enum Color as Red Blue end
+define class Box as pub let int n = 1; end
+define actor Child as
+  receive(ActorMail<bool> mail): void {{ return; }}
+end
+define actor Silent as
+  state {{ let int n = 0; }}
+end
+define actor Parent as
+  state {{ let int total = 0; }}
+  fnc tell(ActorRef<Child> to): void {{ to.send(true); return; }}
+  receive(ActorMail<int> mail): void {{ {receive} return; }}
+end
+fnc twice(int n): int {{ return n * 2; }}
+pub fnc main(): int {{ val p = spawn Parent(); p.send(1); return 0; }}");
+    for receive in [
+        "val c = spawn Child(); c.send(true); self.tell(c);",
+        "const ActorRef<Child> c = spawn Child(); c.send(mail.value > 0);",
+        "val p = spawn Parent(); p.send(mail.value);",
+        "val s = spawn Silent();",
+    ] {
+        if let Err(e) = compile(&program(receive)) { panic!("{receive}\n{}: {}", e.code, e.message); }
+    }
+    for (receive, code) in [
+        ("val b = new Box();", "E_ISOLATION"),
+        ("val c = Color.Red;", "E_ISOLATION"),
+        ("val n = twice(1);", "E_ISOLATION"),
+        ("val c = spawn Child(); c.send(1);", "E_TYPE"),
+        ("val s = spawn Silent(); s.send(1);", "E_TYPE"),
+        ("val c = spawn Child(); c.receive(true);", "E_UNSUPPORTED"),
+        ("val p = spawn Parent(); val n = p.total;", "E_PRIVATE"),
+        ("val x = spawn Missing();", "E_UNBOUND"),
+        ("val c = spawn Child(); self.handle_state(critical-write |s| -> { c.send(true); });", "E_UNSUPPORTED_CRITICAL"),
+        ("self.handle_state(critical-write |s| -> { val c = spawn Child(); });", "E_BORROW"),
+    ] {
+        match compile(&program(receive)) {
+            Err(e) => assert_eq!(e.code, code, "{receive}\n{}", e.message),
+            Ok(_) => panic!("accepted: {receive}"),
+        }
+    }
+    // A field's first value still starts nothing.
+    let field = "define actor Child as receive(ActorMail<int> mail): void { return; } end
+define actor Parent as
+  state { let int n = spawn Child(); }
+  receive(ActorMail<int> mail): void { return; }
+end
+pub fnc main(): int { return 0; }";
+    assert_eq!(compile(field).unwrap_err().code, "E_UNSUPPORTED");
+}
+
 /// A guard adds no new typed operation, so every backend that lowers actor
 /// state already lowers guards.
 #[test]
@@ -105,4 +158,12 @@ fn a_guard_lowers_to_plain_state_access() {
     assert!(matches!(guard.as_slice(), [TStmt::GlobalSet(0, _)]), "{guard:?}");
     let current = typed.funcs.iter().find(|f| f.name == "Counter.current").unwrap();
     assert!(matches!(&current.body[0], TStmt::Return(Some(v)) if matches!(v.e, TExpr::GlobalGet(0))), "{:?}", current.body);
+}
+
+#[test]
+fn actor_fields_are_private_and_in_a_state_block() {
+    for (fields, code) in [("state { pub let int n = 0; }", "E_SEALED"), ("let int n = 0;", "E_ACTOR_FIELD")] {
+        let source = format!("define actor A as {fields} receive(ActorMail<int> mail): void {{ return; }} end\npub fnc main(): int {{ return 0; }}");
+        assert_eq!(compile(&source).unwrap_err().code, code, "{fields}");
+    }
 }

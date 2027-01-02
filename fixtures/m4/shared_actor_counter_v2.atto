@@ -1,7 +1,7 @@
 // Native Image AOT pilot: real AttoLang syntax, statically compiled before launch.
 // No runtime interpreter, dynamic guest source, or tenant security implied.
 define serial actor Counter as {
-  let total: int = 0;
+  state { let int total = 0; }
   pub fnc on_message(int increment): int {
     self.handle_state(critical-write |s| -> { s.total = s.total + increment; });
     return self.handle_state(critical-read |s| -> s.total);

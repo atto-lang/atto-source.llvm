@@ -75,7 +75,10 @@ impl Walker {
                 }
             }
             TExpr::Alloc(_) => { self.effects.insert("alloc"); }
-            TExpr::Spawn(_) => {
+            TExpr::Spawn(_, values) => {
+                for (_, value) in values {
+                    self.expr(value, depth + 1)?;
+                }
                 self.effects.extend(["alloc", "spawns"]);
             }
             TExpr::Send { target, value } => {

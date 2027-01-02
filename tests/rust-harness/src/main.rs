@@ -1,4 +1,7 @@
 mod checked_i64;
+mod compiler_guests;
+#[cfg(unix)]
+mod host_checks;
 mod atto_source_fuzz;
 mod atto_actor_heap;
 mod retained_guest;
@@ -260,7 +263,7 @@ fn callable_nominal(compiler: &Path) -> Result<(), String> {
         negatives.push((format!("define class {name} as end\n"), Some("nominal class types")));
     }
     negatives.push((
-        "define actor Callable as\n  let count: int = 0;\n  pub fnc on_message(int value): int { return value; }\nend\n".to_string(),
+        "define actor Callable as\n  state { let count: int = 0; }\n  pub fnc on_message(int value): int { return value; }\nend\n".to_string(),
         Some("nominal actor types"),
     ));
     for clause in [
@@ -321,7 +324,7 @@ fn nominal_type_binders(compiler: &Path) -> Result<(), String> {
     let source = temp.path.join("nominal-binder.ores");
     let cases = [
         "define class _ as end\n",
-        "define actor _ as\n  let count: int = 0;\n  pub fnc on_message(int value): int { return value; }\nend\n",
+        "define actor _ as\n  state { let count: int = 0; }\n  pub fnc on_message(int value): int { return value; }\nend\n",
         "define contract _ as\n  fnc execute(int value) => int;\nend\n",
     ];
     for body in cases {
@@ -647,7 +650,7 @@ fn aot_driver(driver: &Path, compiler: &Path, clang: &Path) -> Result<(), String
     let actor_source = temp.path.join("actor.atto");
     for (label, done_await, expected_exit) in [("actor-ready", false, 44), ("actor-done", true, 45)] {
         let program = format!(
-            "define serial actor Worker as {{\n  let total: int = 0;\n  pub fnc on_message(int n): int {{\n    self.handle_state(critical-write |s| -> {{ s.total = s.total + n; }});\n    return self.handle_state(critical-read |s| -> s.total);\n  }}\n}}\n\
+            "define serial actor Worker as {{\n  state {{ let total: int = 0; }}\n  pub fnc on_message(int n): int {{\n    self.handle_state(critical-write |s| -> {{ s.total = s.total + n; }});\n    return self.handle_state(critical-read |s| -> s.total);\n  }}\n}}\n\
              pub fnc main(): int {{\n  const worker: ActorRef<Worker> = spawn Worker();\n{}  stop! worker;\n{}  return {expected_exit};\n}}\n",
             if done_await { "" } else {
                 "  const Future<void> ready = worker.get_ready();\n  await ready;\n  worker.send(1);\n  worker.send(2);\n"
@@ -671,7 +674,7 @@ fn aot_driver(driver: &Path, compiler: &Path, clang: &Path) -> Result<(), String
     // Canonical spelling shared with the Java frontend: `as ... end`, a
     // type-first field, `self.field`, a bare method and `worker.stop()`.
     // The same bytes must run on both backends.
-    fs::write(&actor_source, "define serial actor Worker as\n  let int total = 0;\n  pub on_message(int n): int {\n    self.handle_state(critical-write |s| -> { s.total = s.total + n; });\n    return self.handle_state(critical-read |s| -> s.total);\n  }\nend\n\
+    fs::write(&actor_source, "define serial actor Worker as\n  state { let int total = 0; }\n  pub on_message(int n): int {\n    self.handle_state(critical-write |s| -> { s.total = s.total + n; });\n    return self.handle_state(critical-read |s| -> s.total);\n  }\nend\n\
 pub fnc main(): int {\n  const worker: ActorRef<Worker> = spawn Worker();\n  worker.stop();\n  await worker.get_done();\n  return 46;\n}\n")
         .map_err(|e| format!("canonical actor: write guest: {e}"))?;
     let built = Command::new(driver)
@@ -1416,6 +1419,29 @@ fn real_main() -> Result<(), String> {
             let vectors = path_arg(&args, 3, "usage: tagged-message-wire <binary> <vectors>")?;
             tagged_message_wire(&binary, &vectors)
         }
+        Some("removed-rt-fail") => {
+            let usage = "usage: removed-rt-fail <compiler> <clang>";
+            compiler_guests::removed_rt_fail(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        Some("value-elif") => {
+            let usage = "usage: value-elif <compiler> <clang>";
+            compiler_guests::value_elif(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        Some("owned-factory-take") => {
+            let usage = "usage: owned-factory-take <compiler> <clang> <root>";
+            let root = path_arg(&args, 4, usage)?;
+            compiler_guests::owned_factory_take(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?, &root)
+        }
+        #[cfg(unix)]
+        Some("coverage-census") => {
+            let usage = "usage: coverage-census <c-compiler> <root>";
+            host_checks::coverage_census(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        #[cfg(unix)]
+        Some("sql-metadata") => {
+            let usage = "usage: sql-metadata <c++-compiler> <root>";
+            host_checks::sql_metadata(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
         Some("aot-artifact-header-selftest") => aot_artifact_header_selftest(),
         Some("aot-driver") => {
             let driver = path_arg(&args, 2, "usage: aot-driver <driver> <compiler> <clang>")?;
@@ -1424,7 +1450,7 @@ fn real_main() -> Result<(), String> {
             aot_driver(&driver, &compiler, &clang)
         }
         _ => Err(
-            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity> ..."
+            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity|removed-rt-fail|value-elif|owned-factory-take|coverage-census|sql-metadata> ..."
                 .to_string(),
         ),
     }
