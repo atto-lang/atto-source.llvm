@@ -3007,7 +3007,7 @@ public:
                 }
                 if (is_word("spawn") || token_.kind != Kind::Identifier) unsupported();
                 const auto owner = name();
-                sym("."); word("call"); sym("(");
+                sym("."); word("send"); sym("(");
                 const auto request = name();
                 sym("("); sym(")"); sym(")"); sym(";");
                 const auto h = handles.find(owner);

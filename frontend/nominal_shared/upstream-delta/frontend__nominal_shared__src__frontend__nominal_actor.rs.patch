@@ -95,3 +95,27 @@
 +    pub init_layouts: Vec<ActorValueLayout>,
 +    pub init_actor_mask: u64,
  }
+@@ -855,8 +855,6 @@
+                 match name {
+-                    "request" | "ask" => {
++                    "send" => {
+                         let (message, timeout) = match args {
+                             [message] => (message, None),
+-                            [message, Expr::NamedArg(label, value)]
+-                                if name == "ask" && label == "timeout_ms" =>
+-                            {
++                            [message, Expr::NamedArg(label, value)] if label == "timeout_ms" => {
+                                 (message, Some(value))
+@@ -865,3 +863,3 @@
+                                 return Err(error(
+-                                    "expected message and optional timeout_ms on ask",
++                                    "expected message and optional timeout_ms on send",
+                                 ));
+@@ -910,5 +908,4 @@
+                     }
+-                    _ => Err(error(
+-                        "ActorRef exposes request or get_done, no direct methods",
+-                    )),
++                    "request" | "ask" => Err(error(mail::NO_REQUEST)),
++                    _ => Err(error("ActorRef exposes send and get_done only")),
+                 }

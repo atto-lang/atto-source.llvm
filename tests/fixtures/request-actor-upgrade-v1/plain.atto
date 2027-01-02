@@ -7,7 +7,7 @@ define serial actor Client as
   susp receive(ActorMail<int> mail): void using state.write {
     val n = mail.value;
     val helper = await spawn Helper();
-    val got = await helper.request(new Ask(n));
+    val got = await helper.send(new Ask(n));
     stop! helper;
     await helper.get_done();
     val handled = self.handle_state(critical-write |s| -> { set s.handled <- s.handled + 1; return s.handled; });

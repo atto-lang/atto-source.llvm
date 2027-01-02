@@ -11,3 +11,8 @@
 +    pub argument: ActorValueLayout,
 +    pub result: ActorValueLayout,
  }
+@@ -68,3 +68,3 @@
+             Ty::RequestFuture(_) | Ty::RequestFutureV2(_) => {
+-                Some("unawaited actor request must be awaited")
++                Some("E_TYPE: the answer of an actor must be awaited: await actor.send(message)")
+             }

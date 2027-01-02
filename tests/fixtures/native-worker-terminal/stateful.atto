@@ -19,16 +19,16 @@ end
 pub susp fnc main(): int {
   val failed = await spawn Worker() under workers;
   val sibling = await spawn Worker() with { supervisor = workers; };
-  val failed_request = failed.request(new Work(-1));
-  val sibling_request = sibling.request(new Work(41));
+  val failed_request = failed.send(new Work(-1));
+  val sibling_request = sibling.send(new Work(41));
   val first = await failed_request;
   val second = await sibling_request;
   if !first.is_err() || second.unwrap() neq 42 do return 1; fi
   await failed.get_done();
 
   val replacement = await spawn Worker() under workers;
-  val result = await replacement.request(new Work(41));
-  val surviving = await sibling.request(new Work(41));
+  val result = await replacement.send(new Work(41));
+  val surviving = await sibling.send(new Work(41));
   if result.unwrap() neq 42 || surviving.unwrap() neq 42 do return 2; fi
   stop! replacement;
   stop! sibling;

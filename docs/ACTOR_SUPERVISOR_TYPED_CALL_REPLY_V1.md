@@ -18,9 +18,9 @@ The global runtime must authenticate/capability-check the endpoint independently
 
 ## Stable source-level API
 
-Preserve the canonical existing `ActorRef<TActor>.request(T): Future<R>` and the single `run(T): R` / `run(ActorMail<T>): R` unary handler dispatch. An optional `.call(...)` alias may be added once the compiler and runtime backends are ready, but it must not fork protocol semantics.
+Keep the one operation `ActorRef<TActor>.send(T): Future<R>` and the single `run(T): R` / `run(ActorMail<T>): R` unary handler dispatch. There is no `request`, `ask` or `call` beside it.
 
-For supervisors introduce a **separate explicitly exported application-call endpoint** `SupervisorRef<TService>.request(Q): Future<R>`; ordinary `on_panic`, child-state events, restart commands and other privileged CONTROL callbacks are **not** exposed as normal caller-selectable RPC methods. A child cannot fabricate CONTROL by calling the supervisor's application endpoint. Calls from supervisor to child use the same `ActorRef.request` mechanism. No automatic child capability is conferred just by knowing the supervisor's numeric ID.
+For supervisors introduce a **separate explicitly exported application-call endpoint** `SupervisorRef<TService>.send(Q): Future<R>`; ordinary `on_panic`, child-state events, restart commands and other privileged CONTROL callbacks are **not** exposed as normal caller-selectable RPC methods. A child cannot fabricate CONTROL by calling the supervisor's application endpoint. Calls from supervisor to child use the same `ActorRef.send` mechanism. No automatic child capability is conferred just by knowing the supervisor's numeric ID.
 
 Proposed source examples (not guaranteed to parse today):
 
@@ -44,11 +44,11 @@ define supervisor actor Manager as
 end
 
 // Supervisor -> child:
-const Future<Stats> stats_future = worker_ref.request(GetStats());
+const Future<Stats> stats_future = worker_ref.send(GetStats());
 const Stats stats = await stats_future;
 
 // Child -> supervisor, only when holding authorized SupervisorRef<PolicyService>:
-const Future<Policy> policy_future = supervisor_service_ref.request(GetPolicy());
+const Future<Policy> policy_future = supervisor_service_ref.send(GetPolicy());
 const Policy policy = await policy_future;
 ```
 
@@ -128,7 +128,7 @@ Primary references:
 
 ### Admission and nonblocking safety
 
-For source-level `await ref.request(request)`, reserve one pending slot and a mailbox/byte credit, then perform serialized actor mail admission. A failed admission must cancel/fail the slot before returning. Actor handlers must not be re-entered by a `CompletableFuture`/native callback from the producer's thread. Deliver the result as a VM scheduler event on the original logical execution context. The host proof classes alone do **not** enforce this; they cannot be wired straight to guest continuations.
+For source-level `await ref.send(request)`, reserve one pending slot and a mailbox/byte credit, then perform serialized actor mail admission. A failed admission must cancel/fail the slot before returning. Actor handlers must not be re-entered by a `CompletableFuture`/native callback from the producer's thread. Deliver the result as a VM scheduler event on the original logical execution context. The host proof classes alone do **not** enforce this; they cannot be wired straight to guest continuations.
 
 Recommended default request deadline is finite and policy-configurable (a 5-second convenience default is consistent with Erlang/Elixir, but tight internal or hard-RT services should supply their own limits). The VM timer must drive expiration; the host-only `timeout()` operation is a state transition primitive, not a timer. Do not equate a timeout with guaranteed cessation of remote work. Cancellation is advisory unless the callee cooperates.
 

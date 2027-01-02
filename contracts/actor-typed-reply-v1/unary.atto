@@ -13,5 +13,5 @@ end
 
 pub susp fnc query_user(ActorRef<Directory> directory): Result<Result<int, UserNotFound>, RequestError> {
     // request is unary-only and retains Send versus Reply transport errors.
-    return await directory.request(GetUser(42));
+    return await directory.send(GetUser(42));
 }

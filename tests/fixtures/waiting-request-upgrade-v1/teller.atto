@@ -17,7 +17,7 @@ define actor Asker as
   susp receive(ActorMail<int> mail): void using state.read {
     val n = mail.value;
     val teller = self.handle_state(critical-read |s| -> s.teller);
-    val got = await teller.request(new Put(n));
+    val got = await teller.send(new Put(n));
     do match got over
       on Ok(total) -> { stdio.println(to_string(n) + " gives " + to_string(total)); }
       on Err(e) -> { stdio.println(to_string(n) + " has no answer"); }
