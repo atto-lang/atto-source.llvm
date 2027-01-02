@@ -407,6 +407,7 @@ impl Checker<'_> {
             if name != "reserve" || !args.is_empty() {
                 return Err(error("ActorSlot<A> has reserve()"));
             }
+            self.spawned_without_host(actor)?;
             self.only_started(actor)?;
             let ordinal = self.declarations.mail_index(actor);
             let slot = self
@@ -497,7 +498,7 @@ impl Checker<'_> {
         // The payload is evaluated once, before the first admission.
         let once = self.hidden_local(message)?;
         let count = self.declarations.enum_cells(ty).map_or(0, <[Ty]>::len);
-        let targets = self.mail_state_read(index, ty).value;
+        let targets = self.mail_state_read(index, ty)?.value;
         let list = self.hidden_local(ty)?;
         let entries = enums::cell_of(ty, count, Value::Local(list), 1);
         let sent = self

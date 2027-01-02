@@ -1,11 +1,11 @@
 --- a/src/nominal_array_lifetime.rs
 +++ b/src/nominal_array_lifetime.rs
-@@ -93,3 +93,3 @@
+@@ -95,3 +95,3 @@
              }
 -            Instruction::Protect(body, _, _, cleanup) => {
 +            Instruction::Protect(body, _, _, cleanup, _) => {
                  walk_code(body, visit);
-@@ -235,2 +235,87 @@
+@@ -237,2 +237,87 @@
  
 +/// Whether a frame can ever have an array: one that its code or a function in
 +/// `reached` makes, or one in a value that the runtime gives it, which is then the
@@ -93,7 +93,7 @@
 +}
 +
  /// The runtime keeps no handle that it is given: it copies text and messages.
-@@ -315,3 +400,3 @@
+@@ -318,3 +403,3 @@
                  // How the body ended, and the value it returned or threw.
 -                Node::Code(Instruction::Protect(_, kind, value, _)) => {
 +                Node::Code(Instruction::Protect(_, kind, value, _, _)) => {

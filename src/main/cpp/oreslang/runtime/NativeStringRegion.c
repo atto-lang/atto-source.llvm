@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -36,13 +37,15 @@ typedef struct { String value; int newline; char text[I64_TEXT]; } Output;
 typedef struct {
     int active, fd, original_flags, wake[2];
     pthread_t writer;
-    Output output[OUTPUT_SLOTS];
     _Atomic size_t head, tail;
     _Atomic int failed, done;
     /* Backpressure: the producer waits here while its queue is full. */
     _Atomic int producer_waiting;
     pthread_mutex_t space_lock;
     pthread_cond_t space;
+    /* Last, so that a new region need not clear it: only the records between
+     * tail and head are ever read, and each was written first. */
+    Output output[OUTPUT_SLOTS];
 } OutputLane;
 typedef struct {
     const AttoRegionMemoryV1 *memory; /* NULL: malloc */
@@ -232,7 +235,8 @@ static void finish_lanes(Region *r) {
 int64_t ores_string_region_begin_outputs(int64_t mask) {
     Region *r = &region;
     if (r->active || mask < 0 || mask > 3) return 1;
-    memset(r, 0, sizeof *r);
+    memset(r, 0, offsetof(Region, lanes));
+    for (int i = 0; i != 2; ++i) memset(&r->lanes[i], 0, offsetof(OutputLane, output));
     uint64_t identity = atomic_load_explicit(&next_region_identity, memory_order_relaxed);
     do { if (identity == UINT64_MAX) return 1; }
     while (!atomic_compare_exchange_weak_explicit(&next_region_identity, &identity, identity + 1,
