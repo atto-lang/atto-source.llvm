@@ -387,6 +387,9 @@ static void lifecycle(const char* v2, const char* v2_sha, const char* v3, const 
     CHECK(change(id, "stage", epoch(), drained) == ATTO_DEPLOY_INVALID_ARGUMENT && has("ran\t1\n") && images(0));
     CHECK(has("drain_policy\t1\n") && !has("drain\t"));
     issue(id);
+    /* Nor can their versions be compared. */
+    CHECK(change(id, "compare", epoch(), "\t5\t1") == ATTO_DEPLOY_INVALID_ARGUMENT && has("ran\t1\n") && has("kind\tcompare\n"));
+    issue(id);
 
     /* The reply is lost. The resend reports the first run and loads nothing. */
     atto_deploy_control_drop_replies_v1(control, 1);

@@ -38,9 +38,9 @@ for (const [salt, key, expected] of [[0n, 1n, 2465], [0n, 0x1efan, 7935], [2n **
 const refused = {
   'renamed-field': change(v1, ['int total = 0', 'int sum = 0'], ['s.total', 's.sum']),
   // An upgrade does not run on_start, which gives this field its value.
-  'new-field-from-hook': change(v1, ['let int total = 0;', 'let int total = 0;\n  let int extra = 0;'],
+  'new-field-from-hook': change(v1, ['let int total = 0;', 'let int total = 0; let int extra = 0;'],
     ['on_start(): void {', 'on_start(): void using state.write { self.handle_state(critical-write |s| -> { set s.extra <- 5; });']),
-  'lost-field': change(v1, ['  let String label = "none";\n', ''], ['set s.label <- text;', ''], ['self.handle_state(critical-read |s| -> s.label)', '"none"']),
+  'lost-field': change(v1, ['let String label = "none"; ', ''], ['set s.label <- text;', ''], ['self.handle_state(critical-read |s| -> s.label)', '"none"']),
   'other-type': change(v1, ['let String label = "none";', 'let bool label = false;'], ['set s.label <- text;', 'set s.label <- true;'],
     ['val label = self.handle_state(critical-read |s| -> s.label);', 'val named = self.handle_state(critical-read |s| -> s.label);\n    val label = named ? "yes" : "no";']),
   'init-argument': change(v1, ['init(ActorRef<Log> log)', 'init(ActorRef<Log> log, int first)'], ['spawn Counter(log)', 'spawn Counter(log, 1)']),
@@ -94,15 +94,15 @@ const ownPool = (source) => change(source, ['define actor Store', 'define isolat
 const adapted = {
   'mutable-field': change(v1, ['val ActorRef<Log> log;', 'let ActorRef<Log> log;'], ['"v1 "', '"v3 "']),
   'more-fields': change(v1,
-    ['let int total = 0;\n  let String label = "none";', 'let String motto = "hé";\n  let String label = "none";\n  let int spare = -3;\n  let bool open = true;\n  let int total = 0;'],
+    ['let int total = 0; let String label = "none";', 'let String motto = "hé"; let String label = "none"; let int spare = -3; let bool open = true; let int total = 0;'],
     ['"v1 " + label', '"v3 " + self.handle_state(critical-read |s| -> s.motto) + to_string(self.handle_state(critical-read |s| -> s.spare)) + (open ? "+" : "-") + label'],
     ['val label = self', 'val open = self.handle_state(critical-read |s| -> s.open);\n    val label = self']),
 };
 const jobs = ['let int jobs = 0;', 'let int done = 0;'];
-const migrating = (blocks) => change(fleet, ['"v1 worker', '"v2 worker'], jobs, ['s.jobs', 's.done'], ['let int done = 0;', `let int done = 0;\n  ${blocks}`]);
+const migrating = (blocks) => change(fleet, ['"v1 worker', '"v2 worker'], jobs, ['s.jobs', 's.done'], ['state { let int done = 0; }', `state { let int done = 0; }\n  ${blocks}`]);
 // A desk whose slow receive has a cleanup. It waits if the receive was to take very long.
-const field = (name, more = '') => ['  val ActorRef<Till> till;\n', `  val ActorRef<Till> till;\n  let int ${name} = 1;\n${more}`];
-const deskCareful = change(desk, field('extra'), ['        stdio.println("desk1 waits");', `        susp defer {
+const field = (fields, more = '') => ['  state { val ActorRef<Till> till; }\n', `  state { val ActorRef<Till> till; ${fields} }\n${more}`];
+const deskCareful = change(desk, field('let int extra = 1;'), ['        stdio.println("desk1 waits");', `        susp defer {
           stdio.println("desk1 closing");
           if ms > 5000 do await process.sleep_async(700); fi
           stdio.println("desk1 closed");
@@ -132,16 +132,16 @@ const mailVersions = {
 
 // The desk without Old, and with the state of the careful desk, one more field, or a migration that fails.
 const deskStates = {
-  deskExtra: change(mailVersions.deskVariants, field('extra')),
-  deskMore: change(mailVersions.deskVariants, field('extra', '  let int more = 2;\n')),
-  deskFails: change(mailVersions.deskVariants, field('other', '  upgrade from (ActorRef<Till> till, int extra) as |old, s| -> { s.till = old.till; s.other = Integer.div_trunc(1, old.extra - 1); }\n')),
+  deskExtra: change(mailVersions.deskVariants, field('let int extra = 1;')),
+  deskMore: change(mailVersions.deskVariants, field('let int extra = 1; let int more = 2;')),
+  deskFails: change(mailVersions.deskVariants, field('let int other = 1;', '  upgrade from (ActorRef<Till> till, int extra) as |old, s| -> { s.till = old.till; s.other = Integer.div_trunc(1, old.extra - 1); }\n')),
 };
 
 // An enum that holds an ActorRef: the same one, another one, and one that names another actor.
 const meshVersions = {
   mesh2: change(mesh, ['hub1', 'hub2'], ['log1', 'log2']),
   meshRoute: change(mesh, ['hub1', 'hub3'], ['define enum Order', 'define enum Route { Nowhere, Direct { urgent: bool, to: ActorRef<Log>, name: String } }\ndefine enum Order'],
-    ['  let Link link = Link.Nobody;', `  let Route route = Route.Nowhere;
+    ['  state { let Link link = Link.Nobody; }', `  state { let Route route = Route.Nowhere; }
   upgrade from (Link link) as |old, s| -> {
     s.route = match old.link over on Link.Nobody -> Route.Nowhere, on Link.Peer { to, name } -> Route.Direct { urgent: false, to: to, name: name } end;
   }
@@ -1181,7 +1181,7 @@ try {
     fleetPanics: change(fleet, ['stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));',
       'stdio.println("v2 worker " + to_string(mail.value) + " job " + to_string(jobs));\n    if jobs > 0 do panic! new Error("asked to fail"); fi']),
     fleet2: change(fleet, ['"v1 worker', '"v2 worker']),
-    fleetState: change(fleet, ['let int jobs = 0;', 'let int jobs = 0;\n  let bool busy = false;']),
+    fleetState: change(fleet, ['let int jobs = 0;', 'let int jobs = 0; let bool busy = false;']),
   }).map(async ([name, source]) => { images[name] = await image(name, source); }));
   const text = join(work, 'text.image');
   writeFileSync(text, 'not a shared object');

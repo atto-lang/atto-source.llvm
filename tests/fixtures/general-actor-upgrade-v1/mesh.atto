@@ -4,7 +4,7 @@
 define enum Link { Nobody, Peer { to: ActorRef<Log>, name: String } }
 define enum Order { Join { who: ActorRef<Log>, name: String }, Say { text: String }, Wait, Fail }
 define actor Log as
-  let String title = "";
+  state { let String title = ""; }
   init(String title): void using state.write {
     self.handle_state(critical-write |s| -> { set s.title <- title; });
   }
@@ -14,7 +14,7 @@ define actor Log as
   }
 end
 define serial actor Hub as
-  let Link link = Link.Nobody;
+  state { let Link link = Link.Nobody; }
   susp receive(ActorMail<Order> mail): void using state.read, state.write {
     do match mail.value over
       on Join { who, name } -> { self.handle_state(critical-write |s| -> { set s.link <- Link.Peer { to: who, name: name }; }); }

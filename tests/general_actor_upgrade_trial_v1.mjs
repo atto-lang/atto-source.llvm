@@ -58,7 +58,7 @@ const sources = {
     ['new Money(5, 2)', 'new Money(5, true)'], ['    stdio.println(line);', '    panic! new Error(line);']),
   // Tills that take another Entry, and have a state that they never change.
   tillsState: change(desk, ['desk1', 'desk2'], ['till1', 'till2'], ['pub val int scale;', 'pub val bool scale;'], ['to_string(mail.value.cost.scale)', '(mail.value.cost.scale ? "yes" : "no")'],
-    ['new Money(5, 2)', 'new Money(5, true)'], ['define serial actor Till as\n', 'define serial actor Till as\n  let int seen = 0;\n'], ['ms: 400, text: "slow"', 'ms: 2500, text: "slow"']),
+    ['new Money(5, 2)', 'new Money(5, true)'], ['define serial actor Till as\n', 'define serial actor Till as\n  state { let int seen = 0; }\n'], ['ms: 400, text: "slow"', 'ms: 2500, text: "slow"']),
 };
 const back = 'went back to its code and state from before the upgrade';
 const count = (text, part) => text.split(part).length - 1;

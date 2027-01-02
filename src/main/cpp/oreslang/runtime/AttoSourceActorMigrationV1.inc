@@ -249,7 +249,8 @@ void mail_refuse_move_locked(OresSourceRootContextV1 &context, LocalActor &actor
     auto &mail = *actor.mail;
     mail.failed = generation;
     if (mail.generation == generation) {
-        ++mail_evidence_locked(*mail.route.image.get(), mail.type).failed;
+        if (!mail.hidden)
+            ++mail_evidence_locked(*mail.route.image.get(), mail.type).failed;
         mail.route = mail.code;
         mail.adopted = generation;
         mail.previous = 0;
@@ -302,7 +303,7 @@ void mail_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) 
         return mail_lane_moved(context, actor, done);
     if (done) {
         mail.memory->commit(mail_is_text(mail));
-        if (!mail.trial && mail_wants_trial(context))
+        if (!mail.trial && mail_wants_trial(context) && !mail.hidden)
             mail_keep_heap(context, actor, std::move(mail.move->old));
     } else {
         if (mail_goes_back(mail) && mail.changes <= mail_may_lose(context, mail))

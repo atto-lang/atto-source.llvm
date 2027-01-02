@@ -31,17 +31,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - name: Pin native logical-context and dependency blobs
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git hash-object src/main/cpp/oreslang/runtime/RequestContextLocalV1.hpp)" = "ba5cd36c98074ea8f38866226fee039378455b60"
-          test "$(git hash-object tests/native_request_context_local_v1_test.cpp)" = "d27547867bc4b5babc3c6a97e8fc2ed4938fd8b5"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = "1f27e7e4ec246752e469d0b492dd4e633164301f"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.h)" = "38a9ffc5f9376c2db13ebfa6d114f887a131fd9f"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = "9b8a6af26085d12fdde6f0782f28519f79ea13b5"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.h)" = "1d81c2af1258cb9de453e1a3a83b51cda3f03e34"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/TaskCancellation.hpp)" = "ace206fb018bc0447d3c29eba582aed1708edcc2"
       - name: Compile and execute real actor two-request isolation
         shell: bash
         env:
