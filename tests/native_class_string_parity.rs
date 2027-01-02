@@ -1143,7 +1143,7 @@ fn main() {
         ("sum-owned-class-wrong-payload", "define class Owner as pub val Array<int> values;end define class Other as pub val int value;end fnc bad():Option<Owner>{return Some(new Other(42));}pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
         ("sum-owned-class-borrowed-payload", "define class Owner as pub val Array<int> values;end fnc bad(borrow Owner owner):Option<Owner>{return Some(owner);}pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
         ("sum-owned-class-double-extraction", "define class Owner as pub val Array<int> values;end pub fnc main():int{val Array<int> a=new Array<int>();a.add(1);val Option<Owner> item=Some(new Owner(take! a));val Owner first=item.unwrap();val Owner second=item.unwrap();return second.values.size;}".to_owned(), foo.to_owned()),
-        ("sum-nested-payload-boundary", "fnc bad():Option<Option<int>>{return None;}pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
+        ("sum-nested-payload-boundary", "fnc bad():Option<Option<Option<int>>>{return None;}pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
         ("sum-not-os-status", "pub fnc main():Option<int>{return Some(0);}".to_owned(), foo.to_owned()),
         ("sum-constructor-cannot-reinterpret-scalar", "define class ArrayOwnerFixture as val Option<int> item;constructor(int item){self.item=item;}end pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
         ("nested-explicit-constructor-cannot-reinterpret-scalar", r#"define class Child as pub val int value;end define class Outer as val Child child;constructor(int child){self.child=child;}end pub fnc main():int{return 0;}"#.to_owned(), foo.to_owned()),

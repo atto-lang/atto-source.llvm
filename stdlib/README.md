@@ -21,6 +21,11 @@ import module path from "atto.std/path";
   `ores.core/` and `ores.std/` are legacy aliases.
 * Layering is enforced: core units may import only core; alloc units core and
   alloc. `std/*` is rejected on freestanding targets.
+* `core/collection` only provides its interfaces. A class may write `implements collection.Sized`,
+  `collection.Bounded` or `collection.Clearable`; the compiler checks that the methods exist, are
+  `pub`, answer the right type and change the object only where the interface says so. Nothing of this
+  is left in the program. Generic interfaces, interfaces declared in a program, values of an interface
+  type and the functions of the module are refused.
 * `std/path` picks its POSIX or Windows source from the target OS (host by
   default, or `--target-os=linux|macos|freebsd|posix|windows`).
 * Units are written in the subset this backend lowers natively today (i64,

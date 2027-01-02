@@ -1,0 +1,46 @@
+// expect-exit: 42
+// atto.alloc/map: collision chains, capacity, slot reuse and every returned value.
+import module map from "atto.alloc/map";
+
+pub fnc main(): int {
+  let mut map.IntMap table = map.new_map(3);
+  if !table.is_empty() || table.capacity() neq 3 || table.get(2).is_some(); do return 1; fi
+
+  // -1, 2, 4 and 6 share one bucket. A new key reports Ok(None).
+  val Result<Option<int>, String> fresh = table.try_insert(-1, 10);
+  if fresh.is_err() || fresh.unwrap().is_some(); do return 2; fi
+  if table.try_insert(2, 20).unwrap().is_some(); do return 3; fi
+  if table.try_insert(4, 30).unwrap().is_some(); do return 4; fi
+  if table.len() neq 3 || table.get(4).unwrap() neq 30 || table.get(-1).unwrap() neq 10; do return 5; fi
+
+  // A present key reports the value it replaced, even when the map is full.
+  val Result<Option<int>, String> replaced = table.try_insert(2, 21);
+  if replaced.unwrap().unwrap_or(0) neq 20 || table.get_or(2, 0) neq 21 || table.len() neq 3; do return 6; fi
+
+  // A new key in a full map is an error and changes nothing.
+  val Result<Option<int>, String> full = table.try_insert(6, 99);
+  if full.is_ok() || table.contains_key(6) || table.len() neq 3; do return 7; fi
+
+  // Removing frees one slot for the next key.
+  val Option<int> removed = table.remove(-1);
+  if removed.unwrap() neq 10 || table.remove(-1).is_some() || table.len() neq 2; do return 8; fi
+  if table.try_insert(6, 40).unwrap().is_some() || table.get_or(6, 0) neq 40; do return 9; fi
+  if table.get_or(4, 0) neq 30 || table.get_or(2, 0) neq 21; do return 10; fi
+
+  // 6, 4 and 2 are linked in that order. Take out the middle one and put it back.
+  if table.remove(4).unwrap() neq 30 || table.contains_key(4) || table.len() neq 2; do return 15; fi
+  if table.get_or(6, 0) neq 40 || table.get_or(2, 0) neq 21; do return 16; fi
+  if table.try_insert(4, 31).unwrap().is_some() || table.len() neq 3; do return 17; fi
+  if table.get_or(4, 0) neq 31 || table.get_or(6, 0) neq 40 || table.get_or(2, 0) neq 21; do return 18; fi
+
+  table.clear();
+  if !table.is_empty() || table.contains_key(2) || table.get(6).is_some(); do return 11; fi
+  for (let int i = 0; i < 3; set i <- i + 1) {
+    if table.try_insert(i, i * 7).is_err(); do return 12; fi
+  }
+  if table.try_insert(3, 0).is_ok() || table.get_or(2, 0) neq 14; do return 13; fi
+
+  // try_new_map reports a bad capacity instead of throwing.
+  if map.try_new_map(0).is_ok() || map.try_new_map(1048577).is_ok() || map.try_new_map(1).is_err(); do return 14; fi
+  return 42;
+}

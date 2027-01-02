@@ -3283,7 +3283,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         for (std::size_t i = 0; i < cls.fields.size(); ++i)
             if (!cls.fields[i].sum_type.empty()) record_facts.handle_fields.emplace(record_schemas.at(name), i);
     for (const auto& type : source.sum_types)
-        if (!type.value_class.empty()) record_facts.handle_fields.emplace(record_schemas.at(type.name), 1);
+        if (!type.value_class.empty() || !type.value_sum.empty())
+            record_facts.handle_fields.emplace(record_schemas.at(type.name), 1);
 
     // Exact by-value i64 / borrowed-i64-pointer argument types for all
     // same-module functions; no unsound conversion to i64 is permitted.

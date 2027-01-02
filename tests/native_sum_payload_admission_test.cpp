@@ -178,6 +178,50 @@ int main() {
             p.sum_types.back().error_type = static_cast<ScalarType>(255);
         }, "invalid native sum scalar ABI descriptor", "invalid Result error payload byte");
 
+        // One nested level: the payload names a declared scalar sum, exactly.
+        const auto nested = [](const std::string& inner, std::unique_ptr<Expression> payload) {
+            Program p = initial("Option<int>", "None");
+            NativeSumType outer;
+            outer.name = "Result<" + inner + ",String>";
+            outer.kind = NativeSumType::Kind::Result;
+            outer.error_type = ScalarType::String;
+            outer.value_sum = inner;
+            p.sum_types.push_back(outer);
+            auto& local = p.functions.front().locals.front();
+            local.sum_type = outer.name;
+            local.initializer = constructor("Ok", std::move(payload));
+            return p;
+        };
+        require_success(nested("Option<int>", constructor("Some", scalar(Kind::Integer))), "Ok(Some<int>)");
+        require_success(nested("Option<int>", constructor("None")), "Ok(None<int>)");
+        require_rejection(nested("Option<int>", scalar(Kind::Integer)),
+            "compound payload", "no raw int in a nested Option payload");
+        require_rejection(nested("Option<int>", constructor("Some", scalar(Kind::String))),
+            "payload type does not match", "no String in a nested Option<int>");
+        require_rejection(nested("Option<bool>", constructor("None")),
+            "requires a declared scalar Option/Result", "undeclared nested payload");
+        {
+            Program p = nested("Option<int>", constructor("None"));
+            NativeSumType deeper = p.sum_types.back();
+            deeper.value_sum = p.sum_types.back().name;
+            deeper.name = "Result<" + deeper.value_sum + ",String>";
+            p.sum_types.push_back(deeper);
+            require_rejection(std::move(p), "requires a declared scalar Option/Result",
+                "a second nested level is rejected");
+        }
+        {
+            Program p = nested("Option<int>", constructor("None"));
+            p.sum_types.back().value_type = ScalarType::String;
+            require_rejection(std::move(p), "requires a declared scalar Option/Result",
+                "a nested payload is stored as a handle");
+        }
+        {
+            Program p = nested("Option<int>", constructor("None"));
+            p.actors.emplace_back();
+            require_rejection(std::move(p), "requires a program without actors",
+                "nested values stay in a synchronous region");
+        }
+
         // Malformed compiler-AST mutations must produce stable typed errors.
         {
             Program p = initial("Option<int>", "Some", scalar(Kind::Integer));

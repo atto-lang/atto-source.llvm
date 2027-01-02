@@ -40,6 +40,9 @@ struct NativeSumType {
     // minted only by `trap` (spec ch. 7); source cannot construct or read it.
     bool trap_error = false;
     std::string value_class{}; // exact nominal success payload; no implicit i64 coercion
+    // Exact Option/Result success payload, one level deep and scalar only. It is
+    // stored as the inner value's checked record handle.
+    std::string value_sum{};
 };
 
 struct GenericTypeArgument {
@@ -382,6 +385,23 @@ struct ClassMethod {
     bool static_member = false;
 };
 
+// A method that an interface asks for. Only methods without parameters that
+// answer int, bool or void are read; see library_interface.
+struct InterfaceMethod {
+    std::string name;
+    std::string result;
+    bool mutable_receiver = false;
+};
+
+// One name after `implements`. It leaves nothing in the program: calls go to
+// the class itself, and a value of an interface type is refused.
+struct ImplementedInterface {
+    std::string module;
+    std::string name;
+    bool resolved = false; // the loader has filled in `methods`
+    std::vector<InterfaceMethod> methods;
+};
+
 struct ClassDecl {
     bool exported = false;
     bool is_struct = false; // `define struct`; see StructLiterals.hpp
@@ -397,6 +417,7 @@ struct ClassDecl {
     bool constructor_fill = false; // method `$fill` runs on the built object
     std::vector<std::string> constructor_parameters;
     std::vector<ScalarType> constructor_parameter_types;
+    std::vector<ImplementedInterface> interfaces{};
 };
 
 inline const ClassField* constructor_field(const ClassDecl& cls, std::size_t parameter) {
@@ -1133,6 +1154,10 @@ Program parse_verified_strict_i64(std::string_view source, int language_version 
 
 // Standalone host protocol artifact admission. Scalar main is optional.
 Program parse_verified_protocol_actor_library(std::string_view source, int language_version = 0);
+
+// The methods of the pub interface `name` in a library source, with those of
+// its parents. The rest of the source is not compiled.
+std::vector<InterfaceMethod> library_interface(std::string_view source, const std::string& name);
 
 // A file may open with `define module X as ... end` and go on with other
 // declarations. The parser then returns the module alone and reports its source

@@ -1,0 +1,9 @@
+// expect-reject
+// expect-error-llvm: implements collection.Bounded, but method 'capacity' is missing
+import module collection from core.collection;
+define class Shelf implements collection.Bounded as
+  let mut int used = 0;
+  pub len(): int { return self.used; }
+  pub is_empty(): bool { return self.used == 0; }
+end
+pub fnc main(): int { return 42; }

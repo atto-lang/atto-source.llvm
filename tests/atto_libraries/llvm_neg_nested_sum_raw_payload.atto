@@ -1,0 +1,4 @@
+// expect-reject
+// expect-error-llvm: native sum compound payload requires exact declared nominal or scalar authority
+fnc bare(): Result<Option<int>, String> { return Ok(7); }
+pub fnc main(): int { return 42; }

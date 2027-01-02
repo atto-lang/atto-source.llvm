@@ -81,6 +81,7 @@ struct CoreLibrarySource {
     std::string_view source;
     std::uint32_t admitted_provider_bits = 0;
     LibraryOsFilter os = LibraryOsFilter::Any;
+    bool interfaces_only = false; // classes may implement its interfaces; nothing else is compiled
 };
 
 inline bool is_reserved_core_import(std::string_view raw) noexcept {

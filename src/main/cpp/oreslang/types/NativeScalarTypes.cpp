@@ -204,6 +204,7 @@ void validate_native_scalar_types(const Program& program) {
                         e.arguments.size() != (e.name == "None" ? 0u : 1u)) fail(e.offset, "sum variant/payload arity");
                 if (!e.arguments.empty()) {
                     const Type payload = e.name == "Err" ? scalar(type.error_type) :
+                        !type.value_sum.empty() ? Type{Kind::Sum, type.value_sum} :
                         type.value_class.empty() ? scalar(type.value_type) : Type{Kind::Class, type.value_class};
                     require(expression(*e.arguments[0], locals), payload, e.offset, "sum payload type");
                 }
@@ -215,6 +216,8 @@ void validate_native_scalar_types(const Program& program) {
                 const bool option = type.kind == NativeSumType::Kind::Option;
                 const bool query = option ? e.name == "is_some" || e.name == "is_none" : e.name == "is_ok" || e.name == "is_err";
                 const bool with_argument = e.name == "unwrap_or" || e.name == "expect";
+                if (!type.value_sum.empty() && (e.name == "$value" || e.name == "unwrap_or"))
+                    fail(e.offset, "nested sum payload access");
                 if (e.name == "$value" || (e.name == "$error" && !option)) {
                     if (!e.arguments.empty()) fail(e.offset, "sum member or payload arity");
                     return scalar(e.name == "$error" ? type.error_type : type.value_type);
@@ -223,7 +226,7 @@ void validate_native_scalar_types(const Program& program) {
                     fail(e.offset, "sum member or payload arity");
                 if (e.name == "expect") require(expression(*e.arguments.at(0), locals), scalar(ScalarType::String), e.offset, "expect message type");
                 if (e.name == "unwrap_or") require(expression(*e.arguments.at(0), locals), scalar(type.value_type), e.offset, "sum fallback type");
-                return query ? scalar(true) : type.value_class.empty() ? scalar(type.value_type) : Type{Kind::Class, type.value_class};
+                return query ? scalar(true) : !type.value_sum.empty() ? Type{Kind::Sum, type.value_sum} : type.value_class.empty() ? scalar(type.value_type) : Type{Kind::Class, type.value_class};
             }
             case E::Integer: return scalar(false);
             case E::Boolean: return scalar(true);
@@ -507,7 +510,8 @@ void validate_native_scalar_types(const Program& program) {
         // Preserve the admitted operand type for lowering. Handles are i64 at
         // the ABI boundary, so codegen must never infer String equality from
         // their physical representation or from syntax alone.
-        if (result.kind == Kind::Sum) e.sum_type = result.name;
+        // An access names its receiver's type here, even when it yields a nested sum.
+        if (result.kind == Kind::Sum && e.kind != Expression::Kind::SumAccess) e.sum_type = result.name;
         if (result.kind == Kind::String) e.resolved_type = ScalarType::String;
         else if (result.kind == Kind::Bool) e.resolved_type = ScalarType::Bool;
         else if (result.kind == Kind::Int) e.resolved_type = ScalarType::I64;

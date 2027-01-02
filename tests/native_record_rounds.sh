@@ -153,6 +153,65 @@ pub fnc main(): int {
     return 0;
 }
 EOF
+# One value inside another. Each round drops both records.
+passes nested-dropped "4999950000 33334" <<'EOF' & pids+=($!)
+fnc look(int n): Result<Option<int>, String> {
+    if Integer.rem(n, 3) == 0 do return Ok(None); fi
+    return Ok(Some(n));
+}
+pub fnc main(): int {
+    let int sum = 0;
+    let int none = 0;
+    for (let int i = 0; i < 100000; set i <- i + 1) {
+        val Option<int> found = look(i).unwrap();
+        if found.is_none() do set none <- none + 1; set sum <- sum + i; else set sum <- sum + found.unwrap(); fi
+    }
+    stdio.println(sum, " ", none);
+    return 0;
+}
+EOF
+# A value taken out of another one outlives its round, so its record must stay.
+passes nested-kept "19 199990000 19999" <<'EOF' & pids+=($!)
+fnc look(int n): Result<Option<int>, String> { return Ok(Some(n)); }
+pub fnc main(): int {
+    let Option<int> first = None;
+    let Option<int> last = None;
+    let int sum = 0;
+    for (let int i = 0; i < 20000; set i <- i + 1) {
+        val Result<Option<int>, String> r = look(i);
+        if i == 19 do set first <- r.unwrap(); fi
+        set last <- r.unwrap();
+        set sum <- sum + last.unwrap();
+    }
+    stdio.println(first.unwrap(), " ", sum, " ", last.unwrap());
+    return 0;
+}
+EOF
+# An outer value that outlives its round still holds the inner record, so the
+# loop keeps everything: right values below the limit, the message above it.
+passes nested-outer-kept "19 19999 true" <<'EOF' & pids+=($!)
+fnc look(int n): Result<Option<int>, String> { return Ok(Some(n)); }
+pub fnc main(): int {
+    let Result<Option<int>, String> first = Err("none");
+    let Result<Option<int>, String> last = Ok(None);
+    val bool empty = last.unwrap().is_none();
+    for (let int i = 0; i < 20000; set i <- i + 1) {
+        if i == 19 do set first <- look(i); fi
+        set last <- look(i);
+    }
+    stdio.println(first.unwrap().unwrap(), " ", last.unwrap().unwrap(), " ", empty);
+    return 0;
+}
+EOF
+stops nested-outer-limit 32766 <<'EOF' & pids+=($!)
+fnc look(int n): Result<Option<int>, String> { return Ok(Some(n)); }
+pub fnc main(): int {
+    let Result<Option<int>, String> last = Ok(None);
+    for (let int i = 0; i < 70000; set i <- i + 1) { set last <- look(i); stdio.println(i); }
+    stdio.println(last.unwrap().unwrap());
+    return 0;
+}
+EOF
 # The array keeps every record, so nothing may be freed here.
 passes array-elements "2450000" <<'EOF' & pids+=($!)
 define class Item as pub val int a; end
@@ -194,4 +253,4 @@ EOF
 failed=0
 for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
 [[ $failed -eq 0 ]] || fail "record rounds: a program failed"
-echo "record rounds: 65535, 65536 and 100000 options, kept values, results, classes, owned payloads and arrays passed at O0/O2 and under ASan/UBSan; a full region stops with a message"
+echo "record rounds: 65535, 65536 and 100000 options, kept values, results, classes, owned payloads, nested values and arrays passed at O0/O2 and under ASan/UBSan; a full region stops with a message"

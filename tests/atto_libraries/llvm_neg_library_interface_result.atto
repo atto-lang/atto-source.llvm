@@ -1,0 +1,9 @@
+// expect-reject
+// expect-error-llvm: but method 'len' must answer int
+import module collection from core.collection;
+define class Shelf implements collection.Sized as
+  let mut int used = 0;
+  pub len(): bool { return self.used == 0; }
+  pub is_empty(): bool { return self.used == 0; }
+end
+pub fnc main(): int { return 42; }
