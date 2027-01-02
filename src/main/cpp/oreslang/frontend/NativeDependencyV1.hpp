@@ -93,16 +93,63 @@ class Parser {
         if (parsed.ec != std::errc{} || parsed.ptr != end) reject();
         return result;
     }
+    static void validate_grant(std::string_view pkg, std::string_view digest) {
+        if (pkg.empty() || !letter(pkg.front()) || pkg.size() > 63 ||
+            pkg.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789") != pkg.npos ||
+            digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != digest.npos)
+            reject();
+    }
+    struct Call { bool bytes; std::int64_t a, b; };
+    Call parse_call(std::string_view pkg, std::string_view symbol, bool buffer) {
+        take("import");
+        const auto alias = name();
+        take("from");
+        take("\"native:" + std::string(pkg) + "\"");
+        for (auto word : {";","pub","fnc","main","("}) take(word);
+        skip();
+        const bool bytes = rest.substr(0,1) != ")";
+        std::string parameter;
+        if (bytes) {
+            take("Bytes");
+            parameter = name();
+            if (parameter == alias) reject();
+        }
+        if (buffer && !bytes) reject();
+        take(")");
+        take(":");
+        take(buffer ? "Bytes" : "int");
+        take("{");
+        take("return");
+        if (name() != alias) reject();
+        take(".");
+        if (name() != symbol || symbol == "try_publish") reject();
+        take("(");
+        std::int64_t a = 0, b = 0;
+        if (bytes) {
+            if (name() != parameter) reject();
+        } else {
+            a = scalar();
+            take(",");
+            b = scalar();
+        }
+        for (auto word : {")",";","}"}) take(word);
+        skip();
+        if (!rest.empty()) reject();
+        return {bytes, a, b};
+    }
 public:
     explicit Parser(std::string_view input) : rest(input) {
         if (input.size() > 262144) reject();
         for (unsigned char c : input) if (!c || c >= 127 || c == 27) reject();
     }
-    std::string emit(std::string_view pkg, std::string_view symbol, std::string_view digest, bool session = false) {
-        if (pkg.empty() || !letter(pkg.front()) || pkg.size() > 63 ||
-            pkg.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789") != pkg.npos ||
-            digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != digest.npos)
-            reject();
+    // Hosted backends validate the complete call without generating any IR.
+    void check_buffer(std::string_view pkg, std::string_view symbol, std::string_view digest) {
+        validate_grant(pkg, digest);
+        parse_call(pkg, symbol, true);
+    }
+    std::string emit(std::string_view pkg, std::string_view symbol, std::string_view digest, bool session = false, bool buffer = false) {
+        if (session && buffer) reject();
+        validate_grant(pkg, digest);
         std::ostringstream ir;
         auto constant = [&](const char *key, std::string_view value) {
             ir << '@' << key << " = private constant [" << (value.size()+1)
@@ -124,43 +171,15 @@ public:
                   "  ret i32 %status\n}\n";
             return ir.str();
         }
-        take("import");
-        const auto alias = name();
-        take("from");
-        take("\"native:" + std::string(pkg) + "\"");
-        for (auto word : {";","pub","fnc","main","("}) take(word);
-        skip();
-        const bool bytes = rest.substr(0,1) != ")";
-        std::string parameter;
-        if (bytes) {
-            take("Bytes");
-            parameter = name();
-            if (parameter == alias) reject();
-        }
-        for (auto word : {")",":","int","{","return"}) take(word);
-        if (name() != alias) reject();
-        take(".");
-        if (name() != symbol || symbol == "try_publish") reject();
-        take("(");
-        std::int64_t a = 0, b = 0;
-        if (bytes) {
-            if (name() != parameter) reject();
-        } else {
-            a = scalar();
-            take(",");
-            b = scalar();
-        }
-        for (auto word : {")",";","}"}) take(word);
-        skip();
-        if (!rest.empty()) reject();
-
+        const auto [bytes, a, b] = parse_call(pkg, symbol, buffer);
         constant("pkg",pkg);
         constant("symbol",symbol);
         constant("digest",digest);
         if (bytes) {
-            ir << "declare i32 @atto_native_launch_bytes(i32, ptr, ptr, ptr, ptr)\n"
+            const char *callee = buffer ? "@atto_native_launch_buffer" : "@atto_native_launch_bytes";
+            ir << "declare i32 " << callee << "(i32, ptr, ptr, ptr, ptr)\n"
                   "define i32 @main(i32 %argc, ptr %argv) {\n"
-                  "  %status = call i32 @atto_native_launch_bytes(i32 %argc, ptr %argv, ptr @pkg, ptr @symbol, ptr @digest)\n"
+                  "  %status = call i32 " << callee << "(i32 %argc, ptr %argv, ptr @pkg, ptr @symbol, ptr @digest)\n"
                   "  ret i32 %status\n}\n";
             return ir.str();
         }
@@ -175,7 +194,8 @@ public:
 inline int run(int argc, char **argv) {
 #if defined(__linux__) && !defined(ATTO_TENANT_ONLY)
     const bool session = argc == 7 && std::string_view(argv[1]) == "--native-session-v1";
-    if (argc != 7 || (!session && std::string_view(argv[1]) != "--native-dep-v1") ||
+    const bool buffer = argc == 8 && std::string_view(argv[7]) == "bytes->bytes";
+    if ((!buffer && argc != 7) || (!session && std::string_view(argv[1]) != "--native-dep-v1") ||
         std::string_view(argv[2]) != "regular") {
         std::cerr << "E_NATIVE_DENIED\n";
         return 1;
@@ -189,7 +209,7 @@ inline int run(int argc, char **argv) {
         const auto id = ores_source_identity(info);
         const auto source = read_regular_source(argv[6], limit, "limit", nullptr, &id);
         require_valid_source_utf8(source);
-        const auto ir = Parser(source).emit(argv[3],argv[4],argv[5],session);
+        const auto ir = Parser(source).emit(argv[3],argv[4],argv[5],session,buffer);
         std::cout << ir << std::flush;
         return std::cout ? 0 : 1;
     } catch (const std::exception&) {

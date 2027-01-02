@@ -8,7 +8,7 @@ use atto_compiler::{check::{TExpr, TStmt}, check_source, compile};
 /// parts that this frontend lacks: String mail, replies and `await`.
 const WORKER: &str = "define actor Worker as
   init { int seed; int step; }
-  let int count;
+  state { let int count; }
 
   on_start(): void {
     const data = self.take_init();
@@ -24,7 +24,7 @@ end
 pub fnc main(): int {
   let int step = 2;
   val left = spawn Worker() with { init { step = step; seed = 40; } };
-  step = 9;
+  set step <- 9;
   val right = spawn Worker() with { init { seed = 40; step = step; } };
   left.send(1);
   right.send(1);
@@ -114,7 +114,7 @@ fn other_mistakes_are_refused() {
         (assign, "", "E_UNINITIALIZED"),
         (assign, "if data.step != 2 then self.handle_state(critical-write |s| -> { s.count = 1; }); fi", "E_UNINITIALIZED"),
         (assign, "self.handle_state(critical-write |s| -> { if data.step > 2 then s.count = 1; fi });", "E_UNINITIALIZED"),
-        (assign, "self.handle_state(critical-write |s| -> { let int i = 0; while i < data.step do s.count = i; i = i + 1; done });", "E_UNINITIALIZED"),
+        (assign, "self.handle_state(critical-write |s| -> { let int i = 0; while i < data.step do s.count = i; set i <- i + 1; done });", "E_UNINITIALIZED"),
         (assign, "if data.step > 2 then return; fi self.handle_state(critical-write |s| -> { s.count = 1; });", "E_UNINITIALIZED"),
         (assign, "self.handle_state(critical-write |s| -> { s.count = s.count + 1; });", "E_UNINITIALIZED"),
         ("let int count;", "let int count = 0;", "E_UNSUPPORTED"),
@@ -131,7 +131,7 @@ fn other_mistakes_are_refused() {
         assert!(e.contains(code), "{from} => {to}: expected {code}, got {e}");
     }
     // Only an actor that has on_start may leave a field without a value.
-    let e = error("define actor A as let int n; receive(ActorMail<int> m): void { return; } end
+    let e = error("define actor A as state { let int n; } receive(ActorMail<int> m): void { return; } end
         pub fnc main(): int { val a = spawn A(); a.send(1); return 0; }");
     assert!(e.contains("E_UNSUPPORTED"), "{e}");
     // Values for an actor that declares none.
@@ -147,7 +147,7 @@ fn accepted_forms() {
         "if data.step > 2 then self.handle_state(critical-write |s| -> { s.count = 1; }); else self.handle_state(critical-write |s| -> { s.count = 2; }); fi",
         "self.handle_state(critical-write |s| -> { if data.step > 2 then s.count = 1; else s.count = 2; fi });",
         "val n = data.seed * 2; self.handle_state(critical-write |s| -> { s.count = n; s.count = s.count + data.step; });",
-        "let int n = 0; while n < data.step do n = n + 1; done self.handle_state(critical-write |s| -> { s.count = n; });",
+        "let int n = 0; while n < data.step do set n <- n + 1; done self.handle_state(critical-write |s| -> { s.count = n; });",
     ] {
         check_source(&changed(assign, to)).unwrap_or_else(|e| panic!("{to}: {e:?}"));
     }
@@ -155,7 +155,7 @@ fn accepted_forms() {
     // on_start without starting values, and options that say nothing.
     for spawn in ["spawn A()", "spawn A() with { }", "spawn A() with { init { } }"] {
         check_source(&format!("define actor A as
-            let int n; let bool on;
+            state {{ let int n; let bool on; }}
             on_start(): void {{ self.handle_state(critical-write |s| -> {{ s.n = 5; s.on = true; }}); return; }}
             receive(ActorMail<int> m): void {{ return; }}
           end
@@ -169,7 +169,7 @@ fn at_most_256_starting_values() {
         let list = |f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
         format!("define actor A as
             init {{ {} }}
-            let int n;
+            state {{ let int n; }}
             on_start(): void {{ const d = self.take_init(); self.handle_state(critical-write |s| -> {{ s.n = d.v{}; }}); return; }}
             receive(ActorMail<int> m): void {{ return; }}
           end

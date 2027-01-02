@@ -37,7 +37,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object contracts/replay_stream_v1/native-replay-stream-contract.atto)" = '49463d7af4048b98759756d7cbcca7875e6be29b'
-          test "$(git hash-object contracts/replay_stream_v1/replay_stream.atto)" = '86a042b83bf8897f506351c27515c6e4ddd41016'
+          test "$(git hash-object contracts/replay_stream_v1/replay_stream.atto)" = '7d8283b3adf2d6970994747e47ec668ba765bf6e'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build z3 binutils file
           actual="$(timeout 30s z3 -smt2 tests/formal/ReplayAckOrder.smt2)"

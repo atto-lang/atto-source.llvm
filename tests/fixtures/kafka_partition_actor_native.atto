@@ -2,7 +2,7 @@
 // ordering. Integer-only canary; no Kafka TCP/Bytes/fsync/ACK.
 // Readiness must actually resume from native CONTROL before any DATA admits.
 define serial actor KafkaPartition as {
-  let order_hash: int = 0;
+  state { let order_hash: int = 0; }
   pub fnc on_message(int ordinal): int {
     self.handle_state(critical-write |s| -> { s.order_hash = s.order_hash * 11 + ordinal; });
     return self.handle_state(critical-read |s| -> s.order_hash);

@@ -37,62 +37,135 @@
 -pub(crate) use interface::{ActorInterface, ActorKind, ActorType};
 +pub use interface::{ActorInterface, ActorKind, ActorType};
  #[path = "nominal_export.rs"]
-@@ -74,3 +77,3 @@
+@@ -70,2 +73,4 @@
+ mod mail;
++#[path = "nominal_messages.rs"]
++mod messages;
+ #[path = "nominal_migration.rs"]
+@@ -74,3 +79,3 @@
  mod namespace;
 -pub(crate) use namespace::{published_names, shared_names};
 +pub use namespace::{published_names, shared_names};
  #[path = "nominal_pair.rs"]
-@@ -83,4 +86,4 @@
+@@ -83,4 +88,4 @@
  mod targets;
 -pub(crate) use errors::ERROR_HAS_FIELDS;
 -pub(crate) use generic_actor::{
 +pub use errors::ERROR_HAS_FIELDS;
 +pub use generic_actor::{
      ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA,
-@@ -88,5 +91,5 @@
+@@ -88,5 +93,6 @@
  };
 -pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA};
 -pub(crate) use migration::{MailDefault, MailField};
 -pub(crate) use stream::StreamStage;
 +pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA};
++pub use messages::actor_messages;
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
  
-@@ -440,3 +443,3 @@
+@@ -372,2 +378,3 @@
+ struct RawActor {
++    mailbox_capacity: Option<u32>,
+     name: String,
+@@ -445,3 +452,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -3467,3 +3470,3 @@
+@@ -519,2 +526,4 @@
+     suspends: bool,
++    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
++    finally: bool,
+ }
+@@ -2011,2 +2020,3 @@
+                             suspends: true,
++                            finally: true,
+                         },
+@@ -2109,2 +2119,3 @@
+                 suspends,
++                finally: false,
+             });
+@@ -2131,2 +2142,3 @@
+             suspends,
++            finally: false,
+         })
+@@ -2677,4 +2689,39 @@
+         let mut has_state = false;
++        let mut mailbox_capacity = None;
+         let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
+         while !self.eat("end") {
++            if self.peek() == "mailbox" && self.tokens.get(self.at + 1).is_some_and(|t| t == "{") {
++                if mailbox_capacity.is_some() || contract.is_some() || pipe_contract.is_some() || unary {
++                    return Err(error("E_MAILBOX: expected one mailbox on a general actor"));
++                }
++                self.at += 2;
++                let mut reject = false;
++                while !self.eat("}") {
++                    let key = self.name()?;
++                    self.need(":")?;
++                    match key.as_str() {
++                        "capacity" if mailbox_capacity.is_none() => {
++                            let value = self.peek().parse::<u32>()
++                                .ok().filter(|v| (1..=1024).contains(v))
++                                .ok_or_else(|| error("E_MAILBOX: expected capacity 1..1024"))?;
++                            self.at += 1;
++                            mailbox_capacity = Some(value);
++                        }
++                        "overflow" if !reject => {
++                            self.need("#")?;
++                            self.need("reject")?;
++                            reject = true;
++                        }
++                        _ => return Err(error("E_MAILBOX: duplicate or unknown mailbox option")),
++                    }
++                    if !self.eat(",") {
++                        self.need("}")?;
++                        break;
++                    }
++                }
++                if mailbox_capacity.is_none() || !reject {
++                    return Err(error("E_MAILBOX: expected capacity and overflow"));
++                }
++                continue;
++            }
+             if self.at_migration() {
+@@ -2781,2 +2828,3 @@
+         Ok(RawActor {
++            mailbox_capacity,
+             name,
+@@ -3508,3 +3556,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3590,6 @@
+@@ -3628,6 +3676,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
++/// The schemas of `Result` types start here, those of `Option` types below.
++pub const RESULT_SCHEMAS: i64 = 1 << 21;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
  
  impl Ty {
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3670,3 @@
+@@ -3708,3 +3758,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +3678,3 @@
+@@ -3716,3 +3766,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3707,3 @@
+@@ -3745,3 +3795,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3713,9 @@
+@@ -3751,9 +3801,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -107,7 +180,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +3799,10 @@
+@@ -3837,10 +3887,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -124,17 +197,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +3812,3 @@
+@@ -3850,3 +3900,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3842,3 +3845,3 @@
+@@ -3875,4 +3925,4 @@
+     /// Statements, then the locals that keep the pending exit and its value
+-    /// while the cleanup runs, then the cleanup.
+-    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
++    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
++    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
+     Return(Option<Value>),
+@@ -3883,3 +3933,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3852,17 +3855,17 @@
+@@ -3889,3 +3939,3 @@
+         }
+-        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
++        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
+         _ => false,
+@@ -3893,17 +3943,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -166,27 +251,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +3874,3 @@
+@@ -3912,3 +3962,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +3882,3 @@
+@@ -3920,3 +3970,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +3894,3 @@
+@@ -3932,3 +3982,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +3899,3 @@
+@@ -3937,3 +3987,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +3906,35 @@
+@@ -3944,35 +3994,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -251,7 +336,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4138,21 @@
+@@ -4176,21 +4226,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -291,23 +376,94 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -11289,3 +11292,3 @@
+@@ -4389,3 +4439,3 @@
+             Ty::Option(index) => Some((1 << 20) + index as i64),
+-            Ty::Result(index) => Some((1 << 21) + index as i64),
++            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
+             _ => None,
+@@ -7016,5 +7066,5 @@
+         let before = on_exit.clone();
+-        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
++        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
+         if let Some(handle) = ends {
+-            cleanup.push(Instruction::Eval(Value::Cli(
++            code.push(Instruction::Eval(Value::Cli(
+                 CliOp::TaskScopeClose,
+@@ -7059,3 +7109,9 @@
+         self.record_exceptional_ownership(scope);
+-        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
++        result.push(Instruction::Protect(
++            body,
++            pending[0],
++            pending[1],
++            code,
++            cleanup.finally,
++        ));
+         Ok(body_returns || cleanup_ends)
+@@ -7093,2 +7149,3 @@
+             suspends: true,
++            finally: false,
+         };
+@@ -9399,2 +9456,5 @@
+                                 self.uses_text = true;
++                            }
++                            if let Some(audit) = &mut self.audit {
++                                audit.may_throw(scope);
+                             }
+@@ -11352,3 +11412,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11299,3 @@
+@@ -11359,3 +11419,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11314,3 @@
+@@ -11374,3 +11434,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12491,2 +12494,48 @@
+@@ -11906,2 +11966,33 @@
      #[test]
++    fn actor_ask_keeps_reply_ownership_and_type_checks() {
++        let source = r#"
++            define class Add implements UnaryRequest<int> as pub val int n; end
++            define serial actor Calc receives Add sends int as
++                receive(ActorMail<Add> mail): void { mail.reply(mail.value.n + 1).unwrap(); }
++            end
++            pub susp fnc main(): int {
++                val target = await spawn Calc();
++                val answer = await target.ask(new Add(41));
++                stop! target;
++                await target.get_done();
++                return answer.unwrap();
++            }
++        "#;
++        assert_eq!(check(source, &[]), Ok(()));
++        let timed = source.replace("new Add(41)", "new Add(41), timeout_ms: 5000");
++        assert_eq!(check(&timed, &[]), Ok(()));
++        for invalid in [
++            timed.replace("timeout_ms: 5000", "5000"),
++            timed.replace("timeout_ms: 5000", "timeout_ms: false"),
++            timed.replace("target.ask", "target.request"),
++            source.replace("mail.value.n + 1", "false"),
++            source.replace("new Add(41)", "41"),
++            source.replace("mail.reply", "mail.respond_with(1).unwrap(); mail.reply"),
++            source.replace("val answer = await target.ask", "target.ask").replace("return answer.unwrap()", "return 0"),
++        ] {
++            assert!(check(&invalid, &[]).is_err(), "{invalid}");
++        }
++    }
++
++    #[test]
+     fn actor_requests_cannot_be_abandoned() {
+@@ -12553,2 +12644,48 @@
+         assert!(failure.contains("E_LIFETIME"), "{failure}");
++    }
++
++    #[test]
 +    fn every_case_of_a_match_may_reply_once() {
 +        let actor = |body: &str| {
 +            format!(
@@ -351,7 +507,4 @@
 +                assert!(failure.contains("explicit reply"), "{refused}: {failure}");
 +            }
 +        }
-+    }
-+
-+    #[test]
-     fn owner_moves_follow_break_continue_and_exception_edges() {
+     }

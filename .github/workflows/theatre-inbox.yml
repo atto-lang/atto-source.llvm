@@ -1,0 +1,32 @@
+name: Theatre durable inbox and failover (native host)
+on:
+  pull_request:
+    paths:
+      - 'runtime/theatre_*.hpp'
+      - 'runtime/actor*.h'
+      - 'runtime/actor_runtime.c'
+      - 'tests/theatre_inbox.cpp'
+      - 'ci/test_theatre_inbox.sh'
+      - '.github/workflows/theatre-inbox.yml'
+permissions:
+  contents: read
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [sqlite, postgres]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run crash recovery against the selected database
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          sudo apt-get update -qq
+          sudo apt-get install -y libsqlite3-dev libpq-dev postgresql
+          bash ci/test_theatre_inbox.sh "${{ matrix.backend }}"

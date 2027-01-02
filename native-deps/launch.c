@@ -15,12 +15,7 @@ static int admitted(int argc, char **argv, const char *pkg, const char *symbol,
     return 1;
 }
 
-// No native pointer crosses the process boundary. Preserve binary stdin
-// through execve. The helper must consume exactly the approved byte count.
-int atto_native_launch_bytes(int argc, char **argv, const char *pkg,
-                             const char *symbol, const char *digest) {
-    if (!admitted(argc, argv, pkg, symbol, digest, 10)) return 1;
-    const char *length = argv[9];
+static int invalid_length(const char *length) {
     if (!length[0] || (length[0] == '0' && length[1])) return 1;
     uint32_t count = 0;
     for (const char *p = length; *p; ++p) {
@@ -28,6 +23,29 @@ int atto_native_launch_bytes(int argc, char **argv, const char *pkg,
         count = count * 10u + (uint32_t)(*p - '0');
         if (count > 16777216u) return 1;
     }
+    return 0;
+}
+
+// The outer host must validate the one-shot response frame and exit status.
+// Forward stdin and stdout without turning the binary payload into argv.
+int atto_native_launch_buffer(int argc, char **argv, const char *pkg,
+                              const char *symbol, const char *digest) {
+    if (!admitted(argc, argv, pkg, symbol, digest, 11) ||
+        argv[9][0] != '/' || invalid_length(argv[10])) return 1;
+    char *args[] = {argv[5],argv[6],"--profile","regular","--allow-native",argv[2],
+                    argv[4],"--host",argv[7],argv[8],"--native-lock",argv[9],
+                    "call-buffer",argv[3],argv[10],NULL};
+    char *env[] = {NULL};
+    execve(argv[5], args, env);
+    return 126;
+}
+
+// No native pointer crosses the process boundary. Preserve binary stdin
+// through execve. The helper must consume exactly the approved byte count.
+int atto_native_launch_bytes(int argc, char **argv, const char *pkg,
+                             const char *symbol, const char *digest) {
+    if (!admitted(argc, argv, pkg, symbol, digest, 10)) return 1;
+    if (invalid_length(argv[9])) return 1;
     char *args[] = {argv[5],argv[6],"--profile","regular","--allow-native",argv[2],
                     argv[4],"--host",argv[7],argv[8],"call-bytes",argv[3],argv[9],NULL};
     char *env[] = {NULL};

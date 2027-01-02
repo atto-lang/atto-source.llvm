@@ -13,7 +13,7 @@ extern "C" {
 enum { ORES_SOURCE_MAIL_ACTOR_ABI_V1 = 1 };
 enum { ORES_SOURCE_MAIL_STATE_INT = 1, ORES_SOURCE_MAIL_STATE_BOOL = 2, ORES_SOURCE_MAIL_STATE_TEXT = 3,
        ORES_SOURCE_MAIL_STATE_ARRAY = 4, ORES_SOURCE_MAIL_STATE_TEXT_ARRAY = 5 };
-enum { ORES_SOURCE_SEND_FULL = 1, ORES_SOURCE_SEND_CLOSED = 2, ORES_SOURCE_SEND_TERMINATED = 3 };
+enum { ORES_SOURCE_SEND_FULL = 1, ORES_SOURCE_SEND_CLOSED = 2, ORES_SOURCE_SEND_TERMINATED = 3, ORES_SOURCE_SEND_QUOTA = 4 };
 typedef struct {
     OresSourceTaskPrepareV2 prepare;
     OresSourceTaskInitV1 init;
@@ -22,7 +22,9 @@ typedef struct {
 } OresSourceMailCallbacksV1;
 /* How an actor takes its turns: the `serial` word of its descriptor. A runtime
  * that does not know a bit refuses the program. */
-enum { ORES_SOURCE_MAIL_ACTOR_SERIAL = 1, ORES_SOURCE_MAIL_ACTOR_ISOLATED = 2 };
+/* HOSTED: the actor is durable or calls `self.send`, so only a host may start it,
+ * as a saved actor. */
+enum { ORES_SOURCE_MAIL_ACTOR_SERIAL = 1, ORES_SOURCE_MAIL_ACTOR_ISOLATED = 2, ATTO_SOURCE_MAIL_ACTOR_HOSTED = 4 };
 typedef struct {
     uint32_t abi_version, struct_size;
     const char *name_utf8;
@@ -39,6 +41,8 @@ typedef struct {
 extern const uint64_t oreslang_source_mail_actor_count_v1;
 extern const OresSourceMailActorDescriptorV1 oreslang_source_mail_actor_table_v1[];
 
+int32_t ores_source_mail_spawn_bounded(uint64_t descriptor, const int64_t *args, uint64_t count,
+                                       const OresSourceValueAccessV2 *access, uint64_t workers, uint64_t capacity, int64_t *out);
 int32_t ores_source_mail_spawn(uint64_t descriptor, const int64_t *args, uint64_t count,
                                const OresSourceValueAccessV2 *access, uint64_t under_workers, int64_t *out_actor);
 /* OK writes the accepted sequence. ERROR reports FULL, CLOSED or TERMINATED;
@@ -77,6 +81,9 @@ int32_t ores_source_mail_broadcast(int64_t entries, int64_t payload, const OresS
 int32_t ores_source_mail_report(int64_t report, uint64_t what, int64_t index, int64_t *out);
 int32_t ores_source_mail_state_get(uint64_t field, int64_t *out);
 int32_t ores_source_mail_state_set(uint64_t field, int64_t value);
+/* self.send: an output of the message that a saved actor handles. kind is 1 int,
+ * 2 bool, 3 String. The host saves it together with the state, then delivers it. */
+int32_t atto_source_mail_output_v1(uint64_t kind, int64_t value);
 /* Arrays in state, counted in state_kinds order. An actor owns one region with
  * one array for each. Their tokens last as long as the incarnation, so every
  * hook works on them in place.

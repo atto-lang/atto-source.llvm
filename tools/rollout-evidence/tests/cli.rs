@@ -90,7 +90,10 @@ fn cli_accepts_only_consistent_synthetic_metadata() {
         text.replace("\tpass\t", "\tpa\x7fss\t"),
     ] {
         let output = Receipt::new(invalid.as_bytes()).inspect();
-        assert!(!output.status.success(), "accepted noncanonical CLI receipt");
+        assert!(
+            !output.status.success(),
+            "accepted noncanonical CLI receipt"
+        );
         assert!(output.stderr.starts_with(b"REJECTED:"));
     }
 }

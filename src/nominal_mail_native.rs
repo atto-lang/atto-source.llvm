@@ -13,6 +13,7 @@ const CONTRACT: usize = 56;
 #[derive(Clone, Copy)]
 pub(super) struct MailImports<T> {
     spawn: T,
+    bounded_spawn: T,
     send: T,
     reserve: T,
     restarted: T,
@@ -27,6 +28,8 @@ pub(super) struct MailImports<T> {
     report: T,
     state_get: T,
     state_set: T,
+    /// Only in a program with `self.send`.
+    output: Option<T>,
     /// Only in a program that keeps arrays in actor state, so that every
     /// other program links with a runtime that has none.
     arrays: Option<StateArrayImports<T>>,
@@ -42,6 +45,7 @@ impl MailImports<FuncId> {
         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
         Ok(Self {
             spawn: import("ores_source_mail_spawn", 6)?,
+            bounded_spawn: import("ores_source_mail_spawn_bounded", 7)?,
             send: import("ores_source_mail_send", 6)?,
             restarted: import("ores_source_mail_restarted", 1)?,
             commit: import("ores_source_mail_commit", 1)?,
@@ -55,6 +59,12 @@ impl MailImports<FuncId> {
             fault: None,
             state_get: import("ores_source_mail_state_get", 2)?,
             state_set: import("ores_source_mail_state_set", 2)?,
+            output: program
+                .mail_actors
+                .iter()
+                .any(|actor| actor.outputs)
+                .then(|| import("atto_source_mail_output_v1", 2))
+                .transpose()?,
             arrays: program
                 .mail_actors
                 .iter()
@@ -84,6 +94,7 @@ impl MailImports<FuncId> {
         let mut r = |id| module.declare_func_in_func(id, &mut ctx.func);
         MailImports {
             spawn: r(self.spawn),
+            bounded_spawn: r(self.bounded_spawn),
             send: r(self.send),
             restarted: r(self.restarted),
             commit: r(self.commit),
@@ -97,6 +108,7 @@ impl MailImports<FuncId> {
             fault: self.fault.map(&mut r),
             state_get: r(self.state_get),
             state_set: r(self.state_set),
+            output: self.output.map(&mut r),
             arrays: self.arrays.map(|arrays| StateArrayImports {
                 attach: r(arrays.attach),
                 touch: r(arrays.touch),
@@ -199,7 +211,7 @@ impl Lower<'_, '_> {
     pub(super) fn mail_operation(&mut self, op: CliOp, args: Vec<Value>) -> Result<Value, String> {
         let runtime = self.imports.mail.ok_or("E_MAIL_ACTOR_RUNTIME")?;
         match op {
-            CliOp::MailSpawn(ordinal, selection, site) => {
+            CliOp::MailSpawn(ordinal, selection, site, capacity) => {
                 self.mail_site(site)?;
                 let access = self.value_access()?;
                 let ptr = if args.is_empty() {
@@ -213,7 +225,13 @@ impl Lower<'_, '_> {
                     self.builder,
                     i64::from(selection == SupervisorSelection::Workers),
                 );
-                Ok(self.http_out(runtime.spawn, vec![ordinal, ptr, count, access, workers]))
+                let mut values = vec![ordinal, ptr, count, access, workers];
+                if let Some(capacity) = capacity {
+                    values.push(constant(self.builder, i64::from(capacity)));
+                    Ok(self.http_out(runtime.bounded_spawn, values))
+                } else {
+                    Ok(self.http_out(runtime.spawn, values))
+                }
             }
             CliOp::MailSend(_, ordinal, schema, site) => {
                 self.mail_site(site)?;
@@ -274,6 +292,16 @@ impl Lower<'_, '_> {
                 };
                 let index = constant(self.builder, index as i64);
                 let status = call(self.builder, runtime.state_set, &[index, *value]);
+                self.cli_success(status);
+                Ok(constant(self.builder, 0))
+            }
+            CliOp::MailOutput(kind) => {
+                let output = runtime.output.ok_or("E_MAIL_OUTPUT")?;
+                let [value] = args.as_slice() else {
+                    return Err("E_MAIL_OUTPUT_ARITY".into());
+                };
+                let kind = constant(self.builder, kind);
+                let status = call(self.builder, output, &[kind, *value]);
                 self.cli_success(status);
                 Ok(constant(self.builder, 0))
             }
@@ -438,11 +466,12 @@ pub(super) fn emit_descriptors(
         put64(&mut bytes, base + 32, actor.messages.len() as u64);
         put64(&mut bytes, base + 48, actor.init.len() as u64);
         put64(&mut bytes, base + 64, actor.state_kinds.len() as u64);
-        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own.
+        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own,
+        // 4 only when a host starts it.
         put64(
             &mut bytes,
             base + 72,
-            u64::from(actor.serial) | u64::from(actor.isolated) << 1,
+            u64::from(actor.serial) | u64::from(actor.isolated) << 1 | u64::from(actor.hosted) << 2,
         );
         let name = data(
             module,
