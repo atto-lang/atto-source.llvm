@@ -1,0 +1,80 @@
+; Scalar durable-turn abstraction. One already admitted ID, one output, two
+; possible recipients. Crashes observe either side of a database transaction.
+; Valid for any positive unbounded epoch, no rollover. Real code guards MAX.
+(set-logic QF_LIA)
+(declare-const epoch Int)
+(declare-const owner Int)
+(declare-const request Int)
+(declare-const pending Int)
+(declare-const committed Int)
+(declare-const state Int)
+(declare-const delta Int)
+(declare-const outbox Int)
+(declare-const toA Int)
+(declare-const toB Int)
+(declare-const aliasA Bool)
+(declare-const selectedA Bool)
+(declare-const action Int)
+; Actions: 0 crash/retry, 1 commit, 2 relay, 3 transfer, 4 takeover.
+; Mutations: 1 stale commit, 2 torn outbox, 3 replay, 4 late alias lookup.
+(declare-const bug Int)
+(define-fun bit ((x Int)) Bool (or (= x 0) (= x 1)))
+(define-fun invariant ((q Int) (c Int) (s Int) (o Int) (a Int) (b Int) (dest Bool)) Bool
+  (and (bit q) (bit c) (bit o) (bit a) (bit b)
+       (= (+ q c) 1) (= s (ite (= c 1) delta 0))
+       (= c (+ o a b)) (ite dest (= b 0) (= a 0))))
+(define-fun init () Bool
+  (and (= pending 1) (= committed 0) (= state 0) (= outbox 0) (= toA 0) (= toB 0)))
+(define-fun inv () Bool (invariant pending committed state outbox toA toB selectedA))
+(assert (and (> epoch 0) (> delta 0) (<= delta 1000000000)
+             (> owner 0) (<= owner epoch) (>= action 0) (<= action 4)))
+(define-fun writeTurn () Bool
+  (and (= action 1) (= pending 1) (or (= owner epoch) (= bug 1))))
+(define-fun relay () Bool
+  (and (= action 2) (= owner epoch) (= outbox 1)))
+(define-fun take () Bool (and (= action 4) (= request epoch)))
+(define-fun epoch2 () Int (ite take (+ epoch 1) epoch))
+(define-fun routeA () Bool (ite (= bug 4) aliasA selectedA))
+(define-fun dest2 () Bool (ite writeTurn aliasA selectedA))
+(define-fun alias2 () Bool (ite (and (= action 3) (= owner epoch)) (not aliasA) aliasA))
+(define-fun inv2 () Bool
+  (invariant (ite writeTurn 0 pending)
+             (ite writeTurn 1 committed)
+             (ite writeTurn delta state)
+             (ite writeTurn (ite (= bug 2) 0 1)
+                  (ite (and relay (not (= bug 3))) 0 outbox))
+             (+ toA (ite (and relay routeA) 1 0))
+             (+ toB (ite (and relay (not routeA)) 1 0)) dest2))
+(define-fun violation () Bool
+  (or (not inv2)
+      (and (< owner epoch) (or writeTurn relay (not (= alias2 aliasA))))
+      (and take (= epoch2 request))
+      (< epoch2 epoch)))
+; Base case
+(push)
+(assert init)
+(assert (not inv))
+(check-sat)
+(pop)
+; Inductive step, including takeover fencing and conservation
+(assert inv)
+(push)
+(assert (= bug 0))
+(assert violation)
+(check-sat)
+(pop)
+; Non-vacuity: valid turns and relays exist
+(push)
+(assert (and (= bug 0) writeTurn))
+(check-sat)
+(pop)
+(push)
+(assert (and (= bug 0) relay))
+(check-sat)
+(pop)
+; Mutants must exhibit counterexamples
+(assert violation)
+(check-sat-assuming ((= bug 1)))
+(check-sat-assuming ((= bug 2)))
+(check-sat-assuming ((= bug 3)))
+(check-sat-assuming ((= bug 4)))

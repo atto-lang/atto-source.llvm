@@ -97,7 +97,7 @@ public:
         for (auto id : store.actors()) {
             if (store.transactional(id)) continue;
             workers.emplace_back(id,std::make_unique<Dispatch>(store,id));
-    }
+        }
     }
     // Can be called even after losing database authority. Check every actor.
     bool reap() {
@@ -146,6 +146,7 @@ template<class Decide> TurnRound pump_turns(Inbox &store, Decide decide) {
         }
     }
     for (I id : ids) {
+        if (!store.pending_for(id)) continue;
         if (store.relay_one(id, false)) ++round.relayed;
         else if (store.pending_for(id)) round.blocked.push_back(id);
     }

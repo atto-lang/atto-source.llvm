@@ -34,7 +34,7 @@ class Store {
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{nullptr, sqlite3_close};
 #endif
 public:
-    Store(const std::string &location, bool create) {
+    Store(const std::string &location, bool create, bool managed=false) {
 #ifdef ATTO_THEATRE_PG
         (void)create;
         db.reset(PQconnectdb(location.c_str()));
@@ -42,6 +42,13 @@ public:
         sql("SET search_path TO public, pg_temp");
         sql("SET synchronous_commit TO on");
         sql("SET lock_timeout TO '5s'");
+        if (managed) {
+            // One dedicated direct connection per database, never a pooled
+            // transaction lease. No reconnect or lock stealing on disconnect.
+            require(sql("SELECT pg_is_in_recovery()") == Rows{{"f"}}, "read-only standby");
+            require(sql("SELECT pg_try_advisory_lock(1096045647,1)") == Rows{{"t"}},
+                    "director occupied");
+        }
         require(sql("SHOW fsync") == Rows{{"on"}}, "fsync disabled");
 #else
         require(!location.empty() && location != ":memory:", "disk database required");
@@ -50,7 +57,12 @@ public:
             SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0), nullptr);
         db.reset(handle);
         require(rc == SQLITE_OK, "SQLite open");
-        sqlite3_busy_timeout(handle, 5000);
+        sqlite3_busy_timeout(handle, managed ? 250 : 5000);
+        // Set before the first access to WAL. The first write obtains the
+        // lifetime exclusive lock, released by close or process death.
+        if (managed)
+            require(sql("PRAGMA locking_mode=EXCLUSIVE") == Rows{{"exclusive"}},
+                    "exclusive ownership required");
         require(sql("PRAGMA journal_mode=WAL") == Rows{{"wal"}}, "WAL required");
         sql("PRAGMA synchronous=FULL");
         require(sql("PRAGMA synchronous") == Rows{{"2"}}, "FULL required");

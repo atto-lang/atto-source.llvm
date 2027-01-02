@@ -14,17 +14,32 @@ build() {
     "${CXX:-c++}" "${observe[@]}" -std=c++17 "${flags[@]}" tests/theatre_inbox.cpp "$work/actor.o" "$@" -o "$work/inbox"
 }
 run() { timeout 45 "$work/inbox" "$@"; }
+director() {
+    timeout 45 node tests/theatre/director.mjs "$1" "$work/native/$2" "$work/native/mismatch"
+}
+bash ci/build_theatre_oresvm.sh "$work/native" "${1:-sqlite}"
+reader=llvm
+verifier=llvm
+if [[ -n ${ATTO_CRANELIFT_COMPILER:-} ]]; then reader=cranelift; fi
+if [[ -n ${FORGE_SCALAR:-} ]]; then verifier=forge; fi
+echo "OresVM AOT handoff: llvm -> $reader -> $verifier"
 case "${1:-sqlite}" in
 sqlite)
     build -lsqlite3
     mkdir "$work/source" "$work/replacement"
     db="$work/source/store.db"
+    export ATTO_THEATRE_DB="$work/source/director.db"
+    director seed llvm
     run seed "$db"
     run rollback "$db"
     run interrupt "$db"
     # Quiescent file relocation exercises a new path, not live replication.
     cp "$db" "$db-wal" "$work/replacement/"
+    cp "$ATTO_THEATRE_DB" "$ATTO_THEATRE_DB-wal" "$work/replacement/"
     rm -rf "$work/source"
+    export ATTO_THEATRE_DB="$work/replacement/director.db"
+    director resume "$reader"
+    director verify "$verifier"
     run recover "$work/replacement/store.db"
     run verify "$work/replacement/store.db"
     run late "$work/replacement/store.db"
@@ -70,13 +85,28 @@ CFG
         sleep 0.1
     done
     test "$(psql -XAtc "SELECT count(*) FROM pg_stat_replication WHERE sync_state='sync'")" = 1
+    createdb director
+    PGDATABASE=director director seed llvm
     run seed "dbname=postgres"
     run rollback "dbname=postgres"
     run interrupt "dbname=postgres"
+    createdb former
+    script="$PWD/tests/theatre/director.mjs"
+    (cd "$work"; PGDATABASE=former timeout 60 node "$script" stale "$work/native/llvm") &
+    watcher=$!
+    for i in {1..150}; do
+        [[ -f "$work/primary-ready" ]] && break
+        sleep 0.1
+    done
+    test -f "$work/primary-ready"
     pg_ctl -D "$primary" -m immediate -w stop
     pg_ctl -D "$standby" -w promote
     export PGPORT=54982
     test "$(psql -XAtc 'SELECT pg_is_in_recovery()')" = f
+    touch "$work/promoted"
+    wait "$watcher"
+    PGDATABASE=director director resume "$reader"
+    PGDATABASE=director director verify "$verifier"
     run recover "dbname=postgres"
     run verify "dbname=postgres"
     run late "dbname=postgres"

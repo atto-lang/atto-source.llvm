@@ -1,12 +1,80 @@
 # Durable Theatre inbox for the native LLVM host
 
-This optional C++17 controller delivers signed 64-bit payloads to the existing
-scoped pthread actor via the ticket ABI. It owns a separate persistent directory
-for durable identities. Choose this API for all writes to that directory.
-Ordinary raw handles, existing in-memory names and direct guest sends remain
-volatile. No compiler lowering or automatic OresVM startup hook is included.
+There are two opt-in hosts. The managed Linux host starts native OresVM
+actors and recovers their durable Counter turns automatically. The original
+ticket controller supports manually coordinated recovery for ordinary
+handlers. Each uses a separate dedicated database. Keep ordinary raw handles,
+in-memory names and direct guest sends out of the durable path. They remain
+volatile.
 
-## Use
+## Managed OresVM startup
+
+From the repository root on Linux, install a C11 and C++20 toolchain, clang
+and the SQLite development files. Use a private working directory.
+
+```sh
+root=$(mktemp -d)
+bash ci/build_theatre_oresvm.sh "$root/build" sqlite
+export ATTO_THEATRE_DB="$root/counter.db"
+"$root/build/llvm" init 7 5 701 counter.main counter.alias
+printf 'send counter.main 501 19\nstate counter.alias\n' | "$root/build/llvm" supervise 7 5
+printf 'admit counter.alias 502 23\n' | "$root/build/llvm" start 7 5
+printf 'state counter.main\n' | "$root/build/llvm" start 7 5
+```
+
+Run `init` once. It stores tenant 7, namespace 5, actor ID 701, both
+addresses and the initial checkpoint in one transaction. Both addresses
+resolve directly to the same logical mailbox. A supervisor owns the lifecycle
+and never forwards application mail. The first state read returns 19. On the
+last start, recovery applies the queued 23 before serving commands and the
+read returns 42. Preserve the storage directory for subsequent starts.
+
+To provision several actors together, append `--actor 702 counter.spare` to
+the original `init` command. The inventory stays fixed. Names can change.
+All commands use the tenant and namespace selected at startup.
+
+- `resolve counter.main` returns a name, actor ID and binding revision.
+  `addresses 701` lists all current bindings for that ID.
+- `bind counter.queue 701` adds an alias. Given revision 9 in its receipt,
+  `transfer_address counter.queue 701 9 702` moves the alias to actor 702.
+  Use the actual revision from the receipt. An old revision is rejected.
+  Previously admitted messages stay with actor 701. Read the new binding
+  before running `unbind NAME ACTOR REVISION`.
+- `admit_id 702 505 5`, `send_id 702 506 7` and `state_id 702` use the
+  stable ID directly, even if the actor has no names. Retries must preserve
+  the original route. The host rejects reuse of an ID-based message ID via
+  an alias, even if it currently resolves to the same actor.
+- `admit` reports a committed queue sequence. Supply a positive, stable
+  message ID unique within the scope and a delta from 1 to 1,000,000,000.
+  Retry ambiguous replies with the same binding, ID and payload.
+- `drain` runs pending pure turns. `send` performs admission followed by a
+  drain. Its first receipt confirms admission only. Inspect the subsequent
+  processed and blocked counts. A rejected turn stays at its FIFO head.
+- `start` checks the scope, inventory and compiled state descriptor, advances
+  the owner epoch and rebuilds the native supervisor and supervised actors.
+  `supervise` also waits for physical worker exit and permits up to three
+  replacements after unexpected signals. EOF, normal errors, SIGINT and
+  SIGTERM stop that loop. A service manager must restart a lost supervisor
+  or launch the command on a replacement machine.
+
+The trusted controller serializes proposals in this profile. The carrier runs
+only the AOT transition. The controller commits the resulting scalar and the
+input receipt under the current epoch. This profile links the restricted
+`tests/theatre/Counter.atto` guest through the durable Counter v1 ABI. The
+descriptor checks layout compatibility. Trusted deployment must authorize
+the actual binary and authenticate callers. Keep stdin private. This is
+neither a general Atto guest storage API nor a snapshot of a running VM.
+
+SQLite holds an exclusive lock on local storage. For PostgreSQL build with
+`postgres` instead of `sqlite`, install libpq development files and configure
+`PGDATABASE` or `PGSERVICE` plus the connection settings for a dedicated
+database. Use a direct session for the lifetime of the owner. Transaction
+pooling breaks advisory lock ownership. The host fails on connection loss.
+Fence the former primary before promotion and point a fresh process at the
+promoted database. Session locks cannot arbitrate two writable primaries.
+See the storage requirements below. Keep legacy and managed ledgers separate.
+
+## Manual ticket controller
 
 Provision a fresh, dedicated, access-controlled database once per tenant and
 namespace. Keep the database identity stable across recovery. Use a private
@@ -34,7 +102,7 @@ supplies stable IDs and actor type mappings. Never let an arbitrary caller
 provide an owner epoch, request a takeover or decide an uncertain outcome.
 The controller uses blocking calls and must run off scheduler carriers.
 
-## Replace a failed worker
+## Replace a failed ticket worker
 
 1. Confirm the old machine is stopped or externally fence its access to effect
    sinks and execution. A database epoch prevents stale ledger updates. It
@@ -70,7 +138,7 @@ Asynchronous failover may lose acknowledged data.
 One directory lock serializes admission, transfer, takeover and settlement.
 There are 256 names per scope and 128 outstanding messages per actor. The
 ledger retains completed rows for deduplication and needs a retention design
-before unbounded production use. Handler return acknowledges processing only.
+before unbounded production use. For ordinary tickets, handler return acknowledges processing only.
 State, application effects and the completion row do not share an atomic
 transaction. No exactly-once external effect guarantee is made.
 
@@ -80,7 +148,19 @@ Run `bash ci/test_theatre_inbox.sh sqlite` with SQLite development files.
 Run `bash ci/test_theatre_inbox.sh postgres` with local PostgreSQL server and
 development tools as an unprivileged user. The latter starts two private
 socket-only clusters, stops the synchronous primary and promotes the standby
-on the same machine. Neither test demonstrates physical host loss.
+on the same machine. The former controller must fail to admit on its old
+connection. Both suites require Node.js for the supervised process checks.
+The handoff job moves a synthetic, quiescent SQLite database and WAL to a
+different Linux boot, recovers LLVM admissions with Cranelift, and runs the
+next turn with Forge. This exercises machine replacement with surviving
+storage. It leaves physical storage loss and live network partitions untested.
+
+Run `bash ci/check_theatre_model.sh` with Z3. The inductive model assumes
+atomic transactions and models one admitted input, one output, two possible
+recipients and unbounded positive epochs. It checks conservation, routing and
+owner fencing, exercises valid commit and relay paths, and requires witnesses
+for four broken variants. It does not establish liveness or verify the C++
+implementation against the model.
 
 ## Physical retirement after a timeout or transfer
 
