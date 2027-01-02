@@ -152,6 +152,8 @@ for src, supervised in [
 ]:
     guest(src, supervised, fault=True)
 bad = [
+    ("state { let int total; }", "let int total;", "E_ACTOR_FIELD"),
+    ("state { let int total; }", "val int total;", "E_ACTOR_FIELD"),
     ("step = mark(step);", "", "E_INIT_MISSING"),
     ("step = mark(step);", "extra = 1;", "E_INIT_UNKNOWN"),
     ("step = mark(step);", "seed = 1;", "E_SPAWN_OPTION_DUPLICATE"),

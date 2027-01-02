@@ -69,6 +69,7 @@ int upgrade_load(OresSourceRootContextV1 &context, const std::string &path, cons
     image->schemas = static_cast<const AttoSourceMailSchemaV1 *>(dlsym(image->library, "atto_source_mail_schema_table_v1"));
     image->arguments = static_cast<const AttoSourceMailArgumentsV1 *>(dlsym(image->library, "atto_source_mail_arguments_v1"));
     image->code = static_cast<const AttoSourceMailCodeV1 *>(dlsym(image->library, "atto_source_mail_code_v1"));
+    image->outside = static_cast<const AttoSourceMailOutsideV1 *>(dlsym(image->library, "atto_source_mail_outside_v1"));
     if (!count || !image->contracts || !mail_admit_table(context, *image, table, *count))
         return refuse(ATTO_UPGRADE_INVALID_ARTIFACT);
     for (size_t i = 0; i < image->types.size(); ++i)
@@ -398,6 +399,55 @@ int upgrade_unload(OresSourceRootContextV1 &context, uint64_t id) {
     context.mail_images.erase(found);
     return dlclose(library) ? ATTO_UPGRADE_INVALID_ARTIFACT : ATTO_UPGRADE_OK;
 }
+// Why actors of this type cannot be compared with `candidate`, or empty.
+std::string mail_incomparable(const MailImage &running, const MailImage &candidate, size_t type) {
+    const auto position = mail_position(candidate, type);
+    if (position >= candidate.types.size())
+        return "the new version has no such actor";
+    if (!candidate.outside)
+        return "the compiler of the new version is too old to say what its receive does";
+    if (const auto &outside = candidate.outside[position]; outside.bytes)
+        return "the receive of the new version would do this twice: " + std::string(outside.text, outside.bytes);
+    for (const auto *descriptor : {running.find(type), candidate.find(type)})
+        for (uint64_t i = 0; descriptor && i < descriptor->state_count; ++i)
+            if (mail_is_array(descriptor->state_kinds[i]))
+                return "its state has an array, which cannot be compared yet";
+    return {};
+}
+// Starts a comparison, or replaces the one of this type. `why` tells a person
+// what was wrong.
+int mail_compare_start(OresSourceRootContextV1 &context, size_t type, const MailImage &running, std::shared_ptr<MailImage> candidate,
+                       uint64_t wanted, uint64_t every, std::string &why) {
+    if (!wanted || !every)
+        return ATTO_UPGRADE_INVALID_ARGUMENT;
+    why = mail_incomparable(running, *candidate, type);
+    if (!why.empty())
+        return ATTO_UPGRADE_INVALID_ARGUMENT;
+    auto comparison = std::make_shared<MailComparison>();
+    comparison->keep = MailLease(*candidate);
+    comparison->candidate = std::move(candidate);
+    comparison->wanted = wanted;
+    comparison->every = every;
+    std::shared_ptr<MailComparison> before; // gone after the lock
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    before = std::exchange(context.mail_comparisons[type], std::move(comparison));
+    if (before)
+        before->stopped = true;
+    return ATTO_UPGRADE_OK;
+}
+// A receive that is being compared at the moment ends its comparison; nobody
+// sees the result.
+int mail_compare_stop(OresSourceRootContextV1 &context, size_t type) {
+    std::shared_ptr<MailComparison> before;
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    const auto found = context.mail_comparisons.find(type);
+    if (found == context.mail_comparisons.end())
+        return ATTO_UPGRADE_INVALID_ARGUMENT;
+    before = std::move(found->second);
+    before->stopped = true;
+    context.mail_comparisons.erase(found);
+    return ATTO_UPGRADE_OK;
+}
 #include "AttoSourceActorCanaryV1.inc"
 #include "AttoSourceActorDeployV1.inc"
 class ActorControl {
@@ -470,6 +520,28 @@ class ActorControl {
                                     " waiting=" + std::to_string(waiting) + " failed=" + std::to_string(failed) +
                                     " other=" + std::to_string(other));
     }
+    void compare(OresSourceRootContextV1 &context, uint64_t image, uint64_t wanted, uint64_t every, const std::string &name) {
+        const auto type = context.mail_types.find(name);
+        const auto candidate = mail_image(context, image);
+        std::string why;
+        answer(type == context.mail_types.end() || !candidate
+                   ? ATTO_UPGRADE_INVALID_ARGUMENT
+                   : mail_compare_start(context, type->second, *context.mail_images.front(), candidate, wanted, every, why));
+    }
+    void list_comparisons(OresSourceRootContextV1 &context) {
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        for (const auto &[name, type] : context.mail_types)
+            if (const auto found = context.mail_comparisons.find(type); found != context.mail_comparisons.end()) {
+                const auto &now = *found->second;
+                output_ += "comparison candidate=" + std::to_string(now.candidate->id) + " wanted=" + std::to_string(now.wanted) +
+                           " compared=" + std::to_string(now.compared()) + " same=" + std::to_string(now.same) +
+                           " state=" + std::to_string(now.state) + " messages=" + std::to_string(now.messages) +
+                           " failed=" + std::to_string(now.failed) + " repaired=" + std::to_string(now.repaired) +
+                           " left_out=" + std::to_string(now.left_out) +
+                           (now.first_state.empty() ? "" : " first_state=" + now.first_state) + " " + name + "\n";
+            }
+        answer(ATTO_UPGRADE_OK);
+    }
     void list_images(OresSourceRootContextV1 &context) {
         for (const auto &image : context.mail_images)
             output_ += "image " + std::to_string(image->id) + " " + (image->library ? image->sha256 : "program") +
@@ -534,7 +606,14 @@ class ActorControl {
         } else if (name == "canaries" && rest.empty()) {
             output_ += canaries_.list();
             answer(ATTO_UPGRADE_OK);
-        } else if (name == "load") {
+        } else if (name == "compare" && number(rest, image) && number(rest, share) && number(rest, salt) && !rest.empty())
+            compare(context, image, share, salt, std::string(rest));
+        else if (name == "compare-stop" && !rest.empty()) {
+            const auto type = context.mail_types.find(std::string(rest));
+            answer(type == context.mail_types.end() ? ATTO_UPGRADE_INVALID_ARGUMENT : mail_compare_stop(context, type->second));
+        } else if (name == "comparisons" && rest.empty())
+            list_comparisons(context);
+        else if (name == "load") {
             const std::string sha256(word(rest)), path(rest);
             const bool usable = !path.empty() && path[0] == '/' && path.find('\0') == std::string::npos;
             const auto status = usable ? upgrade_load(context, path, sha256, image) : ATTO_UPGRADE_INVALID_ARGUMENT;
