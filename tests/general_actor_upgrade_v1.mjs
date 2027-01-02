@@ -98,8 +98,8 @@ const adapted = {
     ['"v1 " + label', '"v3 " + self.handle_state(critical-read |s| -> s.motto) + to_string(self.handle_state(critical-read |s| -> s.spare)) + (open ? "+" : "-") + label'],
     ['val label = self', 'val open = self.handle_state(critical-read |s| -> s.open);\n    val label = self']),
 };
-const jobs = ['let int jobs = 0;', 'let int done = 0;'];
-const migrating = (blocks) => change(fleet, ['"v1 worker', '"v2 worker'], jobs, ['s.jobs', 's.done'], ['state { let int done = 0; }', `state { let int done = 0; }\n  ${blocks}`]);
+const jobs = ['let int jobs = 0;', 'let int ended = 0;'];
+const migrating = (blocks) => change(fleet, ['"v1 worker', '"v2 worker'], jobs, ['s.jobs', 's.ended'], ['state { let int ended = 0; }', `state { let int ended = 0; }\n  ${blocks}`]);
 // A desk whose slow receive has a cleanup. It waits if the receive was to take very long.
 const field = (fields, more = '') => ['  state { val ActorRef<Till> till; }\n', `  state { val ActorRef<Till> till; ${fields} }\n${more}`];
 const deskCareful = change(desk, field('let int extra = 1;'), ['        stdio.println("desk1 waits");', `        susp defer {
@@ -176,7 +176,8 @@ const deskLines = (app) => app.lines.filter((line) => line.startsWith('desk'));
 // that the image can read as well, when its time is over.
 async function lateDesk(app, source, receive) {
   const id = await app.load(source), { id: desk } = await app.actor('Desk');
-  for (const line of [receive, 'gone', 'add', 'gone too']) app.send(line);
+  app.send(receive); await app.line('desk1 waits');
+  for (const line of ['gone', 'add', 'gone too']) app.send(line);
   while ((await app.actor('Desk')).queued < 3) await new Promise((next) => setTimeout(next, 5));
   await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
   return { id, desk, after: await app.adopted('Desk', 2) };
@@ -909,7 +910,8 @@ const scenarios = {
   },
   async 'old mail that takes too long keeps the old code'(app, images) {
     const id = await app.load(images.deskVariants), { id: desk } = await app.actor('Desk');
-    for (const line of ['long', 'gone', 'add']) app.send(line);
+    app.send('long'); await app.line('desk1 waits');
+    for (const line of ['gone', 'add']) app.send(line);
     while ((await app.actor('Desk')).queued < 2) await new Promise((next) => setTimeout(next, 5));
     await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
     const kept = await app.adopted('Desk', 2);
@@ -925,7 +927,8 @@ const scenarios = {
   },
   async 'late old mail is given up'(app, images) {
     const id = await app.load(images.deskVariants), { id: desk } = await app.actor('Desk');
-    for (const line of ['long', 'gone', 'add', 'gone too']) app.send(line);
+    app.send('long'); await app.line('desk1 waits');
+    for (const line of ['gone', 'add', 'gone too']) app.send(line);
     while ((await app.actor('Desk')).queued < 3) await new Promise((next) => setTimeout(next, 5));
     await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
     const after = await app.adopted('Desk', 2);
@@ -988,7 +991,8 @@ const scenarios = {
   },
   async 'a rollback takes the way of an upgrade'(app, images) {
     const id = await app.load(images.deskVariants), { id: desk } = await app.actor('Desk');
-    for (const line of ['wait', 'gone', 'add']) app.send(line);
+    app.send('wait'); await app.line('desk1 waits');
+    for (const line of ['gone', 'add']) app.send(line);
     while ((await app.actor('Desk')).queued < 2) await new Promise((next) => setTimeout(next, 5));
     await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
     // Taken back before the old mail ended: the actor never left its code.
@@ -1200,13 +1204,13 @@ try {
   const images = {};
   await Promise.all(Object.entries({
     v2, ...refused, ...mailVersions, ...deskStates, ...adapted, ...shelves, ...meshVersions, store1: storeV1, store2: storeV2, store2Own: ownPool(storeV2), storeGrows, storeTwice,
-    fleetBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'),
-    fleetOneWay: migrating('upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }'),
-    fleetFails: migrating('upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(1, old.jobs - 1); }'),
+    fleetBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = old.jobs; }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.ended; }'),
+    fleetOneWay: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = old.jobs; }'),
+    fleetFails: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = Integer.div_trunc(1, old.jobs - 1); }'),
     threads2: change(threads, ['v1', 'v2']),
     pair2: change(pair, ['front1', 'front2'], ['back1', 'back2']),
     shelf2: change(shelf, ['v1', 'v2'], ['item.hit(1);', 'item.hit(10);']),
-    fleetFailsBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(1, old.jobs - 1); }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'),
+    fleetFailsBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = Integer.div_trunc(1, old.jobs - 1); }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.ended; }'),
     fleetPanics: change(fleet, ['stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));',
       'stdio.println("v2 worker " + to_string(mail.value) + " job " + to_string(jobs));\n    if jobs > 0 do panic! new Error("asked to fail"); fi']),
     fleet2: change(fleet, ['"v1 worker', '"v2 worker']),

@@ -13,7 +13,7 @@ verify_blob() {
   [[ "$(git -C "$root" hash-object "$1")" == "$2" ]] || { echo "ATTO_NATS_BLOB_MISMATCH" >&2; exit 65; }
   [[ "$(git -C "$root" rev-parse "HEAD:${1#"$root/"}")" == "$2" ]] || exit 65
 }
-verify_blob "$core" "538a98c2ec79a4d859cd41ac6b85fde9f62e6869"
+verify_blob "$core" "104655d5acbb8baf0ca7022077bfd085226fc8a9"
 verify_blob "$guest" "97ea98b32d85d074b6b7066d534414c5a61c9335"
 [[ "$(head -n 1 "$core")" == "use namespace core;" ]]
 [[ "$(head -n 1 "$guest")" == "use namespace guest;" ]]
@@ -24,7 +24,7 @@ trap 'rm -rf -- "$scratch"' EXIT
   printf '\n'
   tail -n +2 "$guest"
 } > "$scratch/subjects.atto"
-echo "ORIGINAL_ATTO_NATS_CORE_BLOB=538a98c2ec79a4d859cd41ac6b85fde9f62e6869"
+echo "ORIGINAL_ATTO_NATS_CORE_BLOB=104655d5acbb8baf0ca7022077bfd085226fc8a9"
 echo "LLVM_NAMESPACE_HEADER_NORMALIZATION=EXACT_FIRST_LINE_ONLY"
 "$compiler" --target=host "$scratch/subjects.atto" > "$scratch/subjects.ll" 2>"$scratch/compile.stderr" || {
   head -n 20 "$scratch/compile.stderr" >&2

@@ -27,7 +27,7 @@ Clang and runs it. A missing tool, a timeout or a wrong result is a failure.
 `.github/workflows/dop-atto-soa-native.yml` has separate `checkout-head`,
 `compile-guest` and `execute-guest` steps, which are the names the DOP receipt
 check in platform-conformance expects. It pins the program at blob
-`6ce2ffb1ba63dc270361829b55ad0671952446f2` and also runs a copy with a wrong checksum, which must exit 1.
+`41a94f42a09587312c55892d85ceb618a374481f` and also runs a copy with a wrong checksum, which must exit 1.
 
 ## Limits
 
