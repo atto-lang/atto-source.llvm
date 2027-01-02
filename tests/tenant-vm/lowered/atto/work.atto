@@ -4,7 +4,7 @@ fnc triangle(int n, int total): int {
   return triangle(n - 1, total + n);
 }
 define serial actor Worker as {
-  let turns: int = 0;
+  state { let int turns = 0; }
   pub fnc on_message(int n): int {
     self.handle_state(critical-write |s| -> { s.turns = s.turns + 1; });
     return triangle(n, 0);

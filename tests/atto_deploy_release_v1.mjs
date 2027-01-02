@@ -17,7 +17,7 @@ const pause = (ms) => new Promise((next) => setTimeout(next, ms));
 // Each sale is one payment. 1000 and more keep the bank busy for so many milliseconds.
 const v1 = `define enum Order { Pay { amount: int } }
 define actor Bank as
-  let int seen = 0;
+  state { let int seen = 0; }
   susp receive(ActorMail<Order> mail): void using state.write {
     self.handle_state(critical-write |s| -> { set s.seen <- s.seen + 1; });
     do match mail.value over
@@ -29,7 +29,7 @@ define actor Bank as
   }
 end
 define actor Till as
-  val ActorRef<Bank> bank;
+  state { let ActorRef<Bank> bank; }
   init(ActorRef<Bank> bank): void using state.write {
     self.handle_state(critical-write |s| -> { set s.bank <- bank; });
   }
