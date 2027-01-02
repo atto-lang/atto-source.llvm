@@ -396,7 +396,8 @@ const launch = {
   'late mail that the kept code cannot read is lost with the way back': ['--actor-drain-policy', 'cancel', '--actor-drain-ms', '200'],
   'a trial ends after enough receives': ['--actor-trial-ms', '0', '--actor-trial-receives', '3'],
   'nothing is kept without a trial': ['--actor-trial-ms', '0', '--actor-trial-receives', '0'],
-  'kept states go when memory is short': ['--actor-heaps-total-bytes', String(1 << 20)],
+  // Enough for the store, and short before a round's text is too long for a line of input.
+  'kept states go when memory is short': ['--actor-heaps-total-bytes', String(3 << 18)],
 };
 const programs = { 'arrays are kept too': 'shelf', 'mail that only failed code reads is lost aloud': 'desk', 'late mail that the kept code cannot read is lost with the way back': 'desk' };
 

@@ -163,8 +163,7 @@ LocalActor &saved_lane(OresSourceRootContextV1 &context, const SavedCode &code) 
         !(entry.ref = spawn_registered_actor_locked(context, parent, false)).scheduler_domain)
         throw saved::Error("the runtime refuses another actor");
     entry.id = context.new_handle();
-    const auto id = entry.id;
-    auto &lane = context.actors.emplace(id, std::move(entry)).first->second;
+    auto &lane = context.add_actor(std::move(entry));
     context.mail_slots[lane.ref.actor_slot] = &lane;
     return lane;
 }

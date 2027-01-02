@@ -1,0 +1,12 @@
+// A thousand actors at once, each with one number and one message handled.
+define actor Cell receives int as
+  state { let int jobs = 0; }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.jobs <- s.jobs + mail.value; });
+  }
+end
+pub fnc main(): int {
+  for (let int i = 0; i < 1000; set i <- i + 1) { val cell = spawn Cell(); cell.send(1); }
+  stdio.println("spawned 1000");
+  return 0;
+}
