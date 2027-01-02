@@ -53,7 +53,7 @@ pub fnc main(): int {
 """
 
 ACTOR_SURFACE = """define serial actor Worker as {
-  let total: int = 0;
+  state { let total: int = 0; }
   pub fnc on_message(int n): int {
     self.handle_state(critical-write |s| -> { s.total = s.total + n; });
     return self.handle_state(critical-read |s| -> s.total);

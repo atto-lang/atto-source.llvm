@@ -14,6 +14,8 @@ const receive = '    do match mail.value over\n      on Add { by } -> {\n       
 const fails = (field, condition) => [receive, `    val sum = self.handle_state(critical-read |s| -> s.${field});\n    if ${condition} do panic! new Error("bad state"); fi\n${receive}`];
 const up = 's.total = old.count * 10 + Integer.div_trunc(0, old.count - 13);';
 const down = 's.count = Integer.div_trunc(cur.total, 10) + Integer.div_trunc(0, cur.total - 77);';
+const noFail = [['Fail, Show', 'Show'], ['      on Fail -> { panic! new Error("asked to fail"); }\n', '']];
+const sendsFail = ['    elif text eq "fail" do store.send(Step.Fail);\n', ''];
 const sources = {
   store2,
   // The migration computes a wrong total without failing, and no message gets past it.
@@ -41,10 +43,15 @@ const sources = {
     await process.sleep_async(20);
     throw! new Error("no start");
   }`]),
+  // Its start hook waits, and then works.
+  restsFirst: change(store2, ['on_start(): void { stdio.println("on_start v2"); }', 'susp on_start(): void { await process.sleep_async(1000); }']),
   newer: change(store2, ['"v2 ', '"v3 '], ['on_start v2', 'on_start v3']),
   badStart: change(store2, ['stdio.println("on_start v2");', 'panic! new Error("no start");']),
   // Only the code differs, and it spoils the count.
   spoils: change(store1, ['set s.count <- s.count + by;', 'set s.count <- 0 - 5;'], ['"v1 ', '"v3 ']),
+  // Without Fail, which a store that waits for a newer version may still have to read.
+  newerNoFail: change(store2, ...noFail, ['"v2 ', '"v3 ']),
+  spoilsNoFail: change(store1, ...noFail, sendsFail, ['set s.count <- s.count + by;', 'set s.count <- 0 - 5;'], ['"v1 ', '"v3 ']),
   shelf2: change(shelf, ['v1', 'v2'], ['item.hit(1);', 'item.hit(10);']),
   // Tills that take another Entry, and fail on each.
   tills: change(desk, ['desk1', 'desk2'], ['pub val int scale;', 'pub val bool scale;'], ['to_string(mail.value.cost.scale)', '(mail.value.cost.scale ? "yes" : "no")'],
@@ -66,6 +73,15 @@ const errors = (app, text) => app.until(`no error "${text}"`, () => app.errors.i
 // The next line that the store prints after `from` lines.
 const next = (app, from) => app.until('the store says nothing', () => app.lines.slice(from).find((line) => /^v\d /.test(line)));
 // The log prints them, so a line can come after one that the store printed later. Wait for the last before `show`.
+// A store that fails on its next four messages, of which the newer version reads
+// none, and then has a fifth of them left.
+async function failsFor(app, store, newer) {
+  app.send('fail'); await errors(app, 'actor Store restarted after a failure');
+  for (let i = 0; i < 4; ++i) app.send('fail');
+  app.send('show');
+  while ((await app.actor('Store')).queued < 5) await new Promise((done) => setTimeout(done, 5));
+  await app.done(`publish ${store} ${newer} 2`, 'ok generation=3');
+}
 async function show(app, command = 'show') { const from = app.lines.length; app.send(command); return next(app, from); }
 
 const scenarios = {
@@ -201,6 +217,29 @@ const scenarios = {
     assert.equal(await show(app), 'v1 none 7 shut added1');
     await app.finish();
     assert(app.errors.includes('actor Store could not migrate its state and keeps its old code'), app.errors);
+  },
+  // It has failed for good after four failures, and goes back at the fifth.
+  async 'a newer version that cannot take the state costs no mail and no more tries'(app, images) {
+    const { store } = await moved(app, images.restsFirst), newer = await app.load(images.spoilsNoFail);
+    for (let i = 0; i < 7; ++i) app.send('add');
+    await app.line('v2 none+ 77 shut loud1 added1 new 47');
+    await failsFor(app, store, newer);
+    await errors(app, `${back}, and 7 later changes of its state are lost`);
+    const same = 'v1 none 7 shut added1'; // as it printed before the upgrade
+    await app.until('version 1 says nothing', () => app.lines.filter((line) => line === same).length === 2);
+    await app.finish();
+    assert(app.errors.includes('actor Store could not migrate its state and keeps its old code'), app.errors);
+    assert.equal(count(app.errors, 'restarted after a failure'), 3, app.errors);
+    assert(!app.errors.includes('cannot read'), app.errors);
+  },
+  async 'a newer version loses only the mail that it cannot read'(app, images) {
+    const { store } = await moved(app, images.restsFirst), newer = await app.load(images.newerNoFail);
+    await failsFor(app, store, newer);
+    await app.line('v3 none+ 70 shut loud1 added1 new 40');
+    await app.finish();
+    assert(app.errors.includes('actor Store lost 1 message that its newer code cannot read'), app.errors);
+    assert.equal(count(app.errors, 'restarted after a failure'), 3, app.errors);
+    assert(!app.errors.includes('went back'), app.errors);
   },
   async 'cleanup runs before failing code goes back'(app, images) {
     await moved(app, images.cleans);

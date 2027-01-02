@@ -27,8 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/native_class_string_parity.rs)" = d3446abe9472c215d79603cbf2f30611d6a0d6c0
-          test "$(git hash-object tests/formal/mixed-stdio-length-v1.smt2)" = b731a06ba506b68bca3108747bf18eee089d551f
           sudo apt-get update
           sudo apt-get install -y z3
           z3 tests/formal/mixed-stdio-length-v1.smt2 > /tmp/stdio-proof

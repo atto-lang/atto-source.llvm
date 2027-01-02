@@ -1,8 +1,6 @@
 // Scalar actor storage survives separate admitted turns, with one ingress.
 define serial actor Counter as {
-  const base: int = 40;
-  val delta: int = 2;
-  let total: int = 0;
+  state { val base: int = 40; val delta: int = 2; let total: int = 0; }
   pub fnc on_message(int n): int {
     self.handle_state(critical-write |s| -> { s.total = s.total + s.base + s.delta + n; });
     return self.handle_state(critical-read |s| -> s.total);

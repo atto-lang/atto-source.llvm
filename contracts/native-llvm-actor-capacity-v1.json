@@ -2,7 +2,7 @@
   "schema": "atto.llvm.native-actor-capacity-hardening.v1",
   "status": "PASS_32_ACTOR_CAP_AND_NATIVE_GUEST_REGRESSION",
   "base_actor_receipt": "contracts/native-llvm-actor-aot-v1.json",
-  "base_actor_receipt_blob": "b6511bfb60d2a837db08b555aa6acacc1034bac6",
+  "base_actor_receipt_blob": "71b2b7d62dff70ddc1985a492e81e9f660ef59b3",
   "code_source": {
     "repo": "atto-lang/atto-source.llvm",
     "commit": "80962a969395db34c332730a56907f4c951e231b",

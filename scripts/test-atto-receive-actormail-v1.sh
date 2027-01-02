@@ -13,7 +13,7 @@ ok() { actor "$1"; n=$((n + 1)); "$llvmc" --target=host "$work/a.atto" >"$work/o
 no() { local want="$1"; shift; actor "$1"; n=$((n + 1))
   if "$llvmc" "${2:---target=host}" "$work/a.atto" >"$work/out" 2>"$work/err"; then echo "FAIL accepted: $1"; exit 1; fi
   test ! -s "$work/out"; grep -qF -- "$want" "$work/err" || { echo "FAIL wrong reason, wanted '$want': $1"; cat "$work/err"; exit 1; }; }
-P='let int total = 0;' Z='state { let int total: -3 val int step: 2 }' R='receive(ActorMail<int> m): void'
+P='state { let int total = 0; }' Z='state { let int total: -3 val int step: 2 }' R='receive(ActorMail<int> m): void'
 G='self.handle_state(critical-write |s| -> {'
 S='on_start(): void' W='using state.write'
 ok "$P $R { return; }"
@@ -68,14 +68,15 @@ for KIND in actor 'serial actor'; do for D in "$P" "$Z"; do
   no E_SEALED "$D receive(ActorMail<int> m) -> void :: self.total = m.value end"
 done; done
 KIND=actor
-no "immutable or unknown actor field" "val int total = 0; $R { $G s.total = 1; }); return; }"
+no "immutable or unknown actor field" "state { val int total = 0; } $R { $G s.total = 1; }); return; }"
 no "immutable or unknown actor field" "$Z $R { $G s.step = 1; }); return; }"
 no "may not use self" "$Z $R { $G s.total = self.handle_state(critical-read |r| -> r.total); }); return; }"
 no "expected critical-write" "$Z $R { self.handle_state(critical-read |s| -> { s.total = 1; }); return; }"
 no "expected critical-read" "$Z $R { self.send(self.handle_state(critical-write |s| -> s.total)); return; }"
 no "unknown" "$Z $R { $G s.total = 1; }); self.send(s.total); return; }"
-no "requires an int literal" "state { let int total: 1 + 1 } $R { return; }"
-no "needs one receive(ActorMail<int>) handler" "state { let int total: 0 } pub fnc read(): int { return 1; }"
+ok "state { let int total: 1 + 1 } $R { return; }"
+no "unknown parameter" "state { let int total: other } $R { return; }"
+no "supports only on_message" "state { let int total: 0 } pub fnc read(): int { return 1; }"
 # order and effects
 no "must be the last action" "$P $R { self.send(1); $G s.total = 2; }); return; }"
 no "must be the last action" "$P $R { self.send(1); self.send(2); return; }"
@@ -105,7 +106,7 @@ no "duplicate actor hook" "$P $S { } $S { } $R { return; }"
 no "duplicate actor hook" "$P $R { return; } $R { return; }"
 no "needs one receive(ActorMail<int>) handler" "$P $S { }"
 no E_ACTOR_HOOK_CALL "$P $S { } $R { self.on_start(); }"
-no "requires pub on_message(int)" "$P susp $S { } $R { return; }"
+no "$INGRESS" "$P susp $S { } $R { return; }"
 no E_SEALED "$P $S $W { self.total = 1; } $R { return; }"
 no "$INGRESS" "$P $S { } $R { return; }" --target=wasm32
 no "cortex-m target" "$P $S { } $R { return; }" --target=thumbv7m-none-eabi
@@ -152,7 +153,7 @@ for KIND in actor 'serial actor'; do
   ok "$P $M { $G s.total = s.total + n; }); return $GET; }"
   cp "$work/out" "$work/on_message.${KIND%% *}"
   same "$P $M { $G s.total = s.total + 1; }); return n; }" "$P $M { $G set s.total++; }); return n; }" "$P $M { $G set s.total <- s.total + 1; }); return n; }"
-  ok "$P let int seen = 0; $M { $G s.seen = s.seen + 1; s.total = n; }); return self.handle_state(critical-read |r| -> r.total * 10 + r.seen); }"
+  ok "state { let int total = 0; let int seen = 0; } $M { $G s.seen = s.seen + 1; s.total = n; }); return self.handle_state(critical-read |r| -> r.total * 10 + r.seen); }"
   ok "$P $M { return $GET + n; }"
   ok "$P $M { return n + 1; }"
   for how in total self.total; do
@@ -166,7 +167,7 @@ for KIND in actor 'serial actor'; do
   no "shadows" "$P $M { return self.handle_state(critical-read |n| -> n.total); }"
   no "expected critical-write" "$P $M { self.handle_state(critical-read |s| -> { s.total = 1; }); return n; }"
   no "expected critical-read" "$P $M { return self.handle_state(critical-write |s| -> s.total); }"
-  no "immutable or unknown actor field" "$P val int step = 2; $M { $G s.step = n; }); return n; }"
+  no "immutable or unknown actor field" "state { let int total = 0; val int step = 2; } $M { $G s.step = n; }); return n; }"
   no "unknown actor field" "$P $M { $G s.nope = n; }); return n; }"
   no "only assign state fields" "$P $M { $G n = 1; }); return n; }"
   no "" "$P $M { $GET; return n; }"
@@ -185,12 +186,12 @@ http() { n=$((n + 1)); printf 'define %s W receives String as\n%s\nsusp receive(
   else test -n "$1" && test ! -s "$work/out" && grep -qF -- "$1" "$work/err" || { echo "FAIL http, wanted '$1': $3"; cat "$work/err"; exit 1; }; fi; }
 SET='set self.total <- self.total + 1;' ANSWER='await r.respond(200, "text/plain", b);'
 http '' actor "$ANSWER"
-http 'only through self.handle_state' actor "$SET $ANSWER"
-http 'only through self.handle_state' 'serial actor' "$SET $ANSWER"
-http 'only through self.handle_state' actor "self.total = 1; $ANSWER"
-http 'only through self.handle_state' 'serial actor' "self.total = 1; $ANSWER"
-http 'only through self.handle_state' actor 'await r.respond(self.total, "text/plain", b);'
-http 'only through self.handle_state' 'serial actor' 'await r.respond(self.total, "text/plain", b);'
+http E_STATE_ACCESS actor "$SET $ANSWER"
+http E_STATE_ACCESS 'serial actor' "$SET $ANSWER"
+http E_STATE_ACCESS actor "self.total = 1; $ANSWER"
+http E_STATE_ACCESS 'serial actor' "self.total = 1; $ANSWER"
+http E_STATE_ACCESS actor 'await r.respond(self.total, "text/plain", b);'
+http E_STATE_ACCESS 'serial actor' 'await r.respond(self.total, "text/plain", b);'
 KIND='serial http actor'
 no HTTP_ACTOR_BACKEND_UNSUPPORTED "$P $R { return; }"
 KIND=actor

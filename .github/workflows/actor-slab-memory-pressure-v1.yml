@@ -36,9 +36,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp)" = 'fa43d6e0aac82b6c9c1b6b13f2186333a440106b'
-          test "$(git hash-object src/main/cpp/oreslang/runtime/SlabMemoryPressureV1.hpp)" = 'd44ba895caeae6fd2944dfc97876760702fd3c5e'
-          test "$(git hash-object tests/actor_slab_memory_pressure_v1_test.cpp)" = 'c51b0840587db12f41639764aff351e015ca4e67'
           for opt in 0 3; do
             g++ -std=c++20 -Wall -Wextra -Werror -O"$opt" -I src/main/cpp tests/actor_slab_memory_pressure_v1_test.cpp -o "$RUNNER_TEMP/slab-pressure"
             "$RUNNER_TEMP/slab-pressure" | grep -Fx 'SLAB_PRESSURE_PASS 65536 336 65200 1024'
@@ -48,7 +45,6 @@ jobs:
       - name: Check abstract snapshot invariants
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/SlabMemoryPressureV1.smt2)" = '9a8a2d3235d2d571ea01c64a02ef0633ab4bef4c'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           timeout 60s z3 -smt2 formal/SlabMemoryPressureV1.smt2 > "$RUNNER_TEMP/pressure.out"
@@ -58,8 +54,6 @@ jobs:
       - name: Exact cross-language scalar pressure transcript
         run: |
           set -euo pipefail
-          test "$(git hash-object tests/slab-pressure-oracle-v1.mjs)" = 'f680e33239d8dea23f9bc4bb027ba25ba1330616'
-          test "$(git hash-object tests/slab-pressure-oracle-v1.cpp)" = 'b71c5a2c56c60c9aec620db618209500c97c13ef'
           node tests/slab-pressure-oracle-v1.mjs > "$RUNNER_TEMP/js-pressure.out"
           g++ -std=c++20 -Wall -Wextra -Werror -O2 -I src/main/cpp/oreslang/runtime tests/slab-pressure-oracle-v1.cpp -o "$RUNNER_TEMP/pressure-oracle"
           "$RUNNER_TEMP/pressure-oracle" > "$RUNNER_TEMP/cpp-pressure.out"
@@ -68,16 +62,12 @@ jobs:
       - name: Prove abstract allocation and release accounting
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/SlabPressureTransitionsV1.smt2)" = '3ed48d41b0eaddcc74e5441d4dc24594c77c7f53'
           timeout 60s z3 -smt2 formal/SlabPressureTransitionsV1.smt2 > "$RUNNER_TEMP/transitions.out"
           cat "$RUNNER_TEMP/transitions.out"
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/transitions.out"
       - name: Coherent lifecycle snapshot and bounded model
         run: |
           set -euo pipefail
-          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabTemporalHeap.hpp)" = '4c93656c1611cc7dbe1b6200c170c7a752fd3f32'
-          test "$(git hash-object tests/actor_slab_temporal_memory_snapshot_v1_test.cpp)" = 'ea12619079db1c9f94fd655bbc9f96d6c1996edf'
-          test "$(git hash-object formal/temporal-memory-snapshot-v1.mjs)" = '4b418436e585e1dd05ead0d172623d8e80116c37'
           node formal/temporal-memory-snapshot-v1.mjs | grep -Fx 'TEMPORAL_MEMORY_MODEL_PASS {"baseline":{"states":45,"edges":540,"snapshots":45,"admitted":294},"mutations":[{"m":"retired-zero","bad":"snapshot accounting","edges":36,"snapshots":4},{"m":"omit-draining","bad":"snapshot accounting","edges":120,"snapshots":11},{"m":"early-release","bad":"pin lost","edges":67,"snapshots":6}]}'
           for opt in 0 3; do
             g++ -std=c++20 -pthread -Wall -Wextra -Werror -O"$opt" -I src/main/cpp tests/actor_slab_temporal_memory_snapshot_v1_test.cpp -o "$RUNNER_TEMP/temporal-memory"

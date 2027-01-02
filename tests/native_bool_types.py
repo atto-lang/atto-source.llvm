@@ -139,7 +139,7 @@ def main():
         ('class-field-write', FLAG+'pub fnc main():int{let mut Flag f=new Flag();f.set(1);return 0;}'),
         ('field-into-int', FLAG+'pub fnc main():int{let Flag f=new Flag();return f.read();}'),
         ('main-bool', 'pub fnc main():bool{return true;}'),
-        ('actor-initializer', 'define actor Worker as let count:int=true;pub on_message(int n):int{return n;}end pub fnc main():int{return 0;}'),
+        ('actor-initializer', 'define actor Worker as state { let count:int=true; } pub on_message(int n):int{return n;}end pub fnc main():int{return 0;}'),
         ('array-bool', 'pub fnc main():int{let mut Array<int> a=new Array<int>();a.add(true);return 0;}'),
         ('generic-bool', 'fnc id<T>(T n):T{return n;}pub fnc main():int{return id(true);}'),
     ]
