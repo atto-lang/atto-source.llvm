@@ -21,7 +21,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1e6e67dc7c1e9271cb6a01da943b21a6df9a4db8 # stable
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: stable
       - name: Compile Rust frontend and execute typed IR effect tests (not guest execution)
         run: |
           cargo test --bin atto-llvm effect_check -- --nocapture
