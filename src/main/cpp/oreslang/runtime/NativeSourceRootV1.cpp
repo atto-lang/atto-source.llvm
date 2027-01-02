@@ -320,6 +320,9 @@ struct Unwinding {
     bool at_once = false;     // the wait began after a task of the scope had failed
     uint32_t depth = 0;       // how many cleanups were running when it began
     uint32_t cleanups = 0;    // how many are running now, one inside the other
+    // A cancellation began the cleanup, or the body came to one by itself. Either
+    // one ends before the frame is cancelled.
+    bool cleans() const { return active || cleanups; }
 };
 // Saved frames of recursive suspending functions. The buffer belongs to one
 // root or task and comes from its actor's heap when it has one.
@@ -996,25 +999,27 @@ thread_local OresSourceGenericActorContextV1 *active_actor = nullptr;
 thread_local OresSourceTaskContextV1 *active_task = nullptr;
 // A frame that runs its cleanup is not cancelled a second time.
 template <typename Frame> bool cleaning(const OresSourceRootContextV1 &context, const Frame &frame) {
-    return frame.unwinding.active && !context.cleanup_over.load(std::memory_order_acquire);
+    return frame.unwinding.cleans() && !context.cleanup_over.load(std::memory_order_acquire);
 }
 template <typename Frame> bool begin_cleanup(const OresSourceRootContextV1 &context, Frame &frame) {
-    if (!frame.unwinding.has_cleanup || frame.unwinding.active || context.cleanup_over.load(std::memory_order_acquire))
+    if (!frame.unwinding.has_cleanup || frame.unwinding.cleans() || context.cleanup_over.load(std::memory_order_acquire))
         return false;
     frame.unwinding.depth = frame.unwinding.cleanups;
     return frame.unwinding.active = frame.unwinding.deliver = true;
 }
+// A cleanup started this task and may wait for it, also while the program ends.
+bool cleanup_work(const OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task) {
+    return task.in_cleanup && !context.cleanup_over.load(std::memory_order_acquire);
+}
 // The process is ending, and with it this task.
 bool process_stops(const OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task) {
-    return context.retiring ||
-        (context.cancellation.load(std::memory_order_acquire) &&
-         !(task.in_cleanup && !context.cleanup_over.load(std::memory_order_acquire)));
+    return (context.retiring || context.cancellation.load(std::memory_order_acquire)) && !cleanup_work(context, task);
 }
 bool root_interrupted(const OresSourceRootContextV1 &context) {
     return context.cancellation.load(std::memory_order_acquire) && !cleaning(context, context);
 }
 bool task_may_operate(const OresSourceTaskContextV1 &task) {
-    return !task.owner->retiring || cleaning(*task.owner, task);
+    return !task.owner->retiring || cleaning(*task.owner, task) || cleanup_work(*task.owner, task);
 }
 OresSourceRootContextV1 *current(bool retirement = false) {
     if (!active || (!retirement && active->retiring) ||
@@ -1525,6 +1530,14 @@ void cancel_task_locked(OresSourceRootContextV1 &context, OresSourceTaskContextV
 bool unheard(const OresSourceTaskContextV1 &task) {
     return task.completed && task.error && !task.cancelled;
 }
+// A cleanup that still runs waits for this task.
+bool serves_cleanup(const OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task) {
+    if (task.cancelled || !cleanup_work(context, task))
+        return false;
+    const auto owner = context.tasks.find(task.owner_task);
+    return owner != context.tasks.end() && !owner->second->completed &&
+        (cleaning(context, *owner->second) || serves_cleanup(context, *owner->second));
+}
 void cancel_children_locked(OresSourceRootContextV1 &context, int64_t parent) {
     for (auto &[id, child] : context.tasks) {
         (void)id;
@@ -1538,9 +1551,9 @@ void cancel_task_locked(OresSourceRootContextV1 &context, OresSourceTaskContextV
     task.cancelled = true;
     if (task.unwinding.active && task.unwinding.scope)
         return; // a failed scope stopped it: that cleanup runs to its end first
-    cancel_children_locked(context, task.id);
     if (cleaning(context, task))
-        return;
+        return; // the tasks it has now belong to its cleanup
+    cancel_children_locked(context, task.id);
     if (task.pending.kind == PendingKind::actor_request) {
         const auto request = context.requests.find(task.pending.future);
         if (request != context.requests.end())
@@ -2876,8 +2889,8 @@ void task_arm(OresSourceTaskContextV1 &task) {
     std::lock_guard<std::mutex> lock(context.wake_mutex);
     task.ticket = ticket;
     const bool stops = !task.deferred_completion && stops_new_wait(context, &task);
-    const bool interrupted = stops || (task.unwinding.active ? context.cleanup_over.load(std::memory_order_acquire)
-                                                             : task.cancelled && !task.deferred_completion);
+    const bool interrupted = stops || (task.unwinding.cleans() ? context.cleanup_over.load(std::memory_order_acquire)
+                                                               : task.cancelled && !task.deferred_completion);
     if (interrupted)
         (void)publish_wake(context, ticket, ORES_NATIVE_WAKE_CANCELLED);
     else
@@ -3319,7 +3332,8 @@ void retire(OresSourceRootContextV1 &context, bool success) {
             (void)id;
             if (!task->completed) {
                 success = false;
-                cancel_task_locked(context, *task);
+                if (!serves_cleanup(context, *task))
+                    cancel_task_locked(context, *task);
             } else if (unheard(*task)) {
                 success = false; // nobody awaited it, so it is the failure of main
                 failed_task = "a task that nobody awaited failed: " + task->error->message + "\n";
@@ -3582,12 +3596,12 @@ void limit_cleanup(OresSourceRootContextV1 &context, const sigset_t &signals, bo
         return;
     std::lock_guard<std::mutex> wake_lock(context.wake_mutex);
     context.cleanup_over.store(true, std::memory_order_release);
-    if (context.unwinding.active && context.ticket.slot_generation)
+    if (context.ticket.slot_generation && context.unwinding.cleans())
         (void)publish_wake(context, context.ticket, ORES_NATIVE_WAKE_CANCELLED);
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     for (const auto &[id, task] : context.tasks) {
         (void)id;
-        if (task->unwinding.active && task->ticket.slot_generation)
+        if ((task->unwinding.cleans() || task->in_cleanup) && task->ticket.slot_generation)
             (void)publish_wake(context, task->ticket, ORES_NATIVE_WAKE_CANCELLED);
     }
     for (auto &[id, actor] : context.actors) {
@@ -3758,7 +3772,7 @@ void close_vm(OresSourceRootContextV1 &context) {
             require(sigwait(&signals, &signal) == 0);
             context.cancellation.store(signal, std::memory_order_release);
             std::lock_guard<std::mutex> wake_lock(context.wake_mutex);
-            if (context.ticket.slot_generation)
+            if (context.ticket.slot_generation && !cleaning(context, context))
                 (void)publish_wake(context, context.ticket, ORES_NATIVE_WAKE_CANCELLED);
         }
         limit_cleanup(context, signals, false, cleanup_deadline);
@@ -5835,6 +5849,10 @@ extern "C" int32_t ores_source_cli_cleanup_running(int64_t begins) {
     auto *const context = active_task ? active_task->owner : active;
     if (!context)
         return ORES_SOURCE_OP_DENIED;
+    // Others read it to cancel the frame. A frame of an actor stays on one lane.
+    std::unique_lock<std::mutex> guard(context->mailbox_mutex, std::defer_lock);
+    if (!active_task || !active_task->home)
+        guard.lock();
     auto &running = frame_unwinding(*context, active_task).cleanups;
     if (begins)
         ++running;
