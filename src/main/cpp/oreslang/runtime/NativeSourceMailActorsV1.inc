@@ -727,7 +727,7 @@ void mail_force_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
         --context.mail_unspawned;
     life.shut_down();
     actor.mail->stopping = true;
-    ATTO_BOUNDARY(*actor.mail, shut(actor.mail->name));
+    ATTO_BOUNDARY_LIFE(*actor.mail, shut(actor.mail->name));
     if (!life.ended())
         mail_kick_locked(context, actor);
 }
@@ -747,7 +747,7 @@ void mail_stop_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
         return;
     actor.mail->stopping = true;
     actor.mail->life.stop();
-    ATTO_BOUNDARY(*actor.mail, stop(actor.mail->name));
+    ATTO_BOUNDARY_LIFE(*actor.mail, stop(actor.mail->name));
     mail_kick_locked(context, actor);
 }
 // The actors that an ended one spawned end as well, as if it had told them to:
@@ -1117,7 +1117,7 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     std::unique_lock<std::mutex> guard(context.mailbox_mutex);
     const bool ran = mail.life.spawned(), cancelled = mail.life.shut() && !failed;
     mail.life.over(failed);
-    ATTO_BOUNDARY(mail, over(mail.name, failed));
+    ATTO_BOUNDARY_LIFE(mail, over(mail.name, failed));
     const auto lost = failed ? mail.inbox.size() : 0;
     mail_stop_children_locked(context, mail);
     if (ran) // a slot that was never spawned did nothing
@@ -1156,7 +1156,7 @@ void mail_started(OresSourceRootContextV1 &context, LocalActor &actor) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     mail.life.started();
     actor.init_completed = actor.initialized = true;
-    ATTO_BOUNDARY(mail, started(mail.name));
+    ATTO_BOUNDARY_LIFE(mail, started(mail.name));
     mail_boundary_route_locked(mail);
     ATTO_SCHEDULE_RECORD("L 0 %lld", (long long)actor.id);
     mail_notify_locked(context, mail);
@@ -1196,13 +1196,13 @@ void mail_try(MailActor &mail);
 // end meanwhile there is none, and the lane ends the actor.
 void mail_again_locked(MailActor &mail) {
     if (mail.life.restarted(mail.stopping))
-        ATTO_BOUNDARY(mail, restarted(mail.name, mail.stopping));
+        ATTO_BOUNDARY_LIFE(mail, restarted(mail.name, mail.stopping));
 }
 // A start hook, a receive or tear_down has failed.
 void mail_fails(OresSourceRootContextV1 &context, MailActor &mail) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     mail.life.failed();
-    ATTO_BOUNDARY(mail, failed(mail.name));
+    ATTO_BOUNDARY_LIFE(mail, failed(mail.name));
 }
 void mail_fall_back(OresSourceRootContextV1 &context, LocalActor &actor);
 // The failed message and every suspended receive that is left of this

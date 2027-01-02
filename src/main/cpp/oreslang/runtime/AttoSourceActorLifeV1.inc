@@ -49,6 +49,14 @@ class MailLife {
     }
 
   public:
+    // Is it in these states, or in others that it does not tell apart from them?
+    bool is(uint8_t slot, uint8_t child) const {
+        if (slot == ATTO_SLOT_STATE_PRESENT_RUNNING_UPGRADING)
+            slot = present;
+        if (child >= ATTO_CHILD_STATE_LIVE_SERVING_IDLE && child <= ATTO_CHILD_STATE_LIVE_UPGRADING_SWITCHING)
+            child = live;
+        return slot_ == slot && child_ == child;
+    }
     bool spawned() const { return child_ != boundary_none; }
     bool starts() const { return child_ == ATTO_CHILD_STATE_STARTING || child_ == ATTO_CHILD_STATE_STOPPING_STARTING; }
     // Its start hook is over and nothing has failed.

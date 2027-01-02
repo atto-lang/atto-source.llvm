@@ -13,6 +13,12 @@
         if (!(mail).hidden && !(mail).lane) \
             (mail).boundary.__VA_ARGS__; \
     } while (false)
+// An event that the runtime has taken in `life` as well. mailbox_mutex is held.
+#define ATTO_BOUNDARY_LIFE(mail, ...) \
+    do { \
+        ATTO_BOUNDARY(mail, __VA_ARGS__); \
+        ATTO_BOUNDARY(mail, agrees((mail).name, (mail).life)); \
+    } while (false)
 // What it has seen, for a test to tell which rules it covers: a line for each
 // rule in the file that ATTO_BOUNDARY_RULES names, when the program ends.
 struct BoundaryRules {
@@ -116,6 +122,11 @@ class MailBoundary {
     bool upgrades() const { return in({ATTO_CHILD_STATE_LIVE_UPGRADING_DRAINING_TURN, ATTO_CHILD_STATE_LIVE_UPGRADING_DRAINING_SUSPENDED, ATTO_CHILD_STATE_LIVE_UPGRADING_SWITCHING}); }
 
   public:
+    void agrees(const std::string &name, const MailLife &life) {
+        std::lock_guard<std::mutex> guard(lock_);
+        if (!life.is(slot_, child_))
+            fail(name, "another state in the runtime");
+    }
     void spawn(const std::string &name, bool stopping) {
         std::lock_guard<std::mutex> guard(lock_);
         slot(name, ATTO_SLOT_EVENT_SPAWN);
@@ -176,8 +187,10 @@ class MailBoundary {
     }
     void over(const std::string &name, bool failed) {
         std::lock_guard<std::mutex> guard(lock_);
-        if (child_ == boundary_none)
-            return; // it never ran
+        if (child_ == boundary_none) { // it never ran
+            child_ = ATTO_CHILD_STATE_DONE;
+            return;
+        }
         if (failed && child_ != ATTO_CHILD_STATE_FAILING)
             child(name, starts() ? ATTO_CHILD_EVENT_INIT_FAIL : ATTO_CHILD_EVENT_PANIC);
         child(name, ATTO_CHILD_EVENT_OWNED_SETTLED);
@@ -205,4 +218,5 @@ class MailBoundary {
 };
 #else
 #define ATTO_BOUNDARY(...) ((void)0)
+#define ATTO_BOUNDARY_LIFE(...) ((void)0)
 #endif
