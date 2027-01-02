@@ -7,6 +7,10 @@
 #include <memory>
 #include <mutex>
 
+#ifdef ATTO_EVENT_SOURCED_NODES
+#include ATTO_EVENT_SOURCED_NODES
+#endif
+
 // Tests set a probe here.
 #ifndef ATTO_EVENT_SOURCED_PROBE
 #define ATTO_EVENT_SOURCED_PROBE {}
@@ -43,8 +47,8 @@ template <class T> static Input view(const T& of) {
     // Empty is not the same as nothing.
     return {of.empty() ? reinterpret_cast<const std::uint8_t*>("") : reinterpret_cast<const std::uint8_t*>(of.data()), static_cast<std::int64_t>(of.size())};
 }
-template <class T> static T* failed(char* error, const char* code) {
-    std::snprintf(error, 64, "%s", code);
+template <class T> static T* failed(char* error, const char* code, std::size_t room = 64) {
+    std::snprintf(error, room, "%s", code);
     return nullptr;
 }
 
@@ -77,6 +81,17 @@ atto_event_sourced_store_v1* atto_event_sourced_store_open_v1(Input path, Input 
     out->storage = std::make_unique<Store>(text(path), text(tenant));
     return out.release();
 } catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what()); }
+
+atto_event_sourced_store_v1* atto_event_sourced_store_open_nodes_v1(Input directory, char* error) try {
+#ifdef ATTO_EVENT_SOURCED_NODES
+    auto out = std::make_unique<atto_event_sourced_store_v1>();
+    out->storage = std::make_unique<EventlogStorage>(text(directory));
+    return out.release();
+#else
+    (void)directory;
+    fail("NOT_BUILT_IN");
+#endif
+} catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what(), 512); }
 
 void atto_event_sourced_store_renew_v1(atto_event_sourced_store_v1* store) {
     std::lock_guard<std::mutex> guard(store->lock);

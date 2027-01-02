@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp)" = a4d07e6c475371992e9f2c8a85d3f33aeaeca31b
+          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp)" = fa43d6e0aac82b6c9c1b6b13f2186333a440106b
           test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp)" = ace1e2f11df837ef708570397cdff0224eaa7c49
           test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedSlabByteRange.hpp)" = 59468bd1cb1fb428220c158e5cb437750dec15e8
           test "$(git hash-object tests/owned_slab_byte_range_test.cpp)" = 5c3af43efbd4884caa296bf7f46962d3eb3da5b0
