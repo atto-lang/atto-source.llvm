@@ -798,23 +798,24 @@ public:
             PageHeader* h = page(first);
             const std::uint32_t pages = run_pages(h);
             link = h->next;
-            if (pages > 2) // keep the first and last page, which describe the run
-                ::madvise(base_ + page_offset(first + 1), std::size_t{pages - 2} * kPageBytes,
-                          MADV_DONTNEED);
+            if (pages <= 2) continue;
+            // Keep the first and last page, which describe the run. The OS clears
+            // whole pages of its own, which can be larger than ours, so only those
+            // that lie inside the run: the next one may hold live blocks.
+            const std::size_t begin = (page_offset(first + 1) + commit_alignment_ - 1)
+                                      / commit_alignment_ * commit_alignment_;
+            const std::size_t end = page_offset(first + pages - 1) / commit_alignment_ * commit_alignment_;
+            if (begin < end) ::madvise(base_ + begin, end - begin, MADV_DONTNEED);
         }
 #endif
     }
 
-    // For a heap that is about to be replaced: what it has committed no longer
-    // counts against the shared limit, so the next one fits where this one
-    // did. Free pages go back to the OS now, the rest when it retires. Nothing
-    // more can be committed.
-    void yield_shared_budget() noexcept {
-        if (!shared_) return;
-        trim();
-        shared_->refund(committed_);
-        shared_ = nullptr;
+    // For a heap that is about to be replaced: what it has committed still
+    // counts against the shared limit, but from now on the caller holds that
+    // charge and has to refund it. Nothing more can be committed.
+    std::size_t take_shared_charge() noexcept {
         budget_ = committed_;
+        return std::exchange(shared_, nullptr) ? committed_ : 0;
     }
 
     // Actor STOP / incarnation end: scrub and release everything. Idempotent.

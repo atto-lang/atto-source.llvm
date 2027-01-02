@@ -36,6 +36,7 @@ POSITIVE = [
     ("nested_block_comment_pointer", "/* Pointer<int> /* &fake and *fake */ still a comment */\npub fnc main(): int { return 42; }\n", 42),
     ("multiplication_in_grouping", "pub fnc main(): int { return 6 * (7); }\n", 42),
     ("boolean_and_not_address_of", program("guard true && true { return 7; }"), 42),
+    ("guard_limit_reached", program("guard true { return 7; }\n" * 128), 42),
     ("caret_return_statement", "pub fnc main(): int { ^ 42; }", 42),
     ("caret_guard_false_exits", program("guard false { ^ 7; }"), 7),
     ("caret_guard_true_falls_through", "pub fnc main(): int { guard true { ^ 7; } ^ 42; }", 42),
@@ -67,35 +68,35 @@ NEGATIVE = [
     ("pointer_alloc_no_codegen", "pub fnc main(): int { val p = Pointer.alloc<int>(4); return 42; }\n", "Pointer<T> full-AOT lowering unsupported"),
     ("pointer_param_no_codegen", "fnc f(Pointer<int> p): int { return 1; }\npub fnc main(): int { return 42; }\n", "Pointer<T> full-AOT lowering unsupported"),
     ("pointer_shadow_class", "define class Pointer as end\npub fnc main(): int { return 42; }\n", "Pointer<T> full-AOT lowering unsupported"),
-    ("unary_address_of", "pub fnc main(): int { return &1; }\n", "pointer syntax forbids"),
-    ("unary_deref", "pub fnc main(): int { return *1; }\n", "pointer syntax forbids"),
+    ("unary_address_of", "pub fnc main(): int { return &1; }\n", "expected int expression"),
+    ("unary_deref", "pub fnc main(): int { return *1; }\n", "expected int expression"),
     ("pointer_nested_in_guard", program("guard true { return Pointer.alloc<int>(4); }"), "Pointer<T> full-AOT lowering unsupported"),
     ("pointer_new_constructor", program("return new Pointer();"), "Pointer<T> full-AOT lowering unsupported"),
-    ("unary_deref_after_multiply", "pub fnc main(): int { return 6 * *7; }\n", "pointer syntax forbids"),
-    ("address_of_in_additive", "pub fnc main(): int { return 40 + &2; }\n", "pointer syntax forbids"),
+    ("unary_deref_after_multiply", "pub fnc main(): int { return 6 * *7; }\n", "expected int expression"),
+    ("address_of_in_additive", "pub fnc main(): int { return 40 + &2; }\n", "expected int expression"),
     # Native suspended main/task lowering is not yet implemented. These
     # formerly positive fixtures must reject with the precise gate diagnostic,
     # rather than masquerade as compiled Task/await parity.
     ("caret_task_await_guard_fallthrough_not_yet_admitted",
      "pub suspends fnc main(): int { let Task<int> pending = task { ^ 41; }; "
      "val answer: int = await pending; guard answer > 0 { ^ -1; } ^ answer + 1; }",
-     "suspension-aware borrow checking"),
+     "closed root requires TaskFuture<int> or Future<int>"),
     ("caret_task_await_guard_failure_not_yet_admitted",
      "pub suspends fnc main(): int { let Task<int> pending = task { ^ 41; }; "
      "val answer: int = await pending; guard answer < 0 { ^ -1; } ^ answer; }",
-     "suspension-aware borrow checking"),
+     "closed root requires TaskFuture<int> or Future<int>"),
     # Full explicit suspending-lambda + typed terminal capture is tracked in
     # LLVM issue #25. The current bounded backend must reject these programs
     # before IR rather than silently emit a guest with incomplete semantics.
     ("unlowered_explicit_suspend_lambda_pipeline",
      "pub suspends fnc main(): int { let Task<int> pending = task { ^ 41; }; "
-     "^ pending |> susp |f| -> await f >> val answer: int; }", "suspension-aware borrow checking"),
+     "^ pending |> susp |f| -> await f >> val answer: int; }", "closed root requires TaskFuture<int> or Future<int>"),
     ("unlowered_guard_caret_suspend_capture",
      "pub suspends fnc main(): int { let Task<int> pending = task { ^ 41; }; "
-     "guard false { ^ pending |> susp |f| -> await f >> val answer: int; } ^ 0; }", "suspension-aware borrow checking"),
+     "guard false { ^ pending |> susp |f| -> await f >> val answer: int; } ^ 0; }", "closed root requires TaskFuture<int> or Future<int>"),
     ("task_future_await_twice_not_yet_admitted",
      "pub suspends fnc main(): int { let Task<int> pending = task { ^ 41; }; "
-     "val first: int = await pending; val second: int = await pending; ^ second; }", "suspension-aware borrow checking"),
+     "val first: int = await pending; val second: int = await pending; ^ second; }", "closed root requires TaskFuture<int> or Future<int>"),
     ("caret_infix_cannot_xor", "pub fnc main(): int { ^ 41 ^ 1; }", None),
     ("caret_cannot_be_expression", "pub fnc main(): int { return ^ 42; }", None),
     ("double_caret_cannot_return", "pub fnc main(): int { ^^ 42; }", None),
@@ -110,7 +111,7 @@ NEGATIVE = [
     ("guard_else", program("guard false { return 7; } else { return 9; }"), None),
     ("not_a_terminal_body", program("guard false { return 7; return 9; }"), None),
     ("bad_return_type", program("guard false { return true; }"), "int"),
-    ("guard_limit", program("guard true { return 7; }\n" * 9), "8"),
+    ("guard_limit", program("guard true { return 7; }\n" * 129), "limit exceeded (128)"),
     ("unclosed_guard", program("guard false { return 7; "), None),
     ("unsupported_suspend", program("guard true { await fake; return 7; }"), None),
     ("unlowered_trait_decl", "define trait Show as { fnc show(int value): int { return value; } }\n"

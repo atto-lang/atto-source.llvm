@@ -22,7 +22,10 @@ crash="${ATTO_DEPLOY_CRASH:-}"; [ -n "$cli" ] || crash=
 sshd="${SSHD:-/usr/sbin/sshd}"; [ -n "$cli" ] || sshd=none
 fx="$root/tests/fixtures/atto-hot-deploy"
 rt="$root/src/main/cpp/oreslang/runtime"
-work="$(mktemp -d /tmp/atto-ctl.XXXXXX)"; trap '[ -z "${sshd_pid:-}" ] || kill "$sshd_pid"; rm -rf "$work"' EXIT   # socket paths are short
+work="$(mktemp -d /tmp/atto-ctl.XXXXXX)"   # socket paths are short
+# A host works until someone stops it, so none may be left when this ends early.
+trap '[ -z "${sshd_pid:-}" ] || kill "$sshd_pid" 2>/dev/null || true; pkill -9 -f "^$work/" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM
 
 case "$(uname -s)" in
   Darwin) cc="${CC:-/usr/bin/clang}"; so_ext=dylib; so_flags=(-shared -undefined dynamic_lookup); host_flags=() ;;
@@ -66,7 +69,7 @@ one_process() {
   name="$1"; dir="$dir/$name"; store="$dir/store"; mkdir -m 700 "$dir" "$store"
   export ATTO_DEPLOY_SOCKET="$dir/ctl.sock"
   c=(--cohort counter); host=0
-  trap 'chmod 700 "$store"; [ "$host" = 0 ] || kill -9 "$host" 2>/dev/null || true' EXIT
+  trap '[ "$host" = 0 ] || kill -9 "$host" 2>/dev/null || true; chmod 700 "$store" 2>/dev/null || true' EXIT
   fail() { echo "ATTO_DEPLOY_FAIL $name opt=$opt line ${BASH_LINENO[*]} $*" >&2; cat "$dir/cli" "$dir/err" >&2; ls -l "$store" >&2; exit 1; }
   start() { # BASE : a new process
     rm -f "$dir/in" "$dir/out"; mkfifo "$dir/in" "$dir/out"

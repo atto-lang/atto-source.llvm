@@ -1,6 +1,16 @@
 name: SelectPlan compiler admission
-on: [pull_request]
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/select-plan-compiler-admission.yml
+      - tests/counted_select_admission.py
+      - tests/native_select_plan_contract.py
+  schedule:
+    - cron: 51 3 * * *
+  workflow_dispatch:
+
 concurrency:
   group: select-plan-compiler-admission-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
   cancel-in-progress: true

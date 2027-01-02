@@ -27,7 +27,9 @@ function argvFrom(key, placeholders) {
     if(!cmd.some(x=>x.includes(token))) throw Error(key+' must contain '+token);
   return cmd;
 }
-function launch(args, values) {
+// An uncaught throw ends a native guest with a trap, after it printed the message.
+const TRAPS=new Set(["SIGILL","SIGTRAP"]);
+function launch(args, values, mayTrap=false) {
   const v=args.map(s=>s.replace(/\{(source|artifact)\}/g, (_,k)=>values[k]));
   const p=spawnSync(v[0], v.slice(1), {
     cwd:root, shell:false, encoding:'utf8',
@@ -35,10 +37,10 @@ function launch(args, values) {
     env:{...process.env, ATTO_CORE_FOUR_TEST_CASE:values.name}
   });
   if(p.error) throw Error('spawn error: '+p.error.message);
-  if(p.signal || !Number.isInteger(p.status)) throw Error('compiler/guest terminated by signal or timeout');
-  return {exit:p.status,stdout:p.stdout||'',stderr:p.stderr||''};
+  const trapped=mayTrap && TRAPS.has(p.signal);
+  if(!trapped && (p.signal || !Number.isInteger(p.status))) throw Error('compiler/guest terminated by signal or timeout');
+  return {exit:p.status,signal:p.signal,stdout:p.stdout||'',stderr:p.stderr||''};
 }
-const exec=(a,v)=>launch(a,v);
 let work=null;
 try {
   if(!/^[a-z0-9][a-z0-9-]{1,50}$/.test(lane||''))
@@ -60,13 +62,13 @@ try {
     try {
       if(existsSync(artifact)) throw Error('non-fresh artifact');
       const params={source,artifact,name};
-      const compiled=exec(compile,params);
+      const compiled=launch(compile,params);
       if(compiled.exit!==0) throw Error('real compiler rejected '+name+': '+compiled.stderr.slice(0,500));
       if(SHA(readFileSync(source))!==srcHash) throw Error('compiler changed checked-in fixture');
       if(!existsSync(artifact)||!statSync(artifact).isFile()||statSync(artifact).size===0)
         throw Error('compiler produced no real artifact');
       const artifactHash=SHA(readFileSync(artifact));
-      const executed=exec(run,params);
+      const executed=launch(run,params,expectedExit===null);
       if(SHA(readFileSync(source))!==srcHash || SHA(readFileSync(artifact))!==artifactHash)
         throw Error('guest mutated source or artifact');
       if(expectedExit!==null) {
@@ -80,7 +82,7 @@ try {
           throw Error('negative guest failed without required contract error witness');
       }
       results.push({name,source_sha256:srcHash,artifact_sha256:artifactHash,
-        compile_exit:compiled.exit,guest_exit:executed.exit,
+        compile_exit:compiled.exit,guest_exit:executed.exit,guest_signal:executed.signal,
         guest_stdout_sha256:SHA(executed.stdout),guest_stderr_sha256:SHA(executed.stderr),
         status:'local-executed-observation'});
     }catch(e) {

@@ -176,6 +176,7 @@ struct Mail {
     std::uint64_t target = 0;               // only while a turn holds it
     std::uint64_t sender = 0;               // only for mail from a guest, and only services are told
     std::uint32_t sender_kind = 0;
+    bool answer = false;                    // from a service of the host, to a request of this actor
 };
 
 struct Vm;
@@ -231,8 +232,10 @@ struct Actor {
     std::uint32_t terminated_generation = std::numeric_limits<std::uint32_t>::max();
     std::list<Mail> mailbox;       // a list, so that held messages move in without allocating
     std::size_t reserved = 0;      // places taken by messages that a turn still holds
-    // While an upgrade waits for old mail: how many messages at the front of the mailbox are still for the code that is
-    // about to go. The last of them is one that the next version cannot read.
+    std::uint32_t waits = 0;       // receives that wait for an answer, as of the last commit. The guest's word.
+    std::uint32_t waits_at = 0;    // where its code stores that, see AttoVmKindContract. 0: it has none that wait
+    // While an upgrade waits for old work: how many messages at the front of the mailbox are still for the code that is
+    // about to go. First old mail, up to the last message that the next version cannot read. Then answers to what waits.
     std::size_t due = 0;
     // Each turn in progress has a lane: its own input and output area. One lane unless the kind is concurrent.
     std::uint32_t lanes = 1;
@@ -286,6 +289,7 @@ struct Rewrites {
 struct Vm {
     std::mutex mutex;
     VmSpec spec;
+    bool has_contract = false; // and it is valid
     std::uint64_t generation = 0;
     std::uint8_t* cage = nullptr;
     std::atomic<int> phase{static_cast<int>(Phase::Running)};
@@ -296,6 +300,7 @@ struct Vm {
     std::vector<std::unique_ptr<Actor>> actors;
     std::vector<std::uint32_t> free_slots;
     std::size_t live_actors = 0;
+    std::vector<std::uint64_t> services; // by kind, the last one started, as a guest's reference. 0 is none.
     std::deque<std::uint32_t> ready;
     std::size_t inflight = 0;
     std::uint64_t queued_bytes = 0;
@@ -309,7 +314,9 @@ struct Vm {
     std::uint32_t running = 0;
     bool held = false;            // for an upgrade: no turn starts, except in actors with messages that are due
     std::size_t due = 0;          // of all actors. Those with some are at the front of `ready`.
-    const AttoVmGuestContract* next = nullptr; // while old mail is being handled: a send has to suit this version too
+    bool finishes_old = false;    // while an upgrade waits for old mail and for receives that wait
+    std::size_t waiting = 0;      // then: actors that will switch and have receives that wait
+    const AttoVmGuestContract* next = nullptr; // then, if the messages change: a send has to suit this version too
     Rewrites* rewrites = nullptr; // while an upgrade waits for them
     bool checks_mail = false;     // a version before had other messages, and code of it may still send them
     std::condition_variable idle; // while held, when the last turn has ended or the VM has
@@ -1130,6 +1137,7 @@ struct TenantVmHost::Core {
         revoke_actor_fs_locked(actor);
         // Restart preserves actor_ref: deny old tickets on the new incarnation.
         actor.fs_incarnation = internal::next_fs_incarnation(actor.fs_incarnation);
+        set_waits_locked(vm, actor, 0); // the guest forgets what waited when it starts again
         clear_memory(vm, actor);
     }
     static void clear_memory(Vm& vm, Actor& actor) {
@@ -1397,6 +1405,7 @@ struct TenantVmHost::Core {
         Actor& actor = *v.actors[slot];
         actor.kind = kind;
         actor.kind_index = kind_index;
+        actor.waits_at = vm->has_contract && !service ? vm->spec.contract->kinds[kind_index].waits_at : 0;
         actor.left_behind = false;
         actor.stale = false;
         actor.fs_lifecycle = {};
@@ -1435,6 +1444,7 @@ struct TenantVmHost::Core {
         actor.heap_allocator.reset();
         actor.kind = nullptr; // a service's is about to go
         actor.service.reset();
+        set_waits_locked(vm, actor, 0);
         actor.live = false;
         actor.stopping = false;
         actor.reserved = 0; // the turns that hold messages for it will find it gone
@@ -1445,9 +1455,9 @@ struct TenantVmHost::Core {
         --vm.live_actors;
     }
 
-    // A stopped actor first answers what it accepted, including messages that a turn still holds.
+    // A stopped actor first answers what it accepted, including messages that a turn still holds, and finishes what waits.
     bool release_if_done_locked(Vm& vm, Actor& actor, std::uint32_t slot) {
-        if (!actor.stopping || actor.running || !actor.mailbox.empty() || actor.reserved) return false;
+        if (!actor.stopping || actor.running || !actor.mailbox.empty() || actor.reserved || actor.waits) return false;
         release_actor_locked(vm, actor, slot);
         return true;
     }
@@ -1494,31 +1504,60 @@ struct TenantVmHost::Core {
 
     // Whether a message can be sent to this actor now. InterfaceChanged: the code that will run does not take it.
     // MailboxFull: the code that will run takes it, and the code that runs now does not, so it can be sent after the upgrade.
-    static Status takes_locked(const Vm& vm, const Actor& actor, const std::uint8_t* bytes, std::size_t count) {
-        if (!vm.next && !vm.checks_mail) return Status::Ok;
+    // An answer that a receive waits for goes to the code that asked, so what the next version takes does not matter.
+    static Status takes_locked(const Vm& vm, const Actor& actor, const std::uint8_t* bytes, std::size_t count, bool waited_for = false) {
+        const AttoVmGuestContract* const next = waited_for ? nullptr : vm.next;
+        if (!next && !vm.checks_mail) return Status::Ok;
         const std::uint32_t kind = actor.kind_index;
         const AttoVmGuestContract& now = *vm.spec.contract;
         if (count < now.start_bytes) return Status::Ok; // no message, and the guest says so
-        if (!vm.next) return find_message(now, kind, bytes) ? Status::Ok : Status::InterfaceChanged;
-        if (kind >= vm.next->kind_count) return Status::Ok; // the upgrade will be refused because of this actor
-        const std::uint8_t* const then = find_message(*vm.next, kind, bytes);
+        if (!next) return find_message(now, kind, bytes) ? Status::Ok : Status::InterfaceChanged;
+        if (kind >= next->kind_count) return Status::Ok; // the upgrade will be refused because of this actor
+        const std::uint8_t* const then = find_message(*next, kind, bytes);
         if (!then) return Status::InterfaceChanged;
         return same_message(find_message(now, kind, bytes), then) ? Status::Ok : Status::MailboxFull;
     }
 
-    // No turn of this VM runs. From here to end_old_mail_locked, its actors handle what the next version cannot read, and what
-    // came before that.
-    void begin_old_mail_locked(const std::shared_ptr<Vm>& vm, const AttoVmGuestContract& next) {
+    // Whether an upgrade gives this actor the new code.
+    static bool switches(const Vm& vm, const Actor& actor) {
+        return !actor.service && !actor.left_behind && keeps_state(vm.spec.contract->kinds[actor.kind_index]);
+    }
+    static void set_waits_locked(Vm& vm, Actor& actor, std::uint32_t waits) {
+        if (vm.finishes_old && switches(vm, actor)) {
+            vm.waiting -= actor.waits != 0;
+            vm.waiting += waits != 0;
+        }
+        actor.waits = waits;
+    }
+
+    // No turn of this VM runs. From here to end_old_work_locked, its actors handle what the next version cannot read, and what
+    // came before that. An actor with receives that wait also handles the answers to them, before any other mail, so that none
+    // of its receives starts on the old code only because others have not ended.
+    void begin_old_work_locked(const std::shared_ptr<Vm>& vm, const AttoVmGuestContract& next) {
         const AttoVmGuestContract& now = *vm->spec.contract;
-        vm->next = &next;
+        vm->finishes_old = true;
+        if (!same_messages(now, next)) vm->next = &next;
         for (const auto& actor : vm->actors) {
-            if (!actor->live || actor->service || actor->left_behind || same_messages(now, next, actor->kind_index)) continue;
-            std::size_t place = 0;
-            for (const Mail& mail : actor->mailbox) {
-                ++place;
-                if (mail.bytes.size() < now.start_bytes) continue;
-                const std::uint8_t* const had = find_message(now, actor->kind_index, mail.bytes.data());
-                if (had && !same_message(had, find_message(next, actor->kind_index, mail.bytes.data()))) actor->due = place;
+            if (!actor->live || actor->service || actor->left_behind) continue;
+            if (vm->next && !same_messages(now, next, actor->kind_index)) {
+                std::size_t place = 0;
+                for (const Mail& mail : actor->mailbox) {
+                    ++place;
+                    if (mail.bytes.size() < now.start_bytes) continue;
+                    const std::uint8_t* const had = find_message(now, actor->kind_index, mail.bytes.data());
+                    if (had && !same_message(had, find_message(next, actor->kind_index, mail.bytes.data()))) actor->due = place;
+                }
+            }
+            if (actor->waits && switches(*vm, *actor)) {
+                ++vm->waiting;
+                auto place = std::next(actor->mailbox.begin(), static_cast<std::ptrdiff_t>(actor->due));
+                for (auto mail = place; mail != actor->mailbox.end();) {
+                    const auto here = mail++;
+                    if (!here->answer) continue;
+                    if (here == place) ++place;
+                    else actor->mailbox.splice(place, actor->mailbox, here);
+                    ++actor->due;
+                }
             }
             vm->due += actor->due;
         }
@@ -1526,11 +1565,30 @@ struct TenantVmHost::Core {
         std::stable_partition(vm->ready.begin(), vm->ready.end(), [&](std::uint32_t slot) { return vm->actors[slot]->due != 0; });
         schedule_locked(vm);
     }
-    static void end_old_mail_locked(Vm& vm) {
+    static void end_old_work_locked(Vm& vm) {
         vm.next = nullptr;
+        vm.finishes_old = false;
+        vm.waiting = 0;
         if (!vm.due) return;
         for (const auto& actor : vm.actors) actor->due = 0;
         vm.due = 0;
+    }
+    // Puts an answer into its actor's mailbox. It was counted with the request.
+    void deliver_answer_locked(const std::shared_ptr<Vm>& vm, Actor& actor, std::uint32_t slot, std::list<Mail>& mail) {
+        mail.front().answer = true;
+        if (!vm->finishes_old || !actor.waits || !switches(*vm, actor)) {
+            actor.mailbox.splice(actor.mailbox.end(), mail);
+        } else {
+            actor.mailbox.splice(std::next(actor.mailbox.begin(), static_cast<std::ptrdiff_t>(actor.due)), mail);
+            ++actor.due;
+            ++vm->due;
+            if (actor.queued) { // behind others, which do not run now
+                const auto place = std::find(vm->ready.begin(), vm->ready.end(), slot);
+                std::rotate(vm->ready.begin(), place, std::next(place));
+                schedule_locked(vm);
+            }
+        }
+        make_ready_locked(vm, slot);
     }
 
     static bool keeps_state(const AttoVmKindContract& contract) {
@@ -1548,6 +1606,9 @@ struct TenantVmHost::Core {
             if (migrate_at && (!keeps_state(contract->kinds[i]) || migrate_at % sizeof at || size < sizeof at || migrate_at > size - sizeof at ||
                 (contract->kinds[i].field_count && !contract->kinds[i].fields) || (contract->kinds[i].block_count && !contract->kinds[i].blocks)))
                 return false;
+            const std::uint32_t waits = contract->kinds[i].waits_at, stored = module.kinds[i].stored_bytes;
+            if (waits && (!(module.kinds[i].flags & ORES_VM_KIND_COMMITS) || waits % sizeof(std::uint16_t) ||
+                stored < 2 * sizeof(std::uint16_t) || waits > stored - 2 * sizeof(std::uint16_t))) return false;
             const std::uint32_t count = contract->kinds[i].message_count;
             if (count && !contract->kinds[i].messages) return false;
             for (std::uint32_t m = 1; m < count; ++m) // find_message relies on it
@@ -1573,7 +1634,7 @@ struct TenantVmHost::Core {
     }
 
     // The kind numbers are in the actors' references and in the host's services. The last kinds may be gone: see needs_gone_kind.
-    // A kind with state can take other messages than before: begin_old_mail_locked.
+    // A kind with state can take other messages than before: begin_old_work_locked.
     static bool same_interface(const AttoVmGuestContract& had, const OresVmGuestModule& old, const AttoVmGuestContract& has,
                                const OresVmGuestModule& next, std::uint32_t& kind) {
         kind = 0;
@@ -1864,6 +1925,7 @@ struct TenantVmHost::Core {
             actor.heap_allocator = std::move(move.heap_allocator);
             if (actor.heap_allocator) actor.heap_allocator->bind(vm.cage, actor.region + to.state_bytes);
             actor.kind = &to;
+            actor.waits_at = next.contract->kinds[actor.kind_index].waits_at;
             actor.lanes = move.lanes;
             actor.recent_failures_ns.clear(); // those were failures of the old code
             actor.stale = true;
@@ -2080,9 +2142,20 @@ struct TenantVmHost::Core {
     int send_impl(Carrier& c, std::uint64_t target, std::uint32_t offset, std::uint32_t length) {
         const std::shared_ptr<Vm>& shared = *c.vm;
         Vm& vm = *shared;
-        if (length > vm.spec.limits.max_payload_bytes) return 0;
         std::lock_guard<std::mutex> lock(vm.mutex);
         if (vm.current_phase() != Phase::Running || c.actor->rewrites) return 0;
+        // ~kind names a service. No reference is that large: its low half is a slot.
+        if (const std::uint64_t kind = ~target, count = vm.services.size(); kind < count) {
+            target = vm.services[internal::clamp_index(kind, count)];
+            if (!target || !resolve_actor_locked(vm, target)) return 0; // 0 would be the first actor
+            return deliver_locked(c, shared, target, offset, length) ? 1 : -1;
+        }
+        return deliver_locked(c, shared, target, offset, length);
+    }
+
+    int deliver_locked(Carrier& c, const std::shared_ptr<Vm>& shared, std::uint64_t target, std::uint32_t offset, std::uint32_t length) {
+        Vm& vm = *shared;
+        if (length > vm.spec.limits.max_payload_bytes) return 0;
         // The host is about to read these bytes with faults fatal, so the range must be mapped:
         // above the unmapped first page, and within what is committed, which never shrinks here.
         if (length != 0 && (offset < page_size() || std::uint64_t{offset} + length > vm.committed)) return 0;
@@ -2166,7 +2239,7 @@ struct TenantVmHost::Core {
         const std::shared_ptr<Vm>& shared = *c.vm;
         auto* const word = reinterpret_cast<std::uint32_t*>(c.actor->instance.get() + kind.instance_bytes +
             internal::clamp_index(stored_offset, std::uint64_t{kind.stored_bytes} - sizeof value + 1));
-        if (c.held.empty()) { // nothing that has to happen together
+        if (c.held.empty() && !c.actor->waits_at) { // nothing that has to happen together
             __atomic_store_n(word, value, __ATOMIC_RELEASE);
             return;
         }
@@ -2174,6 +2247,11 @@ struct TenantVmHost::Core {
         const Phase phase = shared->current_phase();
         if (phase != Phase::Running && phase != Phase::Quiescing) return; // it has ended, and this turn with it
         __atomic_store_n(word, value, __ATOMIC_RELEASE);
+        if (const std::uint32_t at = c.actor->waits_at) {
+            std::uint16_t waits = 0;
+            std::memcpy(&waits, c.actor->instance.get() + kind.instance_bytes + at + (value & 1) * sizeof waits, sizeof waits);
+            set_waits_locked(*shared, *c.actor, waits);
+        }
         publish_held_locked(shared, c.held);
     }
 
@@ -2501,6 +2579,7 @@ VmOpenResult TenantVmHost::open(VmSpec spec) {
 
     auto vm = std::make_shared<Vm>();
     vm->spec = std::move(spec);
+    vm->has_contract = Core::valid_contract(vm->spec.contract, *vm->spec.module);
     vm->closed = vm->closed_promise.get_future().share();
     {
         std::lock_guard<std::mutex> lock(core_->registry_mutex);
@@ -2563,9 +2642,11 @@ VmSpawnResult TenantVmHost::spawn_service(const VmHandle& handle, std::uint32_t 
     service->one_at_a_time = one_at_a_time;
     std::lock_guard<std::mutex> lock(vm->mutex);
     if (vm->current_phase() != Phase::Running) { out.status = Status::NotRunning; return out; }
+    if (kind < vm->spec.module->kind_count && vm->services.size() <= kind) vm->services.resize(std::size_t{kind} + 1);
     std::uint64_t ref = 0;
     out.status = core_->spawn_locked(vm, kind, ref, service);
     if (out.status == Status::Ok) {
+        vm->services[kind] = ref | (std::uint64_t{1} << 63);
         out.actor.root_ = handle.root_;
         out.actor.vm_ = handle.vm_;
         out.actor.generation_ = handle.generation_;
@@ -2653,9 +2734,9 @@ Status ServiceMail::answer(std::vector<std::uint8_t> bytes) {
         std::uint32_t slot = 0;
         Actor* const actor = core->resolve_actor_locked(*vm, sender.ref_, &slot);
         if (!actor) return core->was_terminated_locked(*vm, sender.ref_) ? Status::ActorTerminated : Status::UnknownActor;
-        if (actor->stopping) return Status::ActorStopping;
+        if (actor->stopping && !actor->waits) return Status::ActorStopping;
         if (bytes.size() > TenantVmHost::Core::mail_capacity(*actor->kind, vm->spec.limits)) return Status::PayloadTooLarge;
-        const Status takes = TenantVmHost::Core::takes_locked(*vm, *actor, bytes.data(), bytes.size());
+        const Status takes = TenantVmHost::Core::takes_locked(*vm, *actor, bytes.data(), bytes.size(), actor->waits != 0);
         if (takes != Status::Ok) return takes;
         if (bytes.size() > charged_) {
             if (!core->charge_locked(*vm, bytes.size() - charged_)) return Status::Busy;
@@ -2663,9 +2744,8 @@ Status ServiceMail::answer(std::vector<std::uint8_t> bytes) {
             core->refund_locked(*vm, charged_ - bytes.size());
         }
         mail.front().bytes = std::move(bytes);
-        actor->mailbox.splice(actor->mailbox.end(), mail); // with the request's count in the tenant's mail
         try {
-            core->make_ready_locked(vm, slot);
+            core->deliver_answer_locked(vm, *actor, slot, mail);
         } catch (...) { // out of memory. Its next message wakes it.
         }
         leave(*core, *vm, service_);
@@ -2803,7 +2883,7 @@ VmUpgradeResult TenantVmHost::upgrade(const VmHandle& handle, GuestVersion next,
         Core& core;
         const std::shared_ptr<Vm>& vm;
         ~Hold() {
-            Core::end_old_mail_locked(*vm);
+            Core::end_old_work_locked(*vm);
             vm->held = false;
             try {
                 core.schedule_locked(vm);
@@ -2816,10 +2896,9 @@ VmUpgradeResult TenantVmHost::upgrade(const VmHandle& handle, GuestVersion next,
     const auto until = std::chrono::steady_clock::now() +
                        std::clamp<std::chrono::milliseconds>(patience, std::chrono::milliseconds(0), std::chrono::hours(1));
     const auto quiet = [&] {
-        vm->idle.wait_until(lock, until, [&] { return (vm->running == 0 && vm->due == 0) || vm->current_phase() != Phase::Running; });
-        out.status = vm->current_phase() != Phase::Running ? Status::NotRunning
-                     : vm->running != 0 || vm->due != 0    ? Status::Busy
-                                                           : Status::Ok;
+        const auto done = [&] { return vm->running == 0 && vm->due == 0 && vm->waiting == 0; };
+        vm->idle.wait_until(lock, until, [&] { return done() || vm->current_phase() != Phase::Running; });
+        out.status = vm->current_phase() != Phase::Running ? Status::NotRunning : done() ? Status::Ok : Status::Busy;
         return out.status == Status::Ok;
     };
     if (!quiet()) return out;
@@ -2828,10 +2907,10 @@ VmUpgradeResult TenantVmHost::upgrade(const VmHandle& handle, GuestVersion next,
         const std::vector<Way> ways = Core::find_ways(*vm->spec.contract, *vm->spec.module, *next.contract, *next.module);
         // Asked now as well, so that nobody waits for an upgrade that cannot be.
         if (!Core::fits_locked(*vm, next, ways, out)) return out;
-        if (!Core::same_messages(*vm->spec.contract, *next.contract)) {
-            core_->begin_old_mail_locked(vm, *next.contract);
+        core_->begin_old_work_locked(vm, *next.contract);
+        if (vm->next || vm->waiting) {
             if (!quiet()) return out;
-            if (!Core::fits_locked(*vm, next, ways, out)) return out; // old mail may have started actors
+            if (!Core::fits_locked(*vm, next, ways, out)) return out; // it may have started actors
         }
         Rewrites work;
         if (!core_->rewrite_states(vm, ways, lock, until, work, out)) return out;

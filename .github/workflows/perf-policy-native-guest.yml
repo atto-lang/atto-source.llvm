@@ -1,21 +1,22 @@
 name: Atto native perf policy guest O0 and O2
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'core/perf_policy.atto'
-      - 'tests/perf_policy_native_guest.mjs'
-      - 'tests/formal/perf-sampling-equivalence.smt2'
-      - 'tests/formal/guarded-positive-divisor.smt2'
-      - 'tests/formal/sampling-power-of-two-i64.smt2'
-      - 'tests/formal/remainder-step-i64.smt2'
-      - 'tests/formal/remainder-induction.smt2'
-      - 'tests/formal/remainder-uniqueness.smt2'
-      - 'tests/guarded_remainder_admission.sh'
-      - '.github/workflows/perf-policy-native-guest.yml'
-      - 'scripts/compile-aot.sh'
-      - 'src/main/cpp/oreslang/**'
-      - 'CMakeLists.txt'
+      - core/perf_policy.atto
+      - tests/perf_policy_native_guest.mjs
+      - tests/formal/perf-sampling-equivalence.smt2
+      - tests/formal/guarded-positive-divisor.smt2
+      - tests/formal/sampling-power-of-two-i64.smt2
+      - tests/formal/remainder-step-i64.smt2
+      - tests/formal/remainder-induction.smt2
+      - tests/formal/remainder-uniqueness.smt2
+      - tests/guarded_remainder_admission.sh
+      - .github/workflows/perf-policy-native-guest.yml
+  schedule:
+    - cron: 18 3 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

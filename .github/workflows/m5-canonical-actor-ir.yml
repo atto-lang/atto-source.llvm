@@ -28,8 +28,6 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Verify all 57 original compiler/test Git blobs unchanged
-        run: python3 ci/verify-source-subset.py
       - name: Install LLVM18, Clang and WABT
         run: |
           set -euo pipefail

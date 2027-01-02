@@ -1,8 +1,20 @@
 name: Canonical scalar generics native LLVM
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches:
+      - main
+    paths:
+      - .github/workflows/canonical-scalar-generics.yml
+      - scripts/verify_canonical_generic_scalar.py
+      - tests/test_pinned_generic_worktree.py
+  pull_request:
+    paths:
+      - .github/workflows/canonical-scalar-generics.yml
+      - scripts/verify_canonical_generic_scalar.py
+      - tests/test_pinned_generic_worktree.py
+  schedule:
+    - cron: 42 0 * * *
   workflow_dispatch:
 
 permissions:

@@ -26,6 +26,7 @@
 #include "oreslang/frontend/GpuKernelOpenClSource.hpp"
 #include "oreslang/frontend/ArraySignatures.hpp"
 #include "oreslang/frontend/InferredOwners.hpp"
+#include "oreslang/frontend/StructLiterals.hpp"
 #include "oreslang/frontend/ConstructorBodies.hpp"
 #include "oreslang/frontend/MethodResolver.hpp"
 #include "oreslang/types/NativeScalarTypes.hpp"
@@ -3378,7 +3379,8 @@ public:
             }
             ModuleImport imported;
             imported.offset = token_.offset;
-            imported.selected_class = accept("class");
+            imported.selected_struct = accept("type");
+            imported.selected_class = imported.selected_struct || accept("class");
             if (!imported.selected_class) require("module");
             imported.selected_module = identifier();
             imported.local_name = accept("as") ? identifier() : imported.selected_module;
@@ -3556,8 +3558,8 @@ public:
                 program.functions.push_back(function({}, exported));
                 continue;
             }
-            if (exported && token_.text != "class" && token_.text != "module")
-                fail("native pub define currently supports only class and module declarations");
+            if (exported && token_.text != "class" && token_.text != "struct" && token_.text != "module")
+                fail("native pub define currently supports only class, struct and module declarations");
             if (accept("module")) {
                 if (!local_class_kinds.empty())
                     fail("NATIVE_KIND_SCOPE_UNSUPPORTED: custom declaration descriptors do not enter modules");
@@ -3580,12 +3582,13 @@ public:
             } else {
                 if (at_attached_state()) attached_state(program);
                 else if (accept("class")) { auto cls = class_declaration(); cls.exported = exported; remember_class_scalar_fields(cls); program.classes.push_back(std::move(cls)); }
+                else if (accept("struct")) struct_declaration(program, exported);
                 else if (token_.text == "actor" || token_.text == "shared" || token_.text == "isolated" || token_.text == "unary" || token_.text == "serial")
                     program.actors.push_back(actor_with_domain());
                 else if (accept_transform_pipe_modifier()) {
                     require("actor");
                     fail("native transform-pipe actor requires typed pipeline role and transport lowering");
-                } else fail("expected 'module', 'class' or 'actor'");
+                } else fail("expected 'module', 'class', 'struct' or 'actor'");
             }
             break;
         }
@@ -3833,19 +3836,21 @@ public:
                     continue;
                 }
                 if (!public_class && at_attached_state()) { attached_state(program); continue; }
-                if (public_class && token_.text != "class") fail("native pub define currently supports only class declarations");
+                if (public_class && token_.text != "class" && token_.text != "struct")
+                    fail("native pub define currently supports only class and struct declarations");
                 if (accept("enum")) {
                     if (token_.text != "MaxActorThreads")
                         fail("native user-defined tagged enum requires ADT layout and constructor lowering; expected 'MaxActorThreads'");
                     built_in_actor_threads_enum();
                 }
                 else if (accept("class")) { auto cls = class_declaration(); cls.exported = public_class; remember_class_scalar_fields(cls); program.classes.push_back(std::move(cls)); }
+                else if (accept("struct")) struct_declaration(program, public_class);
                 else if (token_.text == "actor" || token_.text == "shared" || token_.text == "isolated" || token_.text == "unary" || token_.text == "serial")
                     program.actors.push_back(actor_with_domain());
                 else if (accept_transform_pipe_modifier()) {
                     require("actor");
                     fail("native transform-pipe actor requires typed pipeline role and transport lowering");
-                } else fail("expected 'class' or 'actor'");
+                } else fail("expected 'class', 'struct' or 'actor'");
             } else if (token_.text == "import") {
                 fail("native module imports unsupported until typed module/linker lowering");
             } else if (token_.text == "suspend") {
@@ -3947,7 +3952,7 @@ public:
             // source FFI can acquire identity/dispatch authority here.
             const bool checked_scalar_main = namespace_checked_scalar_main(program);
             // Only the existing explicit relative-file function linker may
-            // consume a function-only file with a namespace header. The header
+            // consume a file of functions, classes and structs with a namespace header. The header
             // grants no `import namespace` identity here. The standalone
             // parser and final resolver retain their existing gates, except
             // for namespace_function_entry.
@@ -3956,13 +3961,14 @@ public:
             const bool linked_functions = relative_import_unit_ &&
                 program.module.empty() &&
                 program.namespace_imports.empty() && program.exports.empty() &&
-                program.classes.empty() && program.actors.empty() &&
+                program.actors.empty() &&
                 program.sum_types.empty() && program.contracts.empty() &&
                 program.conforms.empty() && program.type_only_declarations.empty() &&
                 program.type_constraint_descriptors.empty() &&
                 program.inverted_structs.empty() && !program.inverted_main &&
                 !program.pointer_int_plan && program.cooperative_loops.empty() &&
-                program.generators.empty() && !program.functions.empty();
+                program.generators.empty() &&
+                (!program.functions.empty() || !program.classes.empty());
             // The loader proved physical ownership of this exported namespace.
             // Ordinary typed nominal classes and tagged sums follow the same
             // checked explicit module-link path as unnamespaced source.
@@ -6574,6 +6580,66 @@ private:
         }
     }
 
+    // define [pub] struct Point as int x; int y; end
+    //
+    // A struct is a class with only public scalar fields and no constructor of
+    // its own. Its values are written `Point{x: 1, y: 2}`.
+    void struct_declaration(Program& program, bool exported) {
+        ClassDecl result;
+        result.is_struct = true;
+        result.exported = exported;
+        result.name = nominal_declaration_name();
+        if (token_.text == "<")
+            fail("E_UNSUPPORTED: generic structs are not supported yet");
+        require("as");
+        std::unordered_set<std::string> seen;
+        while (!accept("end")) {
+            if (token_.kind == Kind::End) fail("expected 'end'");
+            if (result.fields.size() == 16) fail("native struct field limit exceeded (16)");
+            ClassField field;
+            field.public_member = field.constructor_argument = true;
+            if (accept("bool")) field.scalar_type = ScalarType::Bool;
+            else if (accept("string") || accept("String")) field.scalar_type = ScalarType::String;
+            else if (!accept("int"))
+                fail("E_UNSUPPORTED: a struct field must be 'int', 'bool' or 'string' followed by its name");
+            field.name = identifier();
+            if (!seen.insert(field.name).second) fail("duplicate struct field '" + field.name + "'");
+            require(";");
+            field.initializer_expression = make_expression(Expression::Kind::Variable, token_.offset);
+            field.initializer_expression->name = field.name;
+            result.constructor_parameters.push_back(field.name);
+            result.constructor_parameter_types.push_back(field.scalar_type);
+            result.fields.push_back(std::move(field));
+        }
+        if (result.fields.empty()) fail("a struct needs at least one field");
+        remember_class_scalar_fields(result);
+        program.classes.push_back(std::move(result));
+    }
+
+    // At the '{' of `Point{x: ...}`, where `name` is a struct or a class.
+    bool struct_literal_ahead(const std::string& name) const {
+        if (token_.text != "{" || token_.kind != Kind::Symbol) return false;
+        Lexer look = lexer_;
+        if (look.next().kind != Kind::Identifier || look.next().text != ":") return false;
+        if (class_import_names_.count(name) || name.find('.') != std::string::npos) return true;
+        const auto kind = declared_nominal_kind(name);
+        return kind == "struct" || kind == "class";
+    }
+
+    // The fields are checked and put in order once every file is loaded.
+    void struct_literal(Expression& expr) {
+        expr.kind = Expression::Kind::RecordConstruct;
+        expr.struct_literal = true;
+        require("{");
+        do {
+            if (token_.text == "}") break; // trailing comma
+            expr.argument_names.push_back(identifier());
+            require(":");
+            expr.arguments.push_back(expression());
+        } while (accept(","));
+        require("}");
+    }
+
     ClassDecl class_declaration() {
         ClassDecl result;
         // Consume the nominal exactly once, retaining all protected-name gates.
@@ -7470,7 +7536,7 @@ private:
                 self.mode = Parameter::Mode::Borrow;
             } else if (!accept_pending_scalar_alias(self.pending_type_alias)) {
                 fail("E_UNSUPPORTED: extension methods currently support only int, bool, string and "
-                     "'import class' receivers, not '" + type + "'");
+                     "imported class or struct receivers, not '" + type + "'");
             }
         }
         if (!self_first) {
@@ -8268,7 +8334,14 @@ private:
         if (token_.text == "structural")
             fail("native structural callable requires verified shape constraints and ABI lowering");
         if (token_.text == "pure") {
-            fail("native pure modifier awaits transitive observable-effect verification");
+            if (!owner.empty())
+                fail("E_UNSUPPORTED: pure is supported only on free functions, not on methods");
+            if (source_async || value.foreign_import)
+                fail("E_PURE: async and extern functions cannot be pure");
+            advance();
+            if (token_.text != "fnc" && token_.text != "routine" && !scalar_return_prefix_ahead())
+                fail("expected fnc, routine or a scalar return-first callable after pure");
+            value.declared_pure = true;
         }
         if (exceptional_control(token_.text))
             fail("native exception/control effect unsupported");
@@ -9485,6 +9558,8 @@ private:
                             binding.initializer.reset();
                         } else if (is_class_loan(*binding.initializer)) {
                             binding.named_class_loan = true;
+                        } else if (binding.initializer->struct_literal) {
+                            // Becomes a constructed local; see StructLiterals.hpp.
                         } else if (binding.initializer->kind != Expression::Kind::Call &&
                                 binding.initializer->kind != Expression::Kind::Conditional &&
                                 binding.initializer->kind != Expression::Kind::ArrayCall)
@@ -9588,9 +9663,10 @@ private:
                         fail("native class move requires explicit take! or rt take (move! is an alias)");
                     if (binding.initializer->kind != Expression::Kind::Call &&
                             binding.initializer->kind != Expression::Kind::Conditional &&
-                            binding.initializer->kind != Expression::Kind::ArrayCall)
+                            binding.initializer->kind != Expression::Kind::ArrayCall &&
+                            !binding.initializer->struct_literal)
                         fail("native class initializer requires new or immutable record value");
-                    binding.record_view = true;
+                    binding.record_view = !binding.initializer->struct_literal;
                 } else {
                     if (accept("rt")) {
                         require("take");
@@ -10155,7 +10231,7 @@ private:
         };
         bool terminal_try_finally = false;
         bool overflow_catch = false;
-        // throw! new Error("literal"). No handler can catch it here: general
+        // throw! new Error(message). No handler can catch it here: general
         // catch is rejected, and trap takes no call. So it always ends the
         // program (spec 07), after the pending defers have run.
         const auto throw_statement = [&]() -> Statement {
@@ -10163,9 +10239,8 @@ private:
             Token next = look.next();
             if (next.text == "!") next = look.next();
             const Token type = look.next(), open = look.next(), message = look.next(), close = look.next();
-            if (next.text != "new" || type.text != "Error" || open.text != "(" ||
-                    message.kind != Kind::String || close.text != ")")
-                fail("native throw requires new Error with a literal message");
+            if (next.text != "new" || type.text != "Error" || open.text != "(" || message.text == ")")
+                fail("native throw requires new Error with a message");
             if (terminal_try_finally || value.async_source_i64)
                 fail("native throw cannot leave a try or async body");
             Statement thrown;
@@ -10174,8 +10249,12 @@ private:
             advance();
             accept("!");
             require("new"); require("Error"); require("(");
-            thrown.throw_message = string_literal(token_.text);
-            advance();
+            if (message.kind == Kind::String && close.text == ")") {
+                thrown.throw_message = string_literal(token_.text);
+                advance();
+            } else {
+                thrown.expression = expression();
+            }
             require(")"); require(";");
             return thrown;
         };
@@ -10922,36 +11001,12 @@ private:
             value.early_returns.clear();
             return_guards_started = false;
         };
-        // Legacy guards are emitted after the statement list. When the next
-        // conditional needs structured CFG, move the preceding guards into
-        // that list in source order instead of allowing it to leapfrog them.
-        // Restrict this bridge to closed, non-owning scalar free functions.
+        // Legacy guards are emitted after the statement list. When a conditional
+        // follows them, move them into that list in source order first, as any
+        // other statement after a guard does.
         auto promote_scalar_return_guards = [&]() {
             if (!return_guards_started) return;
-            if (!owner.empty() || value.returns_void ||
-                    value.return_type != ScalarType::I64 || !value.return_class.empty() ||
-                    !value.return_sum.empty() || !value.pending_return_type_alias.empty() ||
-                    !value.generic_parameters.empty() || value.has_declared_effects ||
-                    value.async_source_i64 || terminal_try_finally || value.scalar_while ||
-                    value.bounded_actor_churn || !value.locals.empty() ||
-                    !value.statements.empty() || !value.actor_actions.empty() ||
-                    !value.actor_spawns.empty() || !value.actor_sends.empty() ||
-                    !value.actor_stops.empty() || !value.actor_field_writes.empty() ||
-                    !value.source_tasks.empty() || !value.future_pipelines.empty() ||
-                    !value.actor_task_await_name.empty() || !value.ready_future_actor.empty() ||
-                    value.ready_await_form != NativeAwaitForm::None || value.caught_throw_value ||
-                    !value.caught_throw_defers.empty() || !value.catch_binding.empty() ||
-                    value.foreign_import || value.native_internal || !value.c_export_u32_symbol.empty() ||
-                    !value.ready_future_name.empty() || !value.ready_await_actor.empty() ||
-                    !value.done_await_actor.empty() ||
-                    !std::all_of(value.parameters.begin(), value.parameters.end(),
-                        [](const Parameter& p) {
-                            return p.mode == Parameter::Mode::Value &&
-                                p.class_name.empty() && p.sum_type.empty() &&
-                                p.generic_type.empty() && p.pending_type_alias.empty() &&
-                                (p.scalar_type == ScalarType::I64 ||
-                                 p.scalar_type == ScalarType::Bool);
-                        }))
+            if (terminal_try_finally || !value.return_class.empty())
                 fail("native conditional statements cannot follow return guards in this context");
             order_return_guards();
         };
@@ -16119,7 +16174,9 @@ private:
             if (token_.text != "(")
                 fail("generic type arguments require a call");
         }
-        if (accept("(")) {
+        if (struct_literal_ahead(expr->name)) {
+            struct_literal(*expr);
+        } else if (accept("(")) {
             expr->kind = Expression::Kind::Call;
             bool named_seen = false;
             std::unordered_set<std::string> labels;
@@ -17154,19 +17211,124 @@ private:
         return type == ScalarType::String ? "string" : type == ScalarType::Bool ? "bool" : "int";
     }
 
+    static void check_conditional_effects(const Expression& root, const NativeSignatures& functions) {
+        check_effects({&root}, nullptr, functions);
+    }
+
+    // Two contracts share one proof. Without `declared`, `pending` holds a value
+    // conditional, which may call any function whose body is proven pure. With
+    // it, the whole body of that `pure fnc` is checked: it may call only other
+    // `pure fnc`s, and may reassign its own scalar locals, which no caller sees.
+    //
     // Inspect even statically dead edges. Resolve each overload by name and
     // arity, following recursive call graphs without recursion on the host.
-    static void check_conditional_effects(const Expression& root, const NativeSignatures& functions) {
+    static void check_effects(std::vector<const Expression*> pending, const Function* declared,
+                              const NativeSignatures& functions) {
         using Kind = Expression::Kind;
-        std::vector<const Expression*> pending{&root};
         std::unordered_set<const Function*> seen;
+        auto deny = [&](std::size_t offset) {
+            if (declared)
+                throw std::runtime_error("E_PURE: pure fnc '" + declared->name +
+                    "' cannot perform I/O, use shared state, or call an impure function at byte "
+                    + std::to_string(offset));
+            throw std::runtime_error("E_IF_EFFECT: value conditional requires proven pure scalar expressions at byte "
+                + std::to_string(offset));
+        };
+        auto inspect = [&](const Function& fn, std::size_t at) {
+            const bool own_locals = &fn == declared;
+            if ((!fn.result && fn.statements.empty() && fn.early_returns.empty()) ||
+                fn.foreign_import || fn.async_source_i64 || fn.scalar_while ||
+                fn.bounded_actor_churn ||
+                !fn.actor_spawns.empty() || !fn.source_tasks.empty() || !fn.future_pipelines.empty() ||
+                !fn.actor_task_await_name.empty() || !fn.ready_await_actor.empty() ||
+                !fn.done_await_actor.empty() || !fn.ready_future_name.empty() ||
+                !fn.actor_sends.empty() || !fn.actor_stops.empty() || !fn.actor_actions.empty() ||
+                !fn.actor_field_writes.empty() || fn.caught_throw_value ||
+                !fn.caught_throw_defers.empty()) deny(at);
+            auto add = [&](const std::unique_ptr<Expression>& expression) {
+                if (expression) pending.push_back(expression.get());
+            };
+            // Immutable owner initialization and transfer are allowed; the
+            // initializer and each constructor argument must pass this same
+            // proof. No subsequent field or array write is admitted, and only a
+            // declared pure function may write its own scalar locals.
+            auto checked_local = [&](const LocalBinding& local) {
+                if (local.heap_owned || local.native_box_i64 || (local.assignable && !own_locals) ||
+                    !local.task_await_name.empty() || !local.future_await_name.empty()) deny(at);
+                if (local.new_class) {
+                    for (const auto& argument : local.constructor_arguments) add(argument);
+                    return;
+                }
+                if (local.move_class) return;
+                if (!local.initializer && !local.int_array) deny(at);
+                add(local.initializer);
+            };
+            for (const auto& local : fn.locals) checked_local(local);
+            for (const auto& guard : fn.early_returns) {
+                add(guard.condition);
+                add(guard.lhs);
+                add(guard.rhs);
+                add(guard.result);
+            }
+            // Pure helper functions may contain ordinary control flow.
+            // Inspect both arms without granting write/defer effects.
+            std::vector<const Statement*> statements;
+            for (const auto& statement : fn.statements) statements.push_back(&statement);
+            while (!statements.empty()) {
+                const auto& statement = *statements.back();
+                statements.pop_back();
+                switch (statement.kind) {
+                    case Statement::Kind::Conditional:
+                        add(statement.condition);
+                        add(statement.condition_lhs);
+                        add(statement.condition_rhs);
+                        for (const auto& child : statement.then_statements) statements.push_back(&child);
+                        for (const auto& child : statement.else_statements) statements.push_back(&child);
+                        break;
+                    case Statement::Kind::Return:
+                    case Statement::Kind::Call:
+                        add(statement.expression);
+                        break;
+                    case Statement::Kind::ScopedLocal:
+                        if (!statement.branch_local) deny(at);
+                        checked_local(*statement.branch_local);
+                        break;
+                    case Statement::Kind::ScalarWrite:
+                        // The type pass has already bound the target to an
+                        // assignable local of this function.
+                        if (!own_locals) deny(at);
+                        add(statement.expression);
+                        break;
+                    case Statement::Kind::Loop:
+                    case Statement::Kind::ForIndex:
+                        // Purity does not promise termination.
+                        if (!own_locals) deny(at);
+                        if (statement.branch_local) checked_local(*statement.branch_local);
+                        add(statement.condition);
+                        add(statement.loop_step);
+                        for (const auto& child : statement.then_statements) statements.push_back(&child);
+                        break;
+                    case Statement::Kind::Break:
+                    case Statement::Kind::Continue:
+                        if (!own_locals) deny(at);
+                        break;
+                    default:
+                        deny(at);
+                }
+            }
+            add(fn.result);
+        };
+        if (declared) {
+            if (declared->has_declared_effects)
+                throw std::runtime_error("E_UNSUPPORTED: pure fnc '" + declared->name +
+                    "' cannot also have a using clause yet at byte " + std::to_string(declared->offset));
+            seen.insert(declared);
+            inspect(*declared, declared->offset);
+        }
         while (!pending.empty()) {
             const Expression& e = *pending.back();
             pending.pop_back();
-            auto reject = [&] {
-                throw std::runtime_error("E_IF_EFFECT: value conditional requires proven pure scalar expressions at byte "
-                    + std::to_string(e.offset));
-            };
+            auto reject = [&] { deny(e.offset); };
             scalar_children(e, [&](const Expression& child) { pending.push_back(&child); });
             switch (e.kind) {
                 case Kind::Integer: case Kind::Boolean: case Kind::String: case Kind::Variable:
@@ -17218,71 +17380,16 @@ private:
             auto slot = entry->second.find(e.arguments.size());
             if (slot == entry->second.end() || !slot->second.target) reject();
             const auto& fn = *slot->second.target;
+            // The ordinary pass has checked that a pure fnc's own body is pure.
+            if (fn.declared_pure && !fn.returns_void) continue;
+            // Source names cannot contain '$'. These helpers are parts of the
+            // calling body that the parser moved out, so look inside them.
+            if (declared && !fn.declared_pure && fn.name.rfind("$atto_", 0) != 0) reject();
             if (!seen.insert(&fn).second) continue;
             if (fn.returns_void)
                 throw std::runtime_error("void call cannot be used as an int expression at byte "
                     + std::to_string(e.offset));
-            if ((!fn.result && fn.statements.empty() && fn.early_returns.empty()) ||
-                fn.foreign_import || fn.async_source_i64 || fn.scalar_while ||
-                fn.bounded_actor_churn ||
-                !fn.actor_spawns.empty() || !fn.source_tasks.empty() || !fn.future_pipelines.empty() ||
-                !fn.actor_task_await_name.empty() || !fn.ready_await_actor.empty() ||
-                !fn.done_await_actor.empty() || !fn.ready_future_name.empty() ||
-                !fn.actor_sends.empty() || !fn.actor_stops.empty() || !fn.actor_actions.empty() ||
-                !fn.actor_field_writes.empty() || fn.caught_throw_value ||
-                !fn.caught_throw_defers.empty()) reject();
-            auto add = [&](const std::unique_ptr<Expression>& expression) {
-                if (expression) pending.push_back(expression.get());
-            };
-            // Immutable owner initialization and transfer are allowed; the
-            // initializer and each constructor argument must pass this same
-            // proof. No subsequent field, array or local write is admitted.
-            auto immutable_local = [&](const LocalBinding& local) {
-                if (local.heap_owned || local.native_box_i64 || local.assignable ||
-                    !local.task_await_name.empty() || !local.future_await_name.empty()) reject();
-                if (local.new_class) {
-                    for (const auto& argument : local.constructor_arguments) add(argument);
-                    return;
-                }
-                if (local.move_class) return;
-                if (!local.initializer && !local.int_array) reject();
-                add(local.initializer);
-            };
-            for (const auto& local : fn.locals) immutable_local(local);
-            for (const auto& guard : fn.early_returns) {
-                add(guard.condition);
-                add(guard.lhs);
-                add(guard.rhs);
-                add(guard.result);
-            }
-            // Pure helper functions may contain ordinary control flow.
-            // Inspect both arms without granting write/defer/loop effects.
-            std::vector<const Statement*> statements;
-            for (const auto& statement : fn.statements) statements.push_back(&statement);
-            while (!statements.empty()) {
-                const auto& statement = *statements.back();
-                statements.pop_back();
-                switch (statement.kind) {
-                    case Statement::Kind::Conditional:
-                        add(statement.condition);
-                        add(statement.condition_lhs);
-                        add(statement.condition_rhs);
-                        for (const auto& child : statement.then_statements) statements.push_back(&child);
-                        for (const auto& child : statement.else_statements) statements.push_back(&child);
-                        break;
-                    case Statement::Kind::Return:
-                    case Statement::Kind::Call:
-                        add(statement.expression);
-                        break;
-                    case Statement::Kind::ScopedLocal:
-                        if (!statement.branch_local) reject();
-                        immutable_local(*statement.branch_local);
-                        break;
-                    default:
-                        reject();
-                }
-            }
-            add(fn.result);
+            inspect(fn, e.offset);
         }
     }
 
@@ -18614,8 +18721,11 @@ private:
                     return;
                 }
                 if (stmt.kind == Statement::Kind::Break ||
-                        stmt.kind == Statement::Kind::Continue ||
-                        stmt.kind == Statement::Kind::Throw) return;
+                        stmt.kind == Statement::Kind::Continue) return;
+                if (stmt.kind == Statement::Kind::Throw) {
+                    if (stmt.expression) validate_expression(*stmt.expression, names, functions);
+                    return;
+                }
                 if (stmt.kind == Statement::Kind::Return) {
                     if (stmt.expression) validate_expression(*stmt.expression, names, functions);
                     return;
@@ -19031,6 +19141,10 @@ private:
                     if (stmt.expression) require_scalar(*stmt.expression, fn.return_type, "structured return", env);
                     return;
                 }
+                if (stmt.kind == Statement::Kind::Throw) {
+                    if (stmt.expression) require_scalar(*stmt.expression, ScalarType::String, "throw message", env);
+                    return;
+                }
                 if (stmt.kind == Statement::Kind::ForEach) {
                     (void)validate_scalar_expression(*stmt.expression, env, functions);
                     TypeMap body = env; AssignableMap body_assignable = assignable;
@@ -19163,6 +19277,7 @@ private:
             if (fn.result && !fn.returns_void)
                 require_scalar(*fn.result, fn.return_type,
                     "native function return", scalar_types);
+            if (fn.declared_pure) check_effects({}, &fn, functions);
         }
     }
 
@@ -20160,6 +20275,7 @@ void resolve_and_validate_program(Program& program) {
         if (!http_actor_names.insert(actor.qualified_http_name).second)
             throw std::runtime_error("duplicate source-qualified HTTP actor name '" + actor.qualified_http_name + "'");
     }
+    struct_literals::lower(program);
     array_signatures::generate(program);
     inferred_owners::lower(program);
     array_signatures::lower(program);

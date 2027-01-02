@@ -1043,6 +1043,15 @@ endif()
 
 if(BUILD_TESTING)
     find_program(ATTO_CLOSED_NULLARY_CLANG NAMES clang clang-20 clang-19 clang-18 clang-17)
+    find_program(ATTO_SELECT_ARMS_NODE node)
+    if(ATTO_CLOSED_NULLARY_CLANG AND ATTO_SELECT_ARMS_NODE)
+        add_test(NAME select_arms_v1_corpus
+            COMMAND "${CMAKE_COMMAND}" -E env COMPILER=cpp
+                "ORESLANG_LLVMC=$<TARGET_FILE:oreslang-llvmc>" "CLANG=${ATTO_CLOSED_NULLARY_CLANG}"
+                "${ATTO_SELECT_ARMS_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/select_arms_v1/check-corpus.mjs"
+                bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/select_arms_v1/run.sh")
+        set_tests_properties(select_arms_v1_corpus PROPERTIES TIMEOUT 600)
+    endif()
     if(ATTO_CLOSED_NULLARY_CLANG)
         add_test(NAME native_closed_nullary_callable_guest
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_closed_nullary_callable.sh"
@@ -4158,6 +4167,14 @@ if(BUILD_TESTING)
     endif()
     # Executable Oreslang method fixtures, using Rust-only tooling.
     if(ORE_CLANG)
+        foreach(case IN ITEMS removed-rt-fail value-elif owned-factory-take)
+            string(REPLACE "-" "_" name "native_guest_${case}")
+            add_test(NAME "${name}"
+                COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" "${case}"
+                    "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties("${name}" PROPERTIES TIMEOUT 180)
+        endforeach()
         add_test(NAME native_inline_self_receiver_arity_aot
             COMMAND "${ORES_RUST_TEST_HARNESS_BIN}"
                 native-inline-self-arity
@@ -5530,6 +5547,23 @@ if(BUILD_TESTING)
             -- assertions)
     # The first run also compiles the tool.
     set_tests_properties(assert_scalar_contract_v1 PROPERTIES TIMEOUT 300)
+    add_test(NAME native_index_constant_branch_cfg
+        COMMAND "${ORES_CARGO_EXECUTABLE}" run --quiet --release --locked
+            --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/tools/conformance/Cargo.toml"
+            --target-dir "${CMAKE_CURRENT_BINARY_DIR}/conformance-target"
+            -- branches --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_CLANG}")
+    set_tests_properties(native_index_constant_branch_cfg PROPERTIES TIMEOUT 300)
+    if(UNIX)
+        # Host C and C++ code only; no Atto program.
+        add_test(NAME coverage_census_faults_host_only
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" coverage-census
+                "${CMAKE_C_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}")
+        add_test(NAME sql_metadata_decoder_host_only
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" sql-metadata
+                "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(coverage_census_faults_host_only sql_metadata_decoder_host_only
+            PROPERTIES TIMEOUT 180)
+    endif()
     # #355 recovery: the host-only closed Result<void,ArrayError> contract
     # is NOT a source-level generic Result/Ok/Err implementation. Fail
     # before any IR. Existing Result<int,Error> and pure-trap gates remain.
@@ -8387,6 +8421,24 @@ if(BUILD_TESTING)
         add_test(NAME native_unary_plus_source_aot COMMAND "${CMAKE_COMMAND}" -E false)
     endif()
     set_tests_properties(native_unary_plus_source_aot PROPERTIES TIMEOUT 180)
+    # `pure fnc`: accepted programs run at -O0 and -O2, refused ones emit no IR.
+    if(ORE_STRUCTURAL_RUSTC AND ORE_CLANG)
+        add_custom_command(
+            OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-pure-functions"
+            COMMAND "${ORE_STRUCTURAL_RUSTC}" --edition=2021 -D warnings
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_pure_functions.rs"
+                -o "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-pure-functions"
+            DEPENDS tests/native_pure_functions.rs
+            VERBATIM)
+        add_custom_target(oreslang-native-pure-functions-build ALL
+            DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-pure-functions")
+        add_test(NAME native_pure_functions
+            COMMAND "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-pure-functions"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
+    else()
+        add_test(NAME native_pure_functions COMMAND "${CMAKE_COMMAND}" -E false)
+    endif()
+    set_tests_properties(native_pure_functions PROPERTIES TIMEOUT 180)
     if(ORE_STRUCTURAL_RUSTC)
         add_custom_command(
             OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/oreslang-strict-nonblocking-io-source-guard"
@@ -12594,6 +12646,14 @@ endif()
 if(BUILD_TESTING AND UNIX)
     find_package(SQLite3 QUIET)
     if(SQLite3_FOUND)
+        add_executable(atto-saved-actor-v1-test tests/saved_actor_v1_test.cpp)
+        target_include_directories(atto-saved-actor-v1-test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+        target_compile_features(atto-saved-actor-v1-test PRIVATE cxx_std_17)
+        target_compile_options(atto-saved-actor-v1-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        target_link_libraries(atto-saved-actor-v1-test PRIVATE SQLite::SQLite3)
+        add_test(NAME saved_actor_v1 COMMAND atto-saved-actor-v1-test)
+        set_tests_properties(saved_actor_v1 PROPERTIES TIMEOUT 120)
         add_executable(oreslang-native-sqlite-persistence-test
             tests/native_sqlite_persistence_test.cpp)
         target_include_directories(oreslang-native-sqlite-persistence-test PRIVATE

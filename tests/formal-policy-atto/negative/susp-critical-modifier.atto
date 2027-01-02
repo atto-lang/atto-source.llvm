@@ -1,0 +1,4 @@
+// The preferred spelling of the same illegal combination.
+susp critical fnc main(): int {
+  return 0;
+}

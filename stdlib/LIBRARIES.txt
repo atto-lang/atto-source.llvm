@@ -19,6 +19,7 @@ std    path    stdlib/std/path_posix.atto     posix
 std    path    stdlib/std/path_windows.atto   windows
 alloc  aligned stdlib/alloc/aligned.atto       any  none
 alloc  stats   stdlib/alloc/stats.atto         any
+alloc  contracts stdlib/alloc/contracts.atto   any
 alloc  secure  stdlib/alloc/secure.atto        any
 core   range        core/range.atto                  any
 core   math         stdlib/core/math.atto            any

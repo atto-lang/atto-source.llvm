@@ -4,9 +4,9 @@ on:
   pull_request:
     paths:
       - 'core/range.atto'
-      - 'core/cell.atto'
-      - 'core/contracts.atto'
-      - 'core/num.atto'
+      - 'stdlib/core/cell.atto'
+      - 'stdlib/alloc/contracts.atto'
+      - 'stdlib/core/num.atto'
       - 'tests/core-four-v1-source.test.mjs'
       - 'tests/fixtures/core-four-v1/**'
       - 'scripts/run-core-four-guest.mjs'
