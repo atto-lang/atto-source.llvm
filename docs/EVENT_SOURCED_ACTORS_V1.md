@@ -99,6 +99,13 @@ out/native-cli --journal bank-1.db --journal bank-2.db --journal bank-3.db
   it after 5 to 10 seconds.
 - For a moment, one actor has changed and another one has not.
 
+### Programs from several compilers
+
+Programs from different compilers can use the same journals, also at the same time. One of
+them ends the transfers that another one left open when it died.
+`tests/event_sourced_mixed_programs.mjs` tests this with any number of compilers: it kills
+their programs at random moments and compares every answer.
+
 ## From C++
 
 ```sh
