@@ -2511,7 +2511,7 @@ impl Parser {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
                     "closed scalar match prefix requires explicitly typed fixed int bindings"));
             }
-            arm.body.push(Stmt::Assign { name: slot.clone(), value, arrow: false, pos: ret_pos });
+            arm.body.push(Stmt::Assign { name: slot.clone(), value, pos: ret_pos });
         }
         if seen != [true, true] {
             return Err(Diagnostic::new(pos, "E_MATCH_VALUE", "incomplete bool value match"));
@@ -2772,7 +2772,6 @@ impl Parser {
                                 }), Box::new(value)),
                                 pos: at,
                             },
-                            arrow: false,
                             pos,
                         }),
                         ExprKind::Member(target, field) if self.is_state_loan(&target) => Ok(Stmt::FieldAssign {
@@ -4231,7 +4230,7 @@ impl Parser {
         self.expect(Tok::Lt, "'<'")?;
         self.expect(Tok::Minus, "'-'")?;
         let value = self.parse_expr()?;
-        Ok(Stmt::Assign { name, value, arrow: true, pos })
+        Ok(Stmt::Assign { name, value, pos })
     }
 
     // ---------------------------------------------------------- expressions
@@ -5368,7 +5367,6 @@ fn incr(name: String, pos: Pos, op: BinOp) -> Stmt {
             kind: ExprKind::Binary(op, Box::new(var), Box::new(one)),
             pos,
         },
-        arrow: false,
         pos,
     }
 }

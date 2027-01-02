@@ -112,7 +112,7 @@ fn constructor_block(
                     return Err(denied(*at, "duplicate constructor initialization"));
                 }
                 let value = member_expr(value, params, initialized)?;
-                out.push(Stmt::Assign { name: slot.clone(), value, arrow: false, pos: *at });
+                out.push(Stmt::Assign { name: slot.clone(), value, pos: *at });
                 initialized.insert(field.clone(), slot.clone());
             }
             Stmt::If { arms, otherwise, pos: at } => {
@@ -154,7 +154,7 @@ fn mutating_statements(m: &Method, fields: &Slots, params: &Slots) -> R<Vec<Stmt
             Stmt::FieldAssign { target, field, value, pos }
                 if matches!(&target.kind, ExprKind::SelfRef) => {
                 let local = fields.get(field).ok_or_else(|| denied(*pos, "unknown mutable receiver field"))?;
-                out.push(Stmt::Assign { name: local.clone(), value: member_expr(value, params, fields)?, arrow: false, pos: *pos });
+                out.push(Stmt::Assign { name: local.clone(), value: member_expr(value, params, fields)?, pos: *pos });
             }
             Stmt::Return(None, _) if index + 1 == m.body.len() => {}
             _ => return Err(denied(m.pos, "mutable method requires closed scalar self assignments and optional final void return")),
