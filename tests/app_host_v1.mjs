@@ -43,8 +43,10 @@ try {
     await run(phone, ['-Wno-override-module', '-O2', '-fPIC', '-c', at('guest.ll'), '-o', to('guest.o')]);
     await run('bash', [join(root, 'scripts/build-native-source-cli.sh'), to('guest.o'), out],
       { env: { ...process.env, CLANG: phone, CXX: `${phone}++`, AR: join(tools, 'llvm-ar'), SANITIZE: '0', ATTO_APP_HOST: '1' } });
-    await run(phone, ['-O2', '-D_GNU_SOURCE', '-I', join(root, 'src/main/cpp'), '-c', join(root, 'tests/app_host_v1_test.c'), '-o', to('host.o')]);
+    await run(phone, ['-O2', '-fPIC', '-D_GNU_SOURCE', '-I', join(root, 'src/main/cpp'), '-c', join(root, 'tests/app_host_v1_test.c'), '-o', to('host.o')]);
     await run(`${phone}++`, ['-static-libstdc++', to('host.o'), to('libatto-app.a'), '-o', to('host')]);
+    // An Android app is a shared library.
+    await run(`${phone}++`, ['-static-libstdc++', '-shared', '-Wl,--no-undefined', to('host.o'), to('libatto-app.a'), '-o', to('libhost.so')]);
     process.stdout.write('android: linked\n');
   }
   await Promise.all(option('carriers', '1,4').split(',').map(async (carriers) => {
