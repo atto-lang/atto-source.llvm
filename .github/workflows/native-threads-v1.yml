@@ -18,6 +18,7 @@ on:
       - tests/fixtures/enum-actors-v1/**
       - tests/fixtures/protocol-actors-v1/**
       - tests/fixtures/task-scope-v1/**
+      - tests/fixtures/actor-end-failure-v1/**
       - tests/fixtures/expect-v1/**
       - tests/fixtures/contracts-v1/**
       - tests/fixtures/taken-mail-v1/**
