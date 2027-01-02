@@ -886,6 +886,82 @@ static void test_atomic_io_admission(void) {
     close(sv[0]); close(sv[1]);
 }
 
+/* An actor that waits in its own turn registers the socket after the critical
+ * section. A deadline can win before that, and the next wait for the same socket
+ * must still get its event. A socket the kernel refuses leaves the ticket free. */
+enum { RACERS = 8, RACE_ROUNDS = 2000 };
+typedef struct {
+    OresNativeActorScheduler* s;
+    OresNativeActorRef actor[RACERS];
+    int fd[RACERS][2];
+    int refused;
+    unsigned round[RACERS];
+    _Atomic int finished, deadlines;
+} Race;
+
+static OresNativeWakeTicket race_ticket(Race* r, size_t actor, uint64_t slot) {
+    OresNativeWakeTicket t;
+    CHECK(ores_native_actor_scheduler_reserve_wake(r->s, r->actor[actor], r->actor[actor], slot, 1, 1, 1, &t));
+    CHECK(ores_native_actor_scheduler_transfer_wake(r->s, t));
+    return t;
+}
+static void race_short_wait(Race* r, size_t actor) {
+    OresNativeWakeTicket t = race_ticket(r, actor, 1);
+    CHECK(!ores_native_actor_scheduler_arm_wake_io_owned(r->s, t, r->refused, ORES_NATIVE_IO_READABLE, 60000 * MS));
+    CHECK(ores_native_actor_scheduler_arm_wake_io_owned(r->s, t, r->fd[actor][0], ORES_NATIVE_IO_READABLE,
+        1 + r->round[actor] * 7 % 3000));
+}
+static void race_data(void* raw, size_t actor, uint64_t payload) {
+    (void)payload;
+    race_short_wait(raw, actor);
+}
+static void race_wake(void* raw, size_t actor, OresNativeWakeTicket t, OresNativeWakeOutcome outcome) {
+    Race* r = raw;
+    CHECK(outcome == ORES_NATIVE_WAKE_READY);
+    const uint32_t events = ores_native_actor_scheduler_current_wake_io_events(r->s, t);
+    char byte = 'r';
+    if (t.continuation_slot == 1) {
+        CHECK(!events); /* nobody has written yet */
+        atomic_fetch_add(&r->deadlines, 1);
+        /* Before and after the new wait: both orders are possible. */
+        if (r->round[actor] & 1) CHECK(write(r->fd[actor][1], &byte, 1) == 1);
+        CHECK(ores_native_actor_scheduler_arm_wake_io_owned(r->s, race_ticket(r, actor, 2), r->fd[actor][0],
+            ORES_NATIVE_IO_READABLE, 10000 * MS));
+        if (!(r->round[actor] & 1)) CHECK(write(r->fd[actor][1], &byte, 1) == 1);
+        return;
+    }
+    CHECK(events & ORES_NATIVE_IO_READABLE); /* not the 10 s deadline */
+    CHECK(read(r->fd[actor][0], &byte, 1) == 1);
+    if (++r->round[actor] < RACE_ROUNDS) race_short_wait(r, actor);
+    else atomic_fetch_add(&r->finished, 1);
+}
+static void test_deadline_before_registration(void) {
+    Race r = {0};
+    OresNativeActorSchedulerOptions options = {
+        .actor_count = RACERS, .per_actor_capacity = 4, .workers = 4,
+        .on_message = race_data, .on_wake = race_wake, .ctx = &r
+    };
+    r.s = ores_native_actor_scheduler_open_with_options(&options);
+    CHECK(r.s && ores_native_actor_scheduler_configure_io(r.s, 2 * RACERS));
+    CHECK(ores_native_actor_scheduler_configure_timers(r.s, 2 * RACERS));
+    r.refused = 1 << 20; /* never open */
+    for (size_t i = 0; i < RACERS; ++i) {
+        r.actor[i] = ores_native_actor_scheduler_spawn(r.s, i);
+        CHECK(r.actor[i].scheduler_domain);
+    }
+    for (size_t i = 0; i < RACERS; ++i) pair(r.fd[i]);
+    for (size_t i = 0; i < RACERS; ++i) CHECK(ores_native_actor_scheduler_send(r.s, r.actor[i], 1));
+    for (long i = 0; i < 50000 && atomic_load(&r.finished) < RACERS; ++i) sleep_ms(1);
+    CHECK(atomic_load(&r.finished) == RACERS);
+    CHECK(atomic_load(&r.deadlines) == RACERS * RACE_ROUNDS);
+    CHECK(!ores_native_actor_scheduler_pending_io_watches(r.s));
+    CHECK(!ores_native_actor_scheduler_pending_timers(r.s));
+    ores_native_actor_scheduler_retire(r.s);
+    CHECK(ores_native_actor_scheduler_drain(r.s));
+    CHECK(ores_native_actor_scheduler_try_destroy(r.s));
+    for (size_t i = 0; i < RACERS; ++i) { close(r.fd[i][0]); close(r.fd[i][1]); }
+}
+
 /* Queue all work before driving one carrier. No timing sleeps or helper
  * threads can accidentally empty a full mailbox or answer a silent peer. */
 enum { SILENT = 40, HEALTHY = 2048, FAILURES = 32, BOX = 4,
@@ -996,6 +1072,7 @@ int main(void) {
     test_observer_accepts_blocking_fd();
     test_integrated_caller_loop();
     test_atomic_io_admission();
+    test_deadline_before_registration();
     test_data_release_publication_order();
     test_caller_driver_owns_lifecycle();
     test_stale_wait_ticket_after_credit_reuse();

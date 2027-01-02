@@ -545,7 +545,9 @@ size_t ores_native_actor_scheduler_mailbox_capacity(const OresNativeActorSchedul
  * The caller owns fd and must keep it open and O_NONBLOCK through the
  * last retry (including via aliases). Both of these arm functions
  * (arm_wake_io, arm_wake_io_timeout) reject blocking descriptors without
- * modifying flags or consuming the transferred ticket. */
+ * modifying flags or consuming the transferred ticket.
+ * In the producer's own turn the socket is registered after the scheduler's
+ * lock is free. So only that turn, or a later one, may close fd. */
 enum {
     ORES_NATIVE_IO_READABLE = 1u, ORES_NATIVE_IO_WRITABLE = 2u,
     ORES_NATIVE_IO_ERROR = 4u, ORES_NATIVE_IO_HANGUP = 8u
