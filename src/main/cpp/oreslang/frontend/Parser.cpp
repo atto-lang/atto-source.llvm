@@ -7233,9 +7233,7 @@ private:
         require(";");
         require("while"); require("("); require("true"); require(")");
         require("{");
-        if (identifier() != loop.variable)
-            fail("AOT continuation requires assignment to its sole frame-owned scalar");
-        require("=");
+        require_variable_write(loop.variable, "AOT continuation requires assignment to its sole frame-owned scalar");
         if (identifier() != loop.variable)
             fail("AOT continuation update must read its frame-owned scalar");
         require("+");
@@ -11232,9 +11230,7 @@ private:
                 if (identifier() != loop->worker.name)
                     fail("bounded actor churn must stop its exact scoped actor");
                 require(";");
-                if (identifier() != loop->counter)
-                    fail("bounded actor churn must increment its unique counter");
-                require("=");
+                require_variable_write(loop->counter, "bounded actor churn must increment its unique counter");
                 if (identifier() != loop->counter)
                     fail("bounded actor churn increment must read its unique counter");
                 require("+");
@@ -11274,9 +11270,7 @@ private:
                 loop->upper_bound = integer_literal();
                 require(")");
                 require("{");
-                if (identifier() != loop->counter)
-                    fail("experimental scalar loop must update its counter");
-                require("=");
+                require_variable_write(loop->counter, "experimental scalar loop must update its counter");
                 if (identifier() != loop->counter)
                     fail("experimental scalar loop cannot read another owner");
                 require("+");
@@ -16466,6 +16460,13 @@ private:
     // A variable gets a new value only with `set a <- b`. Fields and elements also take `=`.
     [[noreturn]] void assign_needs_arrow(const std::string& name) const {
         fail("E_ASSIGN_NEEDS_ARROW: write `set " + name + " <- value` to give a variable a new value");
+    }
+    // `set NAME <-`, where the loop accepts no other variable.
+    void require_variable_write(const std::string& name, const char* other_name) {
+        const bool set = accept("set");
+        if (identifier() != name) fail(other_name);
+        if (!set || token_.text == "=") assign_needs_arrow(name);
+        require_binding_arrow();
     }
     void require_binding_arrow() {
         if (!binding_arrow_pair(token_, peek_next()))
