@@ -2,7 +2,7 @@
 +++ b/src/nominal_native.rs
 @@ -1,2 +1,2 @@
 -//! Independent native code generation for the synchronous nominal graph.
-+//! Nominal graph SSA planning pinned from atto-source.cranelift f3ccda8e3651.
++//! Nominal graph SSA planning pinned from atto-source.cranelift 1bc27e2968a1.
  //! Checked record/String ABI operations are shared with native runtimes; the
 @@ -4,15 +4,12 @@
  use crate::nominal_frontend::{

@@ -396,12 +396,6 @@ const TEXT: usize = 16;
 /// only renames an argument still fits.
 fn emit_arguments(module: &mut IrModule, program: &Program) -> Result<(), String> {
     let actors = &program.mail_actors;
-    if let Some(actor) = actors.iter().find(|actor| actor.hosted) {
-        return Err(format!(
-            "E_UNSUPPORTED_PERSISTENCE: {} is a durable actor or uses self.send, and this compiler cannot run saved actors yet",
-            actor.name
-        ));
-    }
     let texts: Vec<_> = actors.iter().map(|actor| actor.arguments.as_str()).collect();
     emit_texts(module, "arguments", &texts)
 }
@@ -478,11 +472,12 @@ pub(super) fn emit_descriptors(
         put64(&mut bytes, base + 32, actor.messages.len() as u64);
         put64(&mut bytes, base + 48, actor.init.len() as u64);
         put64(&mut bytes, base + 64, actor.state_kinds.len() as u64);
-        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own.
+        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own,
+        // 4 only when a host starts it.
         put64(
             &mut bytes,
             base + 72,
-            u64::from(actor.serial) | u64::from(actor.isolated) << 1,
+            u64::from(actor.serial) | u64::from(actor.isolated) << 1 | u64::from(actor.hosted) << 2,
         );
         let name = data(
             module,

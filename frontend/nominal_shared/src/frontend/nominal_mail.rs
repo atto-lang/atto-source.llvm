@@ -567,6 +567,11 @@ impl Declarations {
                 "E_STATE: a durable actor needs a state block: state { let int count = 0; }",
             ));
         }
+        if (actor.durable || actor.outputs) && actor.mailbox_capacity.is_some() {
+            return Err(error(format!(
+                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
+            )));
+        }
         let mut receive = actor.receive;
         let message = receive.params.pop().expect("classified mail parameter");
         if receive.result.name.as_slice() != ["void"] {

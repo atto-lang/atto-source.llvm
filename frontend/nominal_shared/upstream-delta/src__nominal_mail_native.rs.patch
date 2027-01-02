@@ -48,44 +48,27 @@
 -    let code = module.recorded().finish(module.declarations(), &names)?;
 +    let code = recorder.finish(module.declarations(), &names)?;
      let mut bytes = vec![0; 8];
-@@ -392,5 +396,11 @@
+@@ -392,5 +396,5 @@
  /// only renames an argument still fits.
 -fn emit_arguments(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 -    let actors = program.mail_actors.iter();
 -    let texts: Vec<_> = actors.map(|actor| actor.arguments.as_str()).collect();
 +fn emit_arguments(module: &mut IrModule, program: &Program) -> Result<(), String> {
 +    let actors = &program.mail_actors;
-+    if let Some(actor) = actors.iter().find(|actor| actor.hosted) {
-+        return Err(format!(
-+            "E_UNSUPPORTED_PERSISTENCE: {} is a durable actor or uses self.send, and this compiler cannot run saved actors yet",
-+            actor.name
-+        ));
-+    }
 +    let texts: Vec<_> = actors.iter().map(|actor| actor.arguments.as_str()).collect();
      emit_texts(module, "arguments", &texts)
-@@ -399,3 +409,3 @@
+@@ -399,3 +403,3 @@
  /// One text for each descriptor, in the same order.
 -fn emit_texts(module: &mut ObjectModule, name: &str, rows: &[&str]) -> Result<(), String> {
 +fn emit_texts(module: &mut IrModule, name: &str, rows: &[&str]) -> Result<(), String> {
      let mut bytes = vec![0; rows.len() * TEXT];
-@@ -421,3 +431,3 @@
+@@ -421,3 +425,3 @@
  /// accepts new actor code while it runs reads this table.
 -fn emit_contracts(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-@@ -454,3 +464,3 @@
+@@ -454,3 +458,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -470,4 +480,3 @@
-         put64(&mut bytes, base + 64, actor.state_kinds.len() as u64);
--        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own,
--        // 4 only when a host starts it.
-+        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own.
-         put64(
-@@ -475,3 +484,3 @@
-             base + 72,
--            u64::from(actor.serial) | u64::from(actor.isolated) << 1 | u64::from(actor.hosted) << 2,
-+            u64::from(actor.serial) | u64::from(actor.isolated) << 1,
-         );
