@@ -3,7 +3,7 @@
 EXPERIMENTAL. AttoAssembly is not an approved format for untrusted code. Hosts run these guests only as reviewed code, as they do
 all guests today.
 
-`tools/tenant-vm/lower-assembly` validates AttoAssembly programs (version 3 to 8), compiles them with the Cranelift or the LLVM
+`tools/tenant-vm/lower-assembly` validates AttoAssembly programs (version 3 to 9), compiles them with the Cranelift or the LLVM
 compiler, and writes the same folder as `lower-guest`: a guest library and `manifest.json` with its SHA-256. No host needs new code
 to load it.
 
@@ -26,6 +26,11 @@ CMake does this with `-DTENANT_VM_ASSEMBLY=ON`.
 Version 8 has messages of several words, references in them, and a step that starts an actor. `cases-v8.tsv` is its table, for
 the same runners. Each `.atto` file in `v8` is a guest of its own, `atto_v8_NAME`, built from `NAME.0.hex`, `NAME.1.hex` and so on.
 `torn_start_test.cpp` kills turns at any point of a start step and checks that no actor ever shows half of one.
+
+Version 9 has strings and arrays. They follow the words of a message or a reply, and a word says where one starts and how long it
+is. `cases-v9.tsv` and `v9` are as for version 8. The table also has messages that no compiler makes, whose strings and arrays are
+outside the message. A program from `.atto` fails on those before it uses them. `torn_state_test.cpp` kills turns while they write
+a state of 24 KB and checks that no actor ever keeps a part of it.
 
 Before it writes a library the tool checks it as `lower-guest` does: imports, writable variables, thread-local storage and
 instructions that no guest needs. What it does not check in the machine code:

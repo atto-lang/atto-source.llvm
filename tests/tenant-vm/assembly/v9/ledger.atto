@@ -1,0 +1,45 @@
+// A state of 24 KB that always has the same number in every place, also if a kill stops a turn while it is written. Ledger cannot
+// answer. If it ever sees a state that no whole turn has made, it starts a Broken, which stays. The host counts the actors.
+define class Order as
+  pub val bool check;
+  pub val int value;
+  pub val int times;
+end
+fnc filled(int value): Array<int> {
+  let mut Array<int> out = [];
+  for (let int i = 0; i < 3000; i++) { out.add(value); }
+  return out;
+}
+// How many places do not have that number.
+fnc others(Array<int> all, int value): int {
+  let int found = 0;
+  for (const one of all) { if one != value { set found <- found + 1; } }
+  return found;
+}
+define serial actor Ledger as
+  state { let Array<int> all = []; let int last = 0; let int size = 0; }
+  receive(ActorMail<Order> mail): void using state.read, state.write {
+    val int value = mail.value.value;
+    val int times = mail.value.times;
+    if mail.value.check {
+      // `value` is the least that the last number can be. Each turn writes 1,000,000 more than the one before.
+      val int last = self.handle_state(critical-read |s| -> s.last);
+      val int size = self.handle_state(critical-read |s| -> s.size);
+      val int wrong = self.handle_state(critical-read |s| -> others(s.all, s.last));
+      val int places = self.handle_state(critical-read |s| -> s.all.size);
+      val bool whole = (size == 0 && last == 0) || (size == 3000 && Integer.mod(last, 1000000) == times);
+      if wrong != 0 || places != size || !whole || last < value { val broken = spawn Broken(); broken.send(last); }
+      return;
+    }
+    for (let int i = 1; i <= times; i++) {
+      self.handle_state(critical-write |s| -> { set s.size <- 3000; set s.last <- value + i; set s.all <- filled(value + i); });
+    }
+  }
+end
+define actor Broken as
+  state { let int last = 0; }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.last <- mail.value; });
+  }
+end
+pub fnc main(): int { return 0; }
