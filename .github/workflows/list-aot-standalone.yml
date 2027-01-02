@@ -1,0 +1,25 @@
+name: Standalone list guest native execution
+on:
+  pull_request:
+    paths:
+      - 'tools/list-aot/**'
+      - 'src/main/cpp/oreslang/frontend/PrimitiveSpelling.hpp'
+      - '.github/workflows/list-aot-standalone.yml'
+permissions:
+  contents: read
+concurrency:
+  group: list-aot-standalone-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  list-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Install LLVM 19 and the native toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential libllvm19 python3
+      - name: Build the independent frontend and execute guests
+        run: bash tools/list-aot/test_standalone.sh

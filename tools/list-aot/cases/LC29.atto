@@ -1,0 +1,4 @@
+pub fnc main(): int {
+  val List<int> result = list! for x in [], -> x;
+  return 42;
+}

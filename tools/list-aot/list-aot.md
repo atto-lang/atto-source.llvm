@@ -42,6 +42,16 @@ predicate is rejected. Compare two named lists there. The profile excludes gener
 iterators or suspension. The driver verifies IR before emitting and linking
 a position-independent executable. It refuses to replace existing output.
 
+## Standalone checks
+
+Run `bash tools/list-aot/test_standalone.sh` with the native prerequisites
+above and a C++17 compiler supporting UBSan. The six case files are exact
+copies from atto-lang/atto-platform-conformance at
+`468efbff44f2eecfcebd1e89a7160bb8f392d7ac`. The tests remove each staged source
+before running its guest in a clean environment. Reversing the expected
+order in LC30 must force the false arm to return 17. LC16, LC29 and LC32
+must fail with the intended diagnostics and leave no runnable output.
+
 ## Differential checks
 
 Use the shared cases from atto-lang/atto-source.java#3983 at

@@ -1,0 +1,6 @@
+pub fnc main(): int {
+  val List<int> xs = [1, 2, 4];
+  val List<int> result = list! for when in (borrow! xs), when when !eq 0x2, -> when * 0b1_0;
+  val List<int> expected = [2, 8];
+  return if result eq expected then 42 else 1 fi;
+}
