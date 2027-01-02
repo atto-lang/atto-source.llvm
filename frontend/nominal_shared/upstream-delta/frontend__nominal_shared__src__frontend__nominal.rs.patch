@@ -86,12 +86,47 @@
 +                    value = Expr::Index(Box::new(value), Box::new(start));
 +                }
                  continue;
-@@ -3467,3 +3484,3 @@
+@@ -1777,2 +1794,34 @@
+             return Ok(Stmt::Let(name, None, value, flavor));
++        }
++        // An immutable, nonempty fixed literal has the same bounded native
++        // layout as a homogeneous product. Retain both the declared element
++        // type and arity for checking before any object is emitted.
++        if self.peek() == "FixedArray" && self.tokens.get(self.at + 1).is_some_and(|t| t == "<") {
++            if flavor.rebinds() {
++                return Err(error("fixed array literals require a fixed binding"));
++            }
++            self.at += 2;
++            let element = self.ty(0)?;
++            self.need(",")?;
++            let count = self.peek().parse::<usize>().map_err(|_| error("fixed array length"))?;
++            if !(1..=MAX_FIELDS).contains(&count) {
++                return Err(error("fixed array outside native product capacity"));
++            }
++            self.at += 1;
++            self.need(">")?;
++            let name = self.name()?;
++            self.need("=")?;
++            let Expr::List(items) = self.expr(0, 0)? else {
++                return Err(error("fixed array requires an array literal"));
++            };
++            if items.len() != count {
++                return Err(error("fixed array initializer length mismatch"));
++            }
++            let ty = TypeSyntax {
++                name: vec!["$product".into()],
++                args: vec![element; count],
++                lifetime: None,
++            };
++            let value = Expr::Call(Box::new(Expr::Name("tuple".into())), items);
++            return Ok(Stmt::Let(name, Some(ty), value, BindingFlavor::Read));
+         }
+@@ -3467,3 +3516,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3604,6 @@
+@@ -3587,6 +3636,6 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
@@ -100,22 +135,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3684,3 @@
+@@ -3667,3 +3716,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +3692,3 @@
+@@ -3675,3 +3724,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3721,3 @@
+@@ -3704,3 +3753,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3727,9 @@
+@@ -3710,9 +3759,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -130,7 +165,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +3813,10 @@
+@@ -3796,10 +3845,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -147,17 +182,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +3826,3 @@
+@@ -3809,3 +3858,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3842,3 +3859,3 @@
+@@ -3842,3 +3891,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3852,17 +3869,17 @@
+@@ -3852,17 +3901,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -189,27 +224,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +3888,3 @@
+@@ -3871,3 +3920,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +3896,3 @@
+@@ -3879,3 +3928,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +3908,3 @@
+@@ -3891,3 +3940,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +3913,3 @@
+@@ -3896,3 +3945,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +3920,35 @@
+@@ -3903,35 +3952,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -274,7 +309,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4152,21 @@
+@@ -4135,21 +4184,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -314,17 +349,17 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4507,3 +4524,3 @@
+@@ -4507,3 +4556,3 @@
              }
 -            if name == "Array" {
 +            if name == "Array" || (name == "Vector" && !self.class_names.contains_key(&(unit, name.clone()))) {
                  let [element] = ty.args.as_slice() else {
-@@ -6124,2 +6141,4 @@
+@@ -6124,2 +6173,4 @@
  struct Binding {
 +    // Absolute offset and checked length slots for a borrowed range.
 +    window: Option<(usize, usize)>,
      ty: Ty,
-@@ -6148,2 +6167,11 @@
+@@ -6148,2 +6199,11 @@
  type Scope = HashMap<String, Binding>;
 +
 +struct ArrayWindow {
@@ -336,11 +371,11 @@
 +}
 +
  /// Formals are bound first, so a method's receiver is always local 0.
-@@ -6695,2 +6723,3 @@
+@@ -6695,2 +6755,3 @@
              Binding {
 +                window: None,
                  ty,
-@@ -6718,2 +6747,9 @@
+@@ -6718,2 +6779,9 @@
      fn local<'a>(scope: &'a Scope, name: &str) -> Result<&'a Binding, String> {
 +        let binding = Self::live_binding(scope, name)?;
 +        if binding.window.is_some() {
@@ -350,7 +385,7 @@
 +    }
 +    fn live_binding<'a>(scope: &'a Scope, name: &str) -> Result<&'a Binding, String> {
          let binding = scope
-@@ -7286,2 +7322,274 @@
+@@ -7286,2 +7354,274 @@
      }
 +    // Only pure integer arithmetic may be duplicated by the range checks.
 +    fn window_operand(&mut self, scope: &mut Scope, expr: &Expr) -> Result<Value, String> {
@@ -625,18 +660,18 @@
 +    }
 +
      fn array_get(
-@@ -7954,2 +8262,5 @@
+@@ -7954,2 +8294,5 @@
          if let Some(value) = self.enum_literal(scope, expr)? {
 +            return Ok(value);
 +        }
 +        if let Some(value) = self.window_read(scope, expr)? {
              return Ok(value);
-@@ -9436,3 +9747,3 @@
+@@ -9436,3 +9779,3 @@
                              }
 -                            "add" => {
 +                            "add" | "push" => {
                                  let [element] = args else {
-@@ -10347,2 +10658,9 @@
+@@ -10347,2 +10690,9 @@
                  Stmt::Let(name, annotation, expression, flavor) => {
 +                    if let Some(window) = self.window_plan(scope, expression, "bind")? {
 +                        if annotation.is_some() || flavor.rebinds() {
@@ -646,22 +681,22 @@
 +                        continue;
 +                    }
                      let (expression, lent) = arrow::lent(expression);
-@@ -11289,3 +11607,3 @@
+@@ -11289,3 +11639,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11614,3 @@
+@@ -11296,3 +11646,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11629,3 @@
+@@ -11311,3 +11661,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12491,2 +12809,48 @@
+@@ -12491,2 +12841,48 @@
      #[test]
 +    fn every_case_of_a_match_may_reply_once() {
 +        let actor = |body: &str| {
