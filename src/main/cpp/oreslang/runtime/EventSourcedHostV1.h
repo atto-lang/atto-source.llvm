@@ -64,6 +64,20 @@ typedef struct {
  * with room for 64 bytes, holds the zero-ended code. Blocks. */
 ATTO_EVENT_SOURCED_API atto_event_sourced_store_v1 *atto_event_sourced_store_open_v1(
     atto_event_sourced_bytes_v1 path, atto_event_sourced_bytes_v1 tenant, char *error);
+/* Several files that are one store. The name of an actor decides in which one it lives, so
+ * always give the same files in the same order. Each file stores its place, and another order
+ * is refused. A file that already has actors cannot become one of several, and a file that is
+ * one of several does not open alone. `error` has room for 512 bytes here. Blocks.
+ *
+ * Everything else stays the same. Transactions can have actors in different files. Call
+ * atto_event_sourced_store_finish_open_v1 every few seconds. */
+ATTO_EVENT_SOURCED_API atto_event_sourced_store_v1 *atto_event_sourced_store_open_several_v1(
+    const atto_event_sourced_bytes_v1 *paths, int64_t count, atto_event_sourced_bytes_v1 tenant, char *error);
+/* Ends transactions that a program has left open, for example because it crashed. Until then
+ * their actors take no command, unless somebody opens them. One is ended when a second call
+ * still finds it, so a program has the time in between to finish its own. Returns for how many
+ * actors it did that. Does nothing for a store of one journal. Blocks. */
+ATTO_EVENT_SOURCED_API int64_t atto_event_sourced_store_finish_open_v1(atto_event_sourced_store_v1 *);
 /* The same journal on several computers. The directory holds journal.conf and the
  * certificates, which atto-eventlog.rs describes. Null if it fails, and then `error`, with
  * room for 512 bytes, says why.
@@ -88,7 +102,8 @@ ATTO_EVENT_SOURCED_API void atto_event_sourced_actor_free_v1(atto_event_sourced_
 /* These start an operation. 1 means that there is work, and 0 that the reply is there. */
 
 /* Becomes the only owner and recovers the state. First, and once. The reply is committed
- * if that worked. Its detail is HELD if another computer still has the actor. */
+ * if that worked. Its detail is HELD if another computer still has the actor, or if somebody
+ * else is ending its transaction at the moment. Then try again. */
 ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_open_v1(atto_event_sourced_actor_v1 *);
 ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_submit_v1(
     atto_event_sourced_actor_v1 *, atto_event_sourced_bytes_v1 operation, atto_event_sourced_bytes_v1 command);
@@ -105,12 +120,18 @@ ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_next_v1(atto_event_sourced_act
 
 ATTO_EVENT_SOURCED_API void atto_event_sourced_reply_v1(const atto_event_sourced_actor_v1 *, atto_event_sourced_reply_v1_t *);
 ATTO_EVENT_SOURCED_API void atto_event_sourced_state_of_v1(const atto_event_sourced_actor_v1 *, atto_event_sourced_state_v1 *);
+/* 1 if the actor takes no more commands. Then free it and open it again. An actor can also
+ * stop after a reply that says committed: a transaction between files is stored for good, but
+ * this actor has not seen its part yet. Opening it again settles that. */
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_stopped_v1(const atto_event_sourced_actor_v1 *);
 /* Gives the oldest effect to send and forgets it here. 0 if there is none. */
 ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_take_effect_v1(atto_event_sourced_actor_v1 *, atto_event_sourced_effect_v1 *);
 
 /*
- * One command for each of several actors, stored in one commit. Either all of the actors
- * change or none does, also after a crash. EventSourcedTransactionV1.hpp explains it.
+ * One command for each of several actors. Either all of the actors change or none does, also
+ * after a crash. EventSourcedTransactionV1.hpp explains it. If the actors are in different
+ * files, they change one after the other, see EventSourcedJournalsV1.hpp. Then the version
+ * in the reply for a duplicate is 0.
  *
  *     for (more = atto_event_sourced_transaction_commit_v1(transaction, ...); more;
  *          more = atto_event_sourced_transaction_next_v1(transaction))

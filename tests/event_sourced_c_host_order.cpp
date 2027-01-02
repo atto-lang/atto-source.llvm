@@ -129,6 +129,86 @@ static void transactions(atto_event_sourced_store_v1* store) {
     atto_event_sourced_transaction_free_v1(all);
 }
 
+/// Two files that are one store, and its users on several threads.
+static void several(const std::string& file) {
+    const std::string deposit("\0\0\0\2\0\0\0\0\0\0\0\7", 12), tenant = "tenant-a", one = file + ".1", two = file + ".2";
+    char error[512];
+    const auto open = [&](const std::vector<std::string>& files) {
+        std::vector<Input> paths;
+        for (const std::string& path : files) paths.push_back(view(path));
+        return atto_event_sourced_store_open_several_v1(paths.data(), static_cast<std::int64_t>(paths.size()), view(tenant), error);
+    };
+    CHECK(!open({}) && error == std::string("INVALID_JOURNALS"));
+    CHECK(!open({one}) && error == std::string("INVALID_JOURNALS"));
+    CHECK(!open({one, one}) && error == std::string("SAME_JOURNAL_TWICE"));
+    // It was used alone, and has actors.
+    CHECK(!open({file, one}) && std::string(error).rfind("JOURNAL_ORDER", 0) == 0);
+    auto* store = open({two, file + ".3"});
+    CHECK(store);
+    atto_event_sourced_store_close_v1(store);
+    CHECK(!open({file + ".3", two}) && std::string(error).rfind("JOURNAL_ORDER", 0) == 0);
+    CHECK(!atto_event_sourced_store_open_v1(view(two), view(tenant), error) && error == std::string("ONE_OF_SEVERAL_JOURNALS"));
+    store = open({two, file + ".3"});
+    CHECK(store && atto_event_sourced_store_finish_open_v1(store) == 0);
+
+    // Each has eight actors, and some are in each file.
+    const auto user = [&](const std::string& name) {
+        char why[64];
+        std::vector<atto_event_sourced_actor_v1*> actors;
+        const auto start = [&] {
+            actors.clear();
+            for (int i = 0; i < 8; ++i) {
+                actors.push_back(atto_event_sourced_actor_new_v1(store, atto_event_sourced_program_v1, view(name + std::to_string(i)), why));
+                CHECK(finish(actors.back(), atto_event_sourced_open_v1(actors.back())).rfind("0 ", 0) == 0);
+            }
+            return atto_event_sourced_transaction_new_v1(actors.data(), 8);
+        };
+        const std::vector<Input> commands(8, view(deposit));
+        auto* all = start();
+        const auto begin = [&](const std::string& operation) { return atto_event_sourced_transaction_commit_v1(all, view(operation), commands.data()); };
+        const auto commit = [&](const std::string& operation) {
+            for (auto more = begin(operation); more; more = atto_event_sourced_transaction_next_v1(all)) atto_event_sourced_transaction_work_v1(all);
+            return said(all);
+        };
+        for (int i = 1; i <= 20; ++i) {
+            CHECK(commit("t" + std::to_string(i)) == "0 1 -1 ");
+            CHECK(said(actors[i % 8]) == "0 " + std::to_string(i) + " ");
+            for (auto* actor : actors) CHECK(atto_event_sourced_stopped_v1(actor) == 0);
+        }
+        CHECK(commit("t1") == "0 1 -1 " && said(actors[0]) == "0 0 ");  // The second time.
+        // Without the work there is no result, and doing it twice changes nothing.
+        CHECK(begin("u") == 1 && atto_event_sourced_transaction_next_v1(all) == 1);
+        atto_event_sourced_transaction_work_v1(all);
+        atto_event_sourced_transaction_work_v1(all);
+        CHECK(atto_event_sourced_transaction_next_v1(all) == 0 && said(actors[0]) == "0 21 ");
+        // An actor that is used before the reply stops all of them.
+        CHECK(begin("v") == 1);
+        atto_event_sourced_transaction_work_v1(all);
+        CHECK(finish(actors[3], atto_event_sourced_submit_v1(actors[3], view("x"), view(deposit))) == "6 0 NOT_FINISHED");
+        CHECK(said(all) == "5 0 -1 NOT_FINISHED" && atto_event_sourced_stopped_v1(actors[0]) == 1);
+        atto_event_sourced_transaction_free_v1(all);
+        for (auto* actor : actors) atto_event_sourced_actor_free_v1(actor);
+        all = start();
+        CHECK(commit("v") == "0 1 -1 ");
+        CHECK(finish(actors[0], atto_event_sourced_submit_v1(actors[0], view("w"), view(deposit))) == "0 23 ");
+        atto_event_sourced_transaction_free_v1(all);
+        for (auto* actor : actors) {
+            CHECK(finish(actor, atto_event_sourced_release_v1(actor)) == "0 0 ");
+            CHECK(atto_event_sourced_stopped_v1(actor) == 1);
+            atto_event_sourced_actor_free_v1(actor);
+        }
+    };
+    std::vector<std::thread> threads;
+    for (const char* name : {"a", "b", "c"}) threads.emplace_back(user, name);
+    for (int i = 0; i < 20; ++i) {
+        // It never ends a transaction of somebody who is still there.
+        CHECK(atto_event_sourced_store_finish_open_v1(store) == 0);
+        atto_event_sourced_store_renew_v1(store);
+    }
+    for (std::thread& thread : threads) thread.join();
+    atto_event_sourced_store_close_v1(store);
+}
+
 int main(int count, char** args) {
     char error[64], why[512];
     const bool nodes = count > 2;
@@ -196,6 +276,8 @@ int main(int count, char** args) {
     });
     for (std::thread& thread : threads) thread.join();
     transactions(store);
+    CHECK(atto_event_sourced_store_finish_open_v1(store) == 0);
     atto_event_sourced_store_close_v1(store);
+    if (!nodes) several(file);
     std::puts("ok");
 }
