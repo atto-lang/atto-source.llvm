@@ -233,6 +233,8 @@ struct Imports<T> {
     generic_actor: Option<GenericActorImports<T>>,
     task: Option<TaskImports<T>>,
     v2: Option<V2Imports<T>>,
+    /// Only for a program with a function that returns a task.
+    hand_over: Option<T>,
     pipe: Option<PipeImports<T>>,
     channel_probe: Option<ChannelProbeImports<T>>,
     nio: Option<NioImports<T>>,
@@ -319,6 +321,20 @@ impl Imports<FuncId> {
             || !program.threads.is_empty())
         .then(|| V2Imports::declare(module))
         .transpose()?;
+        let hand_over = program
+            .functions
+            .iter()
+            .any(|f| f.suspends && f.spawns_tasks && f.gives_task)
+            .then(|| {
+                declare(
+                    module,
+                    "ores_source_cli_task_hand_over",
+                    Linkage::Import,
+                    1,
+                    &[I32],
+                )
+            })
+            .transpose()?;
         let pipe = program
             .actors
             .iter()
@@ -464,6 +480,7 @@ impl Imports<FuncId> {
             generic_actor,
             task,
             v2,
+            hand_over,
             pipe,
             channel_probe,
             nio,
@@ -483,6 +500,9 @@ impl Imports<FuncId> {
             .map(|actor| actor.references(module, ctx));
         let task = self.task.as_ref().map(|task| task.references(module, ctx));
         let v2 = self.v2.as_ref().map(|v2| v2.references(module, ctx));
+        let hand_over = self
+            .hand_over
+            .map(|function| module.declare_func_in_func(function, &mut ctx.func));
         let pipe = self.pipe.as_ref().map(|pipe| pipe.references(module, ctx));
         let channel_probe = self
             .channel_probe
@@ -496,6 +516,7 @@ impl Imports<FuncId> {
             generic_actor,
             task,
             v2,
+            hand_over,
             pipe,
             channel_probe,
             nio,

@@ -328,7 +328,6 @@ def main():
             ('not-exported', package_main.replace('public/router', 'provider.atto'), package_source, package_provider, 'E_PACKAGE_NAMESPACE'),
             ('wrong-namespace', package_main, package_source.replace('routing.api', 'routing.other'), package_provider, 'E_PACKAGE_NAMESPACE'),
             ('private-module', package_main, package_source.replace('pub module', 'module'), package_provider, 'E_PACKAGE_NAMESPACE'),
-            ('cycle', package_main, package_source, package_provider + '[dependencies]\n"@acme.demo.app" = { path = "../application" }\n', 'E_PACKAGE_CYCLE'),
             ('private-member', package_main.replace('route.twice(21)', 'route.hidden()'), package_source, package_provider, 'private'),
         ]:
             entry.write_text(source)

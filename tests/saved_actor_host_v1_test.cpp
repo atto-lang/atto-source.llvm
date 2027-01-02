@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include <dirent.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -719,9 +720,40 @@ void deploys_change_the_version() {
     Host h(file, 4, "", "Ledger", false);
     need(h.open("") == ATTO_SAVED_ERROR && reason("history is gone"), "without the store it does not");
 }
-/// The process ends while some shards try a version, which only its own block can take back.
+/// The new version may have the cure. Until the end the message waits, as it could fail there too.
+void keys_that_stopped_go_on_after_a_promote() {
+    for (const bool canary : {false, true}) {
+        Host h(new_file(), 4, "", "Ledger", false);
+        Endpoint atto;
+        h.deploy = atto.control;
+        need(h.open("") == ATTO_SAVED_OK && h.tell("k", "1", "one") == ATTO_SAVED_OK && h.tell("other", "1", "one") == ATTO_SAVED_OK && h.run().empty(), "a table");
+        another_program_saves(h.file, "k", "x");
+        need(h.tell("k", "2", "two") == ATTO_SAVED_OK && h.run() == std::set<std::string>{"k"}, "it stops on the old version");
+        need(atto.stage("V2") == 0 && (canary ? atto.change("canary-start", "10000\t1,60000,0") : atto.change("traffic", "10000")) == 0, atto.reply);
+        need(h.tell("other", "2", "two") == ATTO_SAVED_OK && h.run().empty() && atto_saved_key(h.table, "k") == ATTO_SAVED_STOPPED, "it waits while the new one is tried");
+        need(canary ? atto.becomes("canary", "promoted") : atto.change("promote") == 0, atto.reply);
+        need(h.run().empty() && atto_saved_key(h.table, "k") == ATTO_SAVED_OK, "it goes on with the new version");
+        is(h.file, "k", "start,one,two, 2 0 v2", 0, renamed);
+        need(atto.ask("inspect") == 0 && atto.field("stable_unhealthy") == "0", atto.reply);
+    }
+}
+/// The process ends while some or all shards try a version, which only its own block can take back.
+/// All of them: so it is between a promote and its record, too.
 void a_deploy_that_was_cut_short() {
-    for (const auto &store : {std::string(), socket_directory + "/cut" + carriers}) {
+    const auto records = [](const std::string &store) {
+        size_t count = 0;
+        DIR *files = store.empty() ? nullptr : opendir(store.c_str());
+        for (const dirent *file; files && (file = readdir(files));)
+            count += std::string(file->d_name).find(".record") != std::string::npos;
+        if (files)
+            closedir(files);
+        return count;
+    };
+    enum class Kept { nothing, half, all, no_image };
+    for (const auto kept : {Kept::nothing, Kept::half, Kept::all, Kept::no_image}) {
+        const bool recovers = kept == Kept::half || kept == Kept::all;
+        const auto store = kept == Kept::nothing ? std::string() : socket_directory + "/cut" + std::to_string(int(kept)) + "-" + carriers;
+        const uint32_t share = kept == Kept::all ? 4 : 2;
         const auto file = new_file();
         std::vector<std::string> keys;
         std::set<std::string> saved_by_it;
@@ -737,28 +769,51 @@ void a_deploy_that_was_cut_short() {
             Host h(file, 4, "", "Ledger", false);
             Endpoint atto(store);
             h.deploy = atto.control;
-            need(h.open("") == ATTO_SAVED_OK && tell_all(h, "one").empty() && atto.stage("V2") == 0 && atto.change("traffic", "5000") == 0, atto.reply);
+            need(h.open("") == ATTO_SAVED_OK && tell_all(h, "one").empty() && atto.stage("V2") == 0 && atto.change("traffic", share == 4 ? "10000" : "5000") == 0, atto.reply);
             need(tell_all(h, "two").empty(), "both versions");
             for (const auto &key : keys)
-                if (h.shard(key) < 2)
+                if (h.shard(key) < share)
                     saved_by_it.insert(key);
-            need(!saved_by_it.empty() && saved_by_it.size() < keys.size(), "keys on both");
+            need(!saved_by_it.empty() && (share == 4 || saved_by_it.size() < keys.size()), "keys on both");
+        }
+        need(records(store) == !store.empty(), "the store names the version that is tried");
+        if (kept == Kept::no_image)
+            need(unlink((store + "/" + images.at("V2").second + ".image").c_str()) == 0, "its image is lost");
+        {
+            Host h(file, 4, "", "Ledger", false);
+            Endpoint atto(store);
+            h.deploy = atto.control;
+            need(h.open("") == ATTO_SAVED_OK, "it opens");
+            if (recovers)
+                need(std::string(atto_saved_error()).empty() && atto.ask("inspect") == 0 && atto.field("stable") == "host" && atto.field("candidate") == "none", "nothing is missing: " + atto.reply);
+            else
+                need(reason(std::to_string(saved_by_it.size()) + " keys were saved by a version that is not loaded") &&
+                         reason("is not usable") == (kept == Kept::no_image), "it says what is missing");
+            // One of them is converted by its message, and the others while nothing happens.
+            const auto &first = *saved_by_it.begin();
+            if (recovers) {
+                need(h.tell(first, "three", "three") == ATTO_SAVED_OK && h.run().empty() && atto.becomes("images", "0"), "what it saved is converted");
+                need(records(store) == 0, "the store forgets it");
+                for (const auto &key : keys)
+                    is(file, key, key == first ? "start,one,two,three, 3 1" : "start,one,two, 2 0", 0);
+            }
+            for (const auto &key : keys)
+                need(h.tell(key, "three", "three") == (recovers && key == first ? ATTO_SAVED_DUPLICATE : ATTO_SAVED_OK), "accepted");
+            std::set<std::string> stopped;
+            for (std::set<std::string> more; !(more = h.run()).empty();)
+                stopped.insert(more.begin(), more.end());
+            need(stopped == (recovers ? std::set<std::string>() : saved_by_it), "only keys that it cannot read stop");
+            need(atto.stage("Slow") == 0 && atto.change("abort") == 0 && atto.becomes("images", "0"), "another version can be tried meanwhile: " + atto.reply);
+            if (!recovers) {
+                need(atto.stage("V2") == 0 && h.run().empty(), "with that version they go on");
+                need(atto.change("abort") == 0 && atto.becomes("images", "0"), "and no longer need it");
+            }
+            need(records(store) == 0, "nothing is left of it");
+            for (const auto &key : keys)
+                is(file, key, "start,one,two,three, 3 1", 0);
         }
         Host h(file, 4, "", "Ledger", false);
-        Endpoint atto(store);
-        h.deploy = atto.control;
-        need(h.open("") == ATTO_SAVED_OK && reason(std::to_string(saved_by_it.size()) + " keys were saved by a version that is not loaded"), "it opens, and says what is missing");
-        for (const auto &key : keys)
-            need(h.tell(key, "three", "three") == ATTO_SAVED_OK, "accepted");
-        std::set<std::string> stopped;
-        for (std::set<std::string> more; !(more = h.run()).empty();)
-            stopped.insert(more.begin(), more.end());
-        need(stopped == saved_by_it, "only the keys that it cannot read stop");
-        need(atto.stage("Slow") == 0 && atto.change("abort") == 0 && atto.becomes("images", "0"), "another version can be tried meanwhile: " + atto.reply);
-        need(atto.stage("V2") == 0 && h.run().empty(), "with that version they go on");
-        need(atto.change("abort") == 0 && atto.becomes("images", "0"), "and no longer need it");
-        for (const auto &key : keys)
-            is(file, key, "start,one,two,three, 3 1", 0);
+        need(h.open("") == ATTO_SAVED_OK, "the version before reads everything");
     }
 }
 void a_deploy_that_cannot_start_keys() {
@@ -953,6 +1008,7 @@ int main(int argc, char **argv) {
     old_receipts_are_removed();
     processes_share_the_shards();
     deploys_change_the_version();
+    keys_that_stopped_go_on_after_a_promote();
     a_deploy_that_was_cut_short();
     a_deploy_that_cannot_start_keys();
     arrays_and_enums();

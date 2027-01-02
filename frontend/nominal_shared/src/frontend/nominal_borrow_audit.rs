@@ -278,6 +278,12 @@ impl Audit {
         self.push(Op::Move(owner, into));
         self.pending_moves.push((binding.index, into));
     }
+    /// Move the value that is in `local` to what the statement does with it.
+    pub(super) fn hand_over(&mut self, local: usize) {
+        let into = self.fresh_owner();
+        self.push(Op::Move(Self::owner(local), into));
+        self.pending_moves.push((local, into));
+    }
     /// A receive owns its message of type `ty`, which is in `local`.
     pub(super) fn message(&mut self, local: usize, ty: Ty) {
         if ty.owner() {
@@ -292,9 +298,7 @@ impl Audit {
     }
     pub(super) fn take_message(&mut self) {
         if let Some(local) = self.message {
-            let into = self.fresh_owner();
-            self.push(Op::Move(Self::owner(local), into));
-            self.pending_moves.push((local, into));
+            self.hand_over(local);
         }
     }
     pub(super) fn take_task_result(&mut self, binding: &Binding) {
@@ -475,6 +479,26 @@ impl Audit {
     pub(super) fn leave_branch(&mut self, scope: &Scope, before: &Scope) -> Option<usize> {
         if self.current.is_some() {
             self.cleanup(scope, before, true);
+        }
+        self.current.take()
+    }
+    /// The locals of `scope` that `retained` does not have end here.
+    pub(super) fn leave_scope(&mut self, scope: &Scope, retained: &Scope) {
+        self.cleanup(scope, retained, true);
+    }
+    /// How many moves the statement still has to put somewhere.
+    pub(super) fn pending(&self) -> usize {
+        self.pending_moves.len()
+    }
+    /// End a path that gives a value. An owner that it moved, after the first
+    /// `moves` ones of the statement, becomes the value. What follows sees one
+    /// new owner, whichever path ran.
+    pub(super) fn leave_value(&mut self, moves: usize) -> Option<usize> {
+        for (_, owner) in self
+            .pending_moves
+            .split_off(moves.min(self.pending_moves.len()))
+        {
+            self.push(Op::Drop(owner));
         }
         self.current.take()
     }
