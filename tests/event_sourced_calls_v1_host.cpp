@@ -1,14 +1,19 @@
 // Answers requests to event-sourced actors, for event_sourced_calls_v1.test.mjs.
 //   host DATABASE MOST_OPEN LIBRARY...   then requests in hex, one for each line.
-// The answer is in hex too. "fail" makes the next commit end with an error, after it is stored.
+// The answer is in hex too. "fail N" makes the next N commits end with an error, after they are stored.
+// "lose N" makes SQLite undo everything at the end of the Nth step of a shared commit. "together N" answers
+// the next N requests in one call, and "commits" gives the number of commits until now.
 #include <sqlite3.h>
 
 #include <string>
 
-static int failures = 0;
+static int failures = 0, losses = 0, commits = 0;
 static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, char**, char**), void* data, char** error) {
+    const bool commit = std::string(sql) == "COMMIT";
+    if (commit) ++commits;
+    if (losses && std::string(sql) == "RELEASE step" && --losses == 0) return sqlite3_exec(db, "ROLLBACK", row, data, error);
     const int code = sqlite3_exec(db, sql, row, data, error);
-    if (std::string(sql) != "COMMIT" || failures == 0) return code;
+    if (!commit || failures == 0) return code;
     --failures;
     return SQLITE_IOERR;
 }
@@ -32,14 +37,32 @@ int main(int count, char** args) {
     }
     Store store(args[1], "default");
     Calls calls(store, programs.data(), programs.size(), std::stoul(args[2]));
+    std::vector<std::string> waiting;
+    std::size_t together = 1;
     for (std::string line; std::getline(std::cin, line);) {
-        if (line == "fail") {
-            failures = 3;
+        if (line.rfind("fail ", 0) == 0) {
+            failures = std::stoi(line.substr(5));
+            continue;
+        }
+        if (line.rfind("lose ", 0) == 0) {
+            losses = std::stoi(line.substr(5));
+            continue;
+        }
+        if (line == "commits") {
+            std::cout << commits << std::endl;
+            continue;
+        }
+        if (line.rfind("together ", 0) == 0) {
+            together = std::stoul(line.substr(9));
             continue;
         }
         std::string request;
         for (std::size_t i = 0; i + 1 < line.size(); i += 2) request += static_cast<char>(std::stoi(line.substr(i, 2), nullptr, 16));
-        const std::string answer = calls.call(request);
-        std::cout << hex(Bytes(answer.begin(), answer.end())) << std::endl;
+        waiting.push_back(std::move(request));
+        if (waiting.size() < together) continue;
+        const std::vector<std::string_view> requests(waiting.begin(), waiting.end());
+        for (const std::string& answer : calls.call(requests)) std::cout << hex(Bytes(answer.begin(), answer.end())) << std::endl;
+        waiting.clear();
+        together = 1;
     }
 }

@@ -1,0 +1,42 @@
+// 32 tasks at once. Each moves money 10 times between two accounts of its own, so none of
+// them has to wait for another one.
+import class BankAccount from "./bank_account.atto";
+import enum AccountCommand from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+fnc done(transaction.CommitResult result): bool {
+  return match result over
+    on Committed -> true,
+    on Refused { refusals } -> false,
+    on Conflict -> false,
+    on Fault { reason } -> false,
+    on Unavailable { reason } -> false,
+    on OutcomeUnknown -> false
+  end;
+}
+
+susp fnc move_money(int number): void {
+  const name = to_string(number);
+  const from = BankAccount.ref_for("from-" + name);
+  const to = BankAccount.ref_for("to-" + name);
+  const paid = await transaction.submit("first", from.command(AccountCommand.Deposit({ amount: 100 })));
+  if !done(paid) do stdio.println("first " + name + " failed"); fi
+  for (let int i = 0; i < 10; set i <- i + 1) {
+    const moved = await transaction.commit("transfer-" + to_string(i), [
+      from.command(AccountCommand.Withdraw({ amount: 7 })),
+      to.command(AccountCommand.Deposit({ amount: 7 })),
+    ]);
+    if !done(moved) do stdio.println("transfer " + name + " failed"); fi
+  }
+}
+
+pub susp fnc main(): int {
+  task scope {
+    for (let int i = 0; i < 32; set i <- i + 1) {
+      const int number = i;
+      const one = task<int> { await move_money(number); return 0; };
+    }
+  }
+  stdio.println("ended");
+  return 0;
+}
