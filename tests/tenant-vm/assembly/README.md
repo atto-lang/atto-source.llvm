@@ -30,7 +30,7 @@ the same runners. Each `.atto` file in `v8` is a guest of its own, `atto_v8_NAME
 Version 9 has strings and arrays. They follow the words of a message or a reply, and a word says where one starts and how long it
 is. `cases-v9.tsv` and `v9` are as for version 8. The table also has messages that no compiler makes, whose strings and arrays are
 outside the message. A program from `.atto` fails on those before it uses them. `torn_state_test.cpp` kills turns while they write
-a state of 24 KB and checks that no actor ever keeps a part of it.
+a state of 8 KB and checks that no actor ever keeps a part of it.
 
 Before it writes a library the tool checks it as `lower-guest` does: imports, writable variables, thread-local storage and
 instructions that no guest needs. What it does not check in the machine code:

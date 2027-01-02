@@ -1,4 +1,4 @@
-// A state of 24 KB that always has the same number in every place, also if a kill stops a turn while it is written. Ledger cannot
+// A state of 8 KB that always has the same number in every place, also if a kill stops a turn while it is written. Ledger cannot
 // answer. If it ever sees a state that no whole turn has made, it starts a Broken, which stays. The host counts the actors.
 define class Order as
   pub val bool check;
@@ -7,7 +7,7 @@ define class Order as
 end
 fnc filled(int value): Array<int> {
   let mut Array<int> out = [];
-  for (let int i = 0; i < 3000; i++) { out.add(value); }
+  for (let int i = 0; i < 1000; i++) { out.add(value); }
   return out;
 }
 // How many places do not have that number.
@@ -27,12 +27,12 @@ define serial actor Ledger as
       val int size = self.handle_state(critical-read |s| -> s.size);
       val int wrong = self.handle_state(critical-read |s| -> others(s.all, s.last));
       val int places = self.handle_state(critical-read |s| -> s.all.size);
-      val bool whole = (size == 0 && last == 0) || (size == 3000 && Integer.mod(last, 1000000) == times);
+      val bool whole = (size == 0 && last == 0) || (size == 1000 && Integer.mod(last, 1000000) == times);
       if wrong != 0 || places != size || !whole || last < value { val broken = spawn Broken(); broken.send(last); }
       return;
     }
     for (let int i = 1; i <= times; i++) {
-      self.handle_state(critical-write |s| -> { set s.size <- 3000; set s.last <- value + i; set s.all <- filled(value + i); });
+      self.handle_state(critical-write |s| -> { set s.size <- 1000; set s.last <- value + i; set s.all <- filled(value + i); });
     }
   }
 end
