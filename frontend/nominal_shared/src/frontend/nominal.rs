@@ -4293,6 +4293,7 @@ pub struct Program {
     pub starts_channels: bool,
     pub uses_nio: bool,
     pub uses_files: bool,
+    pub uses_durable_calls: bool,
     pub uses_env: bool,
     pub uses_cleanup: bool,
     pub uses_pop: bool,
@@ -6621,6 +6622,7 @@ struct Checker<'a> {
     starts_channels: bool,
     uses_nio: bool,
     uses_files: bool,
+    uses_durable_calls: bool,
     uses_env: bool,
     tail_initial_reads: usize,
     channel_reads: usize,
@@ -6765,6 +6767,7 @@ impl<'d> Checker<'d> {
             starts_channels: false,
             uses_nio: false,
             uses_files: false,
+            uses_durable_calls: false,
             uses_env: false,
             tail_initial_reads: 0,
             channel_reads: 0,
@@ -12557,6 +12560,7 @@ fn checked_units(
     let mut starts_channels = false;
     let mut uses_nio = false;
     let mut uses_files = false;
+    let mut uses_durable_calls = false;
     let mut uses_env = false;
     let mut uses_cleanup = false;
     let mut tasks = Vec::new();
@@ -12633,6 +12637,7 @@ fn checked_units(
         starts_channels |= checker.starts_channels;
         uses_nio |= checker.uses_nio;
         uses_files |= checker.uses_files;
+        uses_durable_calls |= checker.uses_durable_calls;
         uses_env |= checker.uses_env;
         uses_cleanup |= checker.uses_cleanup;
         tasks.extend(checker.tasks);
@@ -12741,6 +12746,7 @@ fn checked_units(
         starts_channels,
         uses_nio,
         uses_files,
+        uses_durable_calls,
         uses_env,
         uses_cleanup,
         uses_pop,

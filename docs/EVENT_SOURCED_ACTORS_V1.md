@@ -10,7 +10,95 @@ atto-source.cranelift write the same files, so an actor can move between the thr
 A saved state is used only by the compiler that wrote it, so the first start after such a
 move reads all events.
 
-## Use
+## From Atto code
+
+A program imports the actor and sends it commands:
+
+```atto
+import class BankAccount from "./bank_account.atto";
+import enum AccountCommand from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+pub susp fnc main(): int {
+  const alice = BankAccount.ref_for("alice");
+  const bob = BankAccount.ref_for("bob");
+  const paid = await transaction.submit("salary-1", alice.command(AccountCommand.Deposit({ amount: 100 })));
+  const moved = await transaction.commit("transfer-17", [
+    alice.command(AccountCommand.Withdraw({ amount: 5 })),
+    bob.command(AccountCommand.Deposit({ amount: 5 })),
+  ]);
+  return match moved over on Committed -> 0, on Refused { refusals } -> 1, on Conflict -> 2,
+    on Fault { reason } -> 3, on Unavailable { reason } -> 4, on OutcomeUnknown -> 5 end;
+}
+```
+
+```sh
+atto-llvm --emit-nominal-llvm-v1 main.atto -o main.ll
+clang -c -O1 main.ll -o main.o
+scripts/build-native-source-cli.sh main.o out
+out/native-cli --journal bank.db
+```
+
+- The compiler puts the actors into the same program. `--journal` names the file that keeps
+  them, and the program does not start without it.
+- `submit` is for one command. `commit` does all of them, or none. Both wait until the answer
+  is stored, and other tasks go on in the meantime.
+- Commands that come while the disk is busy are stored together, with one disk write for all of
+  them. Each of them still succeeds or fails alone. Only commands for the same actor wait for each
+  other. So use many tasks if you have many transfers.
+- After a crash, send the same command with the same operation ID again. It is not done twice.
+- Several running programs can use one journal. Each of them opens an actor when it needs it,
+  and waits up to 12 seconds if another one has it.
+- The actor and its command type must be `pub` to be used from another package.
+- The journal can also be on [several computers](#a-journal-on-several-computers).
+- `tests/fixtures/event-sourced-program-v1` has two complete programs.
+
+### A journal on several computers
+
+The same program can keep its actors on the five nodes of
+[atto-eventlog.rs](https://github.com/atto-open-infra/atto-eventlog.rs). It then goes on when
+two of them fail. Build it with the client library, and name a folder:
+
+```sh
+cargo build --release --manifest-path atto-eventlog.rs/capi/Cargo.toml
+ATTO_EVENTLOG=atto-eventlog.rs/capi scripts/build-native-source-cli.sh main.o out
+out/native-cli --journal /etc/bank/journal   # has journal.conf and the certificates
+```
+
+- The source stays the same. A program from this build also still takes a file.
+- After a crash of the program, the next one may have to wait for its actors until their lease
+  ends. That is 5 seconds by default.
+- The first transaction of a new group needs all of its nodes. A program does one that changes
+  nothing when it starts. So start it once while all nodes are up, and after that a majority
+  is enough. Otherwise, `commit` can answer `Unavailable` with `JOURNAL_OUTDATED`.
+- Without a majority of the nodes, the answer is `Unavailable`, or `OutcomeUnknown` if the
+  command may be stored. Send it again with the same operation ID.
+- All commands of one transaction, with their events, must fit in 4,096 bytes. Otherwise the
+  answer is `Fault`, and nothing is stored.
+- The commands are stored one after the other here, and not together as in a file.
+
+### Actors in several journals
+
+Give `--journal` more than once, and the actors are spread over the files or groups:
+
+```sh
+out/native-cli --journal bank-1.db --journal bank-2.db --journal bank-3.db
+```
+
+- `transaction.commit` stays the same, also if the actors are in different journals. All of
+  them change, or none does.
+- **Always give the same journals in the same order.** The name of an actor decides where it
+  lives. Each journal stores its own number, so a program does not start with another order.
+  You cannot add a journal later yet, and a journal that already has actors cannot become one
+  of several.
+- **Older programs must not open one of several journals.** They would start an account again
+  that lives in another one. They refuse such a file, because its `user_version` is 16. A group
+  of computers cannot tell, so first update every program that uses it.
+- One of the actors decides for all. If the program stops in the middle, the others wait, and
+  the next command for one of them finishes the transaction there.
+- For a moment, one actor has changed and another one has not.
+
+## From C++
 
 ```sh
 atto-llvm --event-sourced-actor-v1 bank_account.atto -o bank_account.ll
@@ -169,14 +257,20 @@ only frozen and wakes up. Its next command gets `Stale`.
 - `EventSourcedStorageV2.hpp` has the encoding and the journal in SQLite.
 - `EventSourcedActorV1.hpp` has recovery and the commit of one command.
 - `EventSourcedTransactionV1.hpp` has the commit of one command for each of several actors.
+- `frontend/nominal_shared/src/event_sourced_calls.rs` writes the class with `ref_for` and
+  `command` that an importing program sees.
+- `EventSourcedCallsV1.hpp` reads the commands of such a program and opens the actors. It runs on
+  the thread that also reads and writes files for `std.fs`.
 
 ## Limits
 
-- Atto code cannot start or call these actors yet. A C++ host does it.
-- Each command, or each transaction, is its own disk write.
+- Atto code cannot read the state of these actors yet. It gets only the answer to a command.
+- A command from Atto code is an enum, `int`, `bool` or `string`, not a record. An actor that
+  sends messages needs a C++ host.
+- Each command, or each transaction, from a C++ host is its own disk write.
 - Transactions work with `Actor`, with the C interface, and with one `Store` or
-  `EventlogStorage`. `Service` does not have them yet. Actors in different files or in different groups of
-  computers cannot change together yet.
+  `EventlogStorage`. `Service` does not have them yet. Actors in different files or groups of computers
+  change together in Atto programs, and in C++ with `Journals`, but not through the C interface.
 - The host sends the effects. Atto code cannot name their receiver yet.
 - Files of version 1 are refused, and there is no program that converts them.
 - The namespace must be written in the file. It is not taken from the folder, because

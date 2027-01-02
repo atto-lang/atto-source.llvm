@@ -982,6 +982,12 @@
       "output_sha256": "26b1d85db8612f80be66ccd8b6983c47a74fa95e66eafde57ac3d15fcce468b8"
     },
     {
+      "source": "stdlib/std/distributed/transaction.atto",
+      "output": "stdlib/std/distributed/transaction.atto",
+      "source_sha256": "27115799dca3fd4dc59213fc90f2781cbf22ce0a8a92bfc78576d3d8b74c091d",
+      "output_sha256": "27115799dca3fd4dc59213fc90f2781cbf22ce0a8a92bfc78576d3d8b74c091d"
+    },
+    {
       "source": "stdlib/std/env.atto",
       "output": "stdlib/env.atto",
       "source_sha256": "de616a32d874c92ffb2f85e1974238ffe9154373f81d63510132d15562e989bf",

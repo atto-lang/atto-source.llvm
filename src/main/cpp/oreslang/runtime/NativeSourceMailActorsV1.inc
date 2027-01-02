@@ -661,6 +661,7 @@ struct MailActor {
     size_t receives = 0, tickets = 0;
     bool unwinding = false; // it ends or recovers, and the lane has marked the frames
     MailAfter after = MailAfter::nothing;  // not nothing: it recovers from a throw or raise
+    std::optional<Failure> cause;          // of its last failure, if that was an error with a text
     bool cleanup_over = false;             // that cleanup ran out of time, or panicked
     OresNativeWakeTicket limit{};          // the timer of that cleanup
     uint64_t limits = 0;                   // such timers so far
@@ -1213,6 +1214,8 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     mail.arrays.reset();
     mail.memory.reset();
     mail.trial.reset();
+    const std::string why = failed && mail.cause && !mail.cause->message.empty() ? ": " + mail.cause->message : "";
+    mail.cause.reset();
     std::unique_lock<std::mutex> guard(context.mailbox_mutex);
     const bool ran = mail.life.spawned(), cancelled = mail.life.shut() && !failed;
     mail.life.over(failed);
@@ -1241,8 +1244,11 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     actor.init_values = decltype(actor.init_values)();
     if (!actor.init_completed) {
         actor.init_completed = true;
-        actor.init_error = Failure{failed ? EIO : ECANCELED, "actor " + mail.name + (failed ? " failed to start" : " stopped before it was ready")};
-    }
+        actor.init_error = Failure{failed ? EIO : ECANCELED, "actor " + mail.name + (failed ? " failed to start" + why : " stopped before it was ready")};
+        if (failed)
+            actor.end_error = actor.init_error;
+    } else if (failed)
+        actor.end_error = Failure{EIO, "actor " + mail.name + " failed" + why};
     actor.termination_failed = failed;
     if (failed) {
         context.mail_failed = true;
@@ -1451,6 +1457,8 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
             if (task.pending.kind != PendingKind::none || (status == ORES_SOURCE_ROOT_COMPLETED && !task.scope_stack.empty()) ||
                 !mail_fits(mail))
                 status = ORES_SOURCE_ROOT_FAILED;
+            if (role != MailRole::task && (status == ORES_SOURCE_ROOT_THROWN || status == ORES_SOURCE_ROOT_RAISED))
+                task.guest_error = guest_failure(value); // while its regions are attached
             if (role == MailRole::task)
                 mail_keep_result(task, status, value);
             else
@@ -1503,8 +1511,11 @@ void mail_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
         mail_task_finish(context, actor, id, status);
         return;
     }
-    if (const auto *const child = mail_unheard(mail, id); child && (status == ORES_SOURCE_ROOT_COMPLETED || child->panicked))
+    auto cause = std::move(frame.task->guest_error);
+    if (const auto *const child = mail_unheard(mail, id); child && (status == ORES_SOURCE_ROOT_COMPLETED || child->panicked)) {
         status = child->panicked ? ORES_SOURCE_ROOT_FAILED : ORES_SOURCE_ROOT_THROWN;
+        cause = child->panicked ? child->guest_error : child->error;
+    }
     const auto ran = std::move(frame.image); // keeps the image loaded until its result is counted
     auto sample = mail.sample && mail.sample->frame == id ? std::move(mail.sample) : nullptr;
     const auto fault = frame.task->fault;
@@ -1527,6 +1538,7 @@ void mail_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
         return;
     }
     if (status != ORES_SOURCE_ROOT_COMPLETED) {
+        mail.cause = std::move(cause);
         mail_fails(context, mail);
         mail_failure_event(context, actor, *ran.get(), fault);
         {

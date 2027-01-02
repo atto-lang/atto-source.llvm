@@ -27,6 +27,7 @@ cli_imports! {
     cleanup_state: "ores_source_cli_cleanup_state", 1;
     cleanup_running: "ores_source_cli_cleanup_running", 1;
     cleanup_failed: "ores_source_cli_cleanup_failed", 1;
+    panicked: "ores_source_cli_panicked", 1;
     args_count: "ores_source_cli_args_count", 1;
     arg: "ores_source_cli_arg", 2;
     stdin: "ores_source_cli_stdin", 1;

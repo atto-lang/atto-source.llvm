@@ -13,6 +13,14 @@ enum {
     ORES_SOURCE_VALUE_ARRAY = 8,
     ORES_SOURCE_VALUE_BYTES = 9,
     ORES_SOURCE_VALUE_CHANNEL = 10,
+    /* An error: a record of its code word, its message and, for a class with fields, a count
+     * and then those fields. The upper half of the code word, without bit 61, is the number of
+     * the class from 1. Child n-1 is the whole record of class n. An error may hold an error,
+     * so this kind may close a cycle too. */
+    ORES_SOURCE_VALUE_ERROR = 11,
+    /* A function value. Its children are the records it can be, which have different schemas.
+     * A function may keep another one of the same type, so this kind may close a cycle. */
+    ORES_SOURCE_VALUE_FUNCTION = 12,
     ORES_SOURCE_ACTOR_ABI_V2 = 2
 };
 typedef struct {
@@ -75,6 +83,9 @@ int32_t ores_source_cli_actor_spawn_under_workers_v2(uint64_t descriptor, const 
                                       const OresSourceValueAccessV2* access, int64_t* out_future);
 int32_t ores_source_cli_actor_await_spawn_v2(int64_t future, int64_t pc);
 int32_t ores_source_cli_actor_spawn_result_v2(int64_t* actor, OresSourceErrorV1* error);
+/* Like actor_done_result, but a general actor that failed for good throws the
+ * cause of its last failure. */
+int32_t ores_source_cli_actor_done_result_v2(OresSourceErrorV1* error);
 int32_t ores_source_cli_actor_ask_v2(int64_t actor, uint64_t protocol, int64_t payload, int64_t ms,
                                      const OresSourceValueAccessV2 *access, int64_t *out_future);
 int32_t ores_source_cli_actor_request_v2(int64_t actor, uint64_t protocol, int64_t payload,
@@ -107,6 +118,10 @@ int32_t ores_source_cli_task_scope_finish(int64_t scope, int64_t pc);
 /* The running function returns this task, so its caller's scope takes it over. A
    task that the function did not start stays where it is. */
 int32_t ores_source_cli_task_hand_over(int64_t future);
+/* The program stores this task in a field, a list or another value. It then belongs to the
+   nearest `task scope` block, or else to the running frame, and not to the function that stored it.
+   A block waits for it and passes its failure on. Its result can still be awaited afterwards. */
+int32_t ores_source_cli_task_keep(int64_t future);
 /* A `task scope` block. Closing it waits for the children, and cancels them first
    if the body failed. A failed child stops the body on its failure edge. */
 int32_t ores_source_cli_task_scope_open(int64_t* scope);
@@ -125,6 +140,8 @@ int32_t ores_source_cli_cleanup_state(void *frame);
 int32_t ores_source_cli_cleanup_running(int64_t begins);
 /* A panic ended a cleanup. `error` is an Error record, or zero or less. */
 int32_t ores_source_cli_cleanup_failed(int64_t error);
+/* `panic! error;`, before the frame fails. An actor keeps the cause. */
+int32_t ores_source_cli_panicked(int64_t error);
 int32_t ores_source_cli_task_result_v2(const OresSourceValueAccessV2* access, int64_t* out, OresSourceErrorV1* error);
 #ifdef __cplusplus
 }
