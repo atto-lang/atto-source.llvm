@@ -32,6 +32,8 @@ void mail_keep(OresSourceRootContextV1 &context, LocalActor &actor, std::unique_
 // Before a switch that leaves the state where it is.
 void mail_keep_copy(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
+    if (mail.hidden)
+        return;
     auto trial = std::make_unique<MailTrial>();
     size_t bytes = 0;
     trial->state.arrays = mail.arrays != nullptr;

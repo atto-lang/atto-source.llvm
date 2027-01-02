@@ -161,6 +161,26 @@ typedef enum {
     ORES_NATIVE_SEND_TRANSPORT_UNAVAILABLE = 5,
     ORES_NATIVE_SEND_UNHEALTHY = 6
 } OresNativeSendStatus;
+
+/* The trusted host may change ordinary DATA admission for a live incarnation.
+ * This does not stop an actor, revoke accepted mail, or block trusted CONTROL.
+ * A panic fence and retirement always win. No calls from actor callbacks.
+ * Neither host entry point is a guest instruction. */
+typedef enum {
+    ORES_NATIVE_HEALTH_UNKNOWN = 0,
+    ORES_NATIVE_HEALTH_HEALTHY,
+    ORES_NATIVE_HEALTH_DEGRADED,
+    ORES_NATIVE_HEALTH_UNHEALTHY
+} OresNativeActorHealth;
+int ores_native_actor_scheduler_set_data_health(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor, OresNativeActorHealth health);
+/* Only the trusted caller that approved THIS message for restricted delivery
+ * may use this path. It admits healthy or degraded lanes, subject to all
+ * normal capacity, generation, and terminal checks. A receipt is mandatory. */
+OresNativeSendStatus ores_native_actor_scheduler_try_send_restricted_receipted(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor, uint64_t payload,
+    uint64_t* out_sequence);
+
 OresNativeSendStatus ores_native_actor_scheduler_try_send(
     OresNativeActorScheduler* scheduler, OresNativeActorRef actor, uint64_t payload);
 /* Trusted runtime continuation admission from a physical actor DATA, WAKE
