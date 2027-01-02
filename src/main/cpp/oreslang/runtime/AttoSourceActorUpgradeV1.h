@@ -67,6 +67,17 @@ typedef struct {
     uint64_t bytes;
 } AttoSourceMailArgumentsV1;
 
+/* `atto_source_mail_code_v1`: a SHA-256 for the code outside the actors, then at
+ * `ATTO_SOURCE_MAIL_CODE_FIRST` one of 32 bytes for each descriptor in the same
+ * order. Two programs have the same one for a type when everything that its code
+ * can reach is the same. Only operators see them, and an older compiler writes
+ * none, so the table is looked up by name. */
+enum { ATTO_SOURCE_MAIL_CODE_V1 = 1, ATTO_SOURCE_MAIL_CODE_FIRST = 40 };
+typedef struct {
+    uint32_t abi_version, actor_count;
+    uint8_t main[32];
+} AttoSourceMailCodeV1;
+
 enum { ATTO_SOURCE_MAIL_SCHEMA_V1 = 1 };
 /* One state field, written `name:type` as in the contract. An enum value takes
  * several cells. The default is the literal that a new field starts from; it
@@ -154,9 +165,11 @@ enum {
 };
 #ifdef __cplusplus
 }
+static_assert(sizeof(AttoSourceMailCodeV1) == ATTO_SOURCE_MAIL_CODE_FIRST, "mail actor code ABI");
 static_assert(sizeof(AttoSourceMailContractV1) == 56 && sizeof(AttoSourceMailFieldV1) == 56 && sizeof(AttoSourceMailMigrationV1) == 56 &&
                   sizeof(AttoSourceMailSchemaV1) == 40, "mail actor contract ABI");
 #else
+_Static_assert(sizeof(AttoSourceMailCodeV1) == ATTO_SOURCE_MAIL_CODE_FIRST, "mail actor code ABI");
 _Static_assert(sizeof(AttoSourceMailContractV1) == 56 && sizeof(AttoSourceMailFieldV1) == 56 && sizeof(AttoSourceMailMigrationV1) == 56 &&
                   sizeof(AttoSourceMailSchemaV1) == 40, "mail actor contract ABI");
 #endif

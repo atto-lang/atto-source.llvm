@@ -68,6 +68,31 @@ is a complete actor.
 
 `tests/event_sourced_actor_v1_host.cpp` is a complete host.
 
+## Several actors in one commit
+
+A transfer changes two accounts. `Transaction` stores both changes, or none:
+
+```cpp
+#include "EventSourcedTransactionV1.hpp"
+
+TransactionReply reply = Transaction::commit("transfer-17", {{&ada, withdraw_bytes}, {&bob, deposit_bytes}});
+```
+
+- Each actor decides its own command. If one says no, no actor changes. The reply is
+  `Refused`, `part` is the first actor that said no, and `detail` is its reason. `replies` has
+  the reason of each actor.
+- This is one write to the disk. No reader of the file ever sees only half of it.
+- To retry, use the same operation ID with the same actors and commands, in any order. A
+  refusal is stored too, so it stays the answer. Other commands or actors under this ID are a
+  `Conflict`.
+- After a `Fault` of one actor, nothing is stored and the ID can be used again.
+- After `OutcomeUnknown`, all of the actors are stopped.
+- The actors can have different types. They must be different actors, at most 64, in the same
+  `Store`. The limits of one command hold for all of them together.
+
+`begin` and `finish` of `Transaction` are the same work without waiting, for hosts that
+choose the thread that waits. `tests/event_sourced_transaction_v1_host.cpp` is a complete host.
+
 ## From other languages
 
 `EventSourcedHostV1.h` is the same host in C, for languages that cannot call C++. Each
@@ -130,11 +155,15 @@ only frozen and wakes up. Its next command gets `Stale`.
 - `src/event_sourced_native.rs` writes the LLVM code. The code allocates nothing.
 - `EventSourcedStorageV2.hpp` has the encoding and the journal in SQLite.
 - `EventSourcedActorV1.hpp` has recovery and the commit of one command.
+- `EventSourcedTransactionV1.hpp` has the commit of one command for each of several actors.
 
 ## Limits
 
 - Atto code cannot start or call these actors yet. A C++ host does it.
-- Each command is its own disk write.
+- Each command, or each transaction, is its own disk write.
+- Transactions work with `Actor` and one `Store`. `Service`, the C interface and
+  `EventlogStorage` do not have them yet. Actors in different files or on different
+  computers cannot change together yet.
 - The host sends the effects. Atto code cannot name their receiver yet.
 - Files of version 1 are refused, and there is no program that converts them.
 - The namespace must be written in the file. It is not taken from the folder, because

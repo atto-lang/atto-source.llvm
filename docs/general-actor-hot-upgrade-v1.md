@@ -298,14 +298,19 @@ With `--compiler atto-cranelift` it runs `$ATTO_CRANELIFT`. Either compiler will
 do, also for a program that the other one compiled. `canary` takes the same
 options, and then builds, stages and tries the version in one command.
 
-To see which types a new source changes, compare it with the one that runs:
+To see which types a new source changes, compare it with what runs:
 
 ```sh
-atto-deploy changed --from v1.atto --source v2.atto
+atto-deploy changed --source v2.atto --compiler atto-llvm
 ```
 
-It compiles both with `$ATTO_LLVM` and looks at everything that the code of each
-type can reach. In doubt it says `changed`
+The compiler writes a SHA-256 for the code of each type into programs and images
+(`atto_source_mail_code_v1`). It covers everything that the code can reach, as
+generated and before it is optimized. `inspect` shows it as `stable_code`, and
+`atto-llvm --print-actor-code-v1 v2.atto` prints it for a source. Use the compiler
+that compiled the process, in the same version: another one may generate other
+code, and then the types count as changed. So does a type whose process does not
+tell. With `--from v1.atto` the command compares two sources
 ([details](https://github.com/atto-lang/atto-deploy.rs/blob/main/docs/CLI_REFERENCE.md#which-actors-changed)).
 
 Every actor type of the program is one cohort, named like the type. It consists
