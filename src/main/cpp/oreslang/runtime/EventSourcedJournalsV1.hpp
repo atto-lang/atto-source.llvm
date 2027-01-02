@@ -26,9 +26,13 @@ namespace atto::event_sourced_v1 {
 class Journals {
 public:
     /// The order is part of what is stored, so it must always be the same. See place().
-    /// `let_go` must release the actor with this stream, if the caller has it open.
-    explicit Journals(std::vector<Storage*> all, Probe probe = {}, std::function<void(const Bytes&)> let_go = {})
-        : all_(std::move(all)), probe_(std::move(probe)), let_go_(std::move(let_go)) {
+    /// `let_go` must release the actor with this stream, if the caller has it open. Or the
+    /// caller keeps it, and `epoch_of` gives the epoch of an open actor, or 0. Then the
+    /// actor can go on, because a cancellation does not change its version. It must give 0 for
+    /// an actor that has stopped, or if nobody knows what storage did for it.
+    explicit Journals(std::vector<Storage*> all, Probe probe = {}, std::function<void(const Bytes&)> let_go = {},
+                      std::function<std::int64_t(const Bytes&)> epoch_of = {})
+        : all_(std::move(all)), probe_(std::move(probe)), let_go_(std::move(let_go)), epoch_of_(std::move(epoch_of)) {
         if (all_.empty() || all_.size() > MAX_JOURNALS) fail("INVALID_JOURNALS");
     }
 
@@ -97,9 +101,21 @@ public:
     /// The actors come from open(), and nobody else has used their machines. After an answer
     /// other than Committed, Refused, Conflict and Fault, open them again.
     TransactionReply commit(const std::string& operation, const std::vector<Transaction::Command>& commands) const {
+        std::vector<Command> all;
+        for (const Transaction::Command& one : commands) all.push_back({&one.actor->machine_, &one.actor->store_, &one.command});
+        return commit(operation, all);
+    }
+    /// The same for a caller that has no Actor. The actors waited for nothing when they were
+    /// opened, see settle().
+    struct Command {
+        Machine* machine;
+        Storage* store;
+        const Bytes* command;
+    };
+    TransactionReply commit(const std::string& operation, const std::vector<Command>& commands) const {
         std::vector<One> all;
         try {
-            for (const Transaction::Command& one : commands) all.push_back({one.actor, &one.command, number_of(one.actor->store_), {}});
+            for (const Command& one : commands) all.push_back({one.machine, one.store, one.command, number_of(*one.store), {}});
             if (all.empty() || all.size() > MAX_STREAMS) return {Status::Fault, {}, "INVALID_TRANSACTION", {}};
             for (std::size_t i = 0; i < all.size(); ++i)
                 for (std::size_t j = 0; j < i; ++j)
@@ -139,6 +155,28 @@ public:
         return finished;
     }
 
+    /// Ends the transaction that an actor waits for. False if there is none. The caller must own
+    /// the actor with this epoch, and must not have read its state yet. After true, it has to
+    /// become the owner again.
+    bool settle(Storage& store, const Bytes& stream, std::int64_t epoch) const {
+        const auto waits = store.in_doubt(stream);
+        if (!waits) return false;
+        const Bytes& where = waits->home;
+        std::size_t journal = 0;
+        for (std::size_t i = 0; i < 4 && i < where.size(); ++i) journal = journal << 8 | where[i];
+        if (where.size() < 5 || journal >= all_.size()) fail("UNKNOWN_HOME");
+        const Bytes home(where.begin() + 4, where.end());
+        Storage& decides = at(journal);
+        Settled end = decides.decision(home, waits->name);
+        if (end.decision == Decision::None) {
+            end.receipt = give_up(decides, home, waits->name);
+            end.decision = Decision::Cancelled;
+        }
+        if (end.decision == Decision::Committed) sure([&] { return store.commit_prepared(stream, epoch, waits->name); });
+        else sure([&] { return store.cancel(stream, epoch, waits->name, cancelled_reply(end.receipt)); });
+        return true;
+    }
+
 private:
     struct Look {
         Bytes after;
@@ -172,12 +210,13 @@ private:
     static inline const Bytes REFUSED{4}, GIVEN_UP{5}, OTHER_REFUSED{3};
 
     struct One {
-        Actor* actor;
+        Machine* machine;
+        Storage* storage;
         const Bytes* command;
         std::size_t journal;
         Part part;
-        const Bytes& stream() const { return actor->machine_.stream(); }
-        Storage& store() const { return actor->store_; }
+        const Bytes& stream() const { return machine->stream(); }
+        Storage& store() const { return *storage; }
     };
 
     std::size_t number_of(const Storage& store) const {
@@ -236,33 +275,29 @@ private:
             throw;
         }
     }
-    /// Ends the transaction that an actor waits for. False if there is none. The caller owns it.
-    bool settle(Storage& store, const Bytes& stream, std::int64_t epoch) const {
-        const auto waits = store.in_doubt(stream);
-        if (!waits) return false;
-        const Bytes& where = waits->home;
-        std::size_t journal = 0;
-        for (std::size_t i = 0; i < 4 && i < where.size(); ++i) journal = journal << 8 | where[i];
-        if (where.size() < 5 || journal >= all_.size()) fail("UNKNOWN_HOME");
-        const Bytes home(where.begin() + 4, where.end());
-        Storage& decides = at(journal);
-        Settled end = decides.decision(home, waits->name);
-        if (end.decision == Decision::None) {
-            if (let_go_) let_go_(home);
-            const Taken owner = decides.take(home);
+    /// The home of a transaction that somebody left open cancels it.
+    Receipt give_up(Storage& decides, const Bytes& home, const TransactionName& name) const {
+        const auto cancel = [&](std::int64_t epoch) { return sure([&] { return decides.cancel(home, epoch, name, GIVEN_UP); }); };
+        // Someone was faster. The next question gets the answer.
+        const auto faster = [](const Error& error) { return std::string_view(error.what()) == "OPERATION_CONFLICT" ? "STALE_EPOCH" : error.what(); };
+        if (const std::int64_t epoch = epoch_of_ ? epoch_of_(home) : 0) {
             try {
-                end.receipt = sure([&] { return decides.cancel(home, owner.epoch, waits->name, GIVEN_UP); });
-                end.decision = Decision::Cancelled;
+                return cancel(epoch);
             } catch (const Error& error) {
-                decides.release(home, owner.epoch);
-                // Someone was faster. The next question gets the answer.
-                fail(std::string_view(error.what()) == "OPERATION_CONFLICT" ? "STALE_EPOCH" : error.what());
+                if (std::string_view(error.what()) != "STALE_EPOCH") fail(faster(error));
+                // The caller has lost it to another owner.
             }
-            decides.release(home, owner.epoch);
         }
-        if (end.decision == Decision::Committed) sure([&] { return store.commit_prepared(stream, epoch, waits->name); });
-        else sure([&] { return store.cancel(stream, epoch, waits->name, cancelled_reply(end.receipt)); });
-        return true;
+        if (let_go_) let_go_(home);
+        const Taken owner = decides.take(home);
+        try {
+            Receipt out = cancel(owner.epoch);
+            decides.release(home, owner.epoch);
+            return out;
+        } catch (const Error& error) {
+            decides.release(home, owner.epoch);
+            fail(faster(error));
+        }
     }
     /// What the others store when the home has cancelled.
     static Bytes cancelled_reply(const Receipt& home) { return home.reply == GIVEN_UP ? GIVEN_UP : OTHER_REFUSED; }
@@ -275,10 +310,10 @@ private:
         bool refused = false;
         std::vector<Part> parts;
         for (std::size_t i = 0; i < all.size(); ++i) {
-            auto step = all[i].actor->machine_.begin(name, *all[i].command);
+            auto step = all[i].machine->begin(name, *all[i].command);
             if (auto* reply = std::get_if<Reply>(&step)) return TransactionReply{reply->status, i, reply->detail, {}};
             Job& job = std::get<Job>(step);
-            if (job.kind == Job::Kind::Lookup && !fault) fault = TransactionReply{Status::Fault, i, all[i].actor->machine_.finish({}).detail, {}};
+            if (job.kind == Job::Kind::Lookup && !fault) fault = TransactionReply{Status::Fault, i, all[i].machine->finish({}).detail, {}};
             refused |= Machine::refused(job.append.reply);
             parts.push_back({std::move(job.stream), job.epoch, std::move(job.append)});
         }
@@ -353,12 +388,12 @@ private:
 
         // From here on it is committed, whatever happens.
         TransactionReply reply{Status::Committed, {}, "", std::vector<Reply>(all.size())};
-        reply.replies[first] = home.actor->machine_.finish(std::move(outcome));
+        reply.replies[first] = home.machine->finish(std::move(outcome));
         follow(all, home, [&](One& one) {
             Outcome stored;
             stored.receipt = one.store().commit_prepared(one.stream(), one.part.epoch, same);
             stored.receipt->duplicate = false;  // A try before this one can have stored it.
-            reply.replies[static_cast<std::size_t>(&one - all.data())] = one.actor->machine_.finish(std::move(stored));
+            reply.replies[static_cast<std::size_t>(&one - all.data())] = one.machine->finish(std::move(stored));
         });
         if (probe_) probe_("after-follow", name);
         return reply;
@@ -411,7 +446,7 @@ private:
         };
         if (probe_) probe_("before-prepare", home.part.append.operation);
         for (std::size_t i = 0; i < all.size(); ++i)
-            if (&all[i] != &home) all[i].actor->machine_.promise(all[i].part.append);
+            if (&all[i] != &home) all[i].machine->promise(all[i].part.append);
         each_journal(all, home, one);
         for (std::size_t i = 0; i < all.size(); ++i)
             for (int again = 0; again < 2 && problems[i] == "COMMIT_FAILED"; ++again) one(i);
@@ -442,7 +477,7 @@ private:
             try {
                 sure([&] { return work(one), 0; });
             } catch (const Error& error) {
-                one.actor->machine_.stop(Status::Unavailable, error.what());
+                one.machine->stop(Status::Unavailable, error.what());
             }
         }
     }
@@ -467,7 +502,7 @@ private:
                 if (!decided) fail("STREAM_RESERVED");
                 sure([&] { return all[i].store().cancel(all[i].stream(), all[i].part.epoch, name, GIVEN_UP); });
             } catch (const Error& error) {
-                all[i].actor->machine_.stop(Status::Unavailable, error.what());
+                all[i].machine->stop(Status::Unavailable, error.what());
             }
         }
     }
@@ -481,7 +516,7 @@ private:
     }
     static TransactionReply stop(const std::vector<One>& all, const std::string& code) {
         const Status status = code == "STALE_EPOCH" ? Status::Stale : Status::Unavailable;
-        for (const One& one : all) one.actor->machine_.stop(status, code);
+        for (const One& one : all) one.machine->stop(status, code);
         return {status, {}, code, {}};
     }
 
@@ -545,6 +580,7 @@ private:
     std::vector<Storage*> all_;
     Probe probe_;
     std::function<void(const Bytes&)> let_go_;
+    std::function<std::int64_t(const Bytes&)> epoch_of_;
     std::vector<Look> looks_;  // One for each journal.
 };
 }  // namespace atto::event_sourced_v1

@@ -270,8 +270,10 @@ only frozen and wakes up. Its next command gets `Stale`.
   sends messages needs a C++ host.
 - Each command, or each transaction, from a C++ host is its own disk write.
 - Transactions work with `Actor`, with the C interface, and with one `Store` or
-  `EventlogStorage`. `Service` does not have them yet. Actors in different files or groups of computers
-  change together in Atto programs, and in C++ with `Journals`, but not through the C interface.
+  `EventlogStorage`. `Service` does not have them yet.
+- Actors in different files change together in Atto programs, in C++ with `Journals`, and through
+  the C interface with `atto_event_sourced_store_open_several_v1`. The C interface cannot do that
+  with several groups of computers yet.
 - The host sends the effects. Atto code cannot name their receiver yet.
 - Files of version 1 are refused, and there is no program that converts them.
 - The namespace must be written in the file. It is not taken from the folder, because

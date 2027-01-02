@@ -1,5 +1,6 @@
 // Transfers between event-sourced actors that live in different journals.
 //   ATTO_LLVM=path/to/atto-llvm node --test tests/event_sourced_journals_v1.test.mjs
+// ES_HOST=c does them through the C interface.
 import {after, describe, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -178,6 +179,54 @@ describe('transactions between journals', {concurrency: 4, timeout: 300_000}, ()
       assert.deepEqual(balances(files), {[a]: 35, [b]: 162, [c]: 103}, where);
       assert.equal(await next.close(), 0);
     })));
+  });
+
+  test('the home of an open transfer can be in use at that moment', async () => {
+    const files = three(), bank = await opened(files, a, b, c);
+    const transfer = [account(a, ...withdraw(60)), account(b, ...deposit(30)), account(c, ...deposit(30))];
+    bank.stop('after-prepare');
+    assert.equal(await bank.commit('t', ...transfer), undefined);
+    await bank.close();
+    const next = await start(files.join());
+    const owners = () => sql(files[0], 'SELECT id, epoch FROM streams').find(({id}) => Buffer.from(id).toString('latin1').endsWith(a)).epoch;
+    assert.equal(await next.submit('one', account(a, ...withdraw(1))), done);
+    const before = owners();
+    // One actor is opened, and the other one is found. Both need an answer from the home.
+    assert.equal(await next.submit('one', account(b, ...deposit(1))), done);
+    assert.equal(await next.submit('two', account(a, ...withdraw(1))), done);
+    assert.deepEqual([await next.finish(), await next.finish()], [0, 1]);
+    assert.equal(await next.submit('three', account(a, ...withdraw(1))), done);
+    // The C interface does not take the actor away from its user.
+    if (process.env.ES_HOST === 'c') assert.equal(owners(), before);
+    assert.deepEqual(waiting(files), []);
+    assert.equal(await next.commit('t', ...transfer), done);
+    assert.deepEqual(balances(files), {[a]: 37, [b]: 131, [c]: 130});
+    assert.equal(await next.close(), 0);
+  });
+
+  test('the home of one open transfer waits for another one', async () => {
+    await Promise.all([[a, b, c], [c, b, a], [b, c, a], [c, a, b]].map(async order => {
+      const files = three();
+      await (await opened(files, a, b, c)).close();
+      // B decides the first one. Then it promises something to A, which decides the second one.
+      const transfers = {t1: [account(b, ...withdraw(10)), account(c, ...deposit(10))], t2: [account(a, ...withdraw(5)), account(b, ...deposit(5))]};
+      for (const [name, transfer] of Object.entries(transfers)) {
+        const program = await start(files.join());
+        program.stop('after-prepare');
+        assert.equal(await program.commit(name, ...transfer), undefined);
+        await program.close();
+      }
+      assert.equal(waiting(files).length, 2);
+      const next = await start(files.join());
+      for (const key of order) assert.equal(await next.submit('one', account(key, ...deposit(1))), done, order.join());
+      assert.deepEqual(waiting(files), []);
+      assert.deepEqual(balances(files), {[a]: 101, [b]: 101, [c]: 101});
+      // All of them are open now. The same IDs still get an answer from the files.
+      for (let i = 0; i < 2; ++i) for (const name of ['t2', 't1']) assert.equal(await next.commit(name, ...transfers[name]), done);
+      for (const key of [b, c]) assert.equal(await next.submit('t1', account(key, ...deposit(1))), list('conflict', ''));
+      assert.deepEqual(balances(files), {[a]: 96, [b]: 96, [c]: 111});
+      assert.equal(await next.close(), 0);
+    }));
   });
 
   test('an open transfer that cannot end now does not stop the others', async () => {

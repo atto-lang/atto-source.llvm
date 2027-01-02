@@ -47,7 +47,7 @@ end`;
 
 const host = (async () => {
   const out = fresh('.host');
-  await run(cxx, ['-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pedantic', ...sanitize, `-I${join(root, 'src/main/cpp/oreslang/runtime')}`,
+  await run(cxx, ['-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pedantic', ...(process.env.ES_HOST === 'c' ? ['-DC_HOST'] : []), ...sanitize, `-I${join(root, 'src/main/cpp/oreslang/runtime')}`,
     join(root, 'tests/event_sourced_calls_v1_host.cpp'), '-lsqlite3', ...(process.platform === 'linux' ? ['-ldl'] : []), '-o', out]);
   return out;
 })();
