@@ -562,13 +562,23 @@ struct MailSample;
 // key of its own: its host loads it with the state of one key and one message,
 // takes the new state when everything has ended, and loads the next key.
 // Guarded by mailbox_mutex.
+// A value that a saved actor gave to self.send.
+struct MailOutput {
+    uint64_t kind;
+    int64_t number;
+    std::string text;
+};
+constexpr size_t mail_outputs = 4096; // of one message, as in atto-source.net
+constexpr const char *mail_taken_back = "the message was taken back";
 struct MailLane {
     bool convert = false;       // run the migration block of `move` first
     const char *failed = nullptr; // what failed. Nothing of this turn is kept then
+    bool cancelled = false;       // it fails next, with mail_taken_back
     std::condition_variable rested; // `spawned` is false again
     // What `convert` reads, when no loaded version has that state.
     OresSourceMailActorDescriptorV1 before{};
     std::vector<uint64_t> before_kinds;
+    std::vector<MailOutput> outputs; // of this turn
 };
 constexpr size_t mail_capacity = 512, mail_live_receives = 64, mail_restarts = 3;
 constexpr size_t mail_tasks = 128; // of one actor, until they are awaited
@@ -1067,6 +1077,7 @@ void mail_lane_failed(OresSourceRootContextV1 &context, LocalActor &actor, const
     mail.memory.reset();
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     mail.lane->failed = what;
+    mail.lane->outputs.clear();
     for (auto &message : mail.inbox) // one that a migration came before. The file still has it
         wipe(message.payload);
     mail.inbox.clear();
@@ -1633,7 +1644,7 @@ bool mail_can_unwind(const OresSourceRootContextV1 &context, const MailActor &ma
 void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor, bool forced) {
     auto &mail = *actor.mail;
     mail_cut(mail);
-    while (!mail_cleanup_over(context, mail)) {
+    while (!mail.ended && !mail_cleanup_over(context, mail)) {
         // A turn that waits for its output has not committed yet: it goes first.
         int64_t id = mail.holder && mail.frames.at(mail.holder).cut ? mail.holder : 0;
         for (auto frame = mail.frames.rbegin(); !id && !mail.holder && frame != mail.frames.rend(); ++frame)
@@ -1655,6 +1666,8 @@ void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor, bool force
         mail.held.pop_front();
         mail_resume(context, actor, id, outcome);
     }
+    if (mail.ended) // that was the end of its tear_down
+        return;
     const bool over = mail_cleanup_over(context, mail);
     if (!mail.frames.empty() && !over)
         return;
@@ -1723,7 +1736,7 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
 void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     MailMessage message;
-    bool forced = false, unwinds = false, move = false, give_way = false, receive = false, finish = false, convert = false;
+    bool forced = false, unwinds = false, move = false, give_way = false, receive = false, finish = false, convert = false, cancelled = false;
     size_t dropped = 0;
     std::unique_ptr<MailTrial> over; // gone after the lock
     {
@@ -1737,24 +1750,25 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
             return;
         forced = mail.forced;
         unwinds = forced || mail.after != MailAfter::nothing;
-        if (mail.lane && !unwinds) {
+        if (mail.lane && !forced) {
             if (mail.lane->failed)
                 return;
-            convert = std::exchange(mail.lane->convert, false);
+            cancelled = std::exchange(mail.lane->cancelled, false);
+            convert = !unwinds && std::exchange(mail.lane->convert, false);
         }
-        if (!unwinds && mail_adopt_locked(context, mail)) {
+        if (!unwinds && !cancelled && mail_adopt_locked(context, mail)) {
             move = true;
             mail.move = std::make_unique<MailMove>();
             mail.move->to = mail.route;
             mail.move->generation = mail.generation;
         }
-        give_way = !unwinds && !move && mail_gives_way_locked(mail);
+        give_way = !unwinds && !cancelled && !move && mail_gives_way_locked(mail);
         if (give_way) {
             ATTO_BOUNDARY(mail, late(mail.name, true));
             dropped = mail_drop_unread_locked(context, mail);
             mail_boundary_route_locked(mail);
         }
-        const bool idle = !unwinds && !move && !give_way && !convert && mail.started && !mail.exclusive && !mail.holder && mail.held.empty();
+        const bool idle = !unwinds && !cancelled && !move && !give_way && !convert && mail.started && !mail.exclusive && !mail.holder && mail.held.empty();
         if (idle && mail_takes_mail(mail) && !mail.inbox.empty() && mail.receives < (mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives)) {
             message = std::move(mail.inbox.front());
             mail.inbox.pop_front();
@@ -1768,7 +1782,9 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
         } else
             finish = idle && mail.stopping && !mail.outstanding;
     }
-    if (unwinds)
+    if (cancelled) // also while it cleans up after a throw
+        mail_lane_failed(context, actor, mail_taken_back);
+    else if (unwinds)
         mail_unwind(context, actor, forced);
     else if (move)
         mail_move(context, actor);
@@ -1830,6 +1846,7 @@ void mail_wake(OresSourceRootContextV1 &context, LocalActor &actor, OresNativeWa
 }
 #if defined(ORES_SOURCE_HAS_MAIL_ACTORS) && ORES_SOURCE_HAS_MAIL_ACTORS
 // Checks a guest's descriptor table and numbers its actor names.
+constexpr uint64_t mail_modes = ORES_SOURCE_MAIL_ACTOR_SERIAL | ORES_SOURCE_MAIL_ACTOR_ISOLATED | ATTO_SOURCE_MAIL_ACTOR_HOSTED;
 bool mail_admit_table(OresSourceRootContextV1 &context, MailImage &image, const OresSourceMailActorDescriptorV1 *table,
                       uint64_t count) {
     if (!table || !count || count > 4096)
@@ -1844,7 +1861,7 @@ bool mail_admit_table(OresSourceRootContextV1 &context, MailImage &image, const 
             !descriptor.name_utf8 || !descriptor.name_bytes || descriptor.name_bytes > 1024 ||
             !valid_text({descriptor.name_utf8, descriptor.name_bytes}) || !descriptor.messages ||
             !descriptor.message_count || descriptor.message_count > 64 || descriptor.init_count > 16 ||
-            descriptor.state_count > 64 || descriptor.serial > ORES_SOURCE_MAIL_ACTOR_ISOLATED || !valid(descriptor.start) || !valid(descriptor.receive) ||
+            descriptor.state_count > 64 || descriptor.serial > mail_modes || !valid(descriptor.start) || !valid(descriptor.receive) ||
             (descriptor.tear_down.init && !valid(descriptor.tear_down)))
             return false;
         for (uint64_t j = 0; j < descriptor.message_count; ++j)
