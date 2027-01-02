@@ -120,6 +120,8 @@ const scenarios = {
   },
   async 'a version is built from its source'(app) {
     writeFileSync(join(work, 'broken.atto'), 'define module crew as\n');
+    const { stdout } = await run('bash', [join(root, 'scripts/runtime-code.sh')], { encoding: 'utf8', env: { ...process.env, SANITIZE: sanitize, ATTO_ACTOR_BOUNDARY: '1' } });
+    assert.match(await app.deploy(0, 'inspect'), new RegExp(`^runtime_code\\t${stdout}`, 'm'), 'the runtime of this checkout');
     await app.worker(2, 'stage', ...fromSource('broken'));
     await app.worker(1, 'stage', ...fromSource('otherState'));
     assert.deepEqual([(await app.inspect()).candidate, (await app.inspect()).images], ['none', '0']);
