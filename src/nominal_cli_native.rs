@@ -533,6 +533,9 @@ impl Lower<'_, '_> {
         ) {
             return self.channel_probe_operation(op, args);
         }
+        if matches!(op, CliOp::ChannelStartRead | CliOp::ChannelStartWrite) {
+            return self.start_channel_operation(op, args);
+        }
         if matches!(
             op,
             CliOp::ActorSpawn(..)
@@ -687,6 +690,8 @@ impl Lower<'_, '_> {
             | CliOp::ChannelTryWrite(_)
             | CliOp::ChannelTryRead(_)
             | CliOp::ChannelTryReadResult(..)
+            | CliOp::ChannelStartRead
+            | CliOp::ChannelStartWrite
             | CliOp::ChannelDepth
             | CliOp::ChannelClose
             | CliOp::PipeSpawn(..)
