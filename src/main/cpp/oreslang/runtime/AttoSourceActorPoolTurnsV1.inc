@@ -57,7 +57,9 @@ std::shared_ptr<ActorPool> open_pool(OresSourceRootContextV1 &context) {
     options.ctx = pool.get();
     options.lock_protocol = ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT;
     pool->scheduler = ores_native_actor_scheduler_open_with_options(&options);
-    if (!pool->scheduler || !ores_native_actor_scheduler_configure_wake_credits(pool->scheduler, waits) ||
+    if (!pool->scheduler ||
+        !ores_native_actor_scheduler_configure_queue_policy(pool->scheduler, context.config.queue_policy) ||
+        !ores_native_actor_scheduler_configure_wake_credits(pool->scheduler, waits) ||
         !ores_native_actor_scheduler_configure_timers(pool->scheduler, waits) ||
         !ores_native_actor_scheduler_configure_io(pool->scheduler, waits))
         return nullptr;
