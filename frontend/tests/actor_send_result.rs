@@ -85,8 +85,8 @@ fn a_program_cannot_make_or_store_a_result() {
         ("fnc f(): Result<Ack, string> { return Ok(1); }", "E_UNSUPPORTED_TYPE"),
         ("define class C as pub let Ack a = 1; end", "E_UNSUPPORTED_TYPE"),
         ("define actor B as receive(ActorMail<Ack> mail): void { return; } end", "E_UNSUPPORTED_TYPE"),
-        ("define actor B as let Ack a = 1; receive(ActorMail<int> mail): void { return; } end", "E_UNSUPPORTED"),
-        ("define actor B as let int n = 0; receive(ActorMail<int> mail): void { val w = spawn Worker();
+        ("define actor B as state { let Ack a = 1; } receive(ActorMail<int> mail): void { return; } end", "E_UNSUPPORTED"),
+        ("define actor B as state { let int n = 0; } receive(ActorMail<int> mail): void { val w = spawn Worker();
             self.handle_state(critical-write |s| -> { if w.send(1).is_ok() then s.n = 1; fi }); return; } end", "E_UNSUPPORTED_CRITICAL"),
     ] {
         let e = error(&format!("{WORKER}{top}\npub fnc main(): int {{ return 0; }}"));
