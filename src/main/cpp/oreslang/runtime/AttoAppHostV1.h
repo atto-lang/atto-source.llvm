@@ -48,7 +48,8 @@ int32_t atto_app_input_v1(const AttoAppV1 *);
 int32_t atto_app_finish_input_v1(AttoAppV1 *);
 
 /* Asks the process to end, as SIGTERM does for a program: its cleanup runs, for a
- * limited time. A second request cuts the cleanup short. */
+ * limited time. A second request cuts the cleanup short. Code of the guest that calculates
+ * without end and never waits does not notice a stop. */
 void atto_app_stop_v1(AttoAppV1 *);
 /* Waits up to `wait_ms`, or without limit if it is negative. Returns 1 and the exit
  * code when the process has ended, otherwise 0. The code is 143 after a stop. A native
