@@ -131,34 +131,38 @@
              mail: Some(MailActorSignature {
 +                mailbox_capacity: actor.mailbox_capacity,
                  messages,
-@@ -1207,2 +1226,4 @@
+@@ -1001,2 +1020,3 @@
+                 spawns_tasks: false,
++                gives_task: false,
+                 actor: Some(actor),
+@@ -1207,2 +1227,4 @@
          let mut continuing: Option<Scope> = None;
 +        let reply_before = self.claimed_http;
 +        let mut continuing_reply = false;
          let mut ends = Vec::new();
-@@ -1213,2 +1234,3 @@
+@@ -1213,2 +1235,3 @@
          for (condition, bindings, body) in arms.into_iter().rev() {
 +            self.claimed_http = reply_before;
              left -= 1;
-@@ -1269,2 +1291,3 @@
+@@ -1269,2 +1292,3 @@
                  self.require_consumed_try_writes(&arm_scope, payload)?;
 +                continuing_reply |= self.claimed_http;
                  if let Some(previous) = &continuing {
-@@ -1277,2 +1300,3 @@
+@@ -1277,2 +1301,3 @@
          }
 +        self.claimed_http = continuing_reply;
          if let Some(audit) = &mut self.audit {
-@@ -1293,3 +1317,3 @@
+@@ -1293,3 +1318,3 @@
      }
 -    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> TypedValue {
 +    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> Result<TypedValue, String> {
          let actor = self.signature.actor.expect("mail actor state");
-@@ -1298,3 +1322,3 @@
+@@ -1298,3 +1323,3 @@
      }
 -    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> TypedValue {
 +    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> Result<TypedValue, String> {
          if let Ty::Data(id) = ty {
-@@ -1305,5 +1329,22 @@
+@@ -1305,5 +1330,22 @@
                  .collect();
 -            return TypedValue::plain(ty, Value::Product(Declarations::enum_schema(id), cells));
 -        }
@@ -184,7 +188,7 @@
 +        }
 +        Ok(self.cli_value(ty, CliOp::MailStateGet(first), vec![]))
      }
-@@ -1413,2 +1454,28 @@
+@@ -1413,2 +1455,28 @@
      }
 +    /// Copies the `Option` at `place` into its cells. `place` is only looked
 +    /// at, so an `Option` inside it keeps its one owner.
@@ -213,7 +217,7 @@
 +        ))
 +    }
      pub(super) fn write_cells(
-@@ -1421,2 +1488,8 @@
+@@ -1421,2 +1489,8 @@
          let set = |at: usize, value| Value::Cli(CliOp::MailStateSet(first + at), vec![value]);
 +        if let Ty::Option(_) = ty {
 +            let local = self.hidden_local(ty)?;
@@ -222,22 +226,22 @@
 +            return Ok(Value::Block(code, Box::new(Value::Int(0))));
 +        }
          if !matches!(ty, Ty::Data(_)) {
-@@ -1456,3 +1529,3 @@
+@@ -1456,3 +1530,3 @@
              Ty::ActorRef(id),
 -            CliOp::MailSpawn(ordinal, selection, self.site),
 +            CliOp::MailSpawn(ordinal, selection, self.site, self.declarations.mail(id).unwrap().mailbox_capacity),
              operands,
-@@ -1497,3 +1570,3 @@
+@@ -1497,3 +1571,3 @@
          match (name, args) {
 -            ("send", [message]) => {
 +            ("send" | "try_send" | "try_send_result", [message]) => {
                  if self.in_init {
-@@ -1537,3 +1610,3 @@
+@@ -1537,3 +1611,3 @@
              ("get_ready", []) => Ok(TypedValue::owned(Ty::SpawnFuture(actor), receiver)),
 -            ("send" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
 +            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
              _ => Err(error(
-@@ -1713,3 +1786,3 @@
+@@ -1713,3 +1787,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
