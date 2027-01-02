@@ -28,11 +28,11 @@ const CASES: [Case; 8] = [
     Case { name:"removed-double-caret", path:"contracts/atto-scalar-v1/negative/removed-double-caret.atto",
         git_blob:"af52a849a042d0f96732a22dd73ffe4b087d10e4" },
     Case { name:"type-first-reassignment", path:"contracts/atto-scalar-v1/negative/type-first-reassignment.atto",
-        git_blob:"b118f53e68565dcb9e6acd58deb8ee47dca67606" },
+        git_blob:"b3fd88c54a84b7b24383f08e44acbb26b54af312" },
     Case { name:"typed-const-reassignment", path:"contracts/atto-scalar-v1/negative/typed-const-reassignment.atto",
-        git_blob:"784ebd47a50211e6f00cb732cc74319ed1e58fac" },
-    Case { name:"legacy-async-modifier", path:"tests/formal-policy-atto/negative/legacy-async-modifier.atto",
-        git_blob:"26d392c8f609a730e81b503d9495de7e29b46755" },
+        git_blob:"c2260a4afa1788fccd1717597522d239c16f4e64" },
+    Case { name:"susp-critical-modifier", path:"tests/formal-policy-atto/negative/susp-critical-modifier.atto",
+        git_blob:"ff6513d6cce2286ead6fbccaab4af9cbe9f79fbf" },
     Case { name:"critical-suspends-modifier", path:"tests/formal-policy-atto/negative/critical-suspends-modifier.atto",
         git_blob:"6be781ff89f9ebc48ee5870d3401943d50b0f9db" },
     Case { name:"suspends-critical-modifier", path:"tests/formal-policy-atto/negative/suspends-critical-modifier.atto",
@@ -65,8 +65,12 @@ fn matches_policy(c: &Case, stderr: &str) -> bool {
         "unrecognized token", "unresolved identifier", "unknown identifier",
         "internal error", "stack overflow"]) { return false; }
     for line in d.lines() {
-    let removed = || line.contains("operator") &&
-        any_phrase(&line, &["removed", "unsupported", "forbidden", "not allowed", "invalid"]);
+    // The compiler ends a diagnostic with the file name, which repeats the
+    // words looked for here. Only its own message counts.
+    let line = line.split(" [file: ").next().unwrap_or("");
+    let removed = || (line.contains("operator") &&
+        any_phrase(&line, &["removed", "unsupported", "forbidden", "not allowed", "invalid"])) ||
+        line.contains("is reserved and is not attolang source syntax");
     let accepted = match c.name {
         "removed-modulo" =>
             (line.contains('%') || line.contains("modulo")) && removed(),
@@ -81,12 +85,9 @@ fn matches_policy(c: &Case, stderr: &str) -> bool {
             any_phrase(&line, &["immutable", "readonly", "read-only", "constant binding",
                 "const binding", "const variable"]) &&
             any_phrase(&line, &["assign", "rebind", "mutation"]),
-        "legacy-async-modifier" =>
-            word(&line, "async") &&
-            any_phrase(&line, &["unsupported", "forbidden", "disallowed",
-                "not allowed", "deprecated", "use suspends", "invalid modifier"]),
-        "critical-suspends-modifier" | "suspends-critical-modifier" =>
-            word(&line, "critical") && word(&line, "suspends") &&
+        "susp-critical-modifier" | "critical-suspends-modifier" | "suspends-critical-modifier" =>
+            word(&line, "critical") &&
+            (word(&line, "suspends") || word(&line, "e_critical_suspends_decl")) &&
             any_phrase(&line, &["invalid", "forbidden", "disallowed", "cannot",
                 "not allowed", "incompatible", "mutually exclusive"]),
         _ => false
@@ -265,6 +266,24 @@ mod tests {
         }
     }
     #[test]
+    fn current_compiler_diagnostics_qualify_without_the_file_name() {
+        let message = [
+            "'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b) at byte 31",
+            "'^' is reserved and is not AttoLang source syntax; use Integer.bit_xor(a, b) at byte 31",
+            "mixed operands are not allowed: operator '^^' takes two bools (exclusive or) or two ints (bitwise XOR)",
+            "E_IMMUTABLE_REBIND: cannot reassign immutable scalar local 'x'",
+            "E_IMMUTABLE_REBIND: cannot reassign immutable scalar local 'x'",
+            "E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend at byte 59",
+            "E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend at byte 63",
+            "E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend at byte 57",
+        ];
+        for (c, text) in CASES.iter().zip(message) {
+            let file = format!(" [file: {}.atto]", c.name);
+            assert!(matches_policy(c, &format!("oreslang-llvmc: {text}{file}")), "{}", c.name);
+            assert!(!matches_policy(c, &format!("oreslang-llvmc: operator x cannot be invalid{file}")), "{}", c.name);
+        }
+    }
+    #[test]
     fn generic_parse_and_unresolved_symbol_errors_do_not_qualify() {
         let c = &CASES[0];
         assert!(!matches_policy(c, "error: unexpected token"));
@@ -313,7 +332,7 @@ mod tests {
             "error: double caret ^^ operator is not allowed",
             "error: cannot assign immutable binding x",
             "error: cannot reassign const binding x",
-            "error: async modifier is forbidden; use suspends",
+            "error: critical suspends modifier is forbidden",
             "error: critical suspends fnc is invalid",
             "error: suspends critical fnc is incompatible",
         ];
@@ -321,7 +340,7 @@ mod tests {
             assert!(matches_policy(&CASES[i], valid[i]), "{}", CASES[i].name);
             for (j, message) in valid.iter().enumerate() {
                 if i == j || ((3..=4).contains(&i) && (3..=4).contains(&j))
-                   || (i >= 6 && j >= 6) { continue; }
+                   || (i >= 5 && j >= 5) { continue; }
                 assert!(!matches_policy(&CASES[i], message),
                     "{} credited unrelated case {}", CASES[i].name, CASES[j].name);
             }

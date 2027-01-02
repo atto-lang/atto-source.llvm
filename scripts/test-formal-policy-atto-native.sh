@@ -56,9 +56,19 @@ done
 # emitted LLVM IR. Each fixture is checked against its exact Git blob.
 negative_file="$work/negative-results.tsv"
 : > "$negative_file"
+# The diagnostic that belongs to each forbidden source.
+negative_reason() {
+  case "$1" in
+    undeclared-authority) echo "unknown function or wrong call arity 'not_an_authorized_lease_symbol'" ;;
+    susp-critical-modifier|critical-suspends-modifier|suspends-critical-modifier) echo "E_CRITICAL_SUSPENDS_DECL" ;;
+    unbound-value) echo "unknown parameter 'missing_lexical_binding'" ;;
+    implicit-string-to-int) echo "native function return requires int, got string" ;;
+    *) echo "No expected diagnostic for negative source: $1" >&2; return 1 ;;
+  esac
+}
 negative_cases=(
   undeclared-authority
-  legacy-async-modifier
+  susp-critical-modifier
   critical-suspends-modifier
   suspends-critical-modifier
   unbound-value
@@ -87,8 +97,10 @@ for name in "${negative_cases[@]}"; do
     echo "Negative source emitted IR or lacked a diagnostic: $name" >&2
     exit 1
   }
-  grep -Eiq '(error|failed|invalid|unsupported|unknown|undeclared|unrecognized)' "$stderr" || {
-    echo "Negative source had no recognizable error diagnostic: $name" >&2
+  reason="$(negative_reason "$name")"
+  grep -Fq -- "$reason" "$stderr" || {
+    echo "Negative source was not refused for its own reason: $name" >&2
+    cat "$stderr" >&2
     exit 1
   }
   diagnostic_sha="$(sha256sum "$stderr" | cut -d' ' -f1)"

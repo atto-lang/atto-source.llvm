@@ -157,7 +157,7 @@ for ctest_name in \
   native_cgl_linux_host_admission \
   native_cgl_timer_to_user_start_evidence \
   native_cgl_carrier_slice_timestamp_provenance \
-  native_source_i64_os_exit_subset; do
+  native_source_i64_fullwidth_execution; do
   cgl_require "$ctest_name"
 done
 cgl_require "PYTHONOPTIMIZE=0 python3 -I -B -m unittest discover -s tests -p test_cgl_preflight.py -v"

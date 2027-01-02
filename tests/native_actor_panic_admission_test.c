@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <sched.h>
+#include <pthread.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"%d %s\n",__LINE__,#x); abort(); } } while (0)
 
 typedef struct {
@@ -20,6 +21,17 @@ static void receive(void *ctx, size_t i, uint64_t msg) {
     if (i == 2) { ++f->peer; return; }
     CHECK(i == 1);
     ++f->child;
+    if (msg == 101) {
+        /* Even a live callback cannot restore its own health or authorize
+         * a restricted send. The scheduler must reject both at the boundary. */
+        f->entered = 1;
+        while (!f->release) sched_yield();
+        CHECK(!ores_native_actor_scheduler_set_data_health(
+            f->s, f->target, ORES_NATIVE_HEALTH_HEALTHY));
+        uint64_t seq = 99;
+        CHECK(ores_native_actor_scheduler_try_send_restricted_receipted(
+            f->s, f->target, 7, &seq) == ORES_NATIVE_SEND_INVALID_REF && !seq);
+    }
     if (msg == 1) {
         if (f->tasks)
             CHECK(ores_native_actor_scheduler_try_schedule_task(f->s, f->target, 41)
@@ -77,7 +89,12 @@ static void run(int retired_parent, int tasks) {
     if (retired_parent) CHECK(ores_native_actor_scheduler_stop(f.s, parent));
     CHECK(ores_native_actor_scheduler_publish_failure(f.s, parent, event) == !retired_parent);
     CHECK(!ores_native_actor_scheduler_publish_failure(f.s, parent, event));
+    CHECK(!ores_native_actor_scheduler_set_data_health(
+        f.s, child, ORES_NATIVE_HEALTH_HEALTHY));
     uint64_t receipt = 99;
+    CHECK(ores_native_actor_scheduler_try_send_restricted_receipted(f.s, child, 3, &receipt)
+          == ORES_NATIVE_SEND_UNHEALTHY && !receipt);
+    receipt = 99;
     CHECK(ores_native_actor_scheduler_try_send_receipted(f.s, child, 3, &receipt)
           == ORES_NATIVE_SEND_UNHEALTHY && !receipt);
     CHECK(ores_native_actor_scheduler_send(f.s, peer, 5));
@@ -101,6 +118,8 @@ static void run(int retired_parent, int tasks) {
         CHECK(next.generation != child.generation);
         CHECK(ores_native_actor_scheduler_bind_supervisor(f.s, parent, next));
         CHECK(!ores_native_actor_scheduler_publish_failure(f.s, parent, event));
+        CHECK(!ores_native_actor_scheduler_set_data_health(
+            f.s, child, ORES_NATIVE_HEALTH_UNHEALTHY));
         CHECK(!ores_native_actor_scheduler_send(f.s, child, 7));
         CHECK(ores_native_actor_scheduler_send(f.s, next, 8));
         CHECK(ores_native_actor_scheduler_drain(f.s));
@@ -278,7 +297,123 @@ static void run_normal_stop_reclaim(void) {
     CHECK(ores_native_actor_scheduler_try_destroy(f.scheduler));
 }
 
+static void run_health(void) {
+    Fixture f = {0};
+    f.s = ores_native_actor_scheduler_open(3, 2, 3, receive, &f);
+    CHECK(f.s);
+    OresNativeActorRef actor = ores_native_actor_scheduler_spawn(f.s, 1);
+    OresNativeActorRef peer = ores_native_actor_scheduler_spawn(f.s, 2);
+    f.target = actor;
+    CHECK(actor.generation && peer.generation);
+    uint64_t seq = 9;
+    CHECK(ores_native_actor_scheduler_try_send_receipted(f.s, actor, 101, &seq)
+          == ORES_NATIVE_SEND_ACCEPTED && seq == 1);
+    while (!f.entered) sched_yield();
+    CHECK(ores_native_actor_scheduler_set_data_health(f.s, actor, ORES_NATIVE_HEALTH_UNKNOWN));
+    CHECK(!ores_native_actor_scheduler_set_data_health(f.s, actor, (OresNativeActorHealth)91));
+    CHECK(!ores_native_actor_scheduler_send(f.s, actor, 2));
+    CHECK(!ores_native_actor_scheduler_submit(f.s, 1, 2));
+    CHECK(ores_native_actor_scheduler_try_send_restricted_receipted(f.s, actor, 2, &seq)
+          == ORES_NATIVE_SEND_UNHEALTHY && !seq);
+    CHECK(ores_native_actor_scheduler_set_data_health(f.s, actor, ORES_NATIVE_HEALTH_DEGRADED));
+    CHECK(ores_native_actor_scheduler_try_send(f.s, actor, 3) == ORES_NATIVE_SEND_UNHEALTHY);
+    CHECK(!ores_native_actor_scheduler_submit(f.s, 1, 3));
+    CHECK(ores_native_actor_scheduler_try_send_restricted_receipted(f.s, actor, 4, NULL)
+          == ORES_NATIVE_SEND_INVALID_REF);
+    uint64_t count = 1;
+    while (ores_native_actor_scheduler_try_send_restricted_receipted(f.s, actor, 4, &seq)
+           == ORES_NATIVE_SEND_ACCEPTED) {
+        ++count;
+        CHECK(seq == count && count <= 3);
+    }
+    CHECK(count > 1 && !seq);
+    CHECK(ores_native_actor_scheduler_try_send_restricted_receipted(f.s, actor, 4, &seq)
+          == ORES_NATIVE_SEND_MAILBOX_FULL && !seq);
+    CHECK(ores_native_actor_scheduler_set_data_health(f.s, actor, ORES_NATIVE_HEALTH_UNHEALTHY));
+    seq = 100;
+    CHECK(ores_native_actor_scheduler_try_send_receipted(f.s, actor, 5, &seq)
+          == ORES_NATIVE_SEND_UNHEALTHY && !seq);
+    CHECK(ores_native_actor_scheduler_try_send_restricted_receipted(f.s, actor, 5, &seq)
+          == ORES_NATIVE_SEND_UNHEALTHY && !seq);
+    CHECK(!ores_native_actor_scheduler_submit(f.s, 1, 5));
+    CHECK(ores_native_actor_scheduler_send(f.s, peer, 6));
+    while (!f.peer) sched_yield();
+    f.release = 1;
+    CHECK(ores_native_actor_scheduler_drain(f.s));
+    CHECK((uint64_t)f.child == count && f.peer == 1);
+    CHECK(ores_native_actor_scheduler_try_send(f.s, actor, 7) == ORES_NATIVE_SEND_UNHEALTHY);
+    CHECK(ores_native_actor_scheduler_set_data_health(f.s, actor, ORES_NATIVE_HEALTH_HEALTHY));
+    CHECK(ores_native_actor_scheduler_try_send_receipted(f.s, actor, 8, &seq)
+          == ORES_NATIVE_SEND_ACCEPTED && seq == count + 1);
+    CHECK(ores_native_actor_scheduler_drain(f.s));
+    CHECK(ores_native_actor_scheduler_stop(f.s, actor));
+    CHECK(!ores_native_actor_scheduler_set_data_health(f.s, actor, ORES_NATIVE_HEALTH_HEALTHY));
+    CHECK(ores_native_actor_scheduler_try_send_restricted_receipted(f.s, actor, 9, &seq)
+          == ORES_NATIVE_SEND_TERMINATED && !seq);
+    CHECK(ores_native_actor_scheduler_wait_done(f.s, actor));
+    OresNativeActorTerminalState state;
+    CHECK(ores_native_actor_scheduler_terminal_state(f.s, actor, &state));
+    CHECK(state.accepted_user_messages == count + 1 && !state.abandoned_user_messages);
+    CHECK(state.processed_user_messages == state.accepted_user_messages);
+    ores_native_actor_scheduler_retire(f.s);
+    CHECK(ores_native_actor_scheduler_try_destroy(f.s));
+}
+
+enum { ROUNDS = 256 };
+typedef struct {
+    Fixture *fixture;
+    atomic_int start, closed;
+} Race;
+
+static void *close_gate(void *ctx) {
+    Race *race = ctx;
+    Fixture *f = race->fixture;
+    for (int i = 1; i <= ROUNDS; ++i) {
+        while (race->start < i) sched_yield();
+        CHECK(ores_native_actor_scheduler_set_data_health(
+            f->s, f->target, ORES_NATIVE_HEALTH_UNHEALTHY));
+        race->closed = i;
+    }
+    return NULL;
+}
+
+static void race_send_and_closure(void) {
+    Fixture f = {0};
+    f.s = ores_native_actor_scheduler_open(2, 2, 2, receive, &f);
+    CHECK(f.s);
+    f.target = ores_native_actor_scheduler_spawn(f.s, 1);
+    Race race = {.fixture = &f};
+    pthread_t closer;
+    CHECK(!pthread_create(&closer, NULL, close_gate, &race));
+    uint64_t count = 0;
+    for (int i = 1; i <= ROUNDS; ++i) {
+        CHECK(ores_native_actor_scheduler_set_data_health(
+            f.s, f.target, ORES_NATIVE_HEALTH_HEALTHY));
+        race.start = i;
+        if (i % 2) sched_yield();
+        uint64_t seq = 99;
+        OresNativeSendStatus result = ores_native_actor_scheduler_try_send_receipted(
+            f.s, f.target, 42, &seq);
+        if (result == ORES_NATIVE_SEND_ACCEPTED) {
+            ++count;
+            CHECK(seq == count);
+        } else {
+            CHECK(result == ORES_NATIVE_SEND_UNHEALTHY && !seq);
+        }
+        while (race.closed < i) sched_yield();
+        CHECK(ores_native_actor_scheduler_try_send_receipted(f.s, f.target, 42, &seq)
+              == ORES_NATIVE_SEND_UNHEALTHY && !seq);
+        CHECK(ores_native_actor_scheduler_drain(f.s));
+        CHECK((uint64_t)f.child == count);
+    }
+    CHECK(!pthread_join(closer, NULL));
+    ores_native_actor_scheduler_retire(f.s);
+    CHECK(ores_native_actor_scheduler_try_destroy(f.s));
+}
+
 int main(void) {
+    race_send_and_closure();
+    run_health();
     run(0, 0); run(1, 0); run(0, 1); run(1, 1); run_wakes(0); run_wakes(1);
     run_normal_stop_reclaim();
 }

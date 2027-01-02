@@ -38,9 +38,9 @@ for (const [salt, key, expected] of [[0n, 1n, 2465], [0n, 0x1efan, 7935], [2n **
 const refused = {
   'renamed-field': change(v1, ['int total = 0', 'int sum = 0'], ['s.total', 's.sum']),
   // An upgrade does not run on_start, which gives this field its value.
-  'new-field-from-hook': change(v1, ['let int total = 0;', 'let int total = 0;\n  let int extra = 0;'],
+  'new-field-from-hook': change(v1, ['let int total = 0;', 'let int total = 0; let int extra = 0;'],
     ['on_start(): void {', 'on_start(): void using state.write { self.handle_state(critical-write |s| -> { set s.extra <- 5; });']),
-  'lost-field': change(v1, ['  let String label = "none";\n', ''], ['set s.label <- text;', ''], ['self.handle_state(critical-read |s| -> s.label)', '"none"']),
+  'lost-field': change(v1, ['let String label = "none"; ', ''], ['set s.label <- text;', ''], ['self.handle_state(critical-read |s| -> s.label)', '"none"']),
   'other-type': change(v1, ['let String label = "none";', 'let bool label = false;'], ['set s.label <- text;', 'set s.label <- true;'],
     ['val label = self.handle_state(critical-read |s| -> s.label);', 'val named = self.handle_state(critical-read |s| -> s.label);\n    val label = named ? "yes" : "no";']),
   'init-argument': change(v1, ['init(ActorRef<Log> log)', 'init(ActorRef<Log> log, int first)'], ['spawn Counter(log)', 'spawn Counter(log, 1)']),
@@ -57,6 +57,10 @@ const refused = {
 const shelves = {
   'shelf-element': change(shelf, ['Array<bool>', 'Array<int>'], ['s.flags.add(n == 1)', 's.flags.add(n)']),
   'shelf-array-order': change(shelf, ['    let Array<int> log = new Array<int>();\n    let Array<bool> flags = new Array<bool>();\n', '    let Array<bool> flags = new Array<bool>();\n    let Array<int> log = new Array<int>();\n']),
+  // An array of text is another type, also when it is the last field.
+  'shelf-text-element': change(shelf, ['let Array<String> names = new Array<String>()', 'let Array<int> names = new Array<int>()'],
+    ['s.names.add("name " + to_string(s.flags.size))', 's.names.add(s.flags.size)'], ['s.names.set(0, "lost")', 's.names.set(0, 9)'],
+    ['if s.names[i] neq "name " + to_string(i + 1)', 'if s.names[i] neq i + 1']),
   'shelf-column-name': change(shelf, ['pub let int hits;', 'pub let int count;'], ['self.hits', 'self.count'], ['item.hits', 'item.count']),
   'shelf-column-order': change(shelf, ['  pub let int n;\n  pub let int hits;\n', '  pub let int hits;\n  pub let int n;\n']),
   'shelf-enum-order': change(shelf, ['{ Red, Blue }', '{ Blue, Red }']),
@@ -94,12 +98,12 @@ const ownPool = (source) => change(source, ['define actor Store', 'define isolat
 const adapted = {
   'mutable-field': change(v1, ['val ActorRef<Log> log;', 'let ActorRef<Log> log;'], ['"v1 "', '"v3 "']),
   'more-fields': change(v1,
-    ['let int total = 0;\n  let String label = "none";', 'let String motto = "hé";\n  let String label = "none";\n  let int spare = -3;\n  let bool open = true;\n  let int total = 0;'],
+    ['let int total = 0; let String label = "none";', 'let String motto = "hé"; let String label = "none"; let int spare = -3; let bool open = true; let int total = 0;'],
     ['"v1 " + label', '"v3 " + self.handle_state(critical-read |s| -> s.motto) + to_string(self.handle_state(critical-read |s| -> s.spare)) + (open ? "+" : "-") + label'],
     ['val label = self', 'val open = self.handle_state(critical-read |s| -> s.open);\n    val label = self']),
 };
-const jobs = ['let int jobs = 0;', 'let int done = 0;'];
-const migrating = (blocks) => change(fleet, ['"v1 worker', '"v2 worker'], jobs, ['s.jobs', 's.done'], ['let int done = 0;', `let int done = 0;\n  ${blocks}`]);
+const jobs = ['let int jobs = 0;', 'let int ended = 0;'];
+const migrating = (blocks) => change(fleet, ['"v1 worker', '"v2 worker'], jobs, ['s.jobs', 's.ended'], ['state { let int ended = 0; }', `state { let int ended = 0; }\n  ${blocks}`]);
 // Versions of the desk and the till with other messages.
 const steps = /define enum Step \{.*\}\n/.exec(desk)[0];
 const next = change(desk, ['desk1', 'desk2'], ['till1', 'till2']);
@@ -125,7 +129,7 @@ const mailVersions = {
 const meshVersions = {
   mesh2: change(mesh, ['hub1', 'hub2'], ['log1', 'log2']),
   meshRoute: change(mesh, ['hub1', 'hub3'], ['define enum Order', 'define enum Route { Nowhere, Direct { urgent: bool, to: ActorRef<Log>, name: String } }\ndefine enum Order'],
-    ['  let Link link = Link.Nobody;', `  let Route route = Route.Nowhere;
+    ['  state { let Link link = Link.Nobody; }', `  state { let Route route = Route.Nowhere; }
   upgrade from (Link link) as |old, s| -> {
     s.route = match old.link over on Link.Nobody -> Route.Nowhere, on Link.Peer { to, name } -> Route.Direct { urgent: false, to: to, name: name } end;
   }
@@ -455,6 +459,8 @@ const scenarios = {
     await app.done(`unload ${id}`, 'error 4 BUSY');
     assert.deepEqual(await app.ask('rollouts'), [`rollout stable=1 candidate=${id} share=0 salt=7 generation=3 Worker`, 'ok']);
     await app.done('rollout 1 1 0 7 3 Worker', 'ok generation=4');
+    // Workers that began with the image let go of their kept state in their next turn.
+    while (await app.leases(id)) await new Promise((next) => setTimeout(next, 5));
     await app.done(`unload ${id}`, 'ok');
     // Promote another copy: it becomes the stable code for everyone.
     const last = await app.load(images.fleet2);
@@ -574,7 +580,7 @@ const scenarios = {
     await app.done(`publish ${store} ${old} 1`, 'ok generation=2');
     await app.adopted('Store', 2);
     await app.done(`rollout ${old} ${id} 10000 7 0 Store`, 'ok generation=1');
-    const stays = { id: store, image: old, generation: 3, adopted: 3, previous: 0, queued: 0, failed: 3 };
+    const stays = { id: store, image: old, generation: 3, adopted: 3, previous: 0, queued: 0, failed: 3, kept: 1, changes: 0 };
     assert.deepEqual(await app.adopted('Store', 3), stays);
     await app.done('progress Store', 'ok generation=1 moved=0 waiting=0 failed=1 other=0');
     app.send('show'); await app.line('v1 none 13 shut added13');
@@ -1094,17 +1100,17 @@ try {
   const images = {};
   await Promise.all(Object.entries({
     v2, ...refused, ...mailVersions, ...adapted, ...shelves, ...meshVersions, store1: storeV1, store2: storeV2, store2Own: ownPool(storeV2), storeGrows, storeTwice,
-    fleetBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'),
-    fleetOneWay: migrating('upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }'),
-    fleetFails: migrating('upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(1, old.jobs - 1); }'),
+    fleetBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = old.jobs; }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.ended; }'),
+    fleetOneWay: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = old.jobs; }'),
+    fleetFails: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = Integer.div_trunc(1, old.jobs - 1); }'),
     threads2: change(threads, ['v1', 'v2']),
     pair2: change(pair, ['front1', 'front2'], ['back1', 'back2']),
     shelf2: change(shelf, ['v1', 'v2'], ['item.hit(1);', 'item.hit(10);']),
-    fleetFailsBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(1, old.jobs - 1); }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'),
+    fleetFailsBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = Integer.div_trunc(1, old.jobs - 1); }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.ended; }'),
     fleetPanics: change(fleet, ['stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));',
       'stdio.println("v2 worker " + to_string(mail.value) + " job " + to_string(jobs));\n    if jobs > 0 do panic! new Error("asked to fail"); fi']),
     fleet2: change(fleet, ['"v1 worker', '"v2 worker']),
-    fleetState: change(fleet, ['let int jobs = 0;', 'let int jobs = 0;\n  let bool busy = false;']),
+    fleetState: change(fleet, ['let int jobs = 0;', 'let int jobs = 0; let bool busy = false;']),
   }).map(async ([name, source]) => { images[name] = await image(name, source); }));
   const text = join(work, 'text.image');
   writeFileSync(text, 'not a shared object');
@@ -1112,7 +1118,9 @@ try {
   const carriers = option('carriers', '1,2,8').split(','), rounds = Number(option('rounds', '2'));
   const only = option('only', '');
   const cases = carriers.flatMap((count) => Array.from({ length: rounds }, () => Object.keys(scenarios).filter((name) => name.includes(only)).map((name) => [name, count])).flat());
-  const total = cases.length;
+  const [part, parts] = option('part', '1/1').split('/').map(Number); // --part 2/3: every third run, from the second
+  cases.splice(0, Infinity, ...cases.filter((_, at) => at % parts === part - 1));
+  const total = cases.length, failures = [];
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let next; (next = cases.shift());) {
       const [name, count] = next, app = new Running(name.endsWith('a pool of its own') ? ownBinary : carefuls.has(name) ? carefulBinary : fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : desks.has(name) ? deskBinary : threadRuns.has(name) ? threadBinary : meshRuns.has(name) ? meshBinary : pairRuns.has(name) ? pairBinary : binary,
@@ -1122,10 +1130,11 @@ try {
         await scenarios[name](app, images);
       } catch (error) {
         app.child.kill('SIGKILL');
-        throw new Error(`${name} on ${count} carriers: ${error.message}\n${app.lines.slice(-20).join('\n')}\n${app.errors}`);
+        failures.push(`${name} on ${count} carriers: ${error.message}\n${app.lines.slice(-20).join('\n')}\n${app.errors}`);
       }
     }
   }));
+  if (failures.length) throw new Error(`${failures.length} of ${total} runs failed\n\n${failures.join('\n\n')}`);
   console.log(`ATTO_GENERAL_ACTOR_UPGRADE_PASS runs=${total} scenarios=${Object.keys(scenarios).length} carriers=${carriers} sanitized=${sanitize}`);
 } catch (error) {
   console.error(error.stderr?.toString() || error.stack);

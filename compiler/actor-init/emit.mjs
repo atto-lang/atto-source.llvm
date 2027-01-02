@@ -23,7 +23,7 @@ export function emit(p) {
     );
     actors.push(
       'define ' + (p.isolated ? 'isoactor' : 'actor') + ' Child' + i + ' as',
-      '  let int total = ' + expr + ';',
+      '  state { let int total = ' + expr + '; }',
       '  receive(ActorMail<int> mail): void {',
       '    stdio.print(self.handle_state(critical-read |s| -> s.total)); return;',
       '  }',

@@ -1,0 +1,52 @@
+// A program inside an app: two screens with an actor each, and one actor without a
+// screen. Lines come from the app, and each answer goes back to it.
+define actor Done as
+  receive(ActorMail<String> mail): void { stdio.println("log " + mail.value); }
+  tear_down(): void { stdio.println("log closed"); }
+end
+define actor Screen as
+  state {
+    let String name = "";
+    let int presses = 0;
+    let String text = "";
+  }
+  val ActorRef<Done> log;
+  init(String name, ActorRef<Done> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.name <- copy!(name); set s.log <- log; });
+  }
+  receive(ActorMail<String> mail): void using state.read, state.write {
+    val String line = self.handle_state(critical-write |s| -> {
+      set s.presses <- s.presses + 1;
+      set s.text <- mail.value;
+      return s.name + " " + to_string(s.presses) + " " + s.text;
+    });
+    stdio.println(line);
+  }
+  tear_down(): void using state.read {
+    val log = self.handle_state(critical-read |s| -> s.log);
+    val String name = self.handle_state(critical-read |s| -> s.name);
+    log.send("closing " + name);
+  }
+end
+pub susp fnc main(): int {
+  val log = spawn Done();
+  val list = spawn Screen("list", log);
+  stdio.println("ready");
+  loop {
+    val settings = await spawn Screen("settings", log) under workers;
+    loop {
+      val next = readch stdio.in;
+      if next.is_err() do return 3; fi
+      val line = next.unwrap();
+      if line.is_none() do return 0; fi
+      val order = line.unwrap();
+      if order eq "fail" do panic! new Error("as asked"); fi
+      if order eq "reopen" do break; fi
+      if order eq "settings" do settings.send("牛"); continue; fi
+      list.send(order);
+    }
+    // The screen will not come back into view: its actor ends, and a new one starts.
+    stop! settings;
+    await settings.get_done();
+  }
+}

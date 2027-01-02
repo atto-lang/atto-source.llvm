@@ -32,15 +32,16 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object tests/graph-cell/graph-cell.atto)" = 232744f920dc94f9704a6e73186231ef60ba31f5
-          test "$(git hash-object tests/graph-cell/driver.atto)" = 0925e20044b387a860d3aa6302421bd445a08b57
+          test "$(git hash-object tests/graph-cell/driver.atto)" = b2db69c0d517f3f9d6bf54a48a79154a965fe27c
           test "$(git hash-object tests/graph-cell/graph-cell-oracle.mjs)" = e179369f0c3439a36d25a77aefc2ec971eb9e1fe
       - name: Build actual native LLVM compiler and IR auditor
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build llvm-dev clang
+          sudo apt-get install -y --no-install-recommends cmake ninja-build llvm-dev clang rustc
           cmake -S . -B build/graph-native -G Ninja -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build build/graph-native --target oreslang-llvmc oreslang-no-gc-ir-audit -j 2
+          cmake --build build/graph-native --target oreslang-llvmc -j 2
+          rustc --edition=2021 -D warnings scripts/audit_no_gc_ir.rs -o build/graph-native/oreslang-no-gc-ir-audit
       - name: Compile unchanged Atto graph and execute native AOT at O0 and O2
         run: |
           set -euo pipefail

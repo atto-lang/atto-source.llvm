@@ -1,6 +1,6 @@
 // `total` renamed to `sum`: never inferred, so staging must refuse it.
 define actor Counter as
-  let int sum = 0;
+  state { let int sum = 0; }
 
   receive(ActorMail<int> mail): void {
     self.handle_state(critical-write |s| -> { s.sum = s.sum + mail.value; });
