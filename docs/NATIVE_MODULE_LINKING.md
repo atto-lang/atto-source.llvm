@@ -51,8 +51,9 @@ lends it for writing and needs a writable receiver; the qualified call is
 `import type Point from "./shapes.atto";` imports a struct. `import type` accepts only
 structs and `import class` only classes. An imported file with a `use namespace` header
 may declare classes and structs; the entry file may not yet. A file cannot extend a type
-of its own `use namespace` namespace (`E_EXTENSION_OWNED`). Files without a header are
-still compared one by one, not by folder.
+of its own namespace (`E_EXTENSION_OWNED`). A file without a header is in the namespace
+of its folder, so it cannot extend a type from another such file beside it. Give one of
+the two files a `use namespace` header to keep them apart.
 
 ```atto
 define pub struct Point as int x; int y; end

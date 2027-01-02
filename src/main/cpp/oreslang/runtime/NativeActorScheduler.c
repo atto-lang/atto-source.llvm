@@ -178,6 +178,7 @@ typedef struct {
     OresNativeActorTerminalFailure failure;
     unsigned control_is_failure;
     unsigned spawned, retired, panic_fenced;
+    OresNativeActorHealth data_health; /* mutable only under the scheduler lock */
 #ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
     uint32_t coverage_token;
 #endif
@@ -994,7 +995,7 @@ static int observe_carrier_affinity(const OresNativeActorScheduler* s,
     const uint32_t want = s->cpus[index % s->cpu_count];
     cpu_set_t actual;
     CPU_ZERO(&actual);
-    if (pthread_getaffinity_np(pthread_self(), sizeof(actual), &actual) != 0)
+    if (sched_getaffinity(0, sizeof(actual), &actual) != 0) /* 0: this thread. Android has no pthread form */
         return 0;
     return CPU_COUNT(&actual) == 1 && CPU_ISSET(want, &actual)
         && sched_getcpu() == (int)want;
@@ -1661,7 +1662,9 @@ static int create_carrier(pthread_t* tid, void* context) {
     int rc = pthread_attr_init(&attr);
     if (rc != 0) return rc;
     if (s->explicit_carrier_policy) {
+#if !defined(__ANDROID__) || __ANDROID_API__ >= 28 /* older ones always take the attributes */
         rc = pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
+#endif
         if (rc == 0) rc = pthread_attr_setschedpolicy(&attr, s->carrier_policy);
         if (rc == 0) {
             struct sched_param param = {0};
@@ -1862,10 +1865,34 @@ int ores_native_actor_scheduler_priority_inheritance_enabled(
     unlock(s);
     return enabled;
 }
-static int enqueue_locked(OresNativeActorScheduler* s, size_t i, uint64_t payload) {
+/* This gate is for new DATA only. Already admitted continuations, cleanup,
+ * and supervisor delivery use their existing settlement and lifetime gates. */
+static int lane_accepts_data(const ActorLane* lane, int restricted) {
+    return lane_accepts_work(lane)
+        && (lane->data_health == ORES_NATIVE_HEALTH_HEALTHY
+            || (restricted && lane->data_health == ORES_NATIVE_HEALTH_DEGRADED));
+}
+
+int ores_native_actor_scheduler_set_data_health(OresNativeActorScheduler* s,
+        OresNativeActorRef actor, OresNativeActorHealth health) {
+    if (!s || executing) return 0;
+    switch (health) {
+    case ORES_NATIVE_HEALTH_UNKNOWN: case ORES_NATIVE_HEALTH_HEALTHY:
+    case ORES_NATIVE_HEALTH_DEGRADED: case ORES_NATIVE_HEALTH_UNHEALTHY: break;
+    default: return 0;
+    }
+    lock(s);
+    int live = !s->retired && matching(s, actor)
+            && lane_accepts_work(&s->actors[actor.actor_slot]);
+    if (live) s->actors[actor.actor_slot].data_health = health;
+    unlock(s);
+    return live;
+}
+
+static int enqueue_locked(OresNativeActorScheduler* s, size_t i, uint64_t payload,
+                          int restricted) {
     if (s->retired || i >= s->actor_count
-        || !s->actors[i].spawned || s->actors[i].retired
-        || s->actors[i].panic_fenced
+        || !s->actors[i].spawned || !lane_accepts_data(&s->actors[i], restricted)
         || s->actors[i].accepted_user_messages == UINT64_MAX
         || actor_data_occupancy(&s->actors[i]) >= s->per_actor_capacity
         || !accepted_capacity_available(s)
@@ -1934,6 +1961,7 @@ static OresNativeActorRef spawn_locked(OresNativeActorScheduler* s, size_t i, si
     s->coverage_ever_spawned = 1;
 #endif
     a->spawned = 1;
+    a->data_health = ORES_NATIVE_HEALTH_HEALTHY;
     a->receive_limit = receive_limit;
     /* A fresh incarnation must not inherit an older actor's cache hint. */
     a->last_carrier1 = 0;
@@ -2009,9 +2037,10 @@ OresNativeActorRef ores_native_actor_scheduler_spawn_ready(
 }
 static OresNativeSendStatus try_send_impl(
     OresNativeActorScheduler* s, OresNativeActorRef actor, uint64_t payload,
-    uint64_t* out_sequence) {
+    uint64_t* out_sequence, int restricted) {
     if (out_sequence) *out_sequence = 0;
-    if (!s) return ORES_NATIVE_SEND_INVALID_REF;
+    if (!s || (restricted && (!out_sequence || executing)))
+        return ORES_NATIVE_SEND_INVALID_REF;
     lock(s);
     OresNativeSendStatus status;
     int counted_in_enqueue = 0;
@@ -2021,7 +2050,7 @@ static OresNativeSendStatus try_send_impl(
         ActorLane* lane = &s->actors[actor.actor_slot];
         if (s->retired || lane->retired) {
             status = ORES_NATIVE_SEND_TERMINATED;
-        } else if (lane->panic_fenced) {
+        } else if (!lane_accepts_data(lane, restricted)) {
             status = ORES_NATIVE_SEND_UNHEALTHY;
         } else if (lane->accepted_user_messages == UINT64_MAX
                 || actor_data_occupancy(lane) >= s->per_actor_capacity) {
@@ -2033,7 +2062,7 @@ static OresNativeSendStatus try_send_impl(
             /* enqueue_locked and stop() arbitrate under this same lock.
              * A successful admission precedes stop, even if processing later
              * fails; a stop that wins first is always rejected. */
-            if (enqueue_locked(s, (size_t)actor.actor_slot, payload)) {
+            if (enqueue_locked(s, (size_t)actor.actor_slot, payload, restricted)) {
                 status = ORES_NATIVE_SEND_ACCEPTED;
                 /* Minted by enqueue_locked under this same scheduler lock;
                  * no callback can complete before the transport binds its
@@ -2122,13 +2151,18 @@ OresNativeTaskAdmissionStatus ores_native_actor_scheduler_try_schedule_cooperati
 
 OresNativeSendStatus ores_native_actor_scheduler_try_send(
     OresNativeActorScheduler* s, OresNativeActorRef actor, uint64_t payload) {
-    return try_send_impl(s, actor, payload, NULL);
+    return try_send_impl(s, actor, payload, NULL, 0);
 }
 OresNativeSendStatus ores_native_actor_scheduler_try_send_receipted(
     OresNativeActorScheduler* s, OresNativeActorRef actor, uint64_t payload,
     uint64_t* out_sequence) {
     if (!out_sequence) return ORES_NATIVE_SEND_INVALID_REF;
-    return try_send_impl(s, actor, payload, out_sequence);
+    return try_send_impl(s, actor, payload, out_sequence, 0);
+}
+OresNativeSendStatus ores_native_actor_scheduler_try_send_restricted_receipted(
+    OresNativeActorScheduler* s, OresNativeActorRef actor, uint64_t payload,
+    uint64_t* out_sequence) {
+    return try_send_impl(s, actor, payload, out_sequence, 1);
 }
 int ores_native_actor_scheduler_send(OresNativeActorScheduler* s,
                                      OresNativeActorRef actor, uint64_t payload) {
@@ -2139,7 +2173,7 @@ int ores_native_actor_scheduler_submit(OresNativeActorScheduler* s,
                                        size_t i, uint64_t message) {
     if (!s) return 0;
     lock(s);
-    int ok = enqueue_locked(s, i, message);
+    int ok = enqueue_locked(s, i, message, 0);
     unlock(s);
     return ok;
 }
@@ -3804,6 +3838,7 @@ static void abandon_queued_data_locked(
 static void fence_panic_locked(OresNativeActorScheduler* s, OresNativeActorRef actor) {
     if (s->actors[actor.actor_slot].panic_fenced) return;
     s->actors[actor.actor_slot].panic_fenced = 1;
+    s->actors[actor.actor_slot].data_health = ORES_NATIVE_HEALTH_UNHEALTHY;
     abandon_queued_data_locked(s, actor);
     const size_t i = (size_t)actor.actor_slot;
     drop_lane_waits_locked(s, i);
@@ -4094,6 +4129,7 @@ static int reclaim_leaf_locked(OresNativeActorScheduler* s, ActorLane* a) {
         a->last_carrier1 = 0; /* no prior-incarnation affinity hint */
         a->generation = next;
         a->spawned = a->retired = 0;
+        a->data_health = ORES_NATIVE_HEALTH_UNKNOWN;
         RQ_VALIDATE(s);
     }
     return next != 0;

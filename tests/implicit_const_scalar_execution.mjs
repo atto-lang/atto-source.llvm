@@ -15,7 +15,7 @@ const cases = [
   ["literal-equivalence", "positive", "a8e49769215a78946009f2cd2ac685b7c34c7804", "42"],
   ["type-right-equivalence", "positive", "7edb74ffe2d2a128c12e568e0fc19fe60753aae2", "42"],
   ["type-right-nonconst", "positive", "21f8827ec53c817f133789fb09dda7f2cc1e6bd8", "42"],
-  ["type-right-rebind", "negative", "b6f77e2ef52719e9df790144250258e2782fae61", "E_IMMUTABLE_REBIND"],
+  ["type-right-rebind", "negative", "72a435384cd5cbd0f16841c34c160bf5dea6d262", "E_IMMUTABLE_REBIND"],
   ["bare-mut-reject", "negative", "666ee62934fd75313cbe1402d4b27940dbf8bc11", "E_MUT_QUALIFIER"],
   ["const-reference", "positive", "a1ebef245f6357ca712b30d9e02d379da3e65abc", "42"],
   ["const-arithmetic", "positive", "44daf131a7793f3b341c41a7e934cf8afe51f9db", "42"],
@@ -25,8 +25,8 @@ const cases = [
   ["explicit-nonconst", "positive", "5a38a3999e3e7e2784c289ab764c68bbeefcf1af", "42"],
   ["const-mut-scalar", "positive", "2ff0af5fdcd84d1db293a6d6c1ebd82076e2e582", "42"],
   ["const-overflow", "negative", "496fe64c927b7ecee891c9e59d3583b0f2d58bed", "E_CONST_OVERFLOW"],
-  ["implicit-rebind", "negative", "ebc0c31b84869774bd398c9c469bfda58334acc0", "E_IMMUTABLE_REBIND"],
-  ["explicit-rebind", "negative", "87dd9e7483254a0ecb8865d72e5e6e9ee337d4e7", "E_IMMUTABLE_REBIND"]
+  ["implicit-rebind", "negative", "882be8043fe4c3258434a0061ea62dfa4bcd522f", "E_IMMUTABLE_REBIND"],
+  ["explicit-rebind", "negative", "0264f3cf731af3391990bc8b9a654489223288d2", "E_IMMUTABLE_REBIND"]
 ];
 const scratch = mkdtempSync(join(tmpdir(), "atto-implicit-const-"));
 function run(program, args) {

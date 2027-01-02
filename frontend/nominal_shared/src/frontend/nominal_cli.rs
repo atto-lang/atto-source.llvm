@@ -94,7 +94,7 @@ pub enum CliOp {
     PipeAwaitDone(i64),
     PipeEmit,
     /// Spawns and sends end with their statement, if the source has a plan.
-    MailSpawn(usize, SupervisorSelection, Option<u32>),
+    MailSpawn(usize, SupervisorSelection, Option<u32>, Option<u32>),
     /// The actor, the position of the message in its mail type, and the schema.
     MailSend(usize, usize, i64, Option<u32>),
     MailReserve(usize),
@@ -106,6 +106,8 @@ pub enum CliOp {
     MailTargets,
     MailBroadcast(Option<u32>),
     MailReport,
+    /// An output of the message for the host: 1 int, 2 bool, 3 String.
+    MailOutput(i64),
     MailStateGet(usize),
     MailStateSet(usize),
     /// Array of the running actor by position, and how many arrays from there
@@ -711,7 +713,7 @@ pub(super) fn rebinds_outer_text(
             rebinds_outer_text(yes, local_start, local_types)
                 || rebinds_outer_text(no, local_start, local_types)
         }
-        Instruction::Protect(body, _, _, cleanup) => {
+        Instruction::Protect(body, _, _, cleanup, _) => {
             rebinds_outer_text(body, local_start, local_types)
                 || rebinds_outer_text(cleanup, local_start, local_types)
         }

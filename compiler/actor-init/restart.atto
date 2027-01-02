@@ -1,6 +1,6 @@
 define actor Counter as
   init { int seed; }
-  let int total;
+  state { let int total; }
   on_start(): void {
     const data = self.take_init();
     self.handle_state(critical-write |s| -> { s.total = data.seed; });

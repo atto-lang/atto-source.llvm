@@ -95,3 +95,56 @@
 +    pub init_layouts: Vec<ActorValueLayout>,
 +    pub init_actor_mask: u64,
  }
+@@ -590,2 +590,7 @@
+                     .ok_or_else(|| error("task control requires owned handle"))?;
++                if scope[&name_of_owner].task_as_future {
++                    return Err(error(format!(
++                        "a Future has no {name}; declare {name_of_owner} without a type, or as a TaskFuture"
++                    )));
++                }
+                 if !args.is_empty() {
+@@ -627,5 +632,15 @@
+                 match name {
+-                    "request" => {
+-                        let [message] = args else {
+-                            return Err(error("actor request arity"));
++                    "request" | "ask" => {
++                        let (message, timeout) = match args {
++                            [message] => (message, None),
++                            [message, Expr::NamedArg(label, value)]
++                                if name == "ask" && label == "timeout_ms" =>
++                            {
++                                (message, Some(value))
++                            }
++                            _ => {
++                                return Err(error(
++                                    "expected message and optional timeout_ms on ask",
++                                ));
++                            }
+                         };
+@@ -648,2 +663,6 @@
+                         };
++                        let mut operands = vec![receiver.value, message];
++                        if let Some(timeout) = timeout {
++                            operands.push(self.expression(scope, timeout)?.expect(Ty::Int, false)?);
++                        }
+                         Ok(self.cli_value(
+@@ -659,3 +678,3 @@
+                             },
+-                            vec![receiver.value, message],
++                            operands,
+                         ))
+@@ -673,3 +692,3 @@
+             }
+-            Ty::GenericMail(_) | Ty::UnionMail(_) if name == "respond_with" => {
++            Ty::GenericMail(_) | Ty::UnionMail(_) if matches!(name, "respond_with" | "reply") => {
+                 let actor = self
+@@ -716,3 +735,3 @@
+         scope: &mut Scope,
+-        ty: &TypeSyntax,
++        result: Ty,
+         body: &[Stmt],
+@@ -722,3 +741,2 @@
+         }
+-        let result = self.declarations.resolve_type(self.signature.unit, ty)?;
+         let shape = self.declarations.actor_value_shape(result).ok();
