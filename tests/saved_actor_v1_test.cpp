@@ -317,6 +317,30 @@ void what_an_upgrade_asks_for() {
     require(waiting.size() == 2 && waiting[0].messages == 3 && decode_mail(waiting[0].greatest).number == 'c' && decode_mail(waiting[1].greatest).text == "x", "messages by type");
     require(store.saved_states("tenant", "other", "Ledger").empty(), "another domain");
 }
+// Processes that start together all find a new file, and one of them prepares it.
+// Connections lock each other out in the same way, so threads show it too.
+void a_new_file_is_opened_together() {
+    for (int round = 0; round < 40; ++round) {
+        const File file;
+        std::atomic<int> ready{0}, failed{0};
+        std::vector<std::thread> owners;
+        for (int i = 0; i < 6; ++i)
+            owners.emplace_back([&] {
+                for (++ready; ready < 6;)
+                    std::this_thread::yield();
+                try {
+                    Store store(file.path);
+                } catch (const std::exception &why) {
+                    ++failed;
+                    std::cerr << why.what() << "\n";
+                }
+            });
+        for (auto &owner : owners)
+            owner.join();
+        require(!failed, "every owner opens the new file");
+    }
+}
+
 // A process that is killed between any two writes leaves whole turns only.
 void a_killed_owner_leaves_whole_turns(int kills) {
     const File file;
@@ -406,6 +430,7 @@ int main(int argc, char **argv) {
     a_turn_is_saved_as_one();
     saves_that_wait_share_a_transaction();
     what_an_upgrade_asks_for();
+    a_new_file_is_opened_together();
     a_killed_owner_leaves_whole_turns(argc > 1 ? std::atoi(argv[1]) : 10);
     std::cout << "PASS saved actors, bytes and store: " << checks << " checks\n";
 }
