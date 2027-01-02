@@ -772,7 +772,8 @@ const restarts = {
     const ended = together(apps, [apps[0]], 'canary', '--steps', '50,100', '--samples', '4', '--step-timeout', '3');
     await apps[0].until_('the first process does not wait', async () => (await apps[0].inspect()).canary_waiting === '1');
     const [waits, other] = [await apps[0].inspect(), await apps[1].inspect()];
-    assert.deepEqual([waits.canary_step, other.canary_step, other.canary_waiting], ['1/2', '1/2', '0'], 'the other process has not passed the step');
+    // One without an actor in this step has nothing to wait for. That is rare: 1 process in 256.
+    assert.deepEqual([waits.canary_step, other.canary_step, other.canary_waiting], ['1/2', '1/2', other.on_candidate === '0' ? '1' : '0'], 'the other process has not passed the step');
     ended.child.kill('SIGKILL');
     await ended.exit;
     for (const app of apps) {
