@@ -17,6 +17,7 @@ import { change, clang, image, option, program, root, run, sanitize, work } from
 const programs = join(root, 'tests/fixtures/saved-actors-v1');
 const ledger = readFileSync(join(programs, 'ledger.atto'), 'utf8');
 const shelf = readFileSync(join(programs, 'shelf.atto'), 'utf8');
+const notes = readFileSync(join(programs, 'notes.atto'), 'utf8');
 const names = [['s.log', 's.history'], ['String log', 'String history'], ['s.count', 's.total'], ['int count', 'int total'],
   ['let bool odd = false;', 'let bool odd = false;\n    let String tag = "v2";']];
 const up = 'upgrade from (String log, int count, bool odd) as |old, s| -> { s.history = old.log; s.total = old.count; s.odd = old.odd; }';
@@ -47,6 +48,8 @@ const versions = {
   Counter: change(ledger, ['actor Ledger', 'actor Counter']),
   ShelfV1: shelf,
   ShelfMore: change(shelf, ['new InvertedArray<Row>();\n', 'new InvertedArray<Row>();\n    let int extra = 1;\n']),
+  NotesV1: notes,
+  NotesMore: change(notes, ['new InvertedArray<Item>();\n', 'new InvertedArray<Item>();\n    let int extra = 1;\n']),
 };
 // Three processes send and run messages on one file. They are killed, or stand still until
 // the others have taken their shards and then go on. Every accepted message runs once.

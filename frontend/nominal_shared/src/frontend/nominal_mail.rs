@@ -664,12 +664,6 @@ impl Declarations {
                 cell: state_kinds.len(),
             });
             let mut kinds = self.state_array_kinds(ty)?;
-            if actor.durable && kinds.contains(&STATE_TEXT_ARRAY) {
-                return Err(error(format!(
-                    "E_NON_PERSISTABLE_STATE: an array of String cannot be stored yet: {}",
-                    field.name
-                )));
-            }
             if kinds.is_empty() {
                 kinds = self.state_kinds(ty)?;
             }

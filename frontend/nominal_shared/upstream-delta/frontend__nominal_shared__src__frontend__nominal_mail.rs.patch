@@ -82,43 +82,52 @@
 +            )));
 +        }
          let mut receive = actor.receive;
-@@ -736,2 +742,3 @@
+@@ -660,8 +666,2 @@
+             let mut kinds = self.state_array_kinds(ty)?;
+-            if actor.durable && kinds.contains(&STATE_TEXT_ARRAY) {
+-                return Err(error(format!(
+-                    "E_NON_PERSISTABLE_STATE: an array of String cannot be stored yet: {}",
+-                    field.name
+-                )));
+-            }
+             if kinds.is_empty() {
+@@ -736,2 +736,3 @@
              mail: Some(MailActorSignature {
 +                mailbox_capacity: actor.mailbox_capacity,
                  messages,
-@@ -1207,2 +1214,4 @@
+@@ -1207,2 +1208,4 @@
          let mut continuing: Option<Scope> = None;
 +        let reply_before = self.claimed_http;
 +        let mut continuing_reply = false;
          let mut ends = Vec::new();
-@@ -1213,2 +1222,3 @@
+@@ -1213,2 +1216,3 @@
          for (condition, bindings, body) in arms.into_iter().rev() {
 +            self.claimed_http = reply_before;
              left -= 1;
-@@ -1269,2 +1279,3 @@
+@@ -1269,2 +1273,3 @@
                  self.require_consumed_try_writes(&arm_scope, payload)?;
 +                continuing_reply |= self.claimed_http;
                  if let Some(previous) = &continuing {
-@@ -1277,2 +1288,3 @@
+@@ -1277,2 +1282,3 @@
          }
 +        self.claimed_http = continuing_reply;
          if let Some(audit) = &mut self.audit {
-@@ -1456,3 +1468,3 @@
+@@ -1456,3 +1462,3 @@
              Ty::ActorRef(id),
 -            CliOp::MailSpawn(ordinal, selection, self.site),
 +            CliOp::MailSpawn(ordinal, selection, self.site, self.declarations.mail(id).unwrap().mailbox_capacity),
              operands,
-@@ -1497,3 +1509,3 @@
+@@ -1497,3 +1503,3 @@
          match (name, args) {
 -            ("send", [message]) => {
 +            ("send" | "try_send" | "try_send_result", [message]) => {
                  if self.in_init {
-@@ -1537,3 +1549,3 @@
+@@ -1537,3 +1543,3 @@
              ("get_ready", []) => Ok(TypedValue::owned(Ty::SpawnFuture(actor), receiver)),
 -            ("send" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
 +            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
              _ => Err(error(
-@@ -1713,3 +1725,3 @@
+@@ -1713,3 +1719,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

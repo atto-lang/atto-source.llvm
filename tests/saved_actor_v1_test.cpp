@@ -13,6 +13,7 @@
 #include <functional>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -57,6 +58,17 @@ Value text(const std::string &value) { return {{{0, value}}, {}}; }
 const std::string unit = "enum Unit{Meter{},Foot{}}";
 const std::string ledger = "let log:String;let count:int;let odd:bool;";
 const std::string gauge = "let unit:" + unit + ";let level:enum Level{Low{},High{by:int;unit:" + unit + ";},Named{text:String;loud:bool;}};";
+const std::string notes = "let total:double;let mark:enum Mark{None{},Scored{by:double;}};let words:[String];let sums:[double];"
+                          "let items:class $InvertedArray.Item{let $title:[String];let $price:[double];let $ticked:[bool];};";
+// The bytes in tests/fixtures/saved-actors-v1/notes-state-v1.hex, which atto-source.net checks as well.
+const std::string notes_hex = "4154544F41533031000000050005746F74616C083FB999999999999A00046D61726B04000653636F726564083FA999999999999A000577"
+                              "6F72647306030000000200000002C3A900000000000473756D7306080000000280000000000000003FB999999999999A00056974656D73"
+                              "0700030005707269636508000000013FF000000000000000067469636B656402000000010100057469746C65030000000100000004C3A9"
+                              "213F";
+const std::vector<Value> notes_values{{{{0x3FB999999999999A, ""}}, {}}, {{{1, ""}, {0x3FA999999999999A, ""}}, {}},
+                                      {{}, {Column(std::vector<std::string>{"\xC3\xA9", ""})}},
+                                      {{}, {{std::numeric_limits<std::int64_t>::min(), 0x3FB999999999999A}}},
+                                      {{}, {Column(std::vector<std::string>{"\xC3\xA9!?"}), {0x3FF0000000000000}, {1}}}};
 const std::string shelf = "let sizes:[int];let flags:[bool];let units:[" + unit + "];let rows:class $InvertedArray.Row{val $n:[int];val $even:[bool];val $unit:[" + unit + "];};";
 
 void known(const State &type, const std::vector<Value> &values, const std::string &hex, const std::string &what) {
@@ -84,6 +96,16 @@ void the_bytes_are_those_of_java_and_net() {
           "4154544F4153303100000004000573697A65730601000000020000000000000000000000000000000A0005666C61677306020000000200010005756E"
           "697473060400000002000200054D657465720004466F6F74000000010004726F777307000300046576656E0200000002000100016E01000000020000"
           "00000000000AFFFFFFFFFFFFFFFF0004756E69740400000002000200054D657465720004466F6F7400010001", "state of Shelf");
+    const auto n = State::read("Notes", notes);
+    known(n, notes_values, notes_hex, "state of Notes");
+    // A NaN keeps every bit. A type number that is not known is refused.
+    auto odd = notes_hex;
+    require(odd.find("8000000000000000") != odd.npos, "one -0.0");
+    auto values = notes_values;
+    values[3].columns[0].numbers[0] = 0x7FF8000000000123;
+    known(n, values, odd.replace(odd.find("8000000000000000"), 16, "7FF8000000000123"), "another NaN");
+    odd.replace(odd.find("746F74616C08") + 10, 2, "09");
+    (void)refused([&] { (void)decode(n.fields, from_hex(odd)); }, "not readable");
     known(State::read("Echo", ""), {}, "4154544F4153303100000000", "an actor without fields");
     known(State::read("Counter", "let total:int;let count:int;let scratch:int;"), {number(-1), number(2), number(7)},
           "4154544F41533031000000030005746F74616C01FFFFFFFFFFFFFFFF0005636F756E740100000000000000020007736372617463680100000000000000"
@@ -113,7 +135,7 @@ void a_type_is_known_by_its_definition() {
 }
 void what_cannot_be_saved_is_refused() {
     (void)refused([] { (void)State::read("A", "let other:ActorRef<B>;"); }, "field other of actor A: E_NON_PERSISTABLE_STATE: an ActorRef");
-    for (const auto *type : {"double", "bytes", "Option<int>", "[double]", "[String]", "[" "enum E{A{x:int;}}" "]", "enum E{A{x:double;}}", "enum E{A{x:[int];}}", "class C{let n:int;}", "class $InvertedArray.R{}", "integer", "?"})
+    for (const auto *type : {"bytes", "Option<int>", "[bytes]", "[[int]]", "[" "enum E{A{x:int;}}" "]", "enum E{A{x:[int];}}", "class C{let n:int;}", "class $InvertedArray.R{}", "integer", "?"})
         (void)refused([&] { (void)State::read("A", std::string("let f:") + type + ";"); }, "cannot be saved");
     for (const auto *contract : {"n:int;", "let n:int", "let n", "let n:int;x"})
         (void)refused([&] { (void)State::read("A", contract); }, "");
@@ -123,11 +145,19 @@ void what_cannot_be_saved_is_refused() {
     const auto a = State::read("A", "let n:[int];");
     Value many{{}, {std::vector<std::int64_t>(140000, 1)}};
     (void)refused([&] { (void)encode(a.fields, {many}); }, "larger than 1 MiB");
+    const auto words = State::read("A", "let n:[String];");
+    const auto of = [](std::vector<std::string> all) { return Value{{}, {Column(std::move(all))}}; };
+    (void)refused([&] { (void)encode(words.fields, {of(std::vector<std::string>(300000))}); }, "larger than 1 MiB");
+    (void)refused([&] { (void)encode(words.fields, {of({"a", std::string(max_state_bytes, 'x')})}); }, "larger than 1 MiB");
+    (void)refused([&] { (void)encode(words.fields, {of({"a", "\xff"})}); }, "not UTF-8");
+    (void)refused([&] { (void)encode(words.fields, {Value{{}, {{1, 2}}}}); }, "do not fit");
+    (void)refused([&] { (void)encode(a.fields, {of({"a"})}); }, "do not fit");
     (void)refused([&] { (void)encode(State::read("G", "let u:" + unit + ";").fields, {number(2)}); }, "without a case");
 }
 void damaged_state_is_not_read() {
     for (const auto &[type, values] : std::vector<std::pair<State, std::vector<Value>>>{
              {State::read("Gauge", gauge), {number(1), {{{1, ""}, {2, ""}, {1, ""}, {}}, {}}}},
+             {State::read("Notes", notes), notes_values},
              {State::read("Shelf", shelf), {{{}, {{0, 10}}}, {{}, {{0, 1}}}, {{}, {{0, 1}}}, {{}, {{10, -1}, {0, 1}, {1, 1}}}}}}) {
         const auto good = encode(type.fields, values);
         const auto read = [&type = type](const Bytes &bytes) -> std::optional<std::vector<Value>> {
