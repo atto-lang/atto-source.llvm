@@ -105,6 +105,8 @@ const RUNTIME_FILES: &[&str] = &[
     "NativeActorLogicalFramesV1.c",
     // Owned Array<int> class fields and native telemetry spans.
     "NativeIntArrayRegion.c", "NativeTelemetrySpan.c",
+    // Options and Results that own a class value, as in atto.alloc/map.
+    "NativeOwnedNominalSum.c",
     // Code points of strings, and continuations that wait for a channel.
     "NativeStringCodepoints.c", "SourceContinuation.c",
 ];
