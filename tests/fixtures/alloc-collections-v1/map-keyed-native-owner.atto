@@ -4,8 +4,8 @@ import module map from "atto.alloc/map";
 
 pub fnc main(): int {
   // Differing capacities, collision chains, tombstones, zero and absence.
-  let mut IntMap left = rt take map.new_map(4);
-  let mut IntMap right = rt take map.new_map(7);
+  let mut map.IntMap left = rt take map.new_map(4);
+  let mut map.IntMap right = rt take map.new_map(7);
   if !left.same_keys(rt borrow right) || left.has_overlap(rt borrow right) ||
      !left.overlapping_values_equal(rt borrow right); do return 12; fi
   left.try_insert(-1, 0);
@@ -29,8 +29,8 @@ pub fnc main(): int {
      left.len() neq 2 || right.len() neq 2 ||
      !right.contains_entry(-1, 0) || right.contains_entry(9, 0);
     do return 18; fi
-  let mut IntMap subset = rt take map.new_map(3);
-  let mut IntMap empty = rt take map.new_map(1);
+  let mut map.IntMap subset = rt take map.new_map(3);
+  let mut map.IntMap empty = rt take map.new_map(1);
   if !left.contains_keys(rt borrow empty) || !left.contains_entries(rt borrow empty) ||
      !empty.contains_entries(rt borrow empty) || empty.contains_keys(rt borrow left) ||
      !left.conflict_free(rt borrow empty); do return 19; fi

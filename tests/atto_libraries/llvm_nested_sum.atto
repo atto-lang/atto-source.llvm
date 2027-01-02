@@ -1,0 +1,27 @@
+// expect-exit: 42
+// Result<Option<T>, E>: one nested level, scalar payloads.
+fnc put(int key, bool seen): Result<Option<int>, String> {
+  if key < 0; do return Err("negative"); fi
+  if seen; do return Ok(Some(key)); fi
+  return Ok(None);
+}
+fnc pass(Result<Option<int>, String> r): Result<Option<int>, String> { return r; }
+// None, Some(None) and Some(Some(x)) stay three different values.
+fnc layers(int depth): Option<Option<int>> {
+  if depth eq 0; do return None; fi
+  if depth eq 1; do return Some(None); fi
+  return Some(Some(depth));
+}
+pub fnc main(): int {
+  if layers(0).is_some() || layers(1).is_none() || layers(1).unwrap().is_some() ||
+     layers(2).unwrap().unwrap() neq 2; do return 5; fi
+  put(1, true);
+  if !put(-1, true).is_err() || put(-1, true).is_ok(); do return 1; fi
+  if !put(5, false).unwrap().is_none(); do return 2; fi
+  val Result<Option<int>, String> r = pass(put(40, true));
+  if r.is_err(); do return 3; fi
+  val Option<int> inner = r.unwrap();
+  if r.unwrap().unwrap_or(0) neq 40 || inner.is_none(); do return 4; fi
+  val int missing = put(9, false).unwrap().unwrap_or(2);
+  return inner.unwrap() + missing;
+}

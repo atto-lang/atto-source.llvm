@@ -1,0 +1,19 @@
+// expect-exit: 42
+// A class may implement the library's interfaces. They are checked and leave no code.
+import module collection from core.collection;
+define class Shelf implements collection.Bounded, collection.Clearable as
+  let mut int used = 0;
+  pub len(): int { return self.used; }
+  pub is_empty(): bool { return self.used == 0; }
+  pub capacity(): int { return 50; }
+  pub fill(mut self)(int n): void { self.used = n; }
+  pub clear(): void { self.used = 0; }
+end
+pub fnc main(): int {
+  let mut Shelf box = new Shelf();
+  box.fill(8);
+  val int free = box.capacity() - box.len();
+  box.clear();
+  if !box.is_empty() do return 1; fi
+  return free;
+}

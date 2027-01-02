@@ -19,10 +19,12 @@ inline std::string native_sum_scalar_name(ScalarType type) {
     throw std::runtime_error("invalid native sum scalar payload kind");
 }
 inline std::string native_sum_name(NativeSumType::Kind kind, ScalarType value, ScalarType error = ScalarType::I64,
-                                   bool trap_error = false, const std::string& value_class = {}) {
+                                   bool trap_error = false, const std::string& value_class = {},
+                                   const std::string& value_sum = {}) {
     // Invalid enum discriminants must never collapse to valid Result<int,int>
     // names, and unchecked ScalarType values must never turn into "int".
-    const std::string component = value_class.empty() ? native_sum_scalar_name(value) : value_class;
+    const std::string component = !value_sum.empty() ? value_sum :
+        value_class.empty() ? native_sum_scalar_name(value) : value_class;
     const std::string_view source_name =
         kind == NativeSumType::Kind::Option ? "Option" : "Result";
     const std::size_t generic_arity =
@@ -74,7 +76,21 @@ inline void validate_native_sum_registry(const Program& program) {
                 std::none_of(program.classes.begin(), program.classes.end(),
                     [&](const ClassDecl& cls) { return cls.name == sum.value_class; })))
             throw std::runtime_error("native sum success payload requires an exact declared nominal class");
-        const auto expected = native_sum_name(sum.kind, sum.value_type, sum.error_type, sum.trap_error, sum.value_class);
+        if (!sum.value_sum.empty()) {
+            // Record handles cannot leave the synchronous region that owns them,
+            // so a nested value never reaches actor mail, state or responses.
+            if (!program.actors.empty())
+                throw std::runtime_error("native nested Option/Result requires a program without actors");
+            if (sum.value_type != ScalarType::I64 || sum.trap_error || !sum.value_class.empty() ||
+                    std::none_of(program.sum_types.begin(), program.sum_types.end(),
+                        [&](const NativeSumType& inner) {
+                            return inner.name == sum.value_sum && !inner.trap_error &&
+                                inner.value_class.empty() && inner.value_sum.empty();
+                        }))
+                throw std::runtime_error("native nested sum payload requires a declared scalar Option/Result");
+        }
+        const auto expected = native_sum_name(sum.kind, sum.value_type, sum.error_type, sum.trap_error,
+            sum.value_class, sum.value_sum);
         const auto shape = types::functor_v1::parse_type(sum.name);
         const bool correct_kind = shape.name ==
             (sum.kind == NativeSumType::Kind::Option ? "Option" : "Result");
@@ -146,7 +162,8 @@ inline void merge_native_sum_descriptor(std::vector<NativeSumType>& target,
         if (existing.kind != incoming.kind ||
                 existing.value_type != incoming.value_type ||
                 existing.error_type != incoming.error_type ||
-                existing.trap_error != incoming.trap_error || existing.value_class != incoming.value_class)
+                existing.trap_error != incoming.trap_error || existing.value_class != incoming.value_class ||
+                existing.value_sum != incoming.value_sum)
             throw std::runtime_error("conflicting linked native sum type descriptor '" + incoming.name + "'");
         return;
     }
@@ -255,10 +272,11 @@ inline void resolve_native_sums(Program& program) {
             // current native runtime only owns scalar sum payloads; richer
             // generic/owned payloads require an independently verified ABI.
             for (auto& arg : e.arguments) {
-                const Hint payload = expression(*arg, env, {});
+                const auto expected_sum = e.name == "Err" ? std::string{} : type.value_sum;
+                const Hint payload = expression(*arg, env, expected_sum);
                 const ScalarType required = e.name == "Err" ? type.error_type : type.value_type;
                 const auto expected_class = e.name == "Err" ? std::string{} : type.value_class;
-                if (!payload.sum.empty() || payload.array || payload.cls != expected_class)
+                if (payload.sum != expected_sum || payload.array || payload.cls != expected_class)
                     throw std::runtime_error("native sum compound payload requires exact declared nominal or scalar authority");
                 if (expected_class.empty() && payload.scalar != required)
                     throw std::runtime_error("native sum constructor payload type does not match declared variant");
@@ -370,6 +388,9 @@ inline void resolve_native_sums(Program& program) {
                     throw std::runtime_error("native match cannot bind an Error payload yet; use Err(_)");
                 if ((!query && !unwrap && !fallback && !expect && !matched) || e.arguments.size() != (fallback || expect ? 1u : 0u))
                     throw std::runtime_error("unsupported native sum method or arity '" + e.name + "'");
+                // A match arm binds a scalar, and a fallback would need its own context.
+                if (!type.value_sum.empty() && !query && !unwrap && !expect && !matched_error)
+                    throw std::runtime_error("native nested Option/Result supports only queries, unwrap and expect");
                 if (expect && !type.value_class.empty())
                     throw std::runtime_error("nominal expect requires owned payload panic diagnostic lowering");
                 if (expect && e.arguments[0]->kind != E::String)
@@ -388,6 +409,7 @@ inline void resolve_native_sums(Program& program) {
                     e.resolved_class = type.value_class;
                     return {ScalarType::I64, {}, type.value_class};
                 }
+                if (!query && !matched_error) return {e.resolved_type, type.value_sum};
                 return {e.resolved_type};
             }
             if (e.name.rfind('$', 0) == 0)
