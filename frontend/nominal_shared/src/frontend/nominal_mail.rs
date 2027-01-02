@@ -193,7 +193,6 @@ impl Parser {
         }
         let result = self.ty(0)?;
         self.cover_signature(Some(&receiver), &params, Some(&result));
-        self.cover_type(None);
         // Without a clause the receiver decides: `mut self` may write.
         let effects = if self.peek() == "using" {
             Some(self.actor_effects()?)
@@ -207,8 +206,10 @@ impl Parser {
         let mut body = self.statements(&["}"], 0)?;
         self.need("}")?;
         self.cover_end();
+        self.cover_type(None);
         body.splice(0..0, entry);
         if !(type_parameters.is_empty() && own_parameters.is_empty()) {
+            self.cover_generic();
             self.no_targets_since(targets)?;
         }
         Ok(OutsideMethod {
@@ -809,6 +810,7 @@ impl Declarations {
             function,
             fields,
             init: Some(init),
+            starts_again: true,
             retire,
             retire_effects,
             receive_effects: actor.receive_effects,

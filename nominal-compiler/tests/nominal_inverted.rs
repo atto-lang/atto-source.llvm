@@ -800,3 +800,98 @@ fn stores_made_in_a_loop_or_a_call_give_back_their_arrays() {
         502500,
     );
 }
+
+const TABLE: &str = "define inverted class Row as
+  pub let int id; pub let int weight; pub let String name;
+  pub constructor(int id) { self.id = id; self.weight = 1; self.name = \"\"; }
+  pub grow(mut self)(int by): void { self.weight = self.weight * by; }
+end
+define class Cell as pub let mut int x; constructor(int x) { self.x = x; } end
+define class Table as
+  pub let mut InvertedArray<Row> rows;
+  pub let mut Array<Cell> cells;
+  pub let mut Cell last;
+  pub let mut int k;
+  pub let mut String label;
+  constructor() {
+    self.rows = new InvertedArray<Row>(); self.cells = [new Cell(1), new Cell(2)];
+    self.last = new Cell(0); self.k = 3; self.label = \"n\";
+  }
+  pub total(): int { let int t = 0; for (const r of self.rows) { set t <- t + r.weight; } return t; }
+";
+
+fn table(method: &str, main: &str) -> String {
+    format!(
+        "{TABLE} {method} end
+         pub fnc main(): int {{ let mut Table t = new Table();
+         for (let int i = 0; i < 4; i++) {{ t.rows.push(new Row(i)); }} {main} }}"
+    )
+}
+
+#[test]
+fn a_writing_loop_over_a_field_leaves_the_other_fields_free() {
+    for (method, main, expected) in [
+        (
+            "pub run(mut self)(): void { for (borrow! mut r of self.rows) { set r.weight <- r.weight * self.k; } }",
+            "t.run(); return t.total();",
+            12,
+        ),
+        (
+            "pub run(mut self)(): void { for (borrow! mut r of self.rows) { set self.k <- self.k + r.id; r.grow(self.k); } }",
+            "t.run(); return t.total() * 100 + t.k;",
+            (3 + 4 + 6 + 9) * 100 + 9,
+        ),
+        (
+            "pub run(mut self)(): void { for (borrow! mut c of self.cells) { set c.x <- c.x + self.k + self.last.x; self.last = new Cell(c.x); } }",
+            "t.run(); return t.cells[0].x * 100 + t.cells[1].x;",
+            // 1 + 3 + 0, then 2 + 3 + 4
+            409,
+        ),
+        (
+            "",
+            "for (borrow! mut r of t.rows) { set r.name <- t.label; set t.label <- \"four\"; }
+             return t.rows[3].name.length * 10 + t.label.length;",
+            44,
+        ),
+    ] {
+        check(&table(method, main), expected);
+    }
+}
+
+#[test]
+fn a_writing_loop_over_a_field_keeps_that_field_and_the_whole_object() {
+    for body in [
+        "set r.weight <- self.rows.size;",
+        "self.rows.push(new Row(9));",
+        "self.rows = new InvertedArray<Row>();",
+        "set r.weight <- self.total();",
+        "set r.weight <- read(self);",
+        "const old = take! self.rows;",
+    ] {
+        rejects(
+            &format!(
+                "fnc read(Table t): int {{ return t.k; }} {}",
+                table(
+                    &format!(
+                        "pub run(mut self)(): void {{ for (borrow! mut r of self.rows) {{ {body} }} }}"
+                    ),
+                    "t.run(); return 0;",
+                )
+            ),
+            "E_BORROW",
+        );
+    }
+    for body in [
+        "const all = take! t;",
+        "set t <- new Table();",
+        "const other = t; set r.weight <- other.k;",
+    ] {
+        rejects(
+            &table(
+                "",
+                &format!("for (borrow! mut r of t.rows) {{ {body} }} return 0;"),
+            ),
+            "E_BORROW",
+        );
+    }
+}

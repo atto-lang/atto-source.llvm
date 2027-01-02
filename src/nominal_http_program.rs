@@ -1018,6 +1018,15 @@ impl RootLower<'_, '_, '_> {
             Guest::Call(function, args) if self.suspends(value) => {
                 self.inline_suspend(*function, args)
             }
+            Guest::InterfaceCall(targets, receiver, args) if self.suspends(value) => {
+                self.dispatch_output(&targets.list(), receiver, args)
+            }
+            Guest::Block(code, result) if self.suspends(value) => {
+                if self.statements(code)? {
+                    return Err("E_NOMINAL_BLOCK".into());
+                }
+                self.root_value(result)
+            }
             _ => self.lower.expression(value),
         }
     }
@@ -1179,6 +1188,70 @@ impl RootLower<'_, '_, '_> {
             self.lower.builder.switch_to_block(target);
             self.lower.builder.seal_block(target);
             let value = self.await_helper(*function, args)?;
+            self.lower
+                .builder
+                .ins()
+                .jump(join, &[BlockArg::Value(value)]);
+            self.lower.builder.switch_to_block(next);
+            self.lower.builder.seal_block(next);
+        }
+        self.lower.builder.ins().jump(self.lower.fail, &[]);
+        self.lower.builder.switch_to_block(join);
+        self.lower.builder.seal_block(join);
+        Ok(self.lower.builder.block_params(join)[0])
+    }
+    /// Calls an interface method, or a function value, that prints in at least
+    /// one of its implementations. The front end keeps the operands in locals.
+    fn dispatch_output(
+        &mut self,
+        targets: &[(usize, usize)],
+        receiver: &Guest,
+        args: &[Guest],
+    ) -> Result<Value, String> {
+        let object = self.lower.expression(receiver)?;
+        let found = if let [(class, _)] = targets {
+            let schema = constant(self.lower.builder, *class as i64 + 1);
+            let status = call(
+                self.lower.builder,
+                self.lower.imports.check,
+                &[object, schema],
+            );
+            zero_guard(self.lower.builder, status, self.lower.fail);
+            schema
+        } else {
+            let schema = self.lower.imports.schema.ok_or("E_NOMINAL_DISPATCH_ABI")?;
+            call(self.lower.builder, schema, &[object])
+        };
+        let operands: Vec<Guest> = std::iter::once(receiver).chain(args).cloned().collect();
+        let join = self.lower.builder.create_block();
+        self.lower.builder.append_block_param(join, I64);
+        for (class, function) in targets {
+            let selected =
+                self.lower
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, found, *class as i64 + 1);
+            let target = self.lower.builder.create_block();
+            let next = self.lower.builder.create_block();
+            self.lower
+                .builder
+                .ins()
+                .brif(selected, target, &[], next, &[]);
+            self.lower.builder.switch_to_block(target);
+            self.lower.builder.seal_block(target);
+            let value = if self.inline_offsets.contains_key(function) {
+                self.inline_suspend(*function, &operands)?
+            } else {
+                let value = self.lower.call_guest(*function, &operands)?;
+                match self.lower.prepared_outputs[*function] {
+                    // It gives the text it ends with, and has no result.
+                    Some(output) => {
+                        self.print_value(output.ty, output.stderr, output.newline, value)?;
+                        constant(self.lower.builder, 0)
+                    }
+                    None => value,
+                }
+            };
             self.lower
                 .builder
                 .ins()
@@ -1985,9 +2058,23 @@ impl RootLower<'_, '_, '_> {
             Guest::Call(function, _) | Guest::CallOrdered(function, _, _) => {
                 self.inline_offsets.contains_key(function)
             }
+            Guest::InterfaceCall(targets, _, _) => targets.list().iter().any(|(_, function)| {
+                self.inline_offsets.contains_key(function)
+                    || self.lower.prepared_outputs[*function].is_some()
+            }),
             Guest::TrapCall(_, _, value) | Guest::TrapFlat(_, value) => self.suspends(value),
+            Guest::Block(code, result) => self.code_suspends(code) || self.suspends(result),
             _ => false,
         }
+    }
+    fn code_suspends(&self, code: &[Instruction]) -> bool {
+        code.iter().any(|instruction| match instruction {
+            Instruction::Let(_, value) | Instruction::Set(_, value) => self.suspends(value),
+            Instruction::If(condition, yes, no) => {
+                self.suspends(condition) || self.code_suspends(yes) || self.code_suspends(no)
+            }
+            _ => false,
+        })
     }
     fn statements(&mut self, code: &[Instruction]) -> Result<bool, String> {
         let enclosing = self.lower.begin_statements();
