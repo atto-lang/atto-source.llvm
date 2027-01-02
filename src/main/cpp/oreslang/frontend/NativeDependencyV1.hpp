@@ -93,38 +93,14 @@ class Parser {
         if (parsed.ec != std::errc{} || parsed.ptr != end) reject();
         return result;
     }
-public:
-    explicit Parser(std::string_view input) : rest(input) {
-        if (input.size() > 262144) reject();
-        for (unsigned char c : input) if (!c || c >= 127 || c == 27) reject();
-    }
-    std::string emit(std::string_view pkg, std::string_view symbol, std::string_view digest, bool session = false, bool buffer = false) {
-        if (session && buffer) reject();
+    static void validate_grant(std::string_view pkg, std::string_view digest) {
         if (pkg.empty() || !letter(pkg.front()) || pkg.size() > 63 ||
             pkg.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789") != pkg.npos ||
             digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != digest.npos)
             reject();
-        std::ostringstream ir;
-        auto constant = [&](const char *key, std::string_view value) {
-            ir << '@' << key << " = private constant [" << (value.size()+1)
-               << " x i8] c\"" << value << "\\00\"\n";
-        };
-        if (session) {
-            std::string plan;
-            if (pkg != "archive_store" || symbol != "session_blocking" ||
-                !atto_native::handle_plan(rest,plan) || plan.empty() || plan.size() > 1024 ||
-                plan.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != plan.npos)
-                reject();
-            constant("pkg",pkg);
-            constant("symbol",symbol);
-            constant("digest",digest);
-            constant("plan",plan);
-            ir << "declare i32 @atto_native_launch_session(i32, ptr, ptr, ptr, ptr, ptr)\n"
-                  "define i32 @main(i32 %argc, ptr %argv) {\n"
-                  "  %status = call i32 @atto_native_launch_session(i32 %argc, ptr %argv, ptr @pkg, ptr @symbol, ptr @digest, ptr @plan)\n"
-                  "  ret i32 %status\n}\n";
-            return ir.str();
-        }
+    }
+    struct Call { bool bytes; std::int64_t a, b; };
+    Call parse_call(std::string_view pkg, std::string_view symbol, bool buffer) {
         take("import");
         const auto alias = name();
         take("from");
@@ -159,7 +135,43 @@ public:
         for (auto word : {")",";","}"}) take(word);
         skip();
         if (!rest.empty()) reject();
-
+        return {bytes, a, b};
+    }
+public:
+    explicit Parser(std::string_view input) : rest(input) {
+        if (input.size() > 262144) reject();
+        for (unsigned char c : input) if (!c || c >= 127 || c == 27) reject();
+    }
+    // Hosted backends validate the complete call without generating any IR.
+    void check_buffer(std::string_view pkg, std::string_view symbol, std::string_view digest) {
+        validate_grant(pkg, digest);
+        parse_call(pkg, symbol, true);
+    }
+    std::string emit(std::string_view pkg, std::string_view symbol, std::string_view digest, bool session = false, bool buffer = false) {
+        if (session && buffer) reject();
+        validate_grant(pkg, digest);
+        std::ostringstream ir;
+        auto constant = [&](const char *key, std::string_view value) {
+            ir << '@' << key << " = private constant [" << (value.size()+1)
+               << " x i8] c\"" << value << "\\00\"\n";
+        };
+        if (session) {
+            std::string plan;
+            if (pkg != "archive_store" || symbol != "session_blocking" ||
+                !atto_native::handle_plan(rest,plan) || plan.empty() || plan.size() > 1024 ||
+                plan.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != plan.npos)
+                reject();
+            constant("pkg",pkg);
+            constant("symbol",symbol);
+            constant("digest",digest);
+            constant("plan",plan);
+            ir << "declare i32 @atto_native_launch_session(i32, ptr, ptr, ptr, ptr, ptr)\n"
+                  "define i32 @main(i32 %argc, ptr %argv) {\n"
+                  "  %status = call i32 @atto_native_launch_session(i32 %argc, ptr %argv, ptr @pkg, ptr @symbol, ptr @digest, ptr @plan)\n"
+                  "  ret i32 %status\n}\n";
+            return ir.str();
+        }
+        const auto [bytes, a, b] = parse_call(pkg, symbol, buffer);
         constant("pkg",pkg);
         constant("symbol",symbol);
         constant("digest",digest);

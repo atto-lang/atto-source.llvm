@@ -83,7 +83,8 @@ export class Accounts {
         // The first command opens the account. Command n deposits n, or every third withdraws 1.
         assert.equal(Number(balance), balance_after(now), `${name} at ${now}`);
         this.known.set(name, now);
-        if (++seen === wanted) interrupted = stop();
+        // Commands of the first accounts can be stored before the last account is open.
+        if (++seen >= wanted && opened.size === this.count) interrupted ??= stop();
       }
       assert(interrupted, `the host stopped by itself: ${await exited}`);
       await interrupted;

@@ -1,9 +1,16 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_mail.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_mail.rs
-@@ -8,9 +8,10 @@
+@@ -8,6 +8,6 @@
  /// Runtime kind of an array in actor state (NativeSourceMailActorsV1.h).
 -pub(crate) const STATE_ARRAY: u64 = 4;
 +pub const STATE_ARRAY: u64 = 4;
+ /// The same for an array of text, which the actor keeps a copy of.
+-pub(crate) const STATE_TEXT_ARRAY: u64 = 5;
+-pub(crate) fn is_state_array(kind: u64) -> bool {
++pub const STATE_TEXT_ARRAY: u64 = 5;
++pub fn is_state_array(kind: u64) -> bool {
+     matches!(kind, STATE_ARRAY | STATE_TEXT_ARRAY)
+@@ -15,7 +15,8 @@
  
 -pub(crate) struct MailActorSignature {
 -    pub(crate) messages: Vec<Ty>,
@@ -16,12 +23,12 @@
 -    pub(crate) state_kinds: Vec<u64>,
 +    pub state_kinds: Vec<u64>,
      /// Each state field and its first runtime cell; an enum takes several, and an
-@@ -36,3 +37,3 @@
+@@ -45,3 +46,3 @@
  /// version of the actor that it has the same messages, arguments and state.
 -pub(crate) struct MailActorContract {
 +pub struct MailActorContract {
      pub messages: String,
-@@ -42,9 +43,9 @@
+@@ -51,12 +52,12 @@
  /// One descriptor of the compiled general actor table. Hooks index `tasks`.
 -pub(crate) struct MailActorProgram {
 -    pub(crate) name: String,
@@ -31,13 +38,18 @@
 +    pub serial: bool,
      /// Runs on a carrier of its own.
 -    pub(crate) isolated: bool,
++    pub isolated: bool,
+     /// Only a host may start it: it is durable or has outputs.
+-    pub(crate) hosted: bool,
+-    pub(crate) outputs: bool,
 -    pub(crate) messages: Vec<ActorValueLayout>,
 -    pub(crate) init: Vec<ActorValueLayout>,
-+    pub isolated: bool,
++    pub hosted: bool,
++    pub outputs: bool,
 +    pub messages: Vec<ActorValueLayout>,
 +    pub init: Vec<ActorValueLayout>,
      /// "customer:String,number:int" for an operator who chooses a rollout's
-@@ -52,11 +53,11 @@
+@@ -64,11 +65,11 @@
      /// differ only in the names are compatible.
 -    pub(crate) arguments: String,
 -    pub(crate) state_kinds: Vec<u64>,
@@ -57,48 +69,56 @@
 +    pub fields: Vec<MailField>,
 +    pub migrations: Vec<MailMigration>,
  }
-@@ -80,3 +81,3 @@
+@@ -92,3 +93,3 @@
  impl MailActorProgram {
 -    pub(crate) fn state_arrays(&self) -> usize {
 +    pub fn state_arrays(&self) -> usize {
          let kinds = self.state_kinds.iter();
-@@ -691,2 +692,3 @@
+@@ -564,2 +565,7 @@
+         }
++        if (actor.durable || actor.outputs) && actor.mailbox_capacity.is_some() {
++            return Err(error(format!(
++                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
++            )));
++        }
+         let mut receive = actor.receive;
+@@ -736,2 +742,3 @@
              mail: Some(MailActorSignature {
 +                mailbox_capacity: actor.mailbox_capacity,
                  messages,
-@@ -1094,2 +1096,4 @@
+@@ -1207,2 +1214,4 @@
          let mut continuing: Option<Scope> = None;
 +        let reply_before = self.claimed_http;
 +        let mut continuing_reply = false;
          let mut ends = Vec::new();
-@@ -1100,2 +1104,3 @@
+@@ -1213,2 +1222,3 @@
          for (condition, bindings, body) in arms.into_iter().rev() {
 +            self.claimed_http = reply_before;
              left -= 1;
-@@ -1156,2 +1161,3 @@
+@@ -1269,2 +1279,3 @@
                  self.require_consumed_try_writes(&arm_scope, payload)?;
 +                continuing_reply |= self.claimed_http;
                  if let Some(previous) = &continuing {
-@@ -1164,2 +1170,3 @@
+@@ -1277,2 +1288,3 @@
          }
 +        self.claimed_http = continuing_reply;
          if let Some(audit) = &mut self.audit {
-@@ -1342,3 +1349,3 @@
+@@ -1456,3 +1468,3 @@
              Ty::ActorRef(id),
 -            CliOp::MailSpawn(ordinal, selection, self.site),
 +            CliOp::MailSpawn(ordinal, selection, self.site, self.declarations.mail(id).unwrap().mailbox_capacity),
              operands,
-@@ -1383,3 +1390,3 @@
+@@ -1497,3 +1509,3 @@
          match (name, args) {
 -            ("send", [message]) => {
 +            ("send" | "try_send" | "try_send_result", [message]) => {
                  if self.in_init {
-@@ -1423,3 +1430,3 @@
+@@ -1537,3 +1549,3 @@
              ("get_ready", []) => Ok(TypedValue::owned(Ty::SpawnFuture(actor), receiver)),
 -            ("send" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
 +            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
              _ => Err(error(
-@@ -1597,3 +1604,3 @@
+@@ -1713,3 +1725,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
