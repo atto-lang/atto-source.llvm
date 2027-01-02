@@ -733,6 +733,7 @@ struct MailLosses {
 struct LocalActor;
 struct MailType;
 struct MailMessage {
+    uint64_t alarm = 0, alarm_epoch = 0;
     uint64_t sequence = 0, ordinal = 0;
     const MailType *type = nullptr; // what it was sent as; only in a program that takes upgrades
     ores::source_transfer::FrozenValue payload;
@@ -6565,6 +6566,50 @@ extern "C" int32_t ores_source_mail_report(int64_t report, uint64_t what, int64_
         return ORES_SOURCE_OP_DENIED;
     else
         *out = statuses[static_cast<size_t>(index)] - '0';
+    return ORES_SOURCE_OP_OK;
+}
+extern "C" int32_t ores_source_mail_timer(int64_t mode, int64_t key, int64_t ms, int64_t value, int64_t *out) {
+    auto *mail = current_mail();
+    if (!mail || !out || !mail->started || mode < 0 || mode > 6) return ORES_SOURCE_OP_DENIED;
+    auto &actor = *active_task->home;
+    auto &context = *active_task->owner;
+    const auto *descriptor = mail->code.descriptor;
+    if (descriptor->message_count != 1 || !(descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL))
+        return ORES_SOURCE_OP_DENIED;
+    const auto &layout = descriptor->messages[0];
+    if (layout.nodes[layout.root].kind != ORES_SOURCE_VALUE_INT) return ORES_SOURCE_OP_DENIED;
+    std::string name;
+    if (mode == 3 || mode == 5) {
+        const auto text = string_value(key);
+        if (!text || text->empty() || text->size() > 128) return ORES_SOURCE_OP_DENIED;
+        name = *text;
+    }
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    *out = 0;
+    if (!mode) {
+        mail_stop_locked(context, actor);
+        return ORES_SOURCE_OP_OK;
+    }
+    if (mail->stopping || ms < 0 || ms > INT32_MAX || (!ms && (mode == 2 || mode == 6)))
+        return ORES_SOURCE_OP_DENIED;
+    auto old = std::find_if(mail->alarms.begin(), mail->alarms.end(), [&](const auto &entry) {
+        return mode == 4 ? entry.first == static_cast<uint64_t>(key)
+             : mode == 6 ? entry.second.idle : !name.empty() && entry.second.name == name;
+    });
+    if (old != mail->alarms.end()) {
+        mail->alarms.erase(old);
+        *out = 1;
+    }
+    if (mode != 4 && mode != 5) {
+        if (mail->alarms.size() >= 64 || mail->last_alarm == INT64_MAX ||
+            (context.config.actor_mailbox_bytes && context.config.actor_mailbox_bytes < 8))
+            return ORES_SOURCE_OP_DENIED;
+        auto period = static_cast<uint64_t>(ms) * 1000000;
+        *out = static_cast<int64_t>(++mail->last_alarm);
+        mail->alarms.emplace(mail->last_alarm, MailAlarm{std::move(name), period, now_ns() + period, 0,
+                                                       value, mode == 2, mode == 6});
+    }
+    mail_reset_clock(context, actor);
     return ORES_SOURCE_OP_OK;
 }
 extern "C" int32_t ores_source_mail_restarted(int64_t *out) {
