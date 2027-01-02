@@ -31,7 +31,7 @@ define module collections as
     let Acc accumulator = initial;
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
-      accumulator = combine(accumulator, values.get(i));
+      set accumulator <- combine(accumulator, values.get(i));
     done
     return accumulator;
   }
@@ -61,7 +61,7 @@ define module collections as
     let Acc accumulator = initial;
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
-      accumulator = combine(accumulator, values.get(i));
+      set accumulator <- combine(accumulator, values.get(i));
     done
     return accumulator;
   }
@@ -91,7 +91,7 @@ define module collections as
     let Acc accumulator = initial;
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
-      accumulator = combine(accumulator, values.get(i));
+      set accumulator <- combine(accumulator, values.get(i));
     done
     return accumulator;
   }
