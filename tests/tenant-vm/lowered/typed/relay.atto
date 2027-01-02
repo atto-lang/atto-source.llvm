@@ -25,7 +25,7 @@ define class HttpAnswer as
   pub val Result<HttpReply, HttpErrorKind> outcome;
 end
 define class Relay as
-  pub val String from;
+  pub val String source;
   pub val String to;
 end
 define actor Http as
@@ -55,7 +55,7 @@ define actor Relayer as
       on is Relay as val relay -> {
         self.handle_state(critical-write |s| -> { set s.target <- relay.to; });
         val Array<HttpHeader> none = new Array<HttpHeader>();
-        server.send(new HttpCall(1, "GET", relay.from, take! none, ""));
+        server.send(new HttpCall(1, "GET", relay.source, take! none, ""));
       }
       on is HttpAnswer as val answer -> {
         if answer.id == 1 do
