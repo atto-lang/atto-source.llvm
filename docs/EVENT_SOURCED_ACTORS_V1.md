@@ -99,6 +99,13 @@ out/native-cli --journal bank-1.db --journal bank-2.db --journal bank-3.db
   it after 5 to 10 seconds.
 - For a moment, one actor has changed and another one has not.
 
+### Programs from several compilers
+
+Programs from different compilers can use the same journals, also at the same time. One of
+them ends the transfers that another one left open when it died.
+`tests/event_sourced_mixed_programs.mjs` tests this with any number of compilers: it kills
+their programs at random moments and compares every answer.
+
 ## From C++
 
 ```sh
@@ -201,6 +208,12 @@ split in the same way. Use none of the actors until the reply is there. An actor
 before stops all of them, because nobody knows then what is stored.
 `tests/event_sourced_transaction_v1_c_host.hpp` shows it.
 
+A compiler whose Atto programs call `transaction.commit` uses `atto_event_sourced_calls_run_v1`.
+It takes the requests of the library as text, opens the actors, and answers in text. All of it
+blocks, so call it from the thread that waits for the disk. If `atto_event_sourced_calls_answer_v1`
+returns 1, another program has an actor. Send the same request again after a short, random pause.
+`tests/event_sourced_calls_v1_c_calls.hpp` shows it.
+
 ## On the actor runtime
 
 `Actor` blocks its caller while it writes. `Service` in `EventSourcedServiceV1.hpp` runs
@@ -240,7 +253,8 @@ compiled code stay the same. What changes for the host:
   several actors can write at the same time.
 - A command can be too large for this journal. It is then a `Fault`, and the actor goes on.
 
-The C interface opens this journal with `atto_event_sourced_store_open_nodes_v1`. Build it
+The C interface opens this journal with `atto_event_sourced_store_open_nodes_v1`, and several
+groups with `atto_event_sourced_store_open_several_nodes_v1`. Build it
 with the header and the library of atto-eventlog.rs, or the call says `NOT_BUILT_IN`:
 
 ```sh
@@ -272,8 +286,11 @@ only frozen and wakes up. Its next command gets `Stale`.
 - Transactions work with `Actor`, with the C interface, and with one `Store` or
   `EventlogStorage`. `Service` does not have them yet.
 - Actors in different files change together in Atto programs, in C++ with `Journals`, and through
-  the C interface with `atto_event_sourced_store_open_several_v1`. The C interface cannot do that
-  with several groups of computers yet.
+  the C interface with `atto_event_sourced_store_open_several_v1`. For several groups of
+  computers, C has `atto_event_sourced_store_open_several_nodes_v1`.
+- While one group of several does not answer, a transaction or an opening that needs it can take
+  half a minute. The host does not renew the leases of the other groups in that time, so another
+  program can take their actors.
 - The host sends the effects. Atto code cannot name their receiver yet.
 - Files of version 1 are refused, and there is no program that converts them.
 - The namespace must be written in the file. It is not taken from the folder, because

@@ -25,7 +25,7 @@ typedef struct {
 /* HOSTED: the actor is durable or calls `self.send`, so only a host may start it,
  * as a saved actor. */
 /* CONVERSES: the actor implements a protocol. Only whoever started it talks to
- * it, so it stops when that task or turn fails. */
+ * it, so it stops when that task or turn ends. */
 enum {
     ORES_SOURCE_MAIL_ACTOR_SERIAL = 1,
     ORES_SOURCE_MAIL_ACTOR_ISOLATED = 2,

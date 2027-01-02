@@ -848,7 +848,7 @@ void mail_stop_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
 bool mail_converses(const LocalActor &actor) {
     return actor.mail && actor.mail->code.descriptor && actor.mail->code.descriptor->serial & ATTO_SOURCE_MAIL_ACTOR_CONVERSES;
 }
-// The actors that only a failed task or turn could still talk to.
+// The actors that only an ended task or turn could still talk to.
 void mail_stop_conversations_locked(OresSourceRootContextV1 &context, int64_t owner) {
     for (auto &[id, actor] : context.actors)
         if (actor.owner_task == owner && mail_converses(actor))
@@ -1044,8 +1044,7 @@ void mail_drop_frame(OresSourceRootContextV1 &context, OresSourceTaskContextV1 &
         if (task.pending.kind == PendingKind::actor_request)
             abandon_task_pending_locked(context, task);
         abandon_task_requests_locked(context, task.id);
-        if (failed)
-            stop_request_actors_locked(context, task);
+        stop_request_actors_locked(context, task, failed);
         discard_threads_locked(context, task.id);
     }
     if (task.pending.kind == PendingKind::write) {
