@@ -2415,8 +2415,8 @@ impl Lower<'_, '_> {
                     return Ok(true);
                 }
                 Instruction::Panic(error) => {
-                    self.expression(error)?;
-                    self.panic();
+                    let value = self.expression(error)?;
+                    self.panic_with(error, value);
                     return Ok(true);
                 }
                 Instruction::Return(value) => {

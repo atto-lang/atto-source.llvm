@@ -225,6 +225,15 @@ impl<'b> Lower<'_, 'b> {
         self.builder.switch_to_block(normal);
         self.builder.seal_block(normal);
     }
+    /// `panic! error;`. Whoever waits for the end of an actor may ask why.
+    pub(super) fn panic_with(&mut self, source: &Guest, error: Value) {
+        // A panic that the compiler writes itself has no Error.
+        let compiled = matches!(source, Guest::Int(_) | Guest::Text(_));
+        if let (false, Some(cli)) = (compiled, &self.imports.cli) {
+            call(self.builder, cli.panicked, &[error]);
+        }
+        self.panic();
+    }
     pub(super) fn panic(&mut self) {
         self.failure(Reason::Panic);
         self.builder.ins().jump(self.fail, &[]);
