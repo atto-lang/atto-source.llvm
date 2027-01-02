@@ -1357,6 +1357,7 @@ impl Checker<'_> {
     /// which the loan binds first (`bind_state_arrays`).
     pub(super) fn mail_state_array(
         &mut self,
+        scope: &Scope,
         index: usize,
         ty: Ty,
         mutable: bool,
@@ -1371,6 +1372,13 @@ impl Checker<'_> {
             }
         };
         let root = MAX_LOCALS + index;
+        if self.temporary_exclusive.contains(&root)
+            || scope
+                .values()
+                .any(|other| other.borrows(root) && other.access == Access::Write)
+        {
+            return Err(error("E_BORROW: read conflicts with exclusive object loan"));
+        }
         self.temporary_loans.insert(root);
         Ok(TypedValue {
             ty,
@@ -1532,7 +1540,12 @@ impl Checker<'_> {
         let ordinal = self.declarations.mail_index(id);
         Ok(self.cli_value(
             Ty::ActorRef(id),
-            CliOp::MailSpawn(ordinal, selection, self.site, self.declarations.mail(id).unwrap().mailbox_capacity),
+            CliOp::MailSpawn(
+                ordinal,
+                selection,
+                self.site,
+                self.declarations.mail(id).unwrap().mailbox_capacity,
+            ),
             operands,
         ))
     }
@@ -1613,7 +1626,9 @@ impl Checker<'_> {
             }
             ("get_done", []) => Ok(TypedValue::owned(Ty::DoneFuture, receiver)),
             ("get_ready", []) => Ok(TypedValue::owned(Ty::SpawnFuture(actor), receiver)),
-            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
+            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => {
+                Err(error("E_TYPE: ActorRef method arity"))
+            }
             _ => Err(error(
                 "E_PRIVATE: ActorRef exposes send, get_ready and get_done only",
             )),

@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift 1bc27e2968a1.
+//! Nominal graph SSA planning pinned from atto-source.cranelift fccae9103f3a.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -31,7 +31,7 @@ mod cli;
 use cli::CliImports;
 #[path = "nominal_nio_native.rs"]
 mod nio;
-use nio::{FileImports, NioImports};
+use nio::{EnvImports, FileImports, NioImports};
 #[path = "nominal_actor_native.rs"]
 mod generic_actor;
 #[path = "nominal_thread_native.rs"]
@@ -239,6 +239,7 @@ struct Imports<T> {
     channel_probe: Option<ChannelProbeImports<T>>,
     nio: Option<NioImports<T>>,
     files: Option<FileImports<T>>,
+    env: Option<EnvImports<T>>,
     mail: Option<MailImports<T>>,
 }
 impl Imports<FuncId> {
@@ -353,6 +354,10 @@ impl Imports<FuncId> {
         let files = program
             .uses_files
             .then(|| FileImports::declare(module))
+            .transpose()?;
+        let env = program
+            .uses_env
+            .then(|| EnvImports::declare(module))
             .transpose()?;
         let mail = (!program.mail_actors.is_empty())
             .then(|| MailImports::declare(module, program))
@@ -490,6 +495,7 @@ impl Imports<FuncId> {
             channel_probe,
             nio,
             files,
+            env,
             mail,
         })
     }
@@ -518,6 +524,7 @@ impl Imports<FuncId> {
             .files
             .as_ref()
             .map(|files| files.references(module, ctx));
+        let env = self.env.as_ref().map(|env| env.references(module, ctx));
         let mail = self.mail.map(|mail| mail.references(module, ctx));
         let mut reference = |id| module.declare_func_in_func(id, &mut ctx.func);
         Imports {
@@ -531,6 +538,7 @@ impl Imports<FuncId> {
             channel_probe,
             nio,
             files,
+            env,
             mail,
             begin: reference(self.begin),
             end: reference(self.end),
