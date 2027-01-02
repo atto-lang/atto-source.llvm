@@ -10,14 +10,16 @@ define actor Log as
   receive(ActorMail<String> mail): void { stdio.println(mail.value); }
 end
 define actor Store as
-  let int total = 0;
-  let String door = "?";
-  let Mood mood = Mood.Calm;
-  let Level level = Level.Low;
-  let String label = "";
-  let String note = "new";
-  let int seen = 40;
-  val ActorRef<Log> log;
+  state {
+    let int total = 0;
+    let String door = "?";
+    let Mood mood = Mood.Calm;
+    let Level level = Level.Low;
+    let String label = "";
+    let String note = "new";
+    let int seen = 40;
+    val ActorRef<Log> log;
+  }
 
   upgrade from (int count, Level level, String title, bool open, ActorRef<Log> log) as |old, s| -> {
     s.label = old.title + "+";

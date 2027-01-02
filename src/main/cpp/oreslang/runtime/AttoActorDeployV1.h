@@ -363,7 +363,8 @@ typedef enum AttoDeployOperationKindV1 {
     ATTO_DEPLOY_OP_ABORT = 4,
     ATTO_DEPLOY_OP_CANARY_START = 5,
     ATTO_DEPLOY_OP_CANARY_CANCEL = 6,
-    ATTO_DEPLOY_OP_CANARY_CONTINUE = 7
+    ATTO_DEPLOY_OP_CANARY_CONTINUE = 7,
+    ATTO_DEPLOY_OP_COMPARE = 8
 } AttoDeployOperationKindV1;
 
 /* What happens to an actor whose old receives or old mail do not end in time. */
@@ -386,6 +387,8 @@ typedef struct AttoDeployRequestV1 {
     uint32_t candidate_bps;      /* SET_TRAFFIC */
     AttoCanaryPolicyV1 policy;   /* CANARY_START */
     uint64_t now;                /* CANARY_START */
+    uint64_t compare_receives;   /* COMPARE: how many receives to compare, at least 1 */
+    uint64_t compare_every;      /* COMPARE: one in how many, at least 1. Cohorts refuse this kind */
 } AttoDeployRequestV1;
 
 typedef struct AttoDeployOperationReceiptV1 {

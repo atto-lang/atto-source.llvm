@@ -2,7 +2,7 @@
 // records the write, then reports a negative total, which the host health
 // policy rejects. Rollback must keep the acknowledged write.
 define serial actor Counter as {
-    let total: int = 0;
+    state { let total: int = 0; }
     pub fnc on_message(int amount): int {
         self.handle_state(critical-write |s| -> { s.total = s.total + amount; });
         return self.handle_state(critical-read |s| -> 0 - s.total);

@@ -15,7 +15,7 @@ import tempfile
 
 def actor(name):
     return (f"define serial actor {name} as {{\n"
-            "let total: int = 0;\n"
+            "state { let total: int = 0; }\n"
             "pub fnc on_message(int n): int { self.handle_state(critical-write |s| -> { s.total = s.total + n; }); return self.handle_state(critical-read |s| -> s.total); }\n"
             "}\n")
 

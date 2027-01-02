@@ -123,14 +123,7 @@ impl RootLayout {
         }
         // Only what this frame can call needs room in it. Otherwise every actor
         // would hold slots for main, and a change there would change them all.
-        let mut called = Vec::new();
-        collect_code(&function.body, &mut BTreeMap::new(), &mut called);
-        let mut reached = BTreeSet::new();
-        while let Some(index) = called.pop() {
-            if reached.insert(index) {
-                called.extend(&graph.edges[index]);
-            }
-        }
+        let reached = graph.reached(function);
         inline.retain(|index| reached.contains(index));
         // A round may end after a suspension, so its marks are in the frame. Those
         // of a function that calls itself are saved with its other slots.
@@ -4654,8 +4647,17 @@ fn emit_task(
     let task = &program.tasks[index];
     let function = &task.function;
     let (init, resume, retire) = *graph.tasks.get(&index).ok_or("E_TASK_CALLBACK")?;
-    let (layout, inline_offsets, rounds) =
+    let (mut layout, inline_offsets, rounds) =
         RootLayout::for_function(function, imports.arrays.is_some(), program, graph)?;
+    // The tables are most of a frame, and the runtime clears it for every message.
+    let mut array_limit = ROOT_ARRAY_LIMIT;
+    if layout.array_offset.is_some()
+        && mail::state_arrays(program, index) == 0
+        && !array_lifetime::can_hold_arrays(program, &graph.reached(function), function)
+    {
+        array_limit = 0;
+        layout.bytes -= i64::from(ARRAY_CONTEXT_BYTES - ARRAY_HEADER_BYTES);
+    }
     if let Some(prepare) = graph.task_v2_prepare.get(&index).copied() {
         let mut ctx = module.make_context();
         ctx.func.signature = module
@@ -4686,7 +4688,7 @@ fn emit_task(
         );
         let offset = layout.array_offset.ok_or("E_TASK_V2_ARRAY_OWNER")?;
         let array = b.ins().iadd_imm_s(storage, i64::from(offset));
-        init_array_context(&mut b, array);
+        init_array_context_for(&mut b, array, array_limit);
         let arrays = mail::state_arrays(program, index);
         if arrays != 0 {
             mail::attach_state_arrays(&mut b, &runtime, array, arrays, fail)?;
@@ -4764,7 +4766,7 @@ fn emit_task(
     b.ins()
         .store(MemFlagsData::new(), one, storage, layout.initialized);
     if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
-        init_array_context(&mut b, arrays);
+        init_array_context_for(&mut b, arrays, array_limit);
     }
     let mut lower = Lower {
         builder: &mut b,
