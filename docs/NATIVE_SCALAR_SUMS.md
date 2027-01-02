@@ -72,8 +72,8 @@ Without a loop, as in a recursive function, values stay until the enclosing loop
 round ends, or until `main` returns. A program that holds more than 65,536 stops
 with `atto: stopped: more than 65536 Option, Result or class values in memory`
 and SIGABRT. Before this, reads of a class value past the limit gave 0, and the
-program went on. Text payloads are not freed earlier by this; see the string
-limits in `NATIVE_CLASS_STRING_PARITY.md`.
+program went on. Text has its own limits and
+rules; see `NATIVE_CLASS_STRING_PARITY.md`.
 
 Test: `tests/native_record_rounds.sh`.
 

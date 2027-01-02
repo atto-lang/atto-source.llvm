@@ -17,8 +17,8 @@ it can show that nothing older still uses them:
 This also covers loops that suspend, calls to other functions in a loop, functions
 that call themselves from a loop, and errors that are caught in the round.
 
-Not covered: text in a program without actors or other suspending code, if it
-prints. The thread that writes the output may still read that text.
+`oreslang-llvmc` frees the text and objects of a round by its own rules; see
+`NATIVE_CLASS_STRING_PARITY.md` and `NATIVE_SCALAR_SUMS.md`.
 
 `src/nominal_array_lifetime.rs` has the analysis, which also decides when arrays
 are freed. `ores_string_region_release` and `ores_record_region_release` free the

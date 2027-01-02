@@ -876,6 +876,7 @@ llvm::Value* lower(const Expression& expr,
                 auto* element = builder.CreateCall(moves->array_get,
                     {selected_region, handle, args[0]}, "array.get");
                 if (!expr.resolved_class.empty()) moves->record_facts->handles.insert(element);
+                else if (expr.resolved_type == ScalarType::String) moves->record_facts->texts.insert(element);
                 return element;
             }
             if (expr.name == "get_copy" && args.size() == 1) {
@@ -3280,11 +3281,17 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     for (const auto& type : source.sum_types) record_schemas.emplace(type.name, record_schemas.size() + 1);
     native_record_rounds_v1::Facts record_facts;
     for (const auto& [name, cls] : flat_classes)
-        for (std::size_t i = 0; i < cls.fields.size(); ++i)
+        for (std::size_t i = 0; i < cls.fields.size(); ++i) {
             if (!cls.fields[i].sum_type.empty()) record_facts.handle_fields.emplace(record_schemas.at(name), i);
-    for (const auto& type : source.sum_types)
-        if (!type.value_class.empty() || !type.value_sum.empty())
-            record_facts.handle_fields.emplace(record_schemas.at(type.name), 1);
+            if (cls.fields[i].scalar_type == ScalarType::String) record_facts.text_fields.emplace(record_schemas.at(name), i);
+        }
+    for (const auto& type : source.sum_types) {
+        if (!type.value_class.empty() || !type.value_sum.empty()) record_facts.handle_fields.emplace(record_schemas.at(type.name), 1);
+        if (type.value_type == ScalarType::String) record_facts.text_fields.emplace(record_schemas.at(type.name), 1);
+        if (type.error_type == ScalarType::String || type.trap_error)
+            record_facts.text_fields.emplace(record_schemas.at(type.name), 2);
+    }
+    record_facts.literals_are_shared = console_mask != 0;
 
     // Exact by-value i64 / borrowed-i64-pointer argument types for all
     // same-module functions; no unsound conversion to i64 is permitted.
@@ -3480,6 +3487,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             arg.setName(param.name);
             if (!param.sum_type.empty())
                 (param.mode == Parameter::Mode::Value ? record_facts.handles : record_facts.handle_pointers).insert(&arg);
+            else if (param.scalar_type == ScalarType::String && param.class_name.empty() && !param.int_array)
+                (param.mode == Parameter::Mode::Value ? record_facts.texts : record_facts.text_pointers).insert(&arg);
             if (!param.class_name.empty()) {
                 storage.emplace(param.name, &arg);
                 for (const auto& [field, field_index] : field_indices.at(param.class_name)) {
@@ -5293,6 +5302,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 builder.SetInsertPoint(body);
                 auto* element = builder.CreateCall(arrayGet, {selected, handle, index});
                 if (!stmt.branch_local->class_name.empty()) record_facts.handles.insert(element);
+                else if (stmt.branch_local->scalar_type == ScalarType::String) record_facts.texts.insert(element);
                 // The element belongs to the iteration, so break/continue end it too.
                 const auto outer_scopes = active_scopes.size();
                 auto scope = scoped_value(*stmt.branch_local, element, selected); active_scopes.push_back(scope);
@@ -7157,7 +7167,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         llvm::FunctionCallee record_end;
         if (string_runtime) {
             auto begin = module.getOrInsertFunction(
-                (console_mask & 2u) ? "ores_string_region_begin_outputs" : "ores_string_region_begin",
+                "ores_string_region_begin_guest",
                 llvm::FunctionType::get(i64, {i64}, false));
             string_end = module.getOrInsertFunction("ores_string_region_end",
                 llvm::FunctionType::get(i64, {}, false));
@@ -7378,7 +7388,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         }
     }
     pending_cleanup_v1::report(module, !wasm32_target && !cortex_m_target);
-    if (native_main && record_runtime) native_record_rounds_v1::release(module, record_facts);
+    if (native_main && (record_runtime || string_runtime)) native_record_rounds_v1::release(module, record_facts);
     // A zero mask starts no writer, so such programs gain no runtime import.
     if (native_main && console_mask) drain_console_before_exits(module);
 

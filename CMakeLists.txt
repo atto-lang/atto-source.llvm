@@ -3443,6 +3443,11 @@ if(BUILD_TESTING)
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_record_rounds.sh"
             "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_record_rounds PROPERTIES TIMEOUT 180)
+    # And any number of strings, printed or not.
+    add_test(NAME native_string_rounds
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_string_rounds.sh"
+            "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
+    set_tests_properties(native_string_rounds PROPERTIES TIMEOUT 180)
     # Explicit v1/v2 Atto callable-body grammar through the production native
     # source parser, LLVM IR generator, Clang guest and negative no-IR checks.
     add_test(NAME native_atto_callable_language_versions
