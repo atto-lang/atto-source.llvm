@@ -236,7 +236,21 @@ class HttpActorUpgrades::Deploy final {
     }
 
   public:
-    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, nullptr, reason, nullptr, drain, nullptr};
+    // By name: an entry that the interface gains later stays NULL, "not offered here".
+    static constexpr AttoDeployTargetV1 operations = [] {
+        AttoDeployTargetV1 target{};
+        target.load = load;
+        target.retire = retire;
+        target.epoch = epoch;
+        target.health = health;
+        target.canary_tick = tick;
+        target.issue = issue;
+        target.submit = submit;
+        target.status = status;
+        target.reason = reason;
+        target.drain = drain;
+        return target;
+    }();
     Deploy(HttpActorUpgrades &owner, HttpActorType &type) : owner_(owner), type_(type) {
         if (atto_deploy_receipts_open_v1(&receipts_) != ATTO_DEPLOY_OK)
             throw std::runtime_error("no random number for the actor control socket");
