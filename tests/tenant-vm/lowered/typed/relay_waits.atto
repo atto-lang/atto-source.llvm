@@ -11,9 +11,8 @@ susp fnc got(String url): String {
     val text = await page.text();
     return to_string(page.status) + "-" + text;
   } catch (http.HttpError e) {
-    if e.kind == http.HttpErrorKind.permission_denied do return "permission_denied"; fi
-    if e.kind == http.HttpErrorKind.invalid_request do return "invalid_request"; fi
-    return "other";
+    val parts = e.message.split(": "); // the last one names the kind of error
+    return parts.get(parts.size - 1);
   }
 }
 define actor Relayer as
