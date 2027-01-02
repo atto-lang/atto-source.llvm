@@ -41,7 +41,8 @@ static void all_operations_refuse(
 }
 
 int main(void) {
-    ores_hot_api_v1 api = {0};
+    ores_hot_api_v1 api;
+    memset(&api, 0, sizeof(api));
     api.struct_size = (uint32_t)sizeof(api);
     api.abi_version = ORES_HOT_LOAD_ABI_VERSION;
 
@@ -74,7 +75,8 @@ int main(void) {
     assert(api.ack_ets_handoff != NULL);
     assert(api.retain != NULL && api.release != NULL && api.retire != NULL);
 
-    ores_hot_capabilities_v1 caps = {0};
+    ores_hot_capabilities_v1 caps;
+    memset(&caps, 0, sizeof(caps));
     assert(api.query_capabilities(NULL, NULL) == ORES_HOT_BAD_HANDLE);
     caps.struct_size = (uint32_t)sizeof(caps) - 1u;
     assert(api.query_capabilities(NULL, &caps) == ORES_HOT_BAD_ABI);
