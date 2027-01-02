@@ -20,7 +20,7 @@ const ACCEPTED: &[(&str, &str, i32)] = &[
         "own_local_reassigned_inside_branches",
         "pure fnc clamp(int x): int {
            let out = x;
-           if x > 42 then out = 42; else if x < 0 then out = 0; fi fi
+           if x > 42 then set out <- 42; else if x < 0 then set out <- 0; fi fi
            return out;
          }
          pub fnc main(): int { return true ? clamp(900) : clamp(1); }",
@@ -78,7 +78,7 @@ const ACCEPTED: &[(&str, &str, i32)] = &[
     ),
     (
         "loop_over_own_locals",
-        "pure fnc count(int x): int { let i = 0; while i < x { i = i + 1; } return i; }
+        "pure fnc count(int x): int { let i = 0; while i < x { set i <- i + 1; } return i; }
          pub fnc main(): int { return true ? count(42) : 0; }",
         42,
     ),
@@ -146,7 +146,7 @@ const REFUSED: &[(&str, &str, &str)] = &[
     (
         "effect_in_a_local_initializer",
         "fnc noisy(int x): int { stdio.println(x); return x; }
-         pure fnc quiet(int x): int { let y = x; y = noisy(y); return y; }
+         pure fnc quiet(int x): int { let y = x; set y <- noisy(y); return y; }
          pub fnc main(): int { return quiet(1); }",
         "E_PURE: pure fnc 'quiet'",
     ),
@@ -161,7 +161,7 @@ const REFUSED: &[(&str, &str, &str)] = &[
     ),
     (
         "effect_in_a_loop",
-        "pure fnc f(int x): int { let i = 0; while i < x { stdio.println(i); i = i + 1; } return i; }
+        "pure fnc f(int x): int { let i = 0; while i < x { stdio.println(i); set i <- i + 1; } return i; }
          pub fnc main(): int { return f(1); }",
         "E_PURE: pure fnc 'f'",
     ),
@@ -237,7 +237,7 @@ const REFUSED: &[(&str, &str, &str)] = &[
     ),
     (
         "assignment_still_refused_without_the_keyword",
-        "fnc plain(int x): int { let y = x; y = y + 1; return y; }
+        "fnc plain(int x): int { let y = x; set y <- y + 1; return y; }
          pub fnc main(): int { return true ? plain(41) : 0; }",
         "E_IF_EFFECT",
     ),

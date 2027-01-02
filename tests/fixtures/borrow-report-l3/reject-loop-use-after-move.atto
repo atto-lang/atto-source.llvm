@@ -11,6 +11,6 @@ pub fnc main(): int {
   let mut C c = new C();
   let mut C d = rt take c;
   let int k = 0;
-  while k < 3 { k = k + look(rt borrow c); }
+  while k < 3 { set k <- k + look(rt borrow c); }
   return d.x;
 }

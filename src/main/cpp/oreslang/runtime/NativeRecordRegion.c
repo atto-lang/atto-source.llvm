@@ -1,3 +1,6 @@
+#if !defined(_GNU_SOURCE) && defined(__linux__)
+#define _GNU_SOURCE /* pthread_getattr_np */
+#endif
 #include "NativeRecordRegion.h"
 #include "NativeRegionHandle.h"
 #include <stddef.h>
@@ -6,6 +9,82 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__) || defined(__linux__)
+#include <pthread.h>
+#endif
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
+#if defined(__APPLE__) || defined(__linux__)
+/* The sanitizers make the frames of the runtime larger. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define STACK_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define STACK_SANITIZED 1
+#endif
+#endif
+#if defined(STACK_SANITIZED)
+#define STACK_RESERVE ((uintptr_t)128 * 1024)
+#else
+#define STACK_RESERVE ((uintptr_t)64 * 1024)
+#endif
+/* Finds the lowest address and the size of the calling thread's stack. */
+static int stack_bounds(uintptr_t* lowest, uintptr_t* bytes) {
+#if defined(__APPLE__)
+    const pthread_t self = pthread_self();
+    *bytes = (uintptr_t)pthread_get_stacksize_np(self);
+    *lowest = (uintptr_t)pthread_get_stackaddr_np(self) - *bytes;
+    return 1;
+#else
+    pthread_attr_t attributes;
+    if (pthread_getattr_np(pthread_self(), &attributes) != 0) return 0;
+    void* address = NULL;
+    size_t size = 0, guard = 0;
+    const int known = pthread_attr_getstack(&attributes, &address, &size) == 0
+        && pthread_attr_getguardsize(&attributes, &guard) == 0;
+    (void)pthread_attr_destroy(&attributes);
+    if (!known) return 0;
+    *lowest = (uintptr_t)address;
+    *bytes = (uintptr_t)size;
+#if !defined(__GLIBC__)
+    /* musl reports how far the first thread's stack has grown so far, not how
+     * far it may grow. */
+    if (syscall(SYS_gettid) == (long)getpid()) {
+        struct rlimit limit;
+        const uintptr_t top = *lowest + *bytes;
+        if (getrlimit(RLIMIT_STACK, &limit) != 0) return 0;
+        if (limit.rlim_cur == RLIM_INFINITY) return 0;
+        *bytes = (uintptr_t)limit.rlim_cur;
+        *lowest = top - *bytes;
+    }
+#endif
+    /* Some versions of glibc count the guard pages as part of the stack. */
+    if (guard >= *bytes) return 0;
+    *lowest += guard;
+    *bytes -= guard;
+    return 1;
+#endif
+}
+uint64_t atto_native_stack_limit_v1(void) {
+    static _Thread_local uint64_t limit;
+    static _Thread_local int known;
+    if (known) return limit;
+    known = 1;
+    uintptr_t lowest = 0, bytes = 0;
+    const uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    if (!stack_bounds(&lowest, &bytes)) return 0;
+    /* Code on a stack of its own is not on the one that the system knows. */
+    if (here < lowest || here - lowest > bytes) return 0;
+    limit = lowest + (bytes / 4 < STACK_RESERVE ? bytes / 4 : STACK_RESERVE);
+    return limit;
+}
+#else
+uint64_t atto_native_stack_limit_v1(void) { return 0; }
+#endif
 
 /* Compact region storage. Records used to be a fixed 152-byte struct (16
  * int64 slots whatever the real field count). They are now packed in a bump

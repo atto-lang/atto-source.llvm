@@ -5,7 +5,7 @@ fnc boxed(int n): int {
     return cell * n;
 }
 define serial actor Fragile as {
-    let total: int = 0;
+    state { let total: int = 0; }
     pub fnc on_message(int amount): int {
         self.handle_state(critical-write |s| -> { s.total = s.total + boxed(amount); });
         return self.handle_state(critical-read |s| -> s.total);

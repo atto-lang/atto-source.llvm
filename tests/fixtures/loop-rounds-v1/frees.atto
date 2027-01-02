@@ -37,7 +37,7 @@ pub fnc main(): int {
   let int total = 0; let int i = 0;
   while i < 150000 do
     val p = new Point(i, 1); val Named named = new Point(1, 2);
-    if named.name() == "p1" { total = total + sum_of(p) - i; }
+    if named.name() == "p1" { set total <- total + sum_of(p) - i; }
     i++;
   done
   stdio.println("total " + to_string(total));

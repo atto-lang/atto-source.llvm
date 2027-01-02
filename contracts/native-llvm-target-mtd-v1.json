@@ -84,34 +84,34 @@
     },
     {
       "path": "tests/actors/pass/188-critical-read-write.atto",
-      "git_blob": "3550660aa86317c4d9c08366e278e2b25ff8c68d",
+      "git_blob": "74619a6330def97a21afabbc5c3cc082307720cb",
       "executions": 20
     }
   ],
   "negative_guest_blobs": [
     {
       "path": "tests/actors/fail/189-target-direct-state-in-receive.atto",
-      "git_blob": "63aa2946aaad15324b70987500891b83f8e9694c",
+      "git_blob": "430706e827dc789ec72f8edf8949b541cc8e95d3",
       "diagnostic": "E_SEALED"
     },
     {
       "path": "tests/actors/fail/190-target-direct-state-in-mtd.atto",
-      "git_blob": "934c03a336000d9f446c322ab724ec5fe8b5fea8",
+      "git_blob": "36c6ed41902f100ffe29b18b73e56120e72de684",
       "diagnostic": "E_SEALED"
     },
     {
       "path": "tests/actors/fail/191-target-critical-read-mutation.atto",
-      "git_blob": "823ca9b9de6ce0647a281548f43194d978e7da33",
+      "git_blob": "7db9f7e21ed60529745d572e9236534f0c42f1ff",
       "diagnostic": "E_READONLY"
     },
     {
       "path": "tests/actors/fail/192-target-critical-state-escape.atto",
-      "git_blob": "345f02958e2ce250531398992f58173e183c9eb2",
+      "git_blob": "bba5c474c0cdb930a3895fd500879856d0bb766d",
       "diagnostic": "E_ESCAPE"
     },
     {
       "path": "tests/actors/fail/193-target-critical-suspension.atto",
-      "git_blob": "6012ef9237241940d2aa301bad6892530d7744f1",
+      "git_blob": "86ce87ba2101ff1bb8eb1dbf6e2738d4aa0b2e25",
       "diagnostic": "E_BORROW"
     },
     {
@@ -126,22 +126,22 @@
     },
     {
       "path": "tests/actors/fail/196-target-immutable-critical-write.atto",
-      "git_blob": "ae14c1de73d52b9438aa92f1406734c6e94cde91",
+      "git_blob": "a5ffcbf7d3718dbc71f3b005bb7176a3c811517b",
       "diagnostic": "E_MUTABILITY"
     },
     {
       "path": "tests/actors/fail/197-target-critical-host-effect.atto",
-      "git_blob": "cfeddf3e4fdc916426744f549fcbd167b964dd03",
+      "git_blob": "00855ee190373e25e3936846e1993f9d7dcb2ab4",
       "diagnostic": "E_UNSUPPORTED_CRITICAL"
     },
     {
       "path": "tests/actors/fail/198-target-nested-critical.atto",
-      "git_blob": "8e923d56656aa71f38cb17cc4399846e51d9b373",
+      "git_blob": "f67a8d41be97684bb63feb8edf289d255e8650f5",
       "diagnostic": "E_BORROW"
     },
     {
       "path": "tests/actors/fail/199-target-read-complex-unsupported.atto",
-      "git_blob": "369216a000b68001e918d74860e66dba243081ed",
+      "git_blob": "bdb90ff8a6cc09dddfafa5f839f37c994a7e83f2",
       "diagnostic": "E_UNSUPPORTED_CRITICAL"
     },
     {

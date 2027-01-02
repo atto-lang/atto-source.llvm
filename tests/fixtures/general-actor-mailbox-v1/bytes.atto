@@ -23,7 +23,7 @@ fnc fill(ActorRef<Texts> texts, String each): int {
   return accepted;
 }
 define serial actor Filler as
-  let ActorRef<Texts> texts;
+  state { let ActorRef<Texts> texts; }
   init(ActorRef<Texts> texts): void using state.write { self.handle_state(critical-write |s| -> { set s.texts <- texts; }); }
   susp receive(ActorMail<int> mail): void using state.read {
     val texts = self.handle_state(critical-read |s| -> s.texts);
