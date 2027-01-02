@@ -615,6 +615,7 @@ struct MailActor {
     bool has_behavior = false;
     int64_t behavior_tag = 0;
     bool configured = false;
+    bool failure_observed = false;
     std::atomic<size_t> restart_limit{mail_restarts};
     std::atomic<uint64_t> restart_window{mail_restart_window_ns};
     uint64_t incarnation = 1;
@@ -1218,7 +1219,7 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     }
     actor.termination_failed = failed;
     if (failed) {
-        context.mail_failed = true;
+        ++context.unobserved_mail_failures;
         mark_worker_panic_locked(actor, 0);
     } else if (mail.forced && actor.under_workers)
         actor.terminal_kind = ORES_NATIVE_CONTROL_CANCELLED;
@@ -1323,7 +1324,7 @@ void mail_start_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
 }
 void mail_count_failure(MailActor &mail) {
     const auto now = now_ns();
-    while (!mail.failures.empty() && now - mail.failures.front() > mail.restart_window.load())
+    while (!mail.failures.empty() && now - mail.failures.front() >= mail.restart_window.load())
         mail.failures.pop_front();
     mail.failures.push_back(now);
 }

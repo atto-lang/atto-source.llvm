@@ -965,7 +965,7 @@ struct OresSourceRootContextV1 {
 #endif
     std::vector<LocalActor *> mail_slots;
     size_t mail_outstanding = 0; // accepted messages and start hooks not settled
-    bool mail_failed = false;
+    size_t unobserved_mail_failures = 0;
     OresNativeWakeTicket drain_waiter{};
     std::map<int64_t, std::unique_ptr<Request>> requests;
     std::map<int64_t, std::unique_ptr<OresSourceTaskContextV1>> tasks;
@@ -3333,7 +3333,7 @@ void retire(OresSourceRootContextV1 &context, bool success) {
         context.retiring = true;
         context.drain_waiter = {};
         mail_main_end_locked(context, success);
-        mail_failed = context.mail_failed;
+        mail_failed = context.unobserved_mail_failures != 0;
         for (auto it = context.actors.rbegin(); it != context.actors.rend(); ++it) {
             auto &actor = it->second;
             if (actor.mail) {
@@ -6671,7 +6671,13 @@ extern "C" int32_t ores_source_mail_observe(int64_t mode, int64_t handle, int64_
             !mail.ended ? 0 : mail.terminal_failure ? 2 : 1;
         if (mode == 3) *out = id;
         if (mode == 4) *out = static_cast<int64_t>(watch->incarnation);
-        if (mode == 5) *out = reason;
+        if (mode == 5) {
+            *out = reason;
+            if (reason == 2 && mail.configured && !mail.failure_observed) {
+                mail.failure_observed = true;
+                --context->unobserved_mail_failures;
+            }
+        }
         if (mode == 6) {
             *out = reason == 0;
             if (*out) watch->detached = true;
