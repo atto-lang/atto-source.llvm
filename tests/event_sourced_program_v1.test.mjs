@@ -1,9 +1,10 @@
 // Atto programs that send commands to their own event-sourced actors, on a real journal.
 //   ATTO_LLVM=path/to/atto-llvm node --test tests/event_sourced_program_v1.test.mjs
+// orescranelift works too, with ATTO_ACTOR_OUTPUT=.o.
 import {after, describe, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
-import {cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -14,7 +15,7 @@ const root = new URL('..', import.meta.url).pathname;
 const compiler = process.env.ATTO_LLVM ?? join(root, 'nominal-compiler/target/debug/atto-llvm');
 // build-native-source-cli.sh takes 1 for the address and undefined-behaviour sanitizers.
 const checks = process.env.ES_SANITIZE ?? '', SANITIZE = {'': '0', 'address,undefined': '1', thread: 'thread'}[checks];
-const dir = mkdtempSync(join(tmpdir(), 'atto-program-'));
+const dir = mkdtempSync(join(realpathSync(tmpdir()), 'atto-program-'));
 const running = new Set();
 let files = 0;
 const fresh = suffix => join(dir, `${++files}${suffix}`);
@@ -27,15 +28,21 @@ function sources(change = {}) {
   return folder;
 }
 const original = file => readFileSync(join(root, 'tests/fixtures/event-sourced-program-v1', file), 'utf8');
-const emit = (folder, file, out) => run(compiler, ['--emit-nominal-llvm-v1', join(folder, file), '-o', out]);
-const refusal = (change, file = 'answers.atto') => emit(sources(change), file, fresh('.ll')).then(() => '', error => error.stderr);
+// The compiler from atto-source.cranelift writes an object to its standard output.
+const objects = process.env.ATTO_ACTOR_OUTPUT === '.o';
+async function emit(folder, file, out) {
+  if (!objects) return run(compiler, ['--emit-nominal-llvm-v1', join(folder, file), '-o', out]);
+  const {stdout} = await run(compiler, ['emit-hosted-nominal-object-v1', join(folder, file)], {encoding: 'buffer', maxBuffer: 1 << 26});
+  writeFileSync(out, stdout);
+}
+const refusal = (change, file = 'answers.atto') => emit(sources(change), file, fresh('.ll')).then(() => '', error => String(error.stderr));
 
 // One after the other: they share the objects of the runtime.
 let queue = Promise.resolve();
 const program = (file, change) => queue = queue.catch(() => {}).then(async () => {
   const [ir, object, out] = [fresh('.ll'), fresh('.o'), fresh('.out')];
-  await emit(sources(change), file, ir);
-  await run('clang', ['-c', '-O1', '-Wno-override-module', ir, '-o', object]);
+  await emit(sources(change), file, objects ? object : ir);
+  if (!objects) await run('clang', ['-c', '-O1', '-Wno-override-module', ir, '-o', object]);
   await run('bash', [join(root, 'scripts/build-native-source-cli.sh'), object, out],
     {env: {ATTO_RUNTIME_OBJECTS: join(dir, 'runtime'), ...process.env, SANITIZE}, maxBuffer: 1 << 26});
   return join(out, 'native-cli');
