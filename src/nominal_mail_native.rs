@@ -267,7 +267,9 @@ impl Lower<'_, '_> {
     /// The layout of what message `ordinal` of an actor is answered with.
     fn mail_answer(&mut self, actor: usize, ordinal: usize) -> Result<Value, String> {
         let answers = self.value_layouts.answers.get(actor);
-        let layout = *answers.and_then(|all| all.get(ordinal)).ok_or("E_MAIL_ANSWER")?;
+        let layout = *answers
+            .and_then(|all| all.get(ordinal))
+            .ok_or("E_MAIL_ANSWER")?;
         Ok(self.builder.ins().symbol_value(I64, layout))
     }
     pub(super) fn mail_operation(&mut self, op: CliOp, args: Vec<Value>) -> Result<Value, String> {
