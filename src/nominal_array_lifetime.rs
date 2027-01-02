@@ -280,6 +280,7 @@ fn makes_no_array(program: &Program, value: &Guest) -> bool {
                 | CliOp::MailStart(_)
                 | CliOp::MailSlotDrop
                 | CliOp::MailRestarted
+                | CliOp::MailOutput(_)
                 | CliOp::MailStateGet(_)
                 | CliOp::MailStateSet(_)
         ),
@@ -324,7 +325,7 @@ fn makes_no_array(program: &Program, value: &Guest) -> bool {
 fn copies_its_values(op: CliOp) -> bool {
     matches!(
         op,
-        CliOp::Nio(NioOp::Sleep)
+        CliOp::Nio(NioOp::Sleep | NioOp::ReadText | NioOp::WriteText)
             | CliOp::Write(..)
             | CliOp::MailSpawn(..)
             | CliOp::MailSend(..)
