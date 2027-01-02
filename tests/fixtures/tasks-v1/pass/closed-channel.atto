@@ -1,0 +1,15 @@
+// flags: --carriers 1
+// flags: --carriers 4
+// order: read: channel is closed | again: channel is closed | write: channel is closed
+// A closed channel gives the same message on every backend, also when the
+// error is thrown again.
+susp fnc pull(Channel<int> ch): int {
+  try { return readch ch; } catch (e) { stdio.println("read: " + e.message); throw! e; }
+}
+pub susp fnc main(): int {
+  val Channel<int> ch = Channel.new<int>(1);
+  ch.close();
+  try { val n = await pull(ch); stdio.println(to_string(n)); } catch (e) { stdio.println("again: " + e.message); }
+  try { writech ch, 1; } catch (e) { stdio.println("write: " + e.message); }
+  return 42;
+}
