@@ -1,0 +1,47 @@
+# TYPE atto_durable_shards gauge
+# HELP atto_durable_shards Shards that this process runs.
+atto_durable_shards{actor="Order"} 8
+# TYPE atto_durable_keys_active gauge
+# HELP atto_durable_keys_active Keys in the memory of this process.
+atto_durable_keys_active{actor="Order"} 3
+# TYPE atto_durable_keys_stopped gauge
+# HELP atto_durable_keys_stopped Keys of this process that stopped and wait for resume.
+atto_durable_keys_stopped{actor="Order"} 2
+# TYPE atto_durable_messages_waiting gauge
+# HELP atto_durable_messages_waiting Messages of all processes that are accepted and have not run.
+atto_durable_messages_waiting{actor="Order"} 6
+# TYPE atto_durable_outputs_waiting gauge
+# HELP atto_durable_outputs_waiting Outputs of all processes that are saved and not delivered.
+atto_durable_outputs_waiting{actor="Order"} 1
+# TYPE atto_durable_removal_failing gauge
+# HELP atto_durable_removal_failing 1 if the last removal of old message IDs failed.
+atto_durable_removal_failing{actor="Order"} 1
+# TYPE atto_durable_messages_run counter
+# HELP atto_durable_messages_run Messages that were run and saved.
+atto_durable_messages_run_total{actor="Order",node="v\"1\\"} 40
+atto_durable_messages_run_total{actor="Order",node="v2"} 7
+# TYPE atto_durable_key_stops counter
+# HELP atto_durable_key_stops Times that a key stopped.
+atto_durable_key_stops_total{actor="Order",node="v\"1\\"} 1
+atto_durable_key_stops_total{actor="Order",node="v2"} 1
+# TYPE atto_durable_keys_converted counter
+# HELP atto_durable_keys_converted Keys whose state was converted from another version.
+atto_durable_keys_converted_total{actor="Order",node="v\"1\\"} 0
+atto_durable_keys_converted_total{actor="Order",node="v2"} 5
+# TYPE atto_durable_saves_failed counter
+# HELP atto_durable_saves_failed Writes to the store that failed.
+atto_durable_saves_failed_total{actor="Order"} 1
+# TYPE atto_durable_save_seconds histogram
+# UNIT atto_durable_save_seconds seconds
+# HELP atto_durable_save_seconds Time of each write to the store.
+atto_durable_save_seconds_bucket{actor="Order",le="0.001"} 0
+atto_durable_save_seconds_bucket{actor="Order",le="0.005"} 2
+atto_durable_save_seconds_bucket{actor="Order",le="0.025"} 3
+atto_durable_save_seconds_bucket{actor="Order",le="0.1"} 3
+atto_durable_save_seconds_bucket{actor="Order",le="0.5"} 3
+atto_durable_save_seconds_bucket{actor="Order",le="2.5"} 4
+atto_durable_save_seconds_bucket{actor="Order",le="10.0"} 4
+atto_durable_save_seconds_bucket{actor="Order",le="+Inf"} 4
+atto_durable_save_seconds_count{actor="Order"} 4
+atto_durable_save_seconds_sum{actor="Order"} 1.500000002
+# EOF

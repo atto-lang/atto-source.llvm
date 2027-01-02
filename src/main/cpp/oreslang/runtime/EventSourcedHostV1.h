@@ -28,6 +28,7 @@ extern "C" {
 
 typedef struct atto_event_sourced_store_v1 atto_event_sourced_store_v1;
 typedef struct atto_event_sourced_actor_v1 atto_event_sourced_actor_v1;
+typedef struct atto_event_sourced_transaction_v1 atto_event_sourced_transaction_v1;
 
 /* Not zero-ended. What a function returns stays valid until the next call for the actor. */
 typedef struct {
@@ -106,6 +107,46 @@ ATTO_EVENT_SOURCED_API void atto_event_sourced_reply_v1(const atto_event_sourced
 ATTO_EVENT_SOURCED_API void atto_event_sourced_state_of_v1(const atto_event_sourced_actor_v1 *, atto_event_sourced_state_v1 *);
 /* Gives the oldest effect to send and forgets it here. 0 if there is none. */
 ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_take_effect_v1(atto_event_sourced_actor_v1 *, atto_event_sourced_effect_v1 *);
+
+/*
+ * One command for each of several actors, stored in one commit. Either all of the actors
+ * change or none does, also after a crash. EventSourcedTransactionV1.hpp explains it.
+ *
+ *     for (more = atto_event_sourced_transaction_commit_v1(transaction, ...); more;
+ *          more = atto_event_sourced_transaction_next_v1(transaction))
+ *         atto_event_sourced_transaction_work_v1(transaction);
+ *     atto_event_sourced_transaction_reply_v1(transaction, &reply);
+ *
+ * Use none of the actors from `commit` until the reply is there. An actor that is used
+ * before stops all of them with OUTCOME_UNKNOWN, and so does freeing the transaction.
+ */
+typedef struct {
+    /* As for one command. Refused if at least one actor said no. Then none has changed. */
+    int32_t status;
+    /* The transaction is stored, now or before. Then atto_event_sourced_reply_v1 gives the
+     * part of each actor. In a refused transaction all of them are refused, and the detail is
+     * empty for an actor that would have said yes. Otherwise the actors have no new reply. */
+    int32_t stored;
+    /* The first actor that said no or has the problem, counted from 0. -1 if it is none of them. */
+    int64_t part;
+    /* Its reason, or a code for what went wrong. Valid until the next call for the transaction. */
+    atto_event_sourced_bytes_v1 detail;
+} atto_event_sourced_transaction_reply_v1_t;
+
+/* The actors are different ones of the same store, at most 64. The first commit says if they
+ * are not. They must outlive the result. Does not block. */
+ATTO_EVENT_SOURCED_API atto_event_sourced_transaction_v1 *atto_event_sourced_transaction_new_v1(
+    atto_event_sourced_actor_v1 *const *actors, int64_t count);
+ATTO_EVENT_SOURCED_API void atto_event_sourced_transaction_free_v1(atto_event_sourced_transaction_v1 *);
+/* Starts it, with one command for each actor. 1 means that there is work, and 0 that the
+ * reply is there. To retry, use the same operation ID, actors and commands, in any order. */
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_transaction_commit_v1(
+    atto_event_sourced_transaction_v1 *, atto_event_sourced_bytes_v1 operation, const atto_event_sourced_bytes_v1 *commands);
+/* Like those for one actor. Only `work` blocks. */
+ATTO_EVENT_SOURCED_API void atto_event_sourced_transaction_work_v1(atto_event_sourced_transaction_v1 *);
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_transaction_next_v1(atto_event_sourced_transaction_v1 *);
+ATTO_EVENT_SOURCED_API void atto_event_sourced_transaction_reply_v1(
+    const atto_event_sourced_transaction_v1 *, atto_event_sourced_transaction_reply_v1_t *);
 
 #ifdef __cplusplus
 }
