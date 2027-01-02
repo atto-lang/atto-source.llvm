@@ -173,12 +173,29 @@
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imported = LinkedUnit {
-@@ -5364,3 +5361,3 @@
+@@ -5269,3 +5266,3 @@
+     fn proxy_data_path_operations_lower_and_keep_their_ownership_rules() {
+-        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
++        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
+         let imports = [LinkedUnit {
+@@ -5314,9 +5311,5 @@
+             "ores_source_http_exchange_tunnel",
++            "@atto_source_http_state_table_v1 = ",
+         ] {
+-            assert!(
+-                object
+-                    .windows(symbol.len())
+-                    .any(|at| at == symbol.as_bytes()),
+-                "{symbol}"
+-            );
++            assert!(object.contains(symbol), "{symbol}");
+         }
+@@ -5364,3 +5357,3 @@
      #[test]
 -    fn checked_state_loan_and_timer_emit_real_native_object() {
 +    fn checked_state_loan_and_timer_emit_llvm_ir() {
          let source = actor_source(
-@@ -5379,4 +5376,5 @@
+@@ -5379,4 +5372,5 @@
          let program = nominal_frontend::parse(&source, &[]).expect("typed actor source");
 -        let object = super::super::emit(&program).expect("native actor object");
 -        assert!(object.len() > 1000);

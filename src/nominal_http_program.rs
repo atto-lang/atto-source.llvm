@@ -5264,7 +5264,7 @@ mod tests {
 
     #[test]
     fn proxy_data_path_operations_lower_and_keep_their_ownership_rules() {
-        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
+        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
         let imports = [LinkedUnit {
             kind: LinkedImportKind::Module,
             exported_name: "http".into(),
@@ -5309,13 +5309,9 @@ mod tests {
             "ores_source_http_exchange_relay",
             "ores_source_http_exchange_relay_response",
             "ores_source_http_exchange_tunnel",
+            "@atto_source_http_state_table_v1 = ",
         ] {
-            assert!(
-                object
-                    .windows(symbol.len())
-                    .any(|at| at == symbol.as_bytes()),
-                "{symbol}"
-            );
+            assert!(object.contains(symbol), "{symbol}");
         }
         for (from, to) in [
             // The runtime consumes the body and the response.
