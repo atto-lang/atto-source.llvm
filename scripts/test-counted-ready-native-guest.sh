@@ -68,4 +68,16 @@ for body in \
   test ! -s "$work/denial"
   grep -F E_COUNTED_READY_PROFILE "$work/err"
 done
+# A variable changes with `set name <- value`; the old forms with `=` are refused.
+batch='const Array[int] values = await select<int>(1) { when readch a: int n -> { return n; } }; return values[0] + more; }'
+printf '%s%s%s\n' "$prefix" 'let int more = 0; set more <- 22; ' "$batch" > "$work/write.atto"
+"$compiler" --counted-ready-v1 "$work/write.atto" > "$work/guest.cpp"
+clang++ -std=c++17 -O1 -pthread -I src/main/cpp "$work/guest.cpp" -o "$work/guest"
+test "$("$work/guest")" = 42
+echo GUEST_PASS arrow-write
+for write in 'more = 22; ' 'set more = 22; '; do
+  printf '%s%s%s%s\n' "$prefix" 'let int more = 0; ' "$write" "$batch" > "$work/write.atto"
+  if "$compiler" --counted-ready-v1 "$work/write.atto" > "$work/denial" 2> "$work/err"; then exit 1; fi
+  grep -F 'E_ASSIGN_NEEDS_ARROW: write `set more <- value`' "$work/err"
+done
 echo LLVM_COUNTED_READY_NATIVE_GUEST_PASS
