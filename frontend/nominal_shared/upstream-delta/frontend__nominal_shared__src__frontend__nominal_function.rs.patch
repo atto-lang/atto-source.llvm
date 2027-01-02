@@ -10,15 +10,3 @@
 -    pub(crate) fn list(&self) -> Vec<(usize, usize)> {
 +    pub fn list(&self) -> Vec<(usize, usize)> {
          self.0.borrow().clone()
-@@ -516,2 +516,3 @@
-             spawns_tasks: false,
-+            gives_task: false,
-             actor: None,
-@@ -863,2 +864,3 @@
-             spawns_tasks: tasks,
-+            gives_task: false,
-             actor: None,
-@@ -1069,2 +1071,3 @@
-         self.uses_files |= inner.uses_files;
-+        self.uses_durable_calls |= inner.uses_durable_calls;
-         self.uses_stdout |= inner.uses_stdout;
