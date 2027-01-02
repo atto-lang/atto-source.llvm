@@ -150,7 +150,9 @@ fn std_task_has_its_own_name() {
         "import path_posix from std.path_posix;\n\
          pub fnc main(): int { return path_posix.separator_code() == 47 ? 42 : 1; }\n",
     );
-    accepts(include_str!("../../tests/fixtures/std-task-v1/main.atto"));
+    accepts(include_str!(
+        "../../tests/fixtures/tasks-v1/pass/library-policy.atto"
+    ));
 }
 
 /// Both names are the same file, so its class stays one type.
@@ -220,7 +222,9 @@ fn unknown_files_and_names_are_refused() {
 
 /// Checks a program without making native code, which cannot get web pages yet.
 fn checks(source: &str) {
-    let file = std::env::temp_dir().join(format!(
+    // The compiler follows no links, and the folder of macOS is behind one.
+    let folder = std::env::temp_dir().canonicalize().expect("temp folder");
+    let file = folder.join(format!(
         "atto-check-{}-{:p}.atto",
         std::process::id(),
         source.as_ptr()
