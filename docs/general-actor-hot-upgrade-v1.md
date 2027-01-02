@@ -13,7 +13,8 @@ A program from one compiler can load an actor image from the other.
   run on the new code, unless it cannot read them (see "Other messages").
 - `init` and `on_start` do not run again. A later restart after a failure
   keeps the stored state, skips `init` and runs `on_start` from the current code.
-- Arrays and column stores in the state stay where they are; nothing is copied.
+- Arrays and column stores in the state stay where they are. A copy is kept until [the
+  new code has proven itself](#until-the-new-code-has-proven-itself).
 - A receive that is suspended finishes on the code it began with. The switch waits
   for it and for its tasks, and so do new messages: old and new code never take turns
   on one actor (atto-spec chapter 27, rule 13). A slow receive can therefore hold up
@@ -23,18 +24,29 @@ A program from one compiler can load an actor image from the other.
 ### How long a message waits
 
 `tests/general_actor_upgrade_pause_v1.mjs` sends messages to a live actor one at a time while it is upgraded again and
-again. This is how much longer the first message of the new code took than an ordinary one, at the median of 300 upgrades on an
-Apple M4 Max that was busy with other work. Programs from atto-source.llvm and atto-source.cranelift use the same runtime.
+again. This is how much longer the first message of the new code took than an ordinary one. Each number is the middle one of
+several runs, and each run takes the median of 300 upgrades. Measured on 2027-01-01 with programs from atto-source.llvm.
 
-| Upgrade | LLVM | Cranelift |
-|---|---|---|
-| New code, same state | 0.05 ms | 0.05 ms |
-| Migration, 4 bytes of text | 0.05 ms | 0.05 ms |
-| Migration that copies 1 MiB of text | 0.08 ms | 0.09 ms |
-| Migration that copies 8 MiB of text | 1.4 to 2 ms | 2.9 ms |
+| Upgrade | Apple M4 Max | Linux, AMD EPYC 9V74 | Linux, Arm Neoverse-N2 |
+|---|---|---|---|
+| New code, same state | 0.06 ms | 0.08 ms | 0.08 ms |
+| Migration, 4 bytes of text | 0.06 ms | 0.25 ms | 0.27 ms |
+| Migration that copies 1 MiB of text | 0.11 ms | 1.1 ms | 0.9 ms |
+| Migration that copies 8 MiB of text | 2.5 ms | 12 ms | 8.4 ms |
 
-An ordinary message took about 0.25 ms, most of it in the pipes between the two programs. A pause that is much shorter
-than that cannot be seen here.
+The Linux machines were GitHub runners with 4 virtual CPUs. The Mac was running other work too. An ordinary message took
+0.2 to 0.35 ms, most of it in the pipes between the two programs. A pause that is much shorter than that cannot be seen here.
+
+Programs from atto-source.cranelift use the same runtime. On the Mac they took as long in an earlier measurement, except for
+8 MiB of text: 2.9 ms instead of 1.4 to 2 ms.
+
+The actor had no suspended receive. If it has one, new messages also wait until that receive ends or the time runs out.
+
+Keeping [the state from before the upgrade](#until-the-new-code-has-proven-itself) is part of the pause, and it takes longer the more text there is.
+In alternating runs on the same Mac with and without it, 8 MiB of text made a migration about 1 to 2 ms longer, and new
+code for the same state 0.1 to 0.3 ms. With 1 MiB or less there was no clear difference. This has not been measured on
+Linux. The script measures upgrades in both directions as one. With a kept state every second one only restores it, which
+is faster. To measure migrations alone, its program has to run with `--actor-trial-receives 0 --actor-trial-ms 0`.
 
 ## What is refused
 
@@ -123,6 +135,56 @@ its old state. The same happens if the suspended receives take longer than
 operator can publish again. A failed actor still uses its old image, so that
 image cannot be unloaded.
 
+## Until the new code has proven itself
+
+The program checks that a block runs, not that it computes the right state. So when
+an actor changes its code, it keeps the state that it had until then, as a copy
+outside its heap. The upgrade is *on trial*, and the actor can go back to exactly
+that state and that code (atto-spec chapter 27, section 3.5).
+
+| What happens during the trial | What the actor gets |
+| --- | --- |
+| It goes back before its state has changed | Its old code and its old state, exactly. No block runs. |
+| It goes back later | Its old code. The present state is carried back by a block or by field names, so the work since the upgrade is not lost. |
+| That fails, after `rollback`, `publish` or `rollout` | It keeps the newer code and shows `failed=GENERATION`. `restore` goes back anyway. |
+| That fails, in a canary with more failures than allowed | Its old code and its old state. What is lost is reported. |
+| The new code fails for the fourth time in ten seconds, or its `on_start` fails | It goes back by itself instead of ending, in the same two steps. |
+| The same, but you have published a third version by then | It takes up that version with its present state, and the trial goes on. If its state cannot migrate to it, the failed code starts once more, and then the actor goes back. |
+
+A line on standard error says that an actor went back because its code failed, or that
+changes of its state are lost by going back:
+
+```text
+actor Store went back to its code and state from before the upgrade, and 7 later changes of its state are lost
+```
+
+A change is a turn that left another state behind: a receive, or its part up to a
+suspension. Messages that were sent in the meantime are not called back.
+
+`actors` shows `kept=IMAGE changes=N` while a state is kept. The trial ends, and the
+state is released, when one of these is true:
+
+- The code has completed `--actor-trial-receives N` receives (100 if not given) since it
+  last failed, and `--actor-trial-ms N` (60000) have passed. An actor without mail stays
+  on trial. With 0 for both, nothing is kept.
+- The operator sends `accept`, or promotes the image with `rollout`. From then on a
+  `rollback` only works if the new version declares a way back.
+- All actors together have used more than 7/8 of `--actor-heaps-total-bytes`.
+- There was no room for the copy in the first place. The upgrade goes on without it.
+
+The last two are reported on standard error. A second upgrade during a trial does not
+replace what is kept: that stays the state of the last code that had proven itself. An
+actor whose changes were carried back also keeps it until the old code has proven itself
+again, because a block can carry a wrong state back as well.
+
+The kept state counts against `--actor-heaps-total-bytes`, and its image stays loaded.
+An actor that goes back by itself loses the mail that its old code cannot read. That
+is reported too. If the old code then fails for good as well, the actor ends.
+
+Arrays are kept like other fields. A wrong state that never makes an actor fail is not
+noticed by the program; only someone who looks at the results can send `rollback` or
+`restore`.
+
 ## When the time runs out
 
 Whoever upgrades chooses what happens then (atto-spec chapter 27, rule 12): for one
@@ -167,11 +229,13 @@ no path or port to connect to, and guest code cannot reach the socket.
 
 | Request | Answer |
 | --- | --- |
-| `actors` | `actor ID NAME image=N generation=N adopted=N previous=N queued=N` for each, then `ok`; `failed=N` and `stopping` follow where they apply |
+| `actors` | `actor ID NAME image=N generation=N adopted=N previous=N queued=N` for each, then `ok`; `failed=N`, `kept=IMAGE changes=N` and `stopping` follow where they apply |
 | `images` | `image ID SHA256 leases=N` for each, then `ok` |
 | `load SHA256 PATH` | `ok image=N` |
 | `publish ACTOR IMAGE GENERATION` | `ok generation=N` |
 | `rollback ACTOR GENERATION` | `ok generation=N` |
+| `restore ACTOR GENERATION CHANGES` | `ok generation=N`: back to the kept code and state, at the cost of at most `CHANGES` changes |
+| `accept ACTOR GENERATION` | `ok`: ends the trial |
 | `unload IMAGE` | `ok` |
 | `rollout STABLE CANDIDATE SHARE SALT GENERATION TYPE` | `ok generation=N` |
 | `rollouts` | `rollout stable=N candidate=N share=N salt=N generation=N TYPE` for each, then `ok` |
@@ -188,8 +252,10 @@ answers are `error CODE NAME`, listed in `AttoSourceActorUpgradeV1.h`.
 The program loads exactly the bytes whose SHA-256 was given. An image is
 trusted native code: the digest proves which image it is, not that it is safe.
 
-An image stays loaded while an actor, a published change or a suspended receive
-uses it, and `unload` answers `BUSY` until then. After a rollback, `rollback`
+An image stays loaded while an actor, a published change, a suspended receive or a
+state from before an upgrade uses it, and `unload` answers `BUSY` until then. After
+`accept` or a promotion, an actor lets go of that state in its next turn, so ask again
+if `unload` is refused directly after it. After a rollback, `rollback`
 is refused until something is published again, so it cannot bring back the
 version that was just rejected.
 
@@ -293,6 +359,21 @@ With `--compiler atto-cranelift` it runs `$ATTO_CRANELIFT`. Either compiler will
 do, also for a program that the other one compiled. `canary` takes the same
 options, and then builds, stages and tries the version in one command.
 
+To see which types a new source changes, compare it with what runs:
+
+```sh
+atto-deploy changed --source v2.atto --compiler atto-llvm
+```
+
+The compiler writes a SHA-256 for the code of each type into programs and images
+(`atto_source_mail_code_v1`). It covers everything that the code can reach, as
+generated and before it is optimized. `inspect` shows it as `stable_code`, and
+`atto-llvm --print-actor-code-v1 v2.atto` prints it for a source. Use the compiler
+that compiled the process, in the same version: another one may generate other
+code, and then the types count as changed. So does a type whose process does not
+tell. With `--from v1.atto` the command compares two sources
+([details](https://github.com/atto-lang/atto-deploy.rs/blob/main/docs/CLI_REFERENCE.md#which-actors-changed)).
+
 Every actor type of the program is one cohort, named like the type. It consists
 of the live actors and of those that are created later. The commands, the
 protocol, who may connect and the rules of the store are in
@@ -374,6 +455,9 @@ The keys are defined in atto-common-source `contracts/v1/hot-deploy`. The
 
 `node tests/general_actor_upgrade_v1.mjs --compiler PATH` builds the programs
 in `tests/fixtures/general-actor-upgrade-v1` and runs every rule above.
+
+`node tests/general_actor_upgrade_trial_v1.mjs --compiler PATH` takes upgrades back in
+every way described under "Until the new code has proven itself".
 
 `node tests/general_actor_upgrade_rules_v1.mjs --compiler PATH --common PATH` compares
 what a waiting actor does with the shared rules `upgrade_wait` and `upgrade_send` of

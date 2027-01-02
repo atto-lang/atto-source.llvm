@@ -17,6 +17,7 @@ typedef struct {
     uint64_t parent_index;
     uint64_t parent_ordinal; // original typed constructor leaf order
     uint64_t direct_children;
+    const AttoIntArrayTextV1* text; // how to read and write an element, or NULL for the number itself
 } IntArraySlot;
 
 struct OresNativeIntArrayRegion {
@@ -481,6 +482,17 @@ void oreslang_int_array_reserve(OresNativeIntArrayRegion* region,
             ORES_NATIVE_ARRAY_OK) fail_closed();
 }
 
+void atto_int_array_hold_text(OresNativeIntArrayRegion* region,
+        OresNativeIntArrayHandle handle, const AttoIntArrayTextV1* text) {
+    IntArraySlot* slot = require_slot(region, handle);
+    if (slot->parent_token || slot->direct_children || slot->length || slot->text || !text) fail_closed();
+    slot->text = text;
+}
+/* What a turn sees of an element. */
+static int64_t shown(const IntArraySlot* slot, int64_t element) {
+    return slot->text ? slot->text->show(slot->text->owner, element) : element;
+}
+
 OresNativeIntArrayStatus oreslang_int_array_try_add(
         OresNativeIntArrayRegion* region,
         OresNativeIntArrayHandle handle, int64_t value) {
@@ -501,6 +513,7 @@ OresNativeIntArrayStatus oreslang_int_array_try_add(
                 region, handle, slot->length + 1);
         if (status != ORES_NATIVE_ARRAY_OK) return status;
     }
+    if (slot->text && !slot->text->keep(slot->text->owner, value, &value)) return ORES_NATIVE_ARRAY_NO_MEMORY;
     slot->values[slot->length] = value;
     ++slot->length;
     ATTO_SCHEDULE_ACCESS(&slot->values[slot->length - 1], ATTO_SCHEDULE_WRITE);
@@ -571,7 +584,8 @@ int oreslang_int_array_try_pop_owned(OresNativeIntArrayRegion* region,
         }
     }
     if (found != expected_children) fail_closed();
-    const int64_t element = parent->values[index];
+    const int64_t cell = parent->values[index];
+    const int64_t element = shown(parent, cell);
     ATTO_SCHEDULE_ACCESS(&parent->values[index], 0);
     ATTO_SCHEDULE_ACCESS(&parent->values[index], ATTO_SCHEDULE_WRITE);
     ATTO_SCHEDULE_ACCESS(&parent->length, ATTO_SCHEDULE_WRITE);
@@ -585,6 +599,7 @@ int oreslang_int_array_try_pop_owned(OresNativeIntArrayRegion* region,
     parent->direct_children -= found;
     erase_bytes(&parent->values[index], sizeof(int64_t));
     --parent->length;
+    if (parent->text) parent->text->lose(parent->text->owner, cell);
     *element_out = element;
     validate_region_accounting(region);
     return 1;
@@ -608,7 +623,7 @@ int64_t oreslang_int_array_get(OresNativeIntArrayRegion* region,
     IntArraySlot* slot = require_slot(region, handle);
     if (index >= slot->length) fail_closed();
     ATTO_SCHEDULE_ACCESS(&slot->values[index], 0);
-    return slot->values[index];
+    return shown(slot, slot->values[index]);
 }
 
 int oreslang_int_array_try_get_copy(OresNativeIntArrayRegion* region,
@@ -623,7 +638,7 @@ int oreslang_int_array_try_get_copy(OresNativeIntArrayRegion* region,
         return 0;
     }
     ATTO_SCHEDULE_ACCESS(&slot->values[(uint64_t)index], 0);
-    *out_value = slot->values[(uint64_t)index];
+    *out_value = shown(slot, slot->values[(uint64_t)index]);
     return 1;
 }
 
@@ -639,6 +654,11 @@ void oreslang_int_array_set(OresNativeIntArrayRegion* region,
                 fail_closed(); /* typed replacement must retire the owned element */
     }
     ATTO_SCHEDULE_ACCESS(&slot->values[index], ATTO_SCHEDULE_WRITE | ATTO_SCHEDULE_CHECKED);
+    if (slot->text) {
+        /* The owner remembers that there was no room, and the turn fails. */
+        if (!slot->text->keep(slot->text->owner, value, &value)) return;
+        slot->text->lose(slot->text->owner, slot->values[index]);
+    }
     slot->values[index] = value;
 }
 
@@ -682,6 +702,8 @@ OresNativeIntArrayStatus oreslang_int_array_try_clear(
     validate_region_accounting(region);
     if (slot->length == 0) return ORES_NATIVE_ARRAY_OK;
     drop_owned_children(region, slot); /* elements that own arrays release them */
+    for (uint64_t i = 0; slot->text && i < slot->length; ++i)
+        slot->text->lose(slot->text->owner, slot->values[i]);
     erase_backing_storage(slot->values, slot->length);
     slot->length = 0;
     return ORES_NATIVE_ARRAY_OK;
@@ -939,7 +961,7 @@ OresNativeIntArrayStatus oreslang_int_array_try_transfer_many(
         if (!destinations[i] || !sources[i] || *destinations[i] ||
                 destinations[i] == sources[i]) fail_closed();
         from[i] = require_slot(source_region, *sources[i]);
-        if (from[i]->parent_token) fail_closed();
+        if (from[i]->parent_token || from[i]->text) fail_closed();
         reserved += from[i]->capacity;
         for (uint64_t j = 0; j < i; ++j)
             if (from[i] == from[j] || destinations[i] == destinations[j] ||

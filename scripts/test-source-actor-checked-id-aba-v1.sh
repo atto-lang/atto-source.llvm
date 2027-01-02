@@ -68,6 +68,10 @@ for opt in 0 2; do
     exit 1
   }
   awk '
+    /^SOURCE_ACTOR_FIRST_CARRIER_READY / {
+      if ($0 != "SOURCE_ACTOR_FIRST_CARRIER_READY main=1 shared=0 private=0 untrusted=0") bad=1
+      carrier++; next
+    }
     /^SOURCE_ACTOR_VM_ROUTING_VERIFIED / {
       if ($0 != "SOURCE_ACTOR_VM_ROUTING_VERIFIED domains=4 main=1 cold_carriers=0 root_slot=63") bad=1
       routing++; next
@@ -81,7 +85,7 @@ for opt in 0 2; do
       group++; next
     }
     { bad=1 }
-    END { exit(routing==128 && stop==128 && group==128 && !bad ? 0 : 1) }
+    END { exit(carrier==128 && routing==128 && stop==128 && group==128 && !bad ? 0 : 1) }
   ' "$work/pos.err" || {
     echo "SOURCE_ACTOR_CHECKED_ID_MISSING_PHYSICAL_EVIDENCE|O$opt" >&2
     cat "$work/pos.err" >&2
@@ -168,17 +172,26 @@ for opt in 0 2; do
       cat "$work/await.out" "$work/await.err" >&2
       exit 1
     }
-  printf '%s\n' 'SOURCE_ACTOR_CHECKED_ID_AWAIT_PASS|actors=16|reused_addresses=15|ready_callbacks=16|done_callbacks=16|physical_joins=16' >"$work/await.expected"
+  printf '%s\n' 'SOURCE_ACTOR_CHECKED_ID_AWAIT_PASS|actors=16|reused_addresses=15|ready_callbacks=16|done_callbacks=16|physical_joins=16' \
+    'SOURCE_ACTOR_BLOCKING_READY_ID_PASS|cancel_windows=2|cancel_observers=4|limit_denials=2|late_denials=2|carrier_denials=1' \
+    >"$work/await.expected"
   cmp -s "$work/await.expected" "$work/await.out" || {
     cat "$work/await.out" >&2; exit 1;
   }
+  # 16 awaited actors and 3 for the blocking wait. One of those 3 is stopped
+  # before its constructor runs.
   awk '
+    /^SOURCE_ACTOR_FIRST_CARRIER_READY / {
+      if ($0 != "SOURCE_ACTOR_FIRST_CARRIER_READY main=1 shared=0 private=0 untrusted=0") bad=1
+      carrier++; next
+    }
     /^SOURCE_ACTOR_VM_ROUTING_VERIFIED / {
       if ($0 != "SOURCE_ACTOR_VM_ROUTING_VERIFIED domains=4 main=1 cold_carriers=0 root_slot=63") bad=1
       routing++; next
     }
     /^SOURCE_ACTOR_SPAWN_STOP_VERIFIED / {
-      if ($0 !~ /constructor_on_worker=1 released=1 /) bad=1
+      if ($0 ~ /constructor_on_worker=0 released=1 ready=0 accepted=0 processed=0 abandoned=0 /) unstarted++
+      else if ($0 !~ /constructor_on_worker=1 released=1 /) bad=1
       joined++; next
     }
     /^SOURCE_ACTOR_GROUP_VERIFIED / {
@@ -194,7 +207,7 @@ for opt in 0 2; do
       done++; next
     }
     { bad=1 }
-    END { exit(routing==16 && joined==16 && group==16 && ready==16 && done==16 && !bad ? 0 : 1) }
+    END { exit(carrier==19 && routing==19 && joined==19 && unstarted==1 && group==19 && ready==16 && done==16 && !bad ? 0 : 1) }
   ' "$work/await.err" || {
     echo "SOURCE_ACTOR_CHECKED_ID_AWAIT_MISSING_CONTROL_RECEIPTS|O$opt" >&2
     cat "$work/await.err" >&2

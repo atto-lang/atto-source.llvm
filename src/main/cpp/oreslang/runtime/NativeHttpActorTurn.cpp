@@ -107,6 +107,7 @@ bool NativeHttpInvocationResources::detach_records() {
 }
 bool NativeHttpInvocationResources::retire() {
     bool success = true;
+    transfer.reset();
     client.reset();
     if (storage) {
         if (retire_storage && retire_storage(storage) != ORES_HTTP_OK) success = false;
@@ -122,6 +123,15 @@ bool NativeHttpInvocationResources::retire() {
 http_client::Progress NativeHttpInvocationResources::advance(NativeHttpFutureKind kind, bool io_failed) {
     using namespace http_client;
     if (client_ready) return client_error ? Progress::failed : Progress::ready;
+    if (kind == NativeHttpFutureKind::client_transfer) {
+        if (!transfer) return Progress::failed;
+        const auto result = io_failed ? transfer->fail(ErrorKind::transport, "HTTP transfer readiness failed") : transfer->step();
+        if (result == Progress::parked) return result;
+        if (result == Progress::failed) client_error = transfer->error();
+        transfer.reset();
+        client_ready = true;
+        return result;
+    }
     if (!client) return Progress::failed;
     if (io_failed) {
         client_error = Error{monotonic_ns() >= client->wait().deadline ? ErrorKind::timeout : ErrorKind::transport,
@@ -147,16 +157,23 @@ http_client::Progress NativeHttpInvocationResources::advance(NativeHttpFutureKin
 }
 bool NativeHttpSuspension::client_waiting() const noexcept {
     return resources && !resources->client_ready &&
-        (source.future_kind == NativeHttpFutureKind::client_request || source.future_kind == NativeHttpFutureKind::client_read);
+        (source.future_kind == NativeHttpFutureKind::client_request || source.future_kind == NativeHttpFutureKind::client_read
+            || source.future_kind == NativeHttpFutureKind::client_transfer);
 }
 http_client::Wait NativeHttpSuspension::client_wait() const noexcept {
-    return client_waiting() ? resources->client->wait() : http_client::Wait{};
+    if (!client_waiting()) return {};
+    return resources->transfer ? resources->transfer->wait() : resources->client->wait();
 }
 http_client::Progress NativeHttpSuspension::advance_client(bool io_failed) {
     return resources->advance(source.future_kind, io_failed);
 }
 bool NativeHttpSuspension::arm_client_pool(OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket) {
-    return client_waiting() && resources->client->arm_reactor_wait(scheduler, ticket);
+    return client_waiting() && (resources->transfer ? resources->transfer->watch(scheduler, ticket)
+        : resources->client->arm_reactor_wait(scheduler, ticket));
+}
+void NativeHttpSuspension::cancel_client() {
+    if (resources && resources->transfer)
+        (void)resources->transfer->fail(http_client::ErrorKind::transport, "HTTP transfer cancelled");
 }
 } // namespace oreslang::runtime
 
@@ -232,7 +249,7 @@ oreslang::runtime::NativeHttpActorResult oreslang::runtime::invoke_native_http_a
     if (!out || (unary && !response) || (pending && *pending) || current_turn || request.method.empty() || request.target.empty() ||
             request.method.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
             request.target.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
-            request.body.size() > (request.metadata ? 1024u * 1024 : static_cast<unsigned>(ORES_SOURCE_ACTOR_STRING_MAX_BYTES)) ||
+            request.body.size() > (request.metadata ? 16u * 1024 * 1024 : static_cast<unsigned>(ORES_SOURCE_ACTOR_STRING_MAX_BYTES)) ||
             !ores_native_actor_scheduler_current_data_mail_sequence(scheduler, token.actor, &sequence))
         return NativeHttpActorResult::rejected;
 
@@ -325,6 +342,8 @@ oreslang::runtime::NativeHttpActorResult oreslang::runtime::resume_native_http_a
         if (pending->wire_final) active.source.response_published = true;
         else active.source.streaming = true;
     }
+    if (pending->request.metadata && pending->request.metadata->downstream.finished)
+        active.source.response_published = true;
     active.headers = std::move(pending->headers);
     active.header_bytes = pending->header_bytes;
     active.locals = pending->locals;
@@ -384,6 +403,8 @@ extern "C" int oreslang_source_actor_frame_http_body_text(std::int64_t* out) noe
     if (!turn || !turn->claimed || !out || turn->body_consumed || turn->response.status || turn->source.response_published || turn->resume_pc) return 0;
     turn->body_consumed = true;
     const auto body = turn->request.body;
+    // Only the runtime may move a larger body. It never becomes a String.
+    if (body.size() > 1024u * 1024) return 0;
     if (!ores_source_actor_string_valid_utf8(body.data(), body.size())) {
         turn->invalid_body_text = true;
         return 0;
@@ -811,10 +832,19 @@ extern "C" int32_t ores_source_http_actor_impl_future_await(int64_t future, int6
             || turn->resume_pc) return ORES_HTTP_AWAIT_DENIED;
     if (turn->source.future_kind == NativeHttpFutureKind::client_request ||
             turn->source.future_kind == NativeHttpFutureKind::client_read ||
+            turn->source.future_kind == NativeHttpFutureKind::client_transfer ||
             turn->source.future_kind == NativeHttpFutureKind::client_close) {
         if (!turn->resources || !turn->can_suspend) return ORES_HTTP_AWAIT_DENIED;
         turn->source.future_awaited = true;
+        // The transport hands the socket over when this receive first parks.
+        if (turn->source.future_kind == NativeHttpFutureKind::client_transfer && !turn->resuming
+                && !turn->resources->client_ready) {
+            turn->resume_pc = resume_pc;
+            return ORES_HTTP_AWAIT_PARKED;
+        }
         const auto result = turn->resources->advance(turn->source.future_kind);
+        if (turn->source.future_kind == NativeHttpFutureKind::client_transfer && turn->request.metadata
+                && turn->request.metadata->downstream.finished) turn->source.response_published = true;
         if (result == oreslang::runtime::http_client::Progress::parked) {
             turn->resume_pc = resume_pc;
             return ORES_HTTP_AWAIT_PARKED;
@@ -844,7 +874,8 @@ extern "C" int32_t ores_source_http_actor_impl_future_take_string(int64_t future
 
 extern "C" int32_t ores_source_http_actor_impl_future_take_void(int64_t future) {
     auto* turn = owned_future(future);
-    if (turn && turn->source.future_awaited && turn->source.future_kind == NativeHttpFutureKind::client_close &&
+    if (turn && turn->source.future_awaited && (turn->source.future_kind == NativeHttpFutureKind::client_close
+                || turn->source.future_kind == NativeHttpFutureKind::client_transfer) &&
             turn->resources && turn->resources->client_ready && !turn->resources->client_error) {
         clear_future(*turn); return ORES_HTTP_OK;
     }
@@ -1132,6 +1163,175 @@ extern "C" int32_t ores_source_http_client_request(int64_t method, int64_t url,
         return ORES_HTTP_DENIED;
     }
 }
+namespace {
+// A forward or transfer that failed before it started throws from its await.
+int client_failure(HttpActorTurn &turn, NativeHttpInvocationResources &r, NativeHttpFutureKind kind, client::Error error,
+                   int64_t *out) {
+    r.client_error = std::move(error);
+    r.client_ready = true;
+    return client_future(turn, kind, out);
+}
+client::Downstream *transfer_target(HttpActorTurn *turn, const int64_t *out) {
+    if (!turn || !out || !exchange_writable(*turn) || turn->source.future || !turn->accepts_response ||
+        !turn->request.metadata || turn->request.metadata->downstream.fd < 0)
+        return nullptr;
+    auto *r = invocation_resources(turn);
+    if (!r || r->transfer)
+        return nullptr;
+    r->client_ready = false;
+    r->client_error.reset();
+    return &turn->request.metadata->downstream;
+}
+std::string response_head(const HttpActorTurn &turn, int status, bool close) {
+    std::string head;
+    head.reserve(512 + turn.header_bytes);
+    head += "HTTP/1.1 " + std::to_string(status) + " Response\r\nConnection: ";
+    head += close ? "close\r\n" : "keep-alive\r\n";
+    return head;
+}
+void append_fields(std::string &head, const NativeHttpResponseHeaders &fields, std::string_view except = {}) {
+    for (const auto &[name, value] : fields)
+        if (name != except)
+            head.append(name).append(": ").append(value).append("\r\n");
+}
+} // namespace
+extern "C" int32_t ores_source_http_client_forward(int64_t exchange, int64_t method, int64_t url,
+                                                   const OresSourceHttpHeaderPairV1 *headers, uint64_t count,
+                                                   int64_t max_body, int64_t *out) {
+    using client::ErrorKind;
+    constexpr auto kind = NativeHttpFutureKind::client_request;
+    auto *turn = owned_exchange(exchange);
+    auto *r = invocation_resources(turn);
+    std::string_view m, u;
+    if (!r || !out || turn->source.future || turn->source.response_published || (!headers && count) || count > 128 ||
+        !turn->request.metadata || !string_view_of(method, m) || !string_view_of(url, u))
+        return ORES_HTTP_DENIED;
+    try {
+        client::Headers changes;
+        for (uint64_t i = 0; i < count; ++i) {
+            std::string_view n, v;
+            if (!string_view_of(headers[i].name, n) || !string_view_of(headers[i].value, v))
+                return ORES_HTTP_DENIED;
+            changes.emplace_back(n, v);
+        }
+        r->client_ready = false;
+        r->client_error.reset();
+        r->client_bytes.clear();
+        if (r->client && !r->response_closed)
+            return client_failure(*turn, *r, kind, {ErrorKind::resource, "HTTP invocation already owns a response"}, out);
+        r->transfer.reset();
+        r->client.reset();
+        r->response_handle = r->body_handle = 0;
+        r->response_closed = r->body_closed = false;
+        const auto &metadata = *turn->request.metadata;
+        if (!metadata.client_pool)
+            return client_failure(*turn, *r, kind, {ErrorKind::permission, "HTTP client authority unavailable"}, out);
+        client::Upload upload;
+        for (const auto &[name, value] : metadata.headers) {
+            (void)value;
+            if (name == "content-length") upload.framing = client::Upload::Framing::length;
+            else if (name == "transfer-encoding") upload.framing = client::Upload::Framing::chunked;
+        }
+        upload.body = turn->request.body;
+        if (max_body < 0 || upload.body.size() > static_cast<uint64_t>(max_body))
+            return client_failure(*turn, *r, kind, {ErrorKind::resource, "HTTP request body exceeds the forward limit"}, out);
+        if (upload.framing != client::Upload::Framing::none) {
+            if (turn->body_consumed || turn->source.body_cursor)
+                return client_failure(*turn, *r, kind, {ErrorKind::consumed, "HTTP request body already consumed"}, out);
+            turn->body_consumed = true;
+        }
+        r->client = std::make_unique<client::Exchange>(*metadata.client_pool);
+        if (!r->client->forward(m, u, metadata.headers, changes, upload))
+            return client_failure(*turn, *r, kind, r->client->error(), out);
+        return client_future(*turn, kind, out);
+    } catch (const std::bad_alloc &) {
+        return ORES_HTTP_DENIED;
+    }
+}
+extern "C" int32_t ores_source_http_exchange_relay(int64_t exchange, int64_t status, int64_t content_type, int64_t body,
+                                                   int64_t max_bytes, int64_t *out) {
+    using client::ErrorKind;
+    constexpr auto kind = NativeHttpFutureKind::client_transfer;
+    auto *turn = owned_exchange(exchange);
+    auto *target = transfer_target(turn, out);
+    auto *r = owned_client_body(turn, body, true);
+    std::string_view type;
+    if (!target || !r || !r->client || !string_view_of(content_type, type))
+        return ORES_HTTP_DENIED;
+    try {
+        const bool consumed = r->body_closed || r->response_closed;
+        r->body_closed = r->response_closed = true;
+        if (consumed)
+            return client_failure(*turn, *r, kind, {ErrorKind::consumed, "HTTP body closed"}, out);
+        if (status < 200 || status > 599 || type.empty() || type.size() > 4096 || !valid_header_value(type) ||
+            max_bytes < 0 || static_cast<uint64_t>(max_bytes) > client::max_relay_body) {
+            (void)r->client->close();
+            return client_failure(*turn, *r, kind, {ErrorKind::resource, "invalid HTTP relay status, media or limit"}, out);
+        }
+        auto head = response_head(*turn, static_cast<int>(status), target->close);
+        head.append("Content-Type: ").append(type).append("\r\n");
+        append_fields(head, turn->headers, "content-type");
+        r->transfer = std::make_unique<client::Relay>(*target, *r->client, static_cast<int>(status), std::move(head),
+                                                      static_cast<uint64_t>(max_bytes));
+        return client_future(*turn, kind, out);
+    } catch (const std::bad_alloc &) {
+        return ORES_HTTP_DENIED;
+    }
+}
+extern "C" int32_t ores_source_http_exchange_relay_response(int64_t exchange, int64_t response, int64_t max_bytes,
+                                                            int64_t *out) {
+    using client::ErrorKind;
+    constexpr auto kind = NativeHttpFutureKind::client_transfer;
+    auto *turn = owned_exchange(exchange);
+    auto *target = transfer_target(turn, out);
+    auto *r = owned_client_response(turn, response, true);
+    if (!target || !r || !r->client)
+        return ORES_HTTP_DENIED;
+    try {
+        const bool consumed = r->response_closed || r->body_closed || r->body_handle;
+        r->body_closed = r->response_closed = true;
+        if (consumed || max_bytes < 0 || static_cast<uint64_t>(max_bytes) > client::max_relay_body) {
+            (void)r->client->close();
+            return client_failure(*turn, *r, kind,
+                                  consumed ? client::Error{ErrorKind::consumed, "HTTP response body already consumed"}
+                                           : client::Error{ErrorKind::resource, "invalid HTTP relay limit"},
+                                  out);
+        }
+        const int status = r->client->status();
+        auto head = response_head(*turn, status, target->close);
+        client::append_end_to_end(head, r->client->headers(), turn->headers);
+        append_fields(head, turn->headers);
+        r->transfer = std::make_unique<client::Relay>(*target, *r->client, status, std::move(head),
+                                                      static_cast<uint64_t>(max_bytes));
+        return client_future(*turn, kind, out);
+    } catch (const std::bad_alloc &) {
+        return ORES_HTTP_DENIED;
+    }
+}
+extern "C" int32_t ores_source_http_exchange_tunnel(int64_t exchange, int64_t authority, int64_t idle_ms, int64_t *out) {
+    using client::ErrorKind;
+    constexpr auto kind = NativeHttpFutureKind::client_transfer;
+    auto *turn = owned_exchange(exchange);
+    auto *target = transfer_target(turn, out);
+    std::string_view text;
+    if (!target || !string_view_of(authority, text))
+        return ORES_HTTP_DENIED;
+    try {
+        auto &r = *turn->resources;
+        if (!target->connect)
+            return client_failure(*turn, r, kind, {ErrorKind::transport, "HTTP tunnel requires a CONNECT request"}, out);
+        if (idle_ms <= 0 || idle_ms > 86400000)
+            return client_failure(*turn, r, kind, {ErrorKind::resource, "invalid HTTP tunnel idle time"}, out);
+        auto endpoint = client::numeric_endpoint(text);
+        auto *pool = turn->request.metadata->client_pool;
+        if (!endpoint || !pool || !pool->authorized(*endpoint))
+            return client_failure(*turn, r, kind, {ErrorKind::permission, "HTTP connect origin denied"}, out);
+        r.transfer = std::make_unique<client::Tunnel>(*target, *pool, std::move(*endpoint), static_cast<uint64_t>(idle_ms));
+        return client_future(*turn, kind, out);
+    } catch (const std::bad_alloc &) {
+        return ORES_HTTP_DENIED;
+    }
+}
 extern "C" int32_t ores_source_http_future_result_status(int64_t future) {
     auto *turn = owned_future(future);
     if (!turn || !turn->source.future_awaited)
@@ -1140,6 +1340,7 @@ extern "C" int32_t ores_source_http_future_result_status(int64_t future) {
     case NativeHttpFutureKind::client_request:
     case NativeHttpFutureKind::client_read:
     case NativeHttpFutureKind::client_close:
+    case NativeHttpFutureKind::client_transfer:
         if (!turn->resources || !turn->resources->client_ready)
             return ORES_HTTP_AWAIT_DENIED;
         return turn->resources->client_error ? ORES_HTTP_AWAIT_THROW : ORES_HTTP_AWAIT_READY;

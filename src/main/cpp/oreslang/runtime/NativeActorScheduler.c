@@ -170,6 +170,7 @@ typedef struct {
     RetainedDataCredit* retained; /* preallocated DATA receipts */
     size_t retained_live;
     size_t receive_limit;
+    int drain_receives; /* starts no DATA while a receive is retained */
     unsigned retained_in_callback; /* active DATA already counted in retained_live */
     size_t cleanup_reserved;
     unsigned cleanup_ready, cleanup_running, cleanup_failed;
@@ -337,6 +338,9 @@ struct OresNativeActorScheduler {
     int32_t io_free;
     int32_t* io_next;
     int* io_fd;
+    /* Bit per descriptor with a live watch. Grows with the largest one. */
+    uint64_t* io_watched;
+    size_t io_watched_words;
     uint32_t* io_generation;
     uint32_t* io_events;          /* requested ORES_NATIVE_IO_* interest */
     uint32_t* io_owner_slot;      /* producer actor slot */
@@ -527,6 +531,10 @@ static int lane_has_work(const ActorLane* lane) {
         || lane->has_control || lane->wake_ready
         || lane->failure_head != RQ_NIL || lane->cleanup_ready;
 }
+static int lane_may_start_data(const ActorLane* lane) {
+    return lane->queued != 0 && (lane->drain_receives ? lane->retained_live == 0
+        : lane->retained_live < lane->receive_limit);
+}
 static int lane_wants_class(const ActorLane* lane, int k) {
     if (lane->active) return 0;
     return k == TURN_CONTROL ? (lane->has_control != 0 || lane->failure_head != RQ_NIL)
@@ -534,7 +542,7 @@ static int lane_wants_class(const ActorLane* lane, int k) {
          : k == TURN_TASK ? lane->task_queued != 0
          : k == TURN_COOPERATE ? lane->cooperate_handle != 0
          : k == TURN_CLEANUP ? lane->cleanup_ready != 0
-         : lane->queued != 0 && lane->retained_live < lane->receive_limit;
+         : lane_may_start_data(lane);
 }
 static int sharded_ready_class(const OresNativeActorScheduler* s, int k) {
     return s->queue_policy == ORES_NATIVE_QUEUE_WORK_STEALING
@@ -755,8 +763,7 @@ static int find_ready(OresNativeActorScheduler* s, size_t* actor, int* kind,
     if (s->queue_policy == ORES_NATIVE_QUEUE_AUTO
             && recent_actor < s->actor_count && consecutive < 2
             && !s->actors[recent_actor].active
-            && s->actors[recent_actor].queued
-            && s->actors[recent_actor].retained_live < s->actors[recent_actor].receive_limit) {
+            && lane_may_start_data(&s->actors[recent_actor])) {
         *actor = recent_actor; *kind = TURN_DATA;
         return 1;
     }
@@ -1935,6 +1942,7 @@ static OresNativeActorRef spawn_locked(OresNativeActorScheduler* s, size_t i, si
 #endif
     a->spawned = 1;
     a->receive_limit = receive_limit;
+    a->drain_receives = 0;
     /* A fresh incarnation must not inherit an older actor's cache hint. */
     a->last_carrier1 = 0;
     a->generation = a->authority.generation;
@@ -3332,6 +3340,21 @@ static void io_drain_wake(OresNativeActorScheduler* s) {
 #endif
 }
 
+static int io_is_watched_locked(const OresNativeActorScheduler* s, int fd) {
+    const size_t word = (size_t)fd / 64;
+    return word < s->io_watched_words && (s->io_watched[word] >> ((unsigned)fd % 64) & 1);
+}
+static int io_reserve_watched_locked(OresNativeActorScheduler* s, int fd) {
+    const size_t need = (size_t)fd / 64 + 1;
+    if (need <= s->io_watched_words) return 1;
+    const size_t words = need > 2 * s->io_watched_words ? need : 2 * s->io_watched_words;
+    uint64_t* grown = (uint64_t*)realloc(s->io_watched, words * sizeof *grown);
+    if (!grown) return 0;
+    memset(grown + s->io_watched_words, 0, (words - s->io_watched_words) * sizeof *grown);
+    s->io_watched = grown;
+    s->io_watched_words = words;
+    return 1;
+}
 /* Free a watch slot. fired: the kernel delivered this one-shot wait, so it is
  * off already. Only a kqueue wait for both directions can have a filter left. */
 static void io_free_watch_locked(OresNativeActorScheduler* s, uint32_t watch1, int fired) {
@@ -3341,6 +3364,7 @@ static void io_free_watch_locked(OresNativeActorScheduler* s, uint32_t watch1, i
     fired = fired && (s->io_events[i] & (s->io_events[i] - 1)) == 0;
 #endif
     if (!fired) io_deregister(s, s->io_fd[i], s->io_events[i]);
+    s->io_watched[(size_t)s->io_fd[i] / 64] &= ~(UINT64_C(1) << ((unsigned)s->io_fd[i] % 64));
     s->io_fd[i] = -1;
     if (++s->io_generation[i] == 0) s->io_generation[i] = 1;
     s->io_next[i] = s->io_free;
@@ -3494,13 +3518,13 @@ static int arm_io_request(OresNativeActorScheduler* s, OresNativeWakeTicket tick
     }
     /* One watch per descriptor: kqueue would silently merge a second filter
      * registration, so reject duplicates on every platform. */
-    for (uint32_t i = 0; ok && i < s->io_capacity; ++i)
-        if (s->io_fd[i] == fd) ok = 0;
+    if (ok && (io_is_watched_locked(s, fd) || !io_reserve_watched_locked(s, fd))) ok = 0;
     if (ok) {
         const uint32_t i = (uint32_t)s->io_free;
         if (io_register(s, fd, events, io_token(s, i))) {
             s->io_free = s->io_next[i];
             s->io_fd[i] = fd;
+            s->io_watched[(size_t)fd / 64] |= UINT64_C(1) << ((unsigned)fd % 64);
             s->io_events[i] = events;
             s->io_owner_slot[i] = (uint32_t)ticket.producer.actor_slot;
             s->io_owner_credit[i] = (uint32_t)ticket.slot;
@@ -3548,6 +3572,12 @@ int ores_native_actor_scheduler_arm_wake_io_timeout(
         OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events,
         uint64_t delay_ns) {
     return arm_io_request(s, ticket, fd, events, 0, 1, delay_ns);
+}
+
+int ores_native_actor_scheduler_arm_wake_io_observe_timeout(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events,
+        uint64_t delay_ns) {
+    return arm_io_request(s, ticket, fd, events, 1, 1, delay_ns);
 }
 
 int ores_native_actor_scheduler_cancel_wake_io(
@@ -4492,6 +4522,25 @@ size_t ores_native_actor_scheduler_retained_data_count(
     unlock(s);
     return count;
 }
+size_t ores_native_actor_scheduler_data_load(
+        OresNativeActorScheduler* s, OresNativeActorRef actor) {
+    if (!s) return 0;
+    lock(s);
+    size_t count = matching(s, actor) ? actor_data_occupancy(&s->actors[actor.actor_slot]) : 0;
+    unlock(s);
+    return count;
+}
+int ores_native_actor_scheduler_drain_receives(
+        OresNativeActorScheduler* s, int drain) {
+    if (!s || !ores_native_actor_scheduler_is_current_actor(s, executing_actor)) return 0;
+    const OresNativeActorRef actor = executing_actor;
+    lock(s);
+    const int ok = matching(s, actor) && s->actors[actor.actor_slot].active;
+    /* The lane is active, so its readiness is derived again when it ends. */
+    if (ok) s->actors[actor.actor_slot].drain_receives = drain != 0;
+    unlock(s);
+    return ok;
+}
 /* Original user DATA-mail sequence is available only while the authenticated
  * actor callback is RUNNING on this scheduler's physical carrier. It is not
  * available to CONTROL, WAKE, detached Tasks or external Future producers.
@@ -4580,7 +4629,7 @@ int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* s) {
     if (s->io_enabled) {
         close(s->io_poll_fd);
         if (s->io_wake_fd >= 0) close(s->io_wake_fd);
-        free(s->io_next); free(s->io_fd); free(s->io_generation);
+        free(s->io_next); free(s->io_fd); free(s->io_watched); free(s->io_generation);
         free(s->io_events); free(s->io_owner_slot); free(s->io_owner_credit);
     }
     free(s->channel_storage);

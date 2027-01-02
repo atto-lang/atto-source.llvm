@@ -1,11 +1,18 @@
 name: Native CMake integration recovery
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  pull_request:
-    paths: ['CMakeLists.txt','src/main/cpp/**','tests/**','.github/workflows/native-cmake-integration-recovery.yml']
   push:
-    branches: [main]
-    paths: ['CMakeLists.txt','src/main/cpp/**','tests/**','.github/workflows/native-cmake-integration-recovery.yml']
+    branches:
+      - main
+    paths:
+      - .github/workflows/native-cmake-integration-recovery.yml
+  pull_request:
+    paths:
+      - .github/workflows/native-cmake-integration-recovery.yml
+  schedule:
+    - cron: 9 2 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

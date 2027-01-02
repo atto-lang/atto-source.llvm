@@ -88,6 +88,9 @@ typedef struct AttoDeployTargetV1 {
     const char* member_kind;
     /* NULL: the members have no such drain. */
     void (*drain)(void* target, AttoDeployDrainReportV1* out);
+    /* The digest that the compiler gave the code of this actor type in the stable
+     * version, or in the candidate. NULL: not known. The entry itself may be NULL. */
+    const uint8_t* (*code)(void* target, int candidate);
 } AttoDeployTargetV1;
 
 /* Like add_cohort_v1. An actor type may also contain dots here. The target must
@@ -95,6 +98,10 @@ typedef struct AttoDeployTargetV1 {
 AttoDeployStatusV1 atto_deploy_control_add_target_v1(
     AttoDeployControlV1* control, const char* name, const char* actor_type,
     const AttoDeployTargetV1* operations, void* target);
+
+/* The digest that the compiler gave the code outside the actors. `inspect` then
+ * shows it as `main_code`. */
+void atto_deploy_control_main_code_v1(AttoDeployControlV1* control, const uint8_t sha256[32]);
 
 /* What "healthy" means for this cohort during an automatic canary, beyond
  * messages that fail: see AttoCanaryPolicyV1.healthy. It must be quick and must

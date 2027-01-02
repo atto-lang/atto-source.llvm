@@ -308,3 +308,92 @@ fn impossible_and_unowned_fields_are_refused() {
         "E_",
     );
 }
+
+#[test]
+fn a_class_field_can_start_as_a_variant() {
+    // With and without a constructor, and a fresh value for every object.
+    accept(
+        "define class Hold as pub let Tree<int> tree = Tree.Leaf; pub let int n = 0; \
+           pub add(int key): void { set self.n <- self.n + 1; set self.tree <- insert(Tree.Leaf, key); } end",
+        "val a = new Hold(); val b = new Hold(); a.add(3); a.add(4); \
+         return total(a.tree) * 100 + total(b.tree) * 10 + a.n;",
+        402,
+    );
+    accept(
+        "define class Hold as pub let Shape shape = Shape.Empty; pub let Poll<int> poll = Poll<int>.Ready { value: 7 }; \
+           pub let Option<Json> json = None; pub let int n; \
+           pub constructor(int n) { self.n = n; } end",
+        "val h = new Hold(3); val p = h.poll; \
+         return area(h.shape) * 100 + h.n * 10 + (match p over on Ready { value } -> value, on Pending -> 0 end);",
+        37,
+    );
+    // A field of the variant may be a variant, a negative number or `None`.
+    accept(
+        "define enum Color as Red, Green end \
+         define enum Pair<A, B> { Both { left: A, right: B } } \
+         define class Hold as pub let Pair<Poll<Color>, int> pair = Pair.Both { left: Poll.Ready { value: Color.Green }, right: -5 }; \
+           pub let Chain chain = Chain.End; pub let double d = 1.5; end",
+        "val h = new Hold(); return match h.pair over on Both { left, right } -> \
+           (match left over on Ready { value } -> value == Color.Green ? 9 : 1, on Pending -> 2 end) + right end;",
+        4,
+    );
+    // A parameter with the name of the enum does not hide it from the default.
+    accept(
+        "define class Hold as pub let Tree<int> tree = Tree.Leaf; pub let int n; pub constructor(int Tree) { self.n = Tree; } end",
+        "val h = new Hold(8); return h.n + total(h.tree);",
+        8,
+    );
+}
+
+#[test]
+fn a_default_variant_has_the_type_of_its_field() {
+    let hold =
+        |ty: &str, init: &str| format!("define class Hold as pub let {ty} field = {init}; end");
+    for (ty, init, message) in [
+        (
+            "Tree<int>",
+            "Shape.Empty",
+            "field initializer type mismatch",
+        ),
+        (
+            "Tree<int>",
+            "Tree<bool>.Leaf",
+            "field initializer type mismatch",
+        ),
+        ("Tree<int>", "Tree.Nothing", "unknown enum variant Nothing"),
+        ("Poll<int>", "Poll.Ready", "field count"),
+        (
+            "Poll<int>",
+            "Poll.Ready { value: true }",
+            "a field of a default variant is",
+        ),
+        (
+            "Shape",
+            "Shape.One { box: new Box(1) }",
+            "a field of a default variant is",
+        ),
+        (
+            "Poll<int>",
+            "Poll.Ready { other: 1 }",
+            "enum variant Ready field",
+        ),
+        ("Tree<int>", "7", "unsupported field initializer"),
+    ] {
+        refuse(&hold(ty, init), "val h = new Hold(); return 0;", message);
+    }
+}
+
+#[test]
+fn a_fresh_variant_without_type_arguments_is_owned() {
+    accept(
+        "",
+        "val t = insert(insert(Tree.Leaf, 3), 4); val u = insert(Tree<int>.Leaf, 5); return total(t) * 10 + total(u);",
+        75,
+    );
+    // A local with the name of the enum is an object, and its field is a loan.
+    refuse(
+        "define class Hold as pub let Tree<int> Leaf = Tree.Leaf; end",
+        "val Tree = new Hold(); val t = insert(Tree.Leaf, 3); return 0;",
+        "cannot consume a borrowed value",
+    );
+}

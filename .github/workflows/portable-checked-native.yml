@@ -1,14 +1,15 @@
 name: Portable checked scalar native qualification
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'src/qualified_provider.rs'
-      - 'src/**'
-      - 'verification/foreign-source/portable-checked-scalar-v1.tsv'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/portable-checked-native.yml'
+      - src/qualified_provider.rs
+      - verification/foreign-source/portable-checked-scalar-v1.tsv
+      - .github/workflows/portable-checked-native.yml
+  schedule:
+    - cron: 24 3 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

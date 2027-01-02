@@ -1,9 +1,22 @@
 name: Functional tuple guest regression
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches:
+      - main
+    paths:
+      - .github/workflows/functional-tuple-guest-regression.yml
+      - tests/fixtures/net-native-tuple-corpus-v1.json
+      - tests/native_functional_tuple_shared.py
+  pull_request:
+    paths:
+      - .github/workflows/functional-tuple-guest-regression.yml
+      - tests/fixtures/net-native-tuple-corpus-v1.json
+      - tests/native_functional_tuple_shared.py
+  schedule:
+    - cron: 39 1 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

@@ -256,7 +256,10 @@ The reply starts with `atto-deploy-control/1`, the numeric status and its name
 
 `inspect` shows the version that runs now as `stable`, and the one the next
 process would run as `after_restart`. Both are a digest or `host`, the built-in
-version. `unconfirmed_starts` appears when starts have been counted. The reply to
+version. `stable_code` and `candidate_code` are what the compiler says that the
+code of this actor type is, and `main_code` the same for the code outside the
+actors. They are left out when the process does not know them, as for cohorts of
+source actors and tenants. `unconfirmed_starts` appears when starts have been counted. The reply to
 `promote` has the same lines. After a canary has started, `canary`,
 `canary_step`, `canary_samples` (in this step) and `canary_failures` follow. A held canary
 also has `canary_waiting`: 1 when its step has passed and can be released. Another
@@ -332,6 +335,10 @@ Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
 
 `tests/atto_deploy_general_actors_v1.mjs` covers general actors with the same
 `atto-deploy` binary.
+
+`tests/atto_deploy_release_v1.mjs` covers `atto-deploy release`: a new version of a program whose actor types talk to each
+other, in processes under load. It needs a compiler that prints who sends what, which is only Cranelift's so far
+(`--emit emit-hosted-nominal-object-v1`).
 
 `tests/tenant-vm/deploy_test.cpp` covers tenants.
 

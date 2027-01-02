@@ -1,6 +1,7 @@
 #pragma once
 #include "oreslang/runtime/NativeHttpExchange.hpp"
 #include "oreslang/runtime/NativeHttpClientV1.hpp"
+#include "oreslang/runtime/NativeHttpProxyV1.hpp"
 #include "oreslang/runtime/NativeSourceHttpClientV1.h"
 #include "oreslang/runtime/NativeRecordRegion.h"
 #include "oreslang/runtime/SourceActorStringIngress.h"
@@ -35,6 +36,7 @@ struct NativeHttpRequestMetadata {
     std::uint64_t mailbox_admitted_ns = 0;
     bool measure_timing = false, timing_measured = false;
     http_client::Pool* client_pool = nullptr;
+    http_client::Downstream downstream;
 };
 
 struct NativeHttpRequestView {
@@ -46,7 +48,9 @@ struct NativeHttpRequestView {
 
 enum class NativeHttpActorResult { rejected, invalid_body_text, completed, suspended, response_suspended };
 
-enum class NativeHttpFutureKind { none, body_text, body_bytes, response, stream, client_request, client_read, client_close };
+enum class NativeHttpFutureKind { none, body_text, body_bytes, response, stream, client_request, client_read, client_close,
+    // The runtime writes the whole response: relay, relay_response or tunnel.
+    client_transfer };
 
 // These opaque capability tokens are retained only by one authenticated
 // invocation. They cannot be borrowed from another actor's exchange.
@@ -65,6 +69,8 @@ struct NativeHttpInvocationResources {
     std::int64_t response_handle = 0, body_handle = 0;
     bool response_closed = false, body_closed = false, client_ready = false;
     std::optional<http_client::Error> client_error;
+    // Declared after `client`, which a relay reads from.
+    std::unique_ptr<http_client::Transfer> transfer;
     std::vector<std::uint8_t> client_bytes, byte_staging;
     std::size_t read_limit = 0;
     void* storage = nullptr;
@@ -103,6 +109,9 @@ struct NativeHttpSuspension {
     http_client::Wait client_wait() const noexcept;
     http_client::Progress advance_client(bool io_failed = false);
     bool arm_client_pool(OresNativeActorScheduler*, OresNativeWakeTicket);
+    // Ends a parked client operation that will not be resumed. A response that
+    // is already partly on the wire is cut off, never completed.
+    void cancel_client();
     NativeHttpSuspension() = default;
     NativeHttpSuspension(const NativeHttpSuspension&) = delete;
     NativeHttpSuspension& operator=(const NativeHttpSuspension&) = delete;

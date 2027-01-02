@@ -9,7 +9,8 @@ last committed turn.
 1. The host loads the new version as it loaded the first one, with the same digest check.
 2. The tenant is held: no new turn of it starts. Messages are still accepted and wait. Other tenants are not affected.
 3. The caller waits for the turns in progress, up to the time it gave. If that is not enough, the status is `Busy`.
-4. If the messages changed, [old mail](#old-mail) is handled first, in the time that is left.
+4. [Receives that wait](#receives-that-wait) for an answer end first, and if the messages changed, [old mail](#old-mail) is
+   handled. Both use the time that is left.
 5. The new code must fit (see below). If it keeps other fields, each state is [rewritten](#a-state-that-changes) on a copy.
    All new memory is reserved. Until here nothing has changed.
 6. All actors switch together, so no actor runs old code once another one runs new code.
@@ -45,6 +46,19 @@ the actor.
 The host compares only the first bytes of a message with those in the contract: the digests of its type and of its shape. It
 never decodes a tenant's data.
 
+## Receives that wait
+
+A receive can wait for an answer from a service of the host, for example when it reads a file. It ends on the code that it
+began on (chapter 27 of atto-spec, rule 13), so the tenant switches only when none waits any more.
+
+- Answers to an actor whose receives wait are still delivered. They are handled on the old code, before the actor's other mail.
+  No other receive starts, except for old mail.
+- Whether the new version takes such an answer does not matter. It is for the old code.
+- It counts towards the time that the caller gave. If that is not enough, the status is `Busy`. The receives go on waiting on
+  the old code, and nothing is lost.
+- How many receives wait is the tenant's word. One that never says 0 cannot be upgraded, and no other tenant notices.
+- Actors that [stay on their old code](#actors-without-state-to-take-over) are not waited for.
+
 ## A state that changes
 
 A new version may keep other fields. This follows chapter 27 of atto-spec. The host looks for a way in this order:
@@ -71,7 +85,7 @@ General actors can do this, unless their state has an array. `check_upgrade` onl
 
 A library says it in a second symbol, `atto_vm_guest_contract`: for each kind a digest of its name and its
 `init` arguments, one of the form of its state, where the host tells it that it was taken over, its messages, and its fields and
-blocks. That is version 3 of the contract. A library with an older one runs, and has to be built again before it can be
+blocks, and where it stores how many receives wait. That is version 4 of the contract. A library with an older one runs, and has to be built again before it can be
 upgraded.
 
 | Status | Reason |
@@ -81,7 +95,7 @@ upgraded.
 | `StateChanged` | A kind with a live actor keeps its state in another form, and there is no way from one to the other |
 | `GuestError` | The tenant's code failed while it rewrote a state |
 | `HeapBudget` | The tenant's limit does not hold the new memory. Actors whose size changes need the old and the new at once, and so do states that are rewritten |
-| `Busy` | A turn, the old mail or the rewriting did not end in time, or another upgrade is under way |
+| `Busy` | A turn, a receive that waits, the old mail or the rewriting did not end in time, or another upgrade is under way |
 
 New kinds may be added after the old ones. So the last kinds may also be gone in the new version, for example when a tenant goes
 back. That works once no actor needs them. These do: an actor or a service of such a kind, also one that is stopping and still

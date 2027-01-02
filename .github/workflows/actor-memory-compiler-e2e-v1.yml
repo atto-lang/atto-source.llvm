@@ -1,20 +1,24 @@
 name: Actor memory compiler E2E v1 — owned-source slices (llvm)
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'contracts/v1/ACTOR_MEMORY_COMPILER_E2E_V1.md'
-      - 'contracts/v1/actor_memory_compiler_e2e_v1.json'
-      - 'scripts/verify_actor_memory_compiler_e2e_v1.py'
-      - 'scripts/test_actor_memory_compiler_e2e_v1.py'
-      - 'tests/actor_memory_e2e_v1_host.c'
-      - 'tests/source_actor_e2e.py'
-      - 'tests/native_class_owned_array_source.py'
-      - 'src/main/cpp/oreslang/**'
-      - 'verification/Ores.Net.Tests/ActorMemoryE2EV1SelfTest.cs'
-      - 'verification/Ores.Net.Tests/ActorNativeArenaSelfTest.cs'
-      - 'src/test/java/dev/oreslang/runtime/ActorMemoryE2EV1Test.java'
-      - '.github/workflows/actor-memory-compiler-e2e-v1.yml'
+      - contracts/v1/ACTOR_MEMORY_COMPILER_E2E_V1.md
+      - contracts/v1/actor_memory_compiler_e2e_v1.json
+      - scripts/verify_actor_memory_compiler_e2e_v1.py
+      - scripts/test_actor_memory_compiler_e2e_v1.py
+      - tests/actor_memory_e2e_v1_host.c
+      - tests/source_actor_e2e.py
+      - tests/native_class_owned_array_source.py
+      - verification/Ores.Net.Tests/ActorMemoryE2EV1SelfTest.cs
+      - verification/Ores.Net.Tests/ActorNativeArenaSelfTest.cs
+      - src/test/java/dev/oreslang/runtime/ActorMemoryE2EV1Test.java
+      - .github/workflows/actor-memory-compiler-e2e-v1.yml
+      - tests/test_source_actor_receipts.py
+  schedule:
+    - cron: 18 0 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

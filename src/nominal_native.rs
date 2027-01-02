@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift 259894674973.
+//! Nominal graph SSA planning pinned from atto-source.cranelift f3ccda8e3651.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -42,6 +42,11 @@ mod control;
 use control::{Control, Reason};
 #[path = "nominal_actor_sites.rs"]
 pub(crate) mod actor_sites;
+#[path = "nominal_actor_code.rs"]
+mod actor_code;
+#[cfg(test)]
+#[path = "nominal_actor_code_test.rs"]
+mod actor_code_test;
 #[path = "nominal_mail_native.rs"]
 mod mail;
 #[path = "nominal_mail_schema_native.rs"]
@@ -199,6 +204,8 @@ struct ProcessImports<T> {
 struct Imports<T> {
     begin: T,
     end: T,
+    /// The lowest stack address that guest code may reach on this thread.
+    stack_limit: T,
     rounds: Option<RoundImports<T>>,
     new: T,
     new_mutable: T,
@@ -423,6 +430,7 @@ impl Imports<FuncId> {
             from_double,
             begin: import("ores_record_region_begin", 0, I64)?,
             end: import("ores_record_region_end", 0, I64)?,
+            stack_limit: import("atto_native_stack_limit_v1", 0, I64)?,
             rounds: if rounds & array_lifetime::RECORDS != 0 {
                 Some(RoundImports {
                     mark: import("ores_record_region_mark", 0, I64)?,
@@ -487,6 +495,7 @@ impl Imports<FuncId> {
             mail,
             begin: reference(self.begin),
             end: reference(self.end),
+            stack_limit: reference(self.stack_limit),
             rounds: self.rounds.map(|rounds| RoundImports {
                 mark: reference(rounds.mark),
                 release: reference(rounds.release),
@@ -586,6 +595,8 @@ fn tail_output(function: &Function) -> Option<PreparedOutput> {
 
 struct FunctionGraph<'a> {
     program: &'a Program,
+    /// The functions that each function calls itself.
+    edges: &'a [Vec<usize>],
     lifetimes: &'a array_lifetime::ArrayLifetimes,
     handles: &'a array_lifetime::ArrayLifetimes,
     ids: &'a [Option<FuncId>],
@@ -1250,6 +1261,7 @@ impl Lower<'_, '_> {
                      bound to a local before it is used in a larger expression"
             )
         })?;
+        self.check_stack();
         let emitted = self.builder.ins().call(function, &args);
         let value = self.builder.inst_results(emitted)[0];
         let status = self.builder.inst_results(emitted)[1];
@@ -1356,8 +1368,7 @@ impl Lower<'_, '_> {
                     Binary::BitOr => self.builder.ins().bor(lhs, rhs),
                     Binary::BitXor => self.builder.ins().bxor(lhs, rhs),
                     Binary::Rem | Binary::Mod => {
-                        let valid = self.builder.ins().icmp_imm_s(IntCC::NotEqual, rhs, 0);
-                        self.check(valid, Reason::ZeroDivisor);
+                        self.fault_unless(rhs, control::ZERO_DIVISOR);
                         // MIN rem -1 is 0, but a native remainder may trap on
                         // it. Every value rem 1 is 0 too, so divide by 1.
                         let negative_one = self.builder.ins().icmp_imm_s(IntCC::Equal, rhs, -1);
@@ -1524,6 +1535,7 @@ impl Lower<'_, '_> {
                         }
                         let function =
                             self.functions[*function].ok_or("E_NOMINAL_DYNAMIC_CALL_TARGET")?;
+                        self.check_stack();
                         let emitted = self.builder.ins().call(function, &actuals);
                         let value = self.builder.inst_results(emitted)[0];
                         let status = self.builder.inst_results(emitted)[1];
@@ -2655,8 +2667,8 @@ fn emit_function(
         None
     };
     let parameters = parameters.collect::<Vec<_>>();
-    let bounded = Lower::bounded_depth(&mut builder, depth);
-    // A call past the depth limit never enters the function.
+    let (bounded, frame_check) = Lower::bounded_depth(&mut builder, depth);
+    // A call past the limit never enters the function.
     let refused = match counters {
         Counters::Calls(..) => builder.create_block(),
         _ => fail,
@@ -2761,6 +2773,7 @@ fn emit_function(
         let status = builder.ins().iconst(I32, status);
         builder.ins().return_(&[error, status]);
     }
+    frame_check.complete(builder.func);
     builder.finalize(module.target_config());
     module
         .define_function(function_id, &mut ctx)
@@ -2979,7 +2992,7 @@ fn emit_wrapper(
     } else {
         None
     };
-    let depth = constant(&mut builder, 0);
+    let depth = control::entry_depth(&mut builder, &refs, 0);
     let mut args = vec![depth];
     args.extend(array_context);
     let invocation = builder.ins().call(guest, &args);
@@ -3039,11 +3052,25 @@ pub(crate) fn emit_with_address_sanitizer(
     emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
 }
 
+/// One line for the code outside the actors and one for each actor type: its
+/// name and the SHA-256 of its code, as in `atto_source_mail_code_v1`.
+pub(crate) fn actor_code(program: &Program) -> Result<String, String> {
+    let (_, code) = build(program, |_| Ok(Counters::Refused))?;
+    Ok(code.ok_or("E_ACTOR_CODE: the program has no general actors")?.to_string())
+}
+
 fn emit_with<'a>(
     program: &Program,
     sanitize_address: bool,
     counters: impl FnOnce(&mut IrModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 ) -> Result<String, String> {
+    build(program, counters)?.0.finish_llvm(sanitize_address)
+}
+
+fn build<'a>(
+    program: &Program,
+    counters: impl FnOnce(&mut IrModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
+) -> Result<(IrModule, Option<actor_code::ActorCode>), String> {
     let mut module = IrModule::new();
     if module.target_config().pointer_type() != I64 {
         return Err("E_NOMINAL_TARGET: 64-bit hosted target required".into());
@@ -3285,6 +3312,7 @@ fn emit_with<'a>(
     let lifetimes = array_lifetime::ArrayLifetimes::new(program, array_lifetime::Kind::Arrays);
     let graph = FunctionGraph {
         program,
+        edges: &edges,
         lifetimes: &lifetimes,
         handles: &handles,
         ids: &ids,
@@ -3305,11 +3333,20 @@ fn emit_with<'a>(
                 .map_err(|error| format!("{error} in native callable {index}"))?;
         }
     }
+    let mut code = None;
     if hosted {
         http_program::emit_entries(&mut module, &imports, &graph, program, &texts)?;
         thread::emit_entries(&mut module, &imports, &graph)?;
         if !program.mail_actors.is_empty() {
             mail::emit_descriptors(&mut module, &graph, program)?;
+            let mut recorder = actor_code::Recorder::default();
+            for (id, function) in module.functions() {
+                recorder.function(*id, function, module.declarations());
+            }
+            for (id, data) in module.data() {
+                recorder.data(*id, data);
+            }
+            code = Some(mail::emit_code(&mut module, &recorder, program)?);
         }
     } else {
         emit_wrapper(
@@ -3318,5 +3355,5 @@ fn emit_with<'a>(
             ids[program.entry].ok_or("E_NOMINAL_ENTRY")?,
         )?;
     }
-    module.finish_llvm(sanitize_address)
+    Ok((module, code))
 }

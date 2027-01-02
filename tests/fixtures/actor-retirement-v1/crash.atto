@@ -1,0 +1,69 @@
+// One receive fails while it holds a reserved address, and another one of the
+// same incarnation is suspended with a second address and a defer.
+define actor Sink receives int as
+  receive(ActorMail<int> mail): void { stdio.println("sink works"); return; }
+end
+// Ends when told to, which is how main learns that something has happened.
+define actor Gate receives int as
+  receive(ActorMail<int> mail): void { return; }
+end
+define class Held as
+  pub val int owner;
+  pub val ActorRef<Sink> address;
+end
+define actor Watcher receives Held as
+  state { val ActorRef<Gate> gate; let int left = 2; }
+  init(ActorRef<Gate> gate): void using state.write { self.handle_state(critical-write |s| -> { s.gate = gate; }); return; }
+  susp receive(ActorMail<Held> mail): void using state.read, state.write {
+    val int owner = mail.value.owner;
+    val address = mail.value.address;
+    if !address.send(1).is_err() do stdio.println("address " + to_string(owner) + " taken"); fi
+    let bool released = false;
+    for (let int i = 0; i < 2000 && !released; set i <- i + 1) {
+      await process.sleep_async(2);
+      set released <- address.send(2).is_err();
+    }
+    if released do stdio.println("address " + to_string(owner) + " released"); fi
+    val int left = self.handle_state(critical-write |s| -> { s.left = s.left - 1; return s.left; });
+    if left eq 0 { val gate = self.handle_state(critical-read |s| -> s.gate); stop! gate; }
+    return;
+  }
+end
+define actor Worker receives int as
+  state { val ActorRef<Watcher> watcher; let int kept = 0; }
+  init(ActorRef<Watcher> watcher): void using state.write {
+    self.handle_state(critical-write |s| -> { s.watcher = watcher; });
+    return;
+  }
+  susp receive(ActorMail<int> mail): void using state.read, state.write {
+    if mail.value eq 9 {
+      stdio.println("kept " + to_string(self.handle_state(critical-read |s| -> s.kept)));
+      return;
+    }
+    defer stdio.println("guest code of receive " + to_string(mail.value));
+    val watcher = self.handle_state(critical-read |s| -> s.watcher);
+    self.handle_state(critical-write |s| -> { s.kept = s.kept + 20; });
+    val slot = ActorSlot<Sink>.reserve();
+    watcher.send(new Held(mail.value, slot.actor_ref()));
+    if mail.value eq 2 do await process.sleep_async(600000); fi
+    await process.sleep_async(40);
+    self.handle_state(critical-write |s| -> { s.kept = s.kept + 100; });
+    panic! new Error("crash");
+  }
+  tear_down(): void { stdio.println("tear_down"); return; }
+end
+pub susp fnc main(): int {
+  val gate = await spawn Gate();
+  val watcher = await spawn Watcher(gate);
+  stdio.println("worker next");
+  val worker = await spawn Worker(watcher);
+  worker.send(2);
+  worker.send(1);
+  await gate.get_done();
+  stdio.println("crash over");
+  worker.send(9);
+  stop! worker;
+  await worker.get_done();
+  stdio.println("worker done");
+  return 0;
+}
