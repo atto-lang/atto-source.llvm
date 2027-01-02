@@ -1,0 +1,32 @@
+# An Atto process inside an app
+
+`src/main/cpp/oreslang/runtime/AttoAppHostV1.h` starts and stops an Atto process
+inside another program, such as a phone or desktop app. The app has its own `main`.
+The guest is an ordinary Atto program: its `main` runs, and it may have any number of
+actors.
+
+```sh
+ATTO_APP_HOST=1 scripts/build-native-source-cli.sh guest.o out   # makes out/libatto-app.a
+```
+
+The app links that library with SQLite and the C++ library.
+
+- **Messages.** The guest reads lines with `readch stdio.in` and answers with
+  `stdio.println`. Those are private channels to the app, not its standard streams. The
+  app can watch them in the loop of its main thread, and writing never waits. What the
+  lines mean is up to the app and the guest.
+- **Signals and exit belong to the app.** The runtime changes no signal handler, blocks
+  signals only on its own threads, and never ends the app's process. The exception is a
+  broken rule of the runtime itself, which aborts as in any Atto program.
+- **Stopping.** `atto_app_stop_v1` does what SIGTERM does to an Atto program: cleanup
+  runs, for at most 5 seconds. Closing the input is the gentler way, if the guest's
+  `main` returns then.
+- **One at a time.** Another process can start after the last one was closed.
+- **No door for an operator.** An app can't be combined with actor hot upgrade, saved
+  actors or chosen schedules.
+
+Limits: macOS and Linux so far. A native thread of the guest must end by itself before
+the process can. On macOS, the system keeps some memory of an ended process for reuse:
+about 90 MB in a small test, which did not grow over 1,000 starts.
+
+`tests/app_host_v1.mjs` checks all of this.
