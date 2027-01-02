@@ -169,6 +169,8 @@ const MailImage &rollout_image_locked(const MailRollout &rollout, const LocalAct
 void upgrade_route_locked(OresSourceRootContextV1 &context, LocalActor &actor, const MailImage &image, bool rollback, bool cancel) {
     auto &mail = *actor.mail;
     mail.drain_cancel = cancel;
+    mail.restoring = false;
+    mail.may_lose = 0;
     if (!cancel) // what was given up already stays so, but nothing more
         mail.cancelling = false;
     // A second rollback would return to the code that was just rejected.
@@ -201,6 +203,49 @@ void mail_key_code_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
     if (&image != mail.route.image.get() && mail_plan(mail_source_locked(mail), image, mail.type))
         upgrade_route_locked(context, actor, image, false, found->second->cancel);
 }
+// Whether the actor can go back to this image and its kept state without a loss.
+bool mail_exact_locked(const MailActor &mail, const MailImage &image) {
+    return !mail.move && !mail.accepted && mail.kept == image.id && !mail.changes;
+}
+// Back to the kept state, at the cost of up to `changes` changes since.
+int upgrade_restore(OresSourceRootContextV1 &context, int64_t id, uint64_t changes, uint64_t &generation) {
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    const auto found = context.actors.find(id);
+    if (found == context.actors.end() || !found->second.mail)
+        return ATTO_UPGRADE_BAD_MEMBER;
+    auto &mail = *found->second.mail;
+    if (mail.ended || mail.stopping || mail.dropped)
+        return ATTO_UPGRADE_BAD_MEMBER;
+    if (mail.generation != generation || generation == UINT64_MAX)
+        return ATTO_UPGRADE_STALE_GENERATION;
+    const auto image = mail_image(context, mail.kept);
+    if (!image || mail.accepted || mail.changes > changes)
+        return ATTO_UPGRADE_ROLLBACK_UNAVAILABLE;
+    upgrade_route_locked(context, found->second, *image, true, context.config.actor_drain_cancel);
+    mail.restoring = true;
+    mail.may_lose = changes;
+    mail_plan_route_locked(context, mail);
+    generation = mail.generation;
+    return ATTO_UPGRADE_OK;
+}
+// The operator trusts the code that the actor runs, and its state.
+void mail_accept_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
+    auto &mail = *actor.mail;
+    if (!mail.kept || mail.adopted != mail.generation || mail.route.image.get()->id == mail.kept)
+        return;
+    mail.accepted = true;
+    mail_kick_locked(context, actor);
+}
+int upgrade_accept(OresSourceRootContextV1 &context, int64_t id, uint64_t generation) {
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    const auto found = context.actors.find(id);
+    if (found == context.actors.end() || !found->second.mail || found->second.mail->ended || found->second.mail->dropped)
+        return ATTO_UPGRADE_BAD_MEMBER;
+    if (found->second.mail->generation != generation)
+        return ATTO_UPGRADE_STALE_GENERATION;
+    mail_accept_locked(context, found->second);
+    return ATTO_UPGRADE_OK;
+}
 int upgrade_publish(OresSourceRootContextV1 &context, int64_t id, uint64_t image_id, uint64_t &generation, bool rollback) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     const auto found = context.actors.find(id);
@@ -217,7 +262,7 @@ int upgrade_publish(OresSourceRootContextV1 &context, int64_t id, uint64_t image
     const auto &current = *mail.route.image.get();
     if (image.get() == &current)
         return ATTO_UPGRADE_INVALID_ARGUMENT;
-    if (!mail_plan(mail_source_locked(mail), *image, mail.type))
+    if (!mail_plan(mail_source_locked(mail), *image, mail.type) && !mail_exact_locked(mail, *image))
         return rollback ? ATTO_UPGRADE_ROLLBACK_UNAVAILABLE : ATTO_UPGRADE_INCOMPATIBLE;
     upgrade_route_locked(context, found->second, *image, rollback, context.config.actor_drain_cancel);
     generation = mail.generation;
@@ -227,10 +272,12 @@ struct RolloutMoves {
     size_t to_candidate = 0, to_stable = 0;
 };
 // Moves every actor of the type to where the new shares put it, or none. A `drain`
-// that is not the default replaces --actor-drain-policy for these moves.
+// that is not the default replaces --actor-drain-policy for these moves. `failing`:
+// the candidate failed, so an actor may lose changes that cannot be carried back.
+// With one image for both, the actors that run it have proven it.
 int upgrade_rollout(OresSourceRootContextV1 &context, uint64_t stable, uint64_t candidate, uint64_t share, uint64_t salt,
                     uint64_t &generation, const std::string &name, uint64_t argument = 0,
-                    AttoDeployDrainPolicyV1 drain = ATTO_DEPLOY_DRAIN_DEFAULT, RolloutMoves *moves = nullptr) {
+                    AttoDeployDrainPolicyV1 drain = ATTO_DEPLOY_DRAIN_DEFAULT, RolloutMoves *moves = nullptr, bool failing = false) {
     auto next = std::make_shared<MailRollout>();
     next->stable = mail_image(context, stable);
     next->candidate = mail_image(context, candidate);
@@ -256,20 +303,22 @@ int upgrade_rollout(OresSourceRootContextV1 &context, uint64_t stable, uint64_t 
     const auto current = context.mail_rollouts.find(number);
     if (generation != (current == context.mail_rollouts.end() ? 0 : current->second->generation) || generation == UINT64_MAX)
         return ATTO_UPGRADE_STALE_GENERATION;
-    std::vector<LocalActor *> moving;
+    std::vector<LocalActor *> moving, staying;
     std::map<std::pair<const MailImage *, const MailImage *>, bool> possible;
     for (auto &[id, actor] : context.actors) {
         if (!actor.mail || actor.mail->type != number || actor.mail->ended || actor.mail->stopping || actor.mail->dropped)
             continue;
         const auto *from = actor.mail->route.image.get();
         const auto &to = rollout_image_locked(*next, actor);
-        if (from == &to)
+        if (from == &to) {
+            staying.push_back(&actor);
             continue;
+        }
         const auto *source = &mail_source_locked(*actor.mail);
         const auto [known, unseen] = possible.try_emplace({source, &to}, false);
         if (unseen)
             known->second = mail_plan(*source, to, number).has_value();
-        if (!known->second)
+        if (!known->second && !mail_exact_locked(*actor.mail, to) && !(failing && actor.mail->kept == to.id))
             return &to == next->stable.get() ? ATTO_UPGRADE_ROLLBACK_UNAVAILABLE : ATTO_UPGRADE_INCOMPATIBLE;
         moving.push_back(&actor);
     }
@@ -278,7 +327,13 @@ int upgrade_rollout(OresSourceRootContextV1 &context, uint64_t stable, uint64_t 
         if (moves)
             ++(&to == next->candidate.get() ? moves->to_candidate : moves->to_stable);
         upgrade_route_locked(context, *actor, to, false, next->cancel);
+        actor->mail->may_lose = failing ? UINT64_MAX : 0;
+        if (failing && actor->mail->kept == to.id)
+            actor->mail->accepted = false; // that was for the code that failed
     }
+    if (stable == candidate)
+        for (auto *actor : staying)
+            mail_accept_locked(context, *actor);
     generation = ++(next->generation = generation);
     context.mail_rollouts[number] = std::move(next);
     return ATTO_UPGRADE_OK;
@@ -286,10 +341,23 @@ int upgrade_rollout(OresSourceRootContextV1 &context, uint64_t stable, uint64_t 
 // For actors whose suspended receives or old mail did not end in time. They keep
 // their old code. Those with `drain_cancel` get the same time once more, in
 // which they give up both. Runs on the host thread, and looks at actors only
-// when a deadline has passed.
+// when a deadline has passed or memory is short.
 void mail_expire_drains(OresSourceRootContextV1 &context) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     const auto now = now_ns();
+    // When all actors together are close to their limit, states from before an
+    // upgrade go first. An actor that is changing its code may need its own.
+    if (now >= context.mail_scarce_check && atto::runtime::ActorMemory::scarce()) {
+        context.mail_scarce_check = now + 100000000;
+        for (auto &[id, actor] : context.actors) {
+            (void)id;
+            if (!actor.mail || !actor.mail->kept || actor.mail->accepted || actor.mail->adopted != actor.mail->generation)
+                continue;
+            mail_report(context, actor, "gives up its state from before the upgrade, because memory is short");
+            actor.mail->accepted = true;
+            mail_kick_locked(context, actor);
+        }
+    }
     if (now < context.mail_drain_check)
         return;
     context.mail_drain_check = UINT64_MAX;
@@ -365,6 +433,7 @@ class ActorControl {
                        " generation=" + std::to_string(mail.generation) + " adopted=" + std::to_string(mail.adopted) +
                        " previous=" + std::to_string(mail.previous) + " queued=" + std::to_string(mail.inbox.size()) +
                        (mail.failed == mail.generation ? " failed=" + std::to_string(mail.failed) : "") +
+                       (mail.kept ? " kept=" + std::to_string(mail.kept) + " changes=" + std::to_string(mail.changes) : "") +
                        (mail.stopping ? " stopping\n" : "\n");
         }
         answer(ATTO_UPGRADE_OK);
@@ -476,7 +545,12 @@ class ActorControl {
         } else if (name == "rollback" && number(rest, actor) && number(rest, generation) && rest.empty()) {
             const auto status = upgrade_publish(context, actor, 0, generation, true);
             answer(status, " generation=" + std::to_string(generation));
-        } else if (name == "unload" && number(rest, image) && rest.empty())
+        } else if (name == "restore" && number(rest, actor) && number(rest, generation) && number(rest, share) && rest.empty()) {
+            const auto status = upgrade_restore(context, actor, share, generation);
+            answer(status, " generation=" + std::to_string(generation));
+        } else if (name == "accept" && number(rest, actor) && number(rest, generation) && rest.empty())
+            answer(upgrade_accept(context, actor, generation));
+        else if (name == "unload" && number(rest, image) && rest.empty())
             answer(upgrade_unload(context, image));
         else
             answer(ATTO_UPGRADE_INVALID_ARGUMENT);

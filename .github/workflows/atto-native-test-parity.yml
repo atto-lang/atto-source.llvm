@@ -71,17 +71,29 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build --target oreslang-llvmc oreslang-rust-test-harness oreslang-no-gc-ir-audit-build --parallel 2
-      - name: Require all six exact native parity tests to be discovered
+          cmake --build build --target oreslang-llvmc oreslang-rust-test-harness oreslang-no-gc-ir-audit-build \
+            atto-native-ready-policy-host-test atto-native-policy-read-probe-test \
+            atto-native-policy-combination-test atto-native-channel-callback-fence-test --parallel 2
+      - name: Require exactly the ten native parity tests to be discovered
         shell: bash
         run: |
           set -euo pipefail
           ctest --test-dir build -N -R '^atto_(llvm|native)_' > atto-ctest-inventory.txt
           cat atto-ctest-inventory.txt
-          grep -Fqx 'Total Tests: 6' atto-ctest-inventory.txt
+          sed -nE 's/^ *Test +#[0-9]+: //p' atto-ctest-inventory.txt | LC_ALL=C sort | diff - <(printf '%s\n' \
+            atto_llvm_compiler_backed_actor_asan_ubsan \
+            atto_llvm_compiler_backed_source_fuzz \
+            atto_llvm_compiler_backed_stdin_fuzz \
+            atto_llvm_source_fuzz_oracle_host_only \
+            atto_native_aot_guest_exit_42 \
+            atto_native_channel_callback_fence \
+            atto_native_policy_combination_host_only \
+            atto_native_policy_read_probe_host_only \
+            atto_native_ready_policy_host_only \
+            atto_native_unsupported_call_rejected)
       - name: Execute compiled .atto source, actor sanitizer, and negative tests
         shell: bash
         run: |
           set -euo pipefail
           ctest --test-dir build --output-on-failure --timeout 180 -R '^atto_(llvm|native)_'
-          echo "ATTO_LLVM_NATIVE_TEST_PARITY_EXECUTED=6"
+          echo "ATTO_LLVM_NATIVE_TEST_PARITY_EXECUTED=10"

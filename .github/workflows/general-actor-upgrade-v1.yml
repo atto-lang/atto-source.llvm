@@ -10,6 +10,7 @@ on:
       - scripts/build-actor-image.sh
       - tests/general_actor_harness_v1.mjs
       - tests/general_actor_upgrade_v1.mjs
+      - tests/general_actor_upgrade_trial_v1.mjs
       - tests/general_actor_upgrade_rules_v1.mjs
       - tests/fixtures/general-actor-upgrade-v1/**
       - tests/schedule_control_v1.mjs
@@ -23,6 +24,8 @@ on:
       - tests/actor_events_v1.mjs
       - tests/actor_events_upgrade_v1.mjs
       - tests/fixtures/actor-events-v1/**
+      - tests/actor_retirement_v1.mjs
+      - tests/fixtures/actor-retirement-v1/**
       - tests/saved_actor_v1_test.cpp
       - tests/saved_actor_host_v1_test.cpp
       - tests/saved_actor_host_v1.mjs
@@ -61,6 +64,10 @@ jobs:
           cargo build --release --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Go back to the code and state from before an upgrade
+        run: |
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_trial_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Compare waiting actors with the shared rules
         run: |
           ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_rules_v1.mjs \
@@ -92,4 +99,8 @@ jobs:
           node tests/actor_events_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
           node tests/actor_events_upgrade_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Release what ended actors held
+        run: |
+          node tests/actor_retirement_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
