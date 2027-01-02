@@ -855,6 +855,7 @@ impl Checker<'_> {
             needs: Default::default(),
             arm_needs: Default::default(),
             handler_needs: Default::default(),
+            value_needs: None,
             cleanup_suspends: true,
             uses_cleanup: false,
             in_cleanup: false,
