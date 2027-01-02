@@ -1,0 +1,19 @@
+// A live ActorRef grants send authority only. Its fields are private.
+define actor IsolationCounter as {
+  state { let int total = 0; }
+  pub fnc on_message(int increment): int {
+    self.handle_state(critical-write |s| -> { s.total = s.total + increment; });
+    return self.handle_state(critical-read |s| -> s.total);
+  }
+}
+pub fnc main(): int {
+  const left = spawn IsolationCounter();
+  const right = spawn IsolationCounter();
+  left.send(2);
+  right.send(left.total);
+  left.send(3);
+  right.send(25);
+  stop! left;
+  stop! right;
+  return 42;
+}
