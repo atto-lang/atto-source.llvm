@@ -67,7 +67,7 @@
 +enum Gap {
 +    Attached,
 +    Space,
-+    Line,
++    Line(usize),
 +    Comment,
 +}
 +
@@ -77,7 +77,7 @@
      let mut at = 0;
 +    let mut end = 0;
      while at < bytes.len() {
-@@ -146,2 +162,12 @@
+@@ -146,2 +162,13 @@
          }
 +        // Preserve trivia boundaries before spelling normalization discards widths.
 +        gaps.push(if at == end {
@@ -85,41 +85,42 @@
 +        } else if bytes[end..at].iter().all(|b| matches!(b, b' ' | b'\t')) {
 +            Gap::Space
 +        } else if (end..at).any(|i| line_break_width(bytes, i) != 0) {
-+            Gap::Line
++            let indent = bytes[end..at].iter().rev().take_while(|b| matches!(b, b' ' | b'\t')).count();
++            Gap::Line(indent)
 +        } else {
 +            Gap::Comment
 +        });
          let begin = at;
-@@ -222,2 +248,3 @@
+@@ -222,2 +249,3 @@
          starts.push(begin);
 +        end = at;
          if word == "else"
-@@ -226,2 +253,3 @@
+@@ -226,2 +254,3 @@
              at += marker;
 +            end = at;
              tokens.push("else do".into());
-@@ -232,2 +260,3 @@
+@@ -232,2 +261,3 @@
      }
-+    gaps.push(Gap::Line);
++    gaps.push(Gap::Line(0));
      tokens.push("<eof>".into());
-@@ -440,3 +469,3 @@
+@@ -440,3 +470,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -649,2 +678,5 @@
+@@ -649,2 +679,5 @@
  struct Parser {
 +    gaps: Vec<Gap>,
 +    named_line_end: Option<usize>,
 +    has_puns: bool,
      words: HashSet<String>,
-@@ -716,3 +748,4 @@
+@@ -716,3 +749,4 @@
          let modules = modules.iter().map(String::as_str);
 -        let tokens = lex(source)?;
 +        let mut gaps = Vec::new();
 +        let (tokens, _) = lex_spaced(source, &mut gaps)?;
          // Only a namespace import asks which of its names the file uses.
-@@ -726,5 +759,19 @@
+@@ -726,5 +760,19 @@
          };
 +        let tokens = crate::module_names::normalize(tokens, modules).map_err(error)?;
 +        if tokens.len() != gaps.len() {
@@ -140,13 +141,13 @@
 +            tokens,
 +            gaps,
              ..Self::empty()
-@@ -736,2 +783,5 @@
+@@ -736,2 +784,5 @@
          Self {
 +            gaps: Vec::new(),
 +            named_line_end: None,
 +            has_puns: false,
              words: HashSet::new(),
-@@ -1021,27 +1071,3 @@
+@@ -1021,27 +1072,3 @@
              loop {
 -                if self
 -                    .tokens
@@ -175,7 +176,7 @@
 -                }
 +                self.push_argument(&mut args, depth)?;
                  if !self.eat(",") {
-@@ -1054,2 +1080,95 @@
+@@ -1054,2 +1081,118 @@
      }
 +
 +    fn push_argument(&mut self, args: &mut Vec<Expr>, depth: usize) -> Result<(), String> {
@@ -187,7 +188,7 @@
 +            self.has_puns = true;
 +            // Keep the colon until lexical Pair keys have been resolved.
 +            Expr::NamedArg(format!(":{name}"), Box::new(Expr::Name(name)))
-+        } else if self
++        } else if crate::module_names::valid(self.peek()) && self
 +            .tokens
 +            .get(self.at + 1)
 +            .is_some_and(|t| t == ":" || t == "=")
@@ -211,8 +212,8 @@
 +        Ok(())
 +    }
 +
-+    fn line_item(&self, i: usize) -> bool {
-+        if self.gaps.get(i) != Some(&Gap::Space) {
++    fn line_item(&self, i: usize, gap: Gap) -> bool {
++        if self.gaps.get(i) != Some(&gap) {
 +            return false;
 +        }
 +        let word = |n| self.tokens.get(n).map_or("", String::as_str);
@@ -226,7 +227,25 @@
 +
 +    // Only statement roots and explicit grouping own a whitespace-separated list.
 +    fn root_expr(&mut self, depth: usize, grouped: bool) -> Result<Expr, String> {
-+        if !self.line_item(self.at + 1)
++        let root = self.at;
++        let dotted = self.tokens.get(root+1).is_some_and(|t|t==".")
++            && self.tokens.get(root+2).is_some_and(|t|crate::module_names::valid(t));
++        let first = root + if dotted {3} else {1};
++        let gap = match self.gaps.get(first) {
++            Some(Gap::Line(indent)) if *indent > 0 => {
++                let base = self.gaps[..=root].iter().rev().find_map(|g| match g {
++                    Gap::Line(n) => Some(*n), _ => None,
++                }).unwrap_or(0);
++                if *indent <= base {return self.expr(0,depth);}
++                Gap::Line(*indent)
++            }
++            _ => Gap::Space,
++        };
++        let positional = gap == Gap::Space && self.gaps.get(first)==Some(&Gap::Space)
++            && self.tokens.get(first).is_some_and(|s| matches!(s.as_str(),"true"|"false") ||
++                s.starts_with(['"', '\'']) || s.as_bytes().first().is_some_and(u8::is_ascii_digit))
++            && self.line_item(first+1, gap);
++        if !(positional || self.line_item(first,gap))
 +            || !crate::module_names::valid(self.peek())
 +            || matches!(
 +                self.peek(),
@@ -238,28 +257,33 @@
 +        if depth > MAX_DEPTH {
 +            return Err(error("expression nesting limit"));
 +        }
-+        let root = self.at;
-+        let name = self.name()?;
++        let owner = self.name()?;
++        let (callee,name) = if dotted {
++            self.need(".")?;
++            let member = self.name()?;
++            (Expr::Member(Box::new(Expr::Name(owner)),member.clone()),member)
++        } else {(Expr::Name(owner.clone()),owner)};
 +        let mut args = Vec::new();
-+        while self.line_item(self.at) {
++        while (args.is_empty() && positional) || self.line_item(self.at,gap) {
++            let start=self.at;
 +            self.push_argument(&mut args, depth)?;
-+        }
-+        if self.gaps[root + 1..self.at].contains(&Gap::Line) {
-+            return Err(error("named call must stay on one line"));
++            if self.gaps[start+1..self.at].iter().any(|g|matches!(g,Gap::Line(_))) {
++                return Err(error("named argument must stay on one line"));
++            }
 +        }
 +        if grouped {
 +            if self.peek() != ")" {
 +                return Err(error("expected ')' after grouped named call"));
 +            }
 +        } else if self.peek() != ";" {
-+            if self.gaps.get(self.at) != Some(&Gap::Line) {
++            if !matches!(self.gaps.get(self.at),Some(Gap::Line(_))) {
 +                return Err(error("expected named argument or end of line"));
 +            }
 +            self.named_line_end = Some(self.at);
 +        }
 +        self.root = root;
 +        self.cover_call(root, format!("{name}/{}", args.len()), args.len());
-+        Ok(Expr::Call(Box::new(Expr::Name(name)), args))
++        Ok(Expr::Call(Box::new(callee), args))
 +    }
 +
 +    fn finish_root(&mut self) -> Result<(), String> {
@@ -271,22 +295,22 @@
 +    }
 +
      fn at_tokens(&self, expected: &[&str]) -> bool {
-@@ -1219,3 +1338,3 @@
+@@ -1219,3 +1362,3 @@
          } else if self.eat("(") {
 -            let first = self.expr(0, depth + 1)?;
 +            let first = self.root_expr(depth + 1, true)?;
              if self.peek() == "," {
-@@ -1797,3 +1916,3 @@
+@@ -1797,3 +1940,3 @@
          self.need("=")?;
 -        let value = self.expr(0, 0)?;
 +        let value = self.root_expr(0, false)?;
          Ok(Stmt::Let(name, ty, value, flavor))
-@@ -1871,3 +1990,3 @@
+@@ -1871,3 +2014,3 @@
                  let stmt = self.binding_decl()?;
 -                self.need(";")?;
 +                self.finish_root()?;
                  stmt
-@@ -2027,6 +2146,7 @@
+@@ -2027,6 +2170,7 @@
                  } else {
 -                    Some(self.expr(0, 0)?)
 +                    Some(self.root_expr(0, false)?)
@@ -296,7 +320,7 @@
 +                if self.named_line_end.take() != Some(self.at)
 +                    && !self.eat(";")
                      && !matches!(value, Some(Expr::Match(..)))
-@@ -2042,5 +2162,5 @@
+@@ -2042,5 +2186,5 @@
              } else {
 -                let expr = self.expr(0, 0)?;
 +                let expr = self.root_expr(0, false)?;
@@ -304,18 +328,18 @@
 -                self.need(";")?;
 +                self.finish_root()?;
                  Stmt::Eval(expr)
-@@ -3126,2 +3246,5 @@
+@@ -3126,2 +3270,5 @@
          };
 +        if self.has_puns {
 +            pair::resolve_puns(&mut unit)?;
 +        }
          unit.apply(&exports)?;
-@@ -3467,3 +3590,3 @@
+@@ -3467,3 +3614,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3710,6 @@
+@@ -3587,6 +3734,6 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
@@ -324,22 +348,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3790,3 @@
+@@ -3667,3 +3814,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +3798,3 @@
+@@ -3675,3 +3822,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3827,3 @@
+@@ -3704,3 +3851,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3833,9 @@
+@@ -3710,9 +3857,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -354,7 +378,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +3919,10 @@
+@@ -3796,10 +3943,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -371,17 +395,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +3932,3 @@
+@@ -3809,3 +3956,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3842,3 +3965,3 @@
+@@ -3842,3 +3989,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3852,17 +3975,17 @@
+@@ -3852,17 +3999,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -413,27 +437,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +3994,3 @@
+@@ -3871,3 +4018,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +4002,3 @@
+@@ -3879,3 +4026,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +4014,3 @@
+@@ -3891,3 +4038,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +4019,3 @@
+@@ -3896,3 +4043,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +4026,35 @@
+@@ -3903,35 +4050,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -498,7 +522,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4258,21 @@
+@@ -4135,21 +4282,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -538,22 +562,22 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -11289,3 +11412,3 @@
+@@ -11289,3 +11436,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11419,3 @@
+@@ -11296,3 +11443,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11434,3 @@
+@@ -11311,3 +11458,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12269,2 +12392,56 @@
+@@ -12269,2 +12416,56 @@
      #[test]
 +    fn single_line_named_calls() {
 +        let check = |body: &str| {
@@ -610,7 +634,7 @@
 +
 +    #[test]
      fn named_arguments_bind_resolved_formals_in_source_order() {
-@@ -12488,2 +12665,48 @@
+@@ -12488,2 +12689,48 @@
          assert!(failure.contains("E_LIFETIME"), "{failure}");
 +    }
 +
