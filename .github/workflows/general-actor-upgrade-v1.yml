@@ -177,3 +177,5 @@ jobs:
         run: |
           node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
             --compiler _cranelift/target/debug/attoc-cranelift --emit emit-hosted-nominal-object-v1 --sanitize ${{ matrix.sanitize }}
+          node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
