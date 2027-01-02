@@ -161,14 +161,16 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
   });
 
   test('32 transfers at once, killed at random moments', async () => {
-    const path = await many, db = fresh('.db');
+    const path = await many;
+    let db = fresh('.db');
     const finished = () => start(path, ['--journal', fresh('.db')]);
     await finished(); // macOS checks a new program at its first start
     const begin = Date.now();
     assert.deepEqual(await finished(), {code: 0, lines: ['ended'], errors: ''});
     const whole = Date.now() - begin;
     let kills = 0, most = 0;
-    for (let i = 0; i < 20; ++i) {
+    for (let i = 0; i < 20 || kills < 5; ++i) {
+      assert(i < 100, `only ${kills} kills`);
       // Later, so that it gets further than the time before.
       const {code} = await start(path, ['--journal', db], {lines: 0, after: whole * (0.1 + Math.random() * 0.8)});
       if (code === 'SIGKILL') ++kills;
@@ -178,8 +180,9 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
       most = now.operations;
       assert.equal(now.half, 0, 'one account has the transfer and the other one does not');
       assert.equal(sum(now.balances) % 100, 0, 'money appeared or disappeared');
+      // A repeat is too fast to be killed, so begin again.
+      if (code === 0) [db, most] = [fresh('.db'), 0];
     }
-    assert(kills > 0);
     assert.deepEqual(await start(path, ['--journal', db]), {code: 0, lines: ['ended'], errors: ''});
     assert.deepEqual(stored(db), {balances: [...Array(32).fill(30), ...Array(32).fill(70)], operations: 32 * 21, half: 0});
   });
