@@ -6,6 +6,7 @@
 // "busy N" makes the Nth promise or cancellation from now fail, and nothing of it is stored.
 // "finish" ends open transfers, see Journals::finish_open(), and gives their number.
 // "stop WHEN N" ends the program the Nth time that it gets to this step of a transaction.
+// With C_HOST, the requests go through the C interface, one after the other.
 #include <sqlite3.h>
 
 #include <string>
@@ -22,7 +23,11 @@ static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, cha
     return SQLITE_IOERR;
 }
 #define sqlite3_exec failing_exec
+#ifdef C_HOST
+#include "event_sourced_calls_v1_c_host.hpp"
+#else
 #include "EventSourcedCallsV1.hpp"
+#endif
 #undef sqlite3_exec
 
 #include <dlfcn.h>
@@ -33,6 +38,7 @@ static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, cha
 
 using namespace atto::event_sourced_v1;
 
+#ifndef C_HOST
 // As a group of computers that has no majority at the moment.
 static int busy = 0;
 struct Journal : Store {
@@ -41,6 +47,7 @@ struct Journal : Store {
     Settled prepare(const Part& part, const Bytes& home) override { return ask(), Store::prepare(part, home); }
     Receipt cancel(const Bytes& stream, std::int64_t epoch, const TransactionName& name, const Bytes& reply) override { return ask(), Store::cancel(stream, epoch, name, reply); }
 };
+#endif
 
 int main(int count, char** args) {
     if (count < 4) return 64;
@@ -50,19 +57,25 @@ int main(int count, char** args) {
         if (!library) return 65;
         programs.push_back(static_cast<const Program*>(dlsym(library, "atto_event_sourced_program_v1")));
     }
-    std::vector<std::unique_ptr<Store>> stores;
-    std::vector<Storage*> journals;
+    std::vector<std::string> names;
     std::istringstream files(args[1]);
-    for (std::string file; std::getline(files, file, ',');) {
-        stores.push_back(std::make_unique<Journal>(file, "default", true));
-        journals.push_back(stores.back().get());
-    }
+    for (std::string file; std::getline(files, file, ',');) names.push_back(file);
     std::string stop;
     int left = 0;
     const Probe probe = [&](const char* when, const std::string&) {
         if (stop == when && --left == 0) _exit(9);
     };
+#ifdef C_HOST
+    c_host::Calls calls(names, programs, probe);
+#else
+    std::vector<std::unique_ptr<Store>> stores;
+    std::vector<Storage*> journals;
+    for (const std::string& file : names) {
+        stores.push_back(std::make_unique<Journal>(file, "default", true));
+        journals.push_back(stores.back().get());
+    }
     Calls calls(journals, programs.data(), programs.size(), std::stoul(args[2]), probe);
+#endif
     std::vector<std::string> waiting;
     std::size_t together = 1;
     for (std::string line; std::getline(std::cin, line);) {
@@ -98,8 +111,16 @@ int main(int count, char** args) {
         for (std::size_t i = 0; i + 1 < line.size(); i += 2) request += static_cast<char>(std::stoi(line.substr(i, 2), nullptr, 16));
         waiting.push_back(std::move(request));
         if (waiting.size() < together) continue;
+#ifdef C_HOST
+        std::vector<std::string> requests = std::move(waiting);
+        for (std::string& one : requests) {
+            const std::string answer = calls.call(one);
+            std::cout << hex(Bytes(answer.begin(), answer.end())) << std::endl;
+        }
+#else
         const std::vector<std::string_view> requests(waiting.begin(), waiting.end());
         for (const std::string& answer : calls.call(requests)) std::cout << hex(Bytes(answer.begin(), answer.end())) << std::endl;
+#endif
         waiting.clear();
         together = 1;
     }
