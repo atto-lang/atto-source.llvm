@@ -14,3 +14,8 @@
 -pub(crate) enum CliOp {
 +pub enum CliOp {
      Bytes(BytesOp, u64),
+@@ -715,3 +715,3 @@
+         }
+-        Instruction::Protect(body, _, _, cleanup) => {
++        Instruction::Protect(body, _, _, cleanup, _) => {
+             rebinds_outer_text(body, local_start, local_types)

@@ -149,7 +149,7 @@ that state and that code (atto-spec chapter 27, section 3.5).
 | That fails, after `rollback`, `publish` or `rollout` | It keeps the newer code and shows `failed=GENERATION`. `restore` goes back anyway. |
 | That fails, in a canary with more failures than allowed | Its old code and its old state. What is lost is reported. |
 | The new code fails for the fourth time in ten seconds, or its `on_start` fails | It goes back by itself instead of ending, in the same two steps. |
-| The same, but you have published a third version by then | It takes up that version with its present state, and the trial goes on. If its state cannot migrate to it, the failed code starts once more, and then the actor goes back. |
+| The same, but you have published a third version by then | It takes up that version with its present state, and the trial goes on. Only then is mail lost that the third version cannot read, and the loss is reported. If its state cannot migrate to it, the failed code starts once more with all its mail, and the actor goes back when it fails again. |
 
 A line on standard error says that an actor went back because its code failed, or that
 changes of its state are lost by going back:

@@ -101,8 +101,9 @@ void mail_report_unread(const OresSourceRootContextV1 &context, const LocalActor
 }
 // The same case, when the route already leads to a third version: the actor takes
 // that up with its last committed state, and the trial goes on. If the state
-// cannot migrate, the failed code gets one more start, and then the actor goes
-// back. False if there is no such version or no room.
+// cannot migrate, the failed code keeps its messages and its count of failures: it
+// starts once more, and the actor goes back when it fails again. False if there is
+// no such version or no room.
 bool mail_fall_forward(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     const auto chosen = [&] {
@@ -116,19 +117,16 @@ bool mail_fall_forward(OresSourceRootContextV1 &context, LocalActor &actor) {
     }
     if (!mail_renew(mail))
         return false;
-    size_t lost = 0;
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         if (!chosen()) // the operator has changed the route again
             return false;
         mail.accepted = false; // that was for the code that failed
-        lost = mail_drop_unread_locked(context, mail);
         mail.move = std::make_unique<MailMove>();
         mail.move->to = mail.route;
         mail.move->generation = mail.generation;
+        mail.move->forward = true;
     }
-    mail.failures.clear();
-    mail_report_unread(context, actor, lost, "newer");
     mail_report(context, actor, "goes on with the version that was published meanwhile, because its code failed");
     mail_move(context, actor);
     return true;

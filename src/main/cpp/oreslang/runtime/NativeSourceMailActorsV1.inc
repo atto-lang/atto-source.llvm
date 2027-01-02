@@ -539,6 +539,7 @@ struct MailMove {
     uint64_t generation = 0;
     MailPlan plan;
     std::unique_ptr<atto::runtime::ActorMemory> old;
+    bool forward = false; // away from code that failed for good (mail_fall_forward)
 };
 // The state of an actor outside any heap.
 struct MailState {

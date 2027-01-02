@@ -1,0 +1,12 @@
+--- a/src/nominal_array_lifetime.rs
++++ b/src/nominal_array_lifetime.rs
+@@ -95,3 +95,3 @@
+             }
+-            Instruction::Protect(body, _, _, cleanup) => {
++            Instruction::Protect(body, _, _, cleanup, _) => {
+                 walk_code(body, visit);
+@@ -318,3 +318,3 @@
+                 // How the body ended, and the value it returned or threw.
+-                Node::Code(Instruction::Protect(_, kind, value, _)) => {
++                Node::Code(Instruction::Protect(_, kind, value, _, _)) => {
+                     region.declared.extend([*kind, *value]);
