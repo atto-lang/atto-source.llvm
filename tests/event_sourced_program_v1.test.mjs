@@ -73,13 +73,13 @@ async function start(path, args, kill) {
 }
 
 function version(file) {
-  const db = new DatabaseSync(file, {readOnly: true});
+  const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
   try { return db.prepare('PRAGMA user_version').get().user_version; } finally { db.close(); }
 }
 
 /// The balances, added up from the stored events alone, and the number of operations.
 function stored(file) {
-  const db = new DatabaseSync(file, {readOnly: true});
+  const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
   try {
     db.exec('BEGIN');
     const balances = new Map();
@@ -238,7 +238,7 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
   test('a transfer that a killed program left open ends while another program runs', async () => {
     const path = await transfers, idle = await waits, files = [1, 2, 3].map(() => fresh('.db')), args = files.flatMap(file => ['--journal', file]);
     const open = () => files.flatMap(file => {
-      const db = new DatabaseSync(file, {readOnly: true});
+      const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
       try { return db.prepare('SELECT operation FROM prepared').all(); } finally { db.close(); }
     });
     await start(path, args, {lines: 8, after: 0});

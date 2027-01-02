@@ -45,7 +45,7 @@ async function run([name, command], files, kill) {
 }
 
 function rows(file, query) {
-  const db = new DatabaseSync(file, {readOnly: true});
+  const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
   try { return db.prepare(query).all(); } finally { db.close(); }
 }
 // Zero while a killed program has not finished making the file.
