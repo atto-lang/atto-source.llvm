@@ -4378,7 +4378,13 @@ impl Declarations {
         let copy = |ty: Ty| {
             matches!(
                 ty,
-                Ty::Int | Ty::Double | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_)
+                Ty::Int
+                    | Ty::Double
+                    | Ty::Bool
+                    | Ty::Text
+                    | Ty::Enum(_)
+                    | Ty::Data(_)
+                    | Ty::ActorRef(_)
             ) || self.copy_sum(ty)
         };
         match ty {

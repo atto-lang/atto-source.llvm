@@ -298,28 +298,39 @@
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -9340,2 +9345,5 @@
+@@ -4375,3 +4380,9 @@
+                 ty,
+-                Ty::Int | Ty::Double | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_)
++                Ty::Int
++                    | Ty::Double
++                    | Ty::Bool
++                    | Ty::Text
++                    | Ty::Enum(_)
++                    | Ty::Data(_)
++                    | Ty::ActorRef(_)
+             ) || self.copy_sum(ty)
+@@ -9340,2 +9351,5 @@
                              }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
 +                            }
                              let value = Value::SumUnwrap(schema, 1, Box::new(receiver.value));
-@@ -11289,3 +11297,3 @@
+@@ -11289,3 +11303,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11304,3 @@
+@@ -11296,3 +11310,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11319,3 @@
+@@ -11311,3 +11325,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12491,2 +12499,48 @@
+@@ -12491,2 +12505,48 @@
      #[test]
 +    fn every_case_of_a_match_may_reply_once() {
 +        let actor = |body: &str| {
