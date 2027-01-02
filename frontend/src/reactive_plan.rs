@@ -677,29 +677,30 @@ pub fn scalar_body(source: &str) -> R<String> {
         match op {
             Op::Cell(d, v) => code += &format!("let int rx{d} = {v};\n"),
             Op::Equal(d, s, k) => {
-                code += &format!("if rx{s} eq {k} then rx{d} = 1; else rx{d} = 0; fi\n")
+                code += &format!("if rx{s} eq {k} then set rx{d} <- 1; else set rx{d} <- 0; fi\n")
             }
             Op::If(s, v) => code += &format!("if rx{s} eq {} then\n", i32::from(v)),
             Op::EndIf => code += "fi\n",
-            Op::Offset(d, s, k) => code += &format!("rx{d} = rx{s} + {k};\n"),
-            Op::Product(d, s, k) => code += &format!("rx{d} = rx{s} * {k};\n"),
-            Op::Sum(d, a, b) => code += &format!("rx{d} = rx{a} + rx{b};\n"),
+            Op::Offset(d, s, k) => code += &format!("set rx{d} <- rx{s} + {k};\n"),
+            Op::Product(d, s, k) => code += &format!("set rx{d} <- rx{s} * {k};\n"),
+            Op::Sum(d, a, b) => code += &format!("set rx{d} <- rx{a} + rx{b};\n"),
             Op::Choose(d, f, a, b) => {
-                code += &format!("if rx{f} eq 1 then rx{d} = rx{a}; else rx{d} = rx{b}; fi\n")
+                code +=
+                    &format!("if rx{f} eq 1 then set rx{d} <- rx{a}; else set rx{d} <- rx{b}; fi\n")
             }
-            Op::Observe(s, d) => code += &format!("rx{d} = rx{s};\nlet int previous{d} = rx{s};\n"),
-            Op::Notify(s, d) => {
-                code += &format!(
-                    "if previous{d} neq rx{s} then previous{d} = rx{s}; rx{d} = rx{s}; fi\n"
-                )
+            Op::Observe(s, d) => {
+                code += &format!("set rx{d} <- rx{s};\nlet int previous{d} = rx{s};\n")
             }
+            Op::Notify(s, d) => code += &format!(
+                "if previous{d} neq rx{s} then set previous{d} <- rx{s}; set rx{d} <- rx{s}; fi\n"
+            ),
             Op::Assign(d, v) | Op::Increase(d, v) => {
                 let rhs = if matches!(op, Op::Increase(..)) {
                     format!("rx{d} + {v}")
                 } else {
                     v.to_string()
                 };
-                code += &format!("rx{d} = {rhs};\n");
+                code += &format!("set rx{d} <- {rhs};\n");
             }
             Op::Return(d) => code += &format!("return rx{d};\n}}"),
         }
