@@ -13,11 +13,25 @@
      array_offset: Option<i32>,
 +    array_capacity: i64,
      select_cursors: i32,
-@@ -162,2 +163,3 @@
+@@ -123,2 +124,13 @@
+         }
++        // Only what this frame can call needs room in it. Otherwise every actor
++        // would hold slots for main, and a change there would change them all.
++        let mut called = Vec::new();
++        collect_code(&function.body, &mut BTreeMap::new(), &mut called);
++        let mut reached = BTreeSet::new();
++        while let Some(index) = called.pop() {
++            if reached.insert(index) {
++                called.extend(&graph.edges[index]);
++            }
++        }
++        inline.retain(|index| reached.contains(index));
+         // A round may end after a suspension, so its marks are in the frame. Those
+@@ -162,2 +174,3 @@
                  array_offset: arrays.then_some(array_offset),
 +                array_capacity: ROOT_ARRAY_LIMIT,
                  select_cursors,
-@@ -167,2 +169,11 @@
+@@ -167,2 +180,11 @@
          ))
 +    }
 +    /// A task has a frame of its own, and an actor one for every receive, so
@@ -29,14 +43,14 @@
 +        }
 +        self
      }
-@@ -326,5 +337,3 @@
+@@ -326,5 +348,3 @@
          zero_guard(self.lower.builder, scratch, self.lower.fail);
 -        let begin = if self.task_result.is_some()
 -            && let Some(v2) = &self.lower.imports.v2
 -        {
 +        let begin = if let (true, Some(v2)) = (self.task_result.is_some(), &self.lower.imports.v2) {
              v2.task_begin
-@@ -379,7 +388,8 @@
+@@ -379,7 +399,8 @@
      fn retire_lane_arrays(&mut self) {
 -        if self.lane_callback
 -            && let (Some(context), Some(arrays)) =
@@ -49,73 +63,73 @@
 +                end_array_scratch(self.lower.builder, arrays, context);
 +            }
          }
-@@ -427,5 +437,3 @@
+@@ -427,5 +448,3 @@
          }
 -        let end = if self.task_result.is_some()
 -            && let Some(v2) = &self.lower.imports.v2
 -        {
 +        let end = if let (true, Some(v2)) = (self.task_result.is_some(), &self.lower.imports.v2) {
              v2.task_end
-@@ -1514,4 +1522,4 @@
+@@ -1514,4 +1533,4 @@
          }
 -        if let Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args) = pending.as_ref()
 -            && let Some(probe) = self.lower.imports.channel_probe
 +        if let (Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args), Some(probe)) =
 +            (pending.as_ref(), self.lower.imports.channel_probe)
          {
-@@ -2371,3 +2379,3 @@
+@@ -2370,3 +2389,3 @@
  fn refs_for_helpers(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -2380,3 +2388,3 @@
+@@ -2379,3 +2398,3 @@
  fn refs_for_text(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -2434,3 +2442,3 @@
+@@ -2433,3 +2452,3 @@
  fn emit_root(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2646,3 +2654,3 @@
+@@ -2645,3 +2664,3 @@
  fn emit_serve_lane(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2841,3 +2849,3 @@
+@@ -2840,3 +2859,3 @@
  fn emit_root_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3929,3 +3937,3 @@
+@@ -3928,3 +3947,3 @@
  fn emit_http_invocation_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3974,3 +3982,3 @@
+@@ -3973,3 +3992,3 @@
  fn emit_actor<'a>(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4108,5 +4116,3 @@
+@@ -4107,5 +4126,3 @@
      builder.switch_to_block(start);
 -    if invocation.is_some()
 -        && let Some(context) = array_context
 -    {
 +    if let (true, Some(context)) = (invocation.is_some(), array_context) {
          init_array_context(&mut builder, context);
-@@ -4198,3 +4204,3 @@
+@@ -4197,3 +4214,3 @@
      // failure. The runtime sees the incomplete authenticated actor frame.
 -    if !persistent && let (Some(arrays), Some(context)) = (&failure_arrays, array_context) {
 +    if let (false, Some(arrays), Some(context)) = (persistent, &failure_arrays, array_context) {
          close_arrays(&mut builder, arrays, context);
-@@ -4637,3 +4643,3 @@
+@@ -4636,3 +4653,3 @@
  fn emit_task(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4649,2 +4655,7 @@
+@@ -4648,2 +4665,7 @@
          RootLayout::for_function(function, imports.arrays.is_some(), program, graph)?;
 +    let layout = layout.with_array_capacity(graph.lifetimes.task_capacity(
 +        program,
@@ -123,12 +137,12 @@
 +        mail::state_arrays(program, index),
 +    ));
      if let Some(prepare) = graph.task_v2_prepare.get(&index).copied() {
-@@ -4679,3 +4690,3 @@
+@@ -4678,3 +4700,3 @@
          let array = b.ins().iadd_imm_s(storage, i64::from(offset));
 -        init_array_context(&mut b, array);
 +        init_array_context_of(&mut b, array, layout.array_capacity);
          let arrays = mail::state_arrays(program, index);
-@@ -4754,6 +4765,4 @@
+@@ -4753,6 +4775,4 @@
          .store(MemFlagsData::new(), one, storage, layout.initialized);
 -    if let Some(arrays) = array_context
 -        && task.layout.is_none()
@@ -137,27 +151,27 @@
 +    if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
 +        init_array_context_of(&mut b, arrays, layout.array_capacity);
      }
-@@ -4910,3 +4919,3 @@
+@@ -4909,3 +4929,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4962,3 +4971,3 @@
+@@ -4961,3 +4981,3 @@
  pub(super) fn emit_pipe_receive(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -5178,3 +5187,3 @@
+@@ -5177,3 +5197,3 @@
      fn client_capabilities_and_array_owners_survive_native_actor_continuations() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imported = LinkedUnit {
-@@ -5244,3 +5253,3 @@
+@@ -5243,3 +5263,3 @@
      #[test]
 -    fn checked_state_loan_and_timer_emit_real_native_object() {
 +    fn checked_state_loan_and_timer_emit_llvm_ir() {
          let source = actor_source(
-@@ -5259,4 +5268,5 @@
+@@ -5258,4 +5278,5 @@
          let program = nominal_frontend::parse(&source, &[]).expect("typed actor source");
 -        let object = super::super::emit(&program).expect("native actor object");
 -        assert!(object.len() > 1000);

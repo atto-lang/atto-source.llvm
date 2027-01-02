@@ -92,10 +92,10 @@ auto saved_is_text(const uint64_t *kinds) {
 }
 void saved_make(SavedTurn &turn, const std::vector<uint64_t> &kinds) {
     turn.memory = atto::runtime::ActorMemory::create(kinds.size());
-    const auto arrays = static_cast<size_t>(std::count(kinds.begin(), kinds.end(), uint64_t{ORES_SOURCE_MAIL_STATE_ARRAY}));
-    if (turn.memory && arrays)
-        turn.arrays = MailArrays::open(arrays, turn.memory->regions());
-    if (!turn.memory || (arrays && !turn.arrays))
+    const auto arrays = mail_array_kinds(kinds.data(), kinds.size());
+    if (turn.memory && !arrays.empty())
+        turn.arrays = MailArrays::open(arrays, *turn.memory);
+    if (!turn.memory || (!arrays.empty() && !turn.arrays))
         throw saved::Error("no memory for the actor's heap");
 }
 void saved_fill(SavedTurn &turn, const std::vector<saved::Field> &fields, const std::vector<saved::Value> &values) {
@@ -806,6 +806,9 @@ AttoSavedStatusV1 atto_saved_open(int count, const char *const *list, AttoSavedH
         context.stdio = {-1, 1, 2};
 #if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
         open_files(context);
+#endif
+#if defined(ATTO_SOURCE_ENV) && ATTO_SOURCE_ENV
+        open_environment(context.config.env);
 #endif
         require(load_descriptors(context) && load_pipe_descriptors(context) && load_mail_descriptors(context));
         open_vm(context);

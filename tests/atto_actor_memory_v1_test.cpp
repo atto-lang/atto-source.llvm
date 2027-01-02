@@ -56,6 +56,23 @@ static void commit_and_rollback() {
     memory->commit(is_text);
     REQUIRE(memory->live_bytes() == empty);
 }
+// Text outside the fields, as the arrays of the state keep it.
+static void kept_text() {
+    auto memory = ActorMemory::create(0);
+    REQUIRE(memory);
+    const auto empty = memory->live_bytes();
+    int64_t none = 1, one = 0, two = 0;
+    REQUIRE(memory->keep_text("", none) && none == 0 && memory->kept_text(none).empty());
+    REQUIRE(memory->keep_text(std::string(100, 'x'), one) && memory->keep_text("two", two) && one && two);
+    REQUIRE(memory->kept_text(one) == std::string(100, 'x') && memory->kept_text(two) == "two");
+    memory->free_text(one);
+    memory->free_text(none);
+    REQUIRE(memory->kept_text(two) == "two");
+    memory->free_text(two);
+    REQUIRE(memory->live_bytes() == empty);
+    int64_t unchanged = 7;
+    REQUIRE(!memory->keep_text(std::string(ActorMemory::limit, 'x'), unchanged) && unchanged == 7);
+}
 // A number that happens to look like a text cell is never treated as one.
 static void numbers_are_not_references() {
     auto memory = ActorMemory::create(3);
@@ -312,6 +329,7 @@ void copies_of_committed_values() {
     REQUIRE(ActorMemory::total_bytes() == 0 && ActorMemory::set_limits(ActorMemory::limit, 0));
 }
 int main() {
+    kept_text();
     state_lives_in_the_heap();
     commit_and_rollback();
     numbers_are_not_references();

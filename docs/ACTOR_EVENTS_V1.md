@@ -28,7 +28,7 @@ message contents.
 | `send` | the sender | the message is in the mailbox |
 | `mailbox_pressure` | the sender | the mailbox was full and refused the message |
 | `receive` | the receiver | its turn with this message starts |
-| `panic_notice` | the actor | a turn or a hook failed |
+| `panic_notice` | the actor, or `main` | a turn or a hook failed, or `main` did |
 | `restart` | the actor | it continues as a new incarnation |
 | `stop` | the actor | it ended, by itself or after a failure |
 | `cancel` | the actor | it was ended from outside |
@@ -112,7 +112,10 @@ the failure began, also in a function that the actor called. Callers on the way
 out may call it again. The numbers of the reasons are in
 `NativeSourceMailActorsV1.h`. A turn that comes through forgets what was said. So a
 guest that can catch a failure must not use this yet; the compilers refuse `try`
-and `trap!` in such a guest. Failures in `main` have no event.
+and `trap!` in such a guest.
+
+A failure in `main` is an event of actor 0, which comes before the `cancel` of the
+actors that it ends. A program that was stopped by a signal has no such event.
 
 atto-source.cranelift and `atto-llvm` make both calls.
 

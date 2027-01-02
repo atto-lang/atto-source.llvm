@@ -26,6 +26,10 @@
 #include "AttoHostFileTextV1.hpp"
 #include "AttoSourceFilesV1.h"
 #endif
+#if defined(ATTO_SOURCE_ENV) && ATTO_SOURCE_ENV
+#include "AttoSourceEnvV1.h"
+extern char **environ;
+#endif
 #include "NativeOresVM.h"
 #include "NativeRecordRegion.h"
 #include "NativeSourceActorReplyV1.h"
@@ -67,6 +71,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -316,6 +321,9 @@ struct Unwinding {
     bool at_once = false;     // the wait began after a task of the scope had failed
     uint32_t depth = 0;       // how many cleanups were running when it began
     uint32_t cleanups = 0;    // how many are running now, one inside the other
+    // A cancellation began the cleanup, or the body came to one by itself. Either
+    // one ends before the frame is cancelled.
+    bool cleans() const { return active || cleanups; }
 };
 // Saved frames of recursive suspending functions. The buffer belongs to one
 // root or task and comes from its actor's heap when it has one.
@@ -428,6 +436,10 @@ struct Pending {
 struct FileGrants {
     std::string root, allow_read, allow_write, deny_read, deny_write;
 };
+// Which environment variables the program may read: names, and "PREFIX*".
+struct EnvGrants {
+    std::vector<std::string> allow, deny;
+};
 struct ProcessOptions {
     size_t carriers = 4;
     size_t threads = 0; // how many native threads may run at once
@@ -438,6 +450,7 @@ struct ProcessOptions {
     std::vector<std::string> arguments;
     std::set<std::string> allowed_paths, denied_paths;
     FileGrants files;
+    EnvGrants env;
     std::vector<std::string> network_listen_grants;
     int actor_control = -1; // the operator's end of actor hot upgrade
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
@@ -484,6 +497,27 @@ void grant_files(ProcessOptions &options, std::string &lines, std::string_view l
             line = path.substr(beneath.size());
         if (!line.empty()) // else it is outside the working folder, where std.fs reaches nothing anyway
             lines += (lines.empty() ? "" : "\n") + line;
+        if (comma == std::string_view::npos)
+            break;
+        at = comma + 1;
+    }
+}
+bool env_name(std::string_view name) {
+    const auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; };
+    return !name.empty() && name.size() <= 128 && letter(name[0]) &&
+           std::all_of(name.begin(), name.end(), [&](char c) { return letter(c) || (c >= '0' && c <= '9'); });
+}
+// A list as in --allow-env=HOME,APP_*.
+void grant_env(std::vector<std::string> &scopes, std::string_view list) {
+    for (size_t at = 0;;) {
+        const auto comma = list.find(',', at);
+        const auto scope = list.substr(at, comma == std::string_view::npos ? comma : comma - at);
+        const auto prefix = scope.substr(0, scope.size() - (!scope.empty() && scope.back() == '*'));
+        if (scope != "*" && !env_name(prefix))
+            throw std::runtime_error("an environment permission needs names such as HOME or APP_*, and commas only between them");
+        if (scopes.size() == max_handles)
+            throw std::runtime_error("too many environment permissions");
+        scopes.emplace_back(scope);
         if (comma == std::string_view::npos)
             break;
         at = comma + 1;
@@ -538,6 +572,12 @@ ProcessOptions options(int argc, char **argv) {
             (arg == "--allow-write" ? files.allow_write : arg == "--deny-read" ? files.deny_read : files.deny_write) = "*";
             if (arg == "--deny-read")
                 result.denied_paths.insert("/");
+        } else if (arg.rfind("--allow-env=", 0) == 0) {
+            grant_env(result.env.allow, arg.substr(12));
+        } else if (arg.rfind("--deny-env=", 0) == 0) {
+            grant_env(result.env.deny, arg.substr(11));
+        } else if (arg == "--allow-env" || arg == "--deny-env") {
+            (arg == "--allow-env" ? result.env.allow : result.env.deny) = {"*"};
         } else if (arg.rfind("--allow-net-listen=", 0) == 0) {
             if (result.network_listen_grants.size() >= 64)
                 throw std::runtime_error("too many TCP listen grants");
@@ -628,7 +668,7 @@ ProcessOptions options(int argc, char **argv) {
 #endif
         } else
             throw std::runtime_error(
-                "source launcher expects --allow-read=PATHS, --allow-write=PATHS, --carriers N, --threads N, then -- guest arguments");
+                "source launcher expects --allow-read=PATHS, --allow-write=PATHS, --allow-env=NAMES, --carriers N, --threads N, then -- guest arguments");
     }
     for (; i < argc; ++i) {
         const auto text = std::string_view(argv[i]);
@@ -924,6 +964,7 @@ struct OresSourceRootContextV1 {
 #if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
     std::atomic<uint64_t> mail_event_sequence{0};
     MailEvents mail_events; // guarded by mailbox_mutex
+    MailFault mail_fault;   // what main said about its failure; only its own turn uses it
     std::vector<MailUnloadedImage> mail_unloaded_images; // guarded by mailbox_mutex
 #endif
     std::vector<LocalActor *> mail_slots;
@@ -987,25 +1028,27 @@ thread_local OresSourceGenericActorContextV1 *active_actor = nullptr;
 thread_local OresSourceTaskContextV1 *active_task = nullptr;
 // A frame that runs its cleanup is not cancelled a second time.
 template <typename Frame> bool cleaning(const OresSourceRootContextV1 &context, const Frame &frame) {
-    return frame.unwinding.active && !context.cleanup_over.load(std::memory_order_acquire);
+    return frame.unwinding.cleans() && !context.cleanup_over.load(std::memory_order_acquire);
 }
 template <typename Frame> bool begin_cleanup(const OresSourceRootContextV1 &context, Frame &frame) {
-    if (!frame.unwinding.has_cleanup || frame.unwinding.active || context.cleanup_over.load(std::memory_order_acquire))
+    if (!frame.unwinding.has_cleanup || frame.unwinding.cleans() || context.cleanup_over.load(std::memory_order_acquire))
         return false;
     frame.unwinding.depth = frame.unwinding.cleanups;
     return frame.unwinding.active = frame.unwinding.deliver = true;
 }
+// A cleanup started this task and may wait for it, also while the program ends.
+bool cleanup_work(const OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task) {
+    return task.in_cleanup && !context.cleanup_over.load(std::memory_order_acquire);
+}
 // The process is ending, and with it this task.
 bool process_stops(const OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task) {
-    return context.retiring ||
-        (context.cancellation.load(std::memory_order_acquire) &&
-         !(task.in_cleanup && !context.cleanup_over.load(std::memory_order_acquire)));
+    return (context.retiring || context.cancellation.load(std::memory_order_acquire)) && !cleanup_work(context, task);
 }
 bool root_interrupted(const OresSourceRootContextV1 &context) {
     return context.cancellation.load(std::memory_order_acquire) && !cleaning(context, context);
 }
 bool task_may_operate(const OresSourceTaskContextV1 &task) {
-    return !task.owner->retiring || cleaning(*task.owner, task);
+    return !task.owner->retiring || cleaning(*task.owner, task) || cleanup_work(*task.owner, task);
 }
 OresSourceRootContextV1 *current(bool retirement = false) {
     if (!active || (!retirement && active->retiring) ||
@@ -1516,6 +1559,14 @@ void cancel_task_locked(OresSourceRootContextV1 &context, OresSourceTaskContextV
 bool unheard(const OresSourceTaskContextV1 &task) {
     return task.completed && task.error && !task.cancelled;
 }
+// A cleanup that still runs waits for this task.
+bool serves_cleanup(const OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task) {
+    if (task.cancelled || !cleanup_work(context, task))
+        return false;
+    const auto owner = context.tasks.find(task.owner_task);
+    return owner != context.tasks.end() && !owner->second->completed &&
+        (cleaning(context, *owner->second) || serves_cleanup(context, *owner->second));
+}
 void cancel_children_locked(OresSourceRootContextV1 &context, int64_t parent) {
     for (auto &[id, child] : context.tasks) {
         (void)id;
@@ -1529,9 +1580,9 @@ void cancel_task_locked(OresSourceRootContextV1 &context, OresSourceTaskContextV
     task.cancelled = true;
     if (task.unwinding.active && task.unwinding.scope)
         return; // a failed scope stopped it: that cleanup runs to its end first
-    cancel_children_locked(context, task.id);
     if (cleaning(context, task))
-        return;
+        return; // the tasks it has now belong to its cleanup
+    cancel_children_locked(context, task.id);
     if (task.pending.kind == PendingKind::actor_request) {
         const auto request = context.requests.find(task.pending.future);
         if (request != context.requests.end())
@@ -2874,8 +2925,8 @@ void task_arm(OresSourceTaskContextV1 &task) {
     std::lock_guard<std::mutex> lock(context.wake_mutex);
     task.ticket = ticket;
     const bool stops = !task.deferred_completion && stops_new_wait(context, &task);
-    const bool interrupted = stops || (task.unwinding.active ? context.cleanup_over.load(std::memory_order_acquire)
-                                                             : task.cancelled && !task.deferred_completion);
+    const bool interrupted = stops || (task.unwinding.cleans() ? context.cleanup_over.load(std::memory_order_acquire)
+                                                               : task.cancelled && !task.deferred_completion);
     if (interrupted)
         (void)publish_wake(context, ticket, ORES_NATIVE_WAKE_CANCELLED);
     else
@@ -3281,6 +3332,7 @@ void retire(OresSourceRootContextV1 &context, bool success) {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         context.retiring = true;
         context.drain_waiter = {};
+        mail_main_end_locked(context, success);
         mail_failed = context.mail_failed;
         for (auto it = context.actors.rbegin(); it != context.actors.rend(); ++it) {
             auto &actor = it->second;
@@ -3316,7 +3368,8 @@ void retire(OresSourceRootContextV1 &context, bool success) {
             (void)id;
             if (!task->completed) {
                 success = false;
-                cancel_task_locked(context, *task);
+                if (!serves_cleanup(context, *task))
+                    cancel_task_locked(context, *task);
             } else if (unheard(*task)) {
                 success = false; // nobody awaited it, so it is the failure of main
                 failed_task = "a task that nobody awaited failed: " + task->error->message + "\n";
@@ -3579,12 +3632,12 @@ void limit_cleanup(OresSourceRootContextV1 &context, const sigset_t &signals, bo
         return;
     std::lock_guard<std::mutex> wake_lock(context.wake_mutex);
     context.cleanup_over.store(true, std::memory_order_release);
-    if (context.unwinding.active && context.ticket.slot_generation)
+    if (context.ticket.slot_generation && context.unwinding.cleans())
         (void)publish_wake(context, context.ticket, ORES_NATIVE_WAKE_CANCELLED);
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     for (const auto &[id, task] : context.tasks) {
         (void)id;
-        if (task->unwinding.active && task->ticket.slot_generation)
+        if ((task->unwinding.cleans() || task->in_cleanup) && task->ticket.slot_generation)
             (void)publish_wake(context, task->ticket, ORES_NATIVE_WAKE_CANCELLED);
     }
     for (auto &[id, actor] : context.actors) {
@@ -3755,7 +3808,7 @@ void close_vm(OresSourceRootContextV1 &context) {
             require(sigwait(&signals, &signal) == 0);
             context.cancellation.store(signal, std::memory_order_release);
             std::lock_guard<std::mutex> wake_lock(context.wake_mutex);
-            if (context.ticket.slot_generation)
+            if (context.ticket.slot_generation && !cleaning(context, context))
                 (void)publish_wake(context, context.ticket, ORES_NATIVE_WAKE_CANCELLED);
         }
         limit_cleanup(context, signals, false, cleanup_deadline);
@@ -4646,6 +4699,9 @@ extern "C" int32_t ores_source_cli_sqlite_connection_close(int64_t connection, O
     ctx->connections->erase(found);
     return ORES_SOURCE_OP_OK;
 }
+#if defined(ATTO_SOURCE_ENV) && ATTO_SOURCE_ENV
+#include "AttoSourceEnvV1.inc"
+#endif
 #if defined(ATTO_SAVED_ACTOR_HOST) && ATTO_SAVED_ACTOR_HOST
 #include "AttoSavedActorsV1.inc"
 #else
@@ -4666,6 +4722,9 @@ int main(int argc, char **argv) {
         OresSourceRootContextV1 context(options(argc, argv));
 #if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
         open_files(context);
+#endif
+#if defined(ATTO_SOURCE_ENV) && ATTO_SOURCE_ENV
+        open_environment(context.config.env);
 #endif
         return run(context);
     } catch (const std::exception &error) {
@@ -5826,6 +5885,10 @@ extern "C" int32_t ores_source_cli_cleanup_running(int64_t begins) {
     auto *const context = active_task ? active_task->owner : active;
     if (!context)
         return ORES_SOURCE_OP_DENIED;
+    // Others read it to cancel the frame. A frame of an actor stays on one lane.
+    std::unique_lock<std::mutex> guard(context->mailbox_mutex, std::defer_lock);
+    if (!active_task || !active_task->home)
+        guard.lock();
     auto &running = frame_unwinding(*context, active_task).cleanups;
     if (begins)
         ++running;
@@ -6157,12 +6220,12 @@ static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, ui
     mail_start_code_locked(context, entry);
 #endif
     const auto &state = *entry.mail->code.descriptor;
-    const auto arrays = std::count(state.state_kinds, state.state_kinds + state.state_count, uint64_t{ORES_SOURCE_MAIL_STATE_ARRAY});
+    const auto arrays = mail_array_kinds(state.state_kinds, state.state_count);
     entry.mail->memory = atto::runtime::ActorMemory::create(state.state_count);
     // Not in the heap of the actor whose turn this is.
-    if (arrays && entry.mail->memory)
-        entry.mail->arrays = MailArrays::open(static_cast<size_t>(arrays), entry.mail->memory->regions());
-    if (!entry.mail->memory || (arrays && !entry.mail->arrays)) {
+    if (!arrays.empty() && entry.mail->memory)
+        entry.mail->arrays = MailArrays::open(arrays, *entry.mail->memory);
+    if (!entry.mail->memory || (!arrays.empty() && !entry.mail->arrays)) {
         (caller ? active_task->operation_failure : context.terminal_failure) =
             io_failure(ENOMEM, "E_SPAWN_QUOTA: no memory for another actor heap");
         return ORES_SOURCE_OP_DENIED;
@@ -6204,9 +6267,11 @@ extern "C" void atto_source_mail_site_v1(const uint8_t *sites, uint64_t row) {
 }
 extern "C" void atto_source_mail_fault_v1(const uint8_t *sites, uint64_t row, uint64_t reason) {
     // The first one is where it began. Callers that pass the failure on name it again.
-    if (!sites || !reason || !active_task || !active_task->home || active_task->fault.reason)
+    auto *main = active_task || active_actor ? nullptr : current();
+    auto *fault = main ? &main->mail_fault : active_task && active_task->home ? &active_task->fault : nullptr;
+    if (!sites || !reason || !fault || fault->reason)
         return;
-    active_task->fault = {sites, row, std::min<uint64_t>(reason, std::size(mail_fault_reasons) - 1)};
+    *fault = {sites, row, std::min<uint64_t>(reason, std::size(mail_fault_reasons) - 1)};
 }
 // The statement behind this call, as MailEvent::site. The caller's image then
 // says which list the row belongs to. mailbox_mutex is held.
@@ -6475,6 +6540,8 @@ extern "C" int32_t ores_source_mail_restarted(int64_t *out) {
 extern "C" int32_t ores_source_mail_commit(int64_t status) {
     // A parked wait commits as it parks, and a denied one ends the receive.
     if (status != ORES_SOURCE_AWAIT_PARKED && status != ORES_SOURCE_AWAIT_DENIED && current_mail()) {
+        if (!mail_fits(*current_mail()))
+            return ORES_SOURCE_AWAIT_DENIED;
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
         mail_trace_arrays(*current_mail(), active_task->id); // the commit forgets what changed
 #endif
@@ -6494,7 +6561,7 @@ extern "C" int32_t ores_source_mail_state_get(uint64_t field, int64_t *out) {
         field = move->plan.read[field];
     }
     const auto &memory = move ? *move->old : *mail->memory;
-    if (field >= memory.fields() || mail->code.descriptor->state_kinds[field] == ORES_SOURCE_MAIL_STATE_ARRAY)
+    if (field >= memory.fields() || mail_is_array(mail->code.descriptor->state_kinds[field]))
         return ORES_SOURCE_OP_DENIED;
     const bool text = mail->code.descriptor->state_kinds[field] == ORES_SOURCE_MAIL_STATE_TEXT;
     if (!move)
@@ -6543,7 +6610,7 @@ extern "C" int32_t ores_source_mail_state_set(uint64_t field, int64_t value) {
     if (field >= mail->memory->fields())
         return ORES_SOURCE_OP_DENIED;
     const auto kind = (mail->move ? mail->move->to : mail->code).descriptor->state_kinds[field];
-    if (kind == ORES_SOURCE_MAIL_STATE_ARRAY)
+    if (mail_is_array(kind))
         return ORES_SOURCE_OP_DENIED;
     if (kind != ORES_SOURCE_MAIL_STATE_TEXT) {
         if (kind == ORES_SOURCE_MAIL_STATE_BOOL && value != 0 && value != 1)

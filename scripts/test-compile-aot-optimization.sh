@@ -134,4 +134,16 @@ for candidate in direct hardlink symlink; do
         echo "no-GC auditor changed via $candidate output alias" >&2; exit 1;
     }
 done
+# A symlink to any other file is refused as well, and its target stays unchanged.
+printf 'unrelated\n' > "$tmp/unrelated"
+ln -s -- "$tmp/unrelated" "$tmp/bin/unrelated-symlink"
+if "$root/scripts/compile-aot.sh" "$source" "$tmp/bin/unrelated-symlink" > "$tmp/symlink.out" 2> "$tmp/symlink.err"; then
+    echo 'symlink output was accepted' >&2; exit 1
+fi
+grep -Fq 'E_ARTIFACT_PUBLICATION: output must be absent or a regular non-symlink file' "$tmp/symlink.err" || {
+    echo 'symlink output rejected for wrong reason' >&2; exit 1;
+}
+[[ -L "$tmp/bin/unrelated-symlink" && "$(cat "$tmp/unrelated")" == unrelated ]] || {
+    echo 'refused symlink output was changed' >&2; exit 1;
+}
 printf '%s\n' 'HOST-PIPELINE-PASS|clang_o0=1|clang_o2=1|default_o2=1|invalid_settings=4|synthetic_auditor_checks=1|auditor_negative=1|auditor_alias_denials=3|guest_compiler=NOT_EXECUTED'

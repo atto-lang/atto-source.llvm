@@ -24,6 +24,24 @@ const sources = {
   // The same, but what it carries back is a count that strict cannot run on.
   wrongBack: change(store2, fails('total', 'sum == 73'), [down, 's.count = 0 - cur.total;']),
   strict: change(store1, fails('count', 'sum < 0')),
+  // Without its way back.
+  oneWay: change(store2, [store2.slice(store2.indexOf('  downgrade to'), store2.indexOf('  init(')), '']),
+  // Its start hook waits, and then fails.
+  slowStart: change(store2, ['on_start(): void { stdio.println("on_start v2"); }',
+    'susp on_start(): void { await process.sleep_async(3000); panic! new Error("no start"); }']),
+  // A failure that lets a waiting receive clean up, which counts in the state.
+  cleans: change(store2, ['on Fail -> { panic! new Error("asked to fail"); }', 'on Fail -> { throw! new Error("asked to fail"); }'],
+    ['on Slow { ms } -> { await process.sleep_async(ms); }', `on Slow { ms } -> {
+        try { await process.sleep_async(600000 + ms); }
+        finally { await process.sleep_async(5); self.handle_state(critical-write |s| -> { set s.total <- s.total + 10; }); }
+      }`]),
+  // Its start hook fails while a task of it waits.
+  startWaits: change(store2, ['on_start(): void { stdio.println("on_start v2"); }', `susp on_start(): void {
+    val waits = task<int> { try { await process.sleep_async(600000); } finally { stdio.println("cleaned up"); } return 1; };
+    await process.sleep_async(20);
+    throw! new Error("no start");
+  }`]),
+  newer: change(store2, ['"v2 ', '"v3 '], ['on_start v2', 'on_start v3']),
   badStart: change(store2, ['stdio.println("on_start v2");', 'panic! new Error("no start");']),
   // Only the code differs, and it spoils the count.
   spoils: change(store1, ['set s.count <- s.count + by;', 'set s.count <- 0 - 5;'], ['"v1 ', '"v3 ']),
@@ -152,6 +170,65 @@ const scenarios = {
     assert.equal(await show(app), 'v1 none 7 shut added1');
     await app.finish();
     assert(app.errors.includes('actor Store failed to start'), app.errors);
+  },
+  // The version that an operator has chosen meanwhile comes before the earlier one.
+  async 'failing code makes way for a newer version'(app, images) {
+    const { store } = await moved(app, images.slowStart), newer = await app.load(images.newer);
+    app.send('fail'); await errors(app, 'actor Store restarted after a failure');
+    await app.done(`publish ${store} ${newer} 2`, 'ok generation=3');
+    const actor = await app.adopted('Store', 3);
+    assert.deepEqual([actor.image, actor.failed, actor.kept], [newer, undefined, 1]);
+    assert.equal(await show(app), 'v3 none+ 70 shut loud1 added1 new 40');
+    await app.finish();
+    assert(app.errors.includes('actor Store goes on with the version that was published meanwhile, because its code failed'), app.errors);
+    assert(!app.errors.includes('went back'), app.errors);
+  },
+  async 'failing code makes way for a newer version with other state'(app, images) {
+    const { store } = await moved(app, images.slowStart), newer = await app.load(images.spoils);
+    app.send('fail'); await errors(app, 'actor Store restarted after a failure');
+    await app.done(`publish ${store} ${newer} 2`, 'ok generation=3');
+    assert.equal((await app.adopted('Store', 3)).image, newer);
+    assert.equal(await show(app), 'v3 none+ 7 shut added1');
+    await app.finish();
+  },
+  async 'a newer version that cannot take the state does not stop the way back'(app, images) {
+    const { store } = await moved(app, images.slowStart), newer = await app.load(images.spoils);
+    for (let i = 0; i < 7; ++i) app.send('add');
+    await app.line('v2 none+ 77 shut loud1 added1 new 47');
+    app.send('fail'); await errors(app, 'actor Store restarted after a failure');
+    await app.done(`publish ${store} ${newer} 2`, 'ok generation=3');
+    await errors(app, `${back}, and 7 later changes of its state are lost`);
+    assert.equal(await show(app), 'v1 none 7 shut added1');
+    await app.finish();
+    assert(app.errors.includes('actor Store could not migrate its state and keeps its old code'), app.errors);
+  },
+  async 'cleanup runs before failing code goes back'(app, images) {
+    await moved(app, images.cleans);
+    for (let i = 0; i < 4; ++i) { app.send('slow'); app.send('fail'); }
+    await errors(app, 'actor Store goes back to its code from before the upgrade');
+    assert.equal(await show(app), 'v1 none+ 11 shut added1');
+    await app.finish();
+    assert.equal(count(app.errors, 'restarted after a failure'), 3);
+    assert(!app.errors.includes('lost'), app.errors);
+  },
+  async 'a start hook that fails with a task goes back'(app, images) {
+    await moved(app, images.startWaits);
+    app.send('fail'); await errors(app, 'actor Store failed to start');
+    await errors(app, back);
+    await app.line('cleaned up');
+    assert.equal(await show(app), 'v1 none 7 shut added1');
+    await app.finish();
+  },
+  // The actor may not have had its turn yet, in which it lets go of the kept state.
+  async 'there is no way back after an accept'(app, images) {
+    const { id, store } = await moved(app, images.oneWay);
+    app.child.stdio[3].write(`accept ${store} 2\nrollback ${store} 2\n`);
+    await app.until('no answers', () => app.answers.length >= 2);
+    assert.deepEqual(app.answers.splice(0, 2), ['ok', 'error 9 ROLLBACK_UNAVAILABLE']);
+    const actor = await app.actor('Store');
+    assert.deepEqual([actor.image, actor.generation, actor.failed], [id, 2, undefined]);
+    assert.equal(await show(app), 'v2 none+ 70 shut loud1 added1 new 40');
+    await app.finish();
   },
   // An operator loses changes only by name: healthy code keeps running otherwise.
   async 'an operator must accept a loss'(app, images) {

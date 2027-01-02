@@ -19,6 +19,8 @@
 //!   spawned actor in its own Wasm instance, calls `actor_init` once,
 //!   then `actor_receive` per message in
 //!   FIFO order. Actor state lives in that instance's globals.
+//!   `actor_receive` may itself call `actor_spawn` and `actor_send`, so a host
+//!   queues that mail and must not start another message before it returns.
 //!
 //! Output is a pure function of the source: no hash-map iteration, clocks or
 //! randomness, so identical input yields byte-identical modules on every host.

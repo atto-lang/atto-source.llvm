@@ -1,11 +1,24 @@
 name: Actual native carrier terminal lifecycle
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  pull_request:
-    paths: ['src/main/cpp/oreslang/runtime/**', 'tests/hungry_carrier*', '.github/workflows/hungry-carrier-terminal-lifecycle.yml']
   push:
-    branches: [main]
-    paths: ['src/main/cpp/oreslang/runtime/**', 'tests/hungry_carrier*', '.github/workflows/hungry-carrier-terminal-lifecycle.yml']
+    branches:
+      - main
+    paths:
+      - tests/hungry_carrier*
+      - .github/workflows/hungry-carrier-terminal-lifecycle.yml
+      - tests/hungry_carrier_terminal_lifecycle_test.cpp
+      - tests/hungry_carrier_test.cpp
+  pull_request:
+    paths:
+      - tests/hungry_carrier*
+      - .github/workflows/hungry-carrier-terminal-lifecycle.yml
+      - tests/hungry_carrier_terminal_lifecycle_test.cpp
+      - tests/hungry_carrier_test.cpp
+  schedule:
+    - cron: 48 1 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

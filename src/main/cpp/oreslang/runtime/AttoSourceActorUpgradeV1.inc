@@ -68,6 +68,7 @@ int upgrade_load(OresSourceRootContextV1 &context, const std::string &path, cons
         dlsym(image->library, "atto_source_mail_contract_table_v1"));
     image->schemas = static_cast<const AttoSourceMailSchemaV1 *>(dlsym(image->library, "atto_source_mail_schema_table_v1"));
     image->arguments = static_cast<const AttoSourceMailArgumentsV1 *>(dlsym(image->library, "atto_source_mail_arguments_v1"));
+    image->code = static_cast<const AttoSourceMailCodeV1 *>(dlsym(image->library, "atto_source_mail_code_v1"));
     if (!count || !image->contracts || !mail_admit_table(context, *image, table, *count))
         return refuse(ATTO_UPGRADE_INVALID_ARTIFACT);
     for (size_t i = 0; i < image->types.size(); ++i)
@@ -111,6 +112,16 @@ std::string argument_list(const MailImage &image, size_t type) {
         return {};
     const auto &list = image.arguments[position];
     return list.bytes ? std::string(list.text, list.bytes) : "none";
+}
+bool code_known(const MailImage &image) {
+    return image.code && image.code->abi_version == ATTO_SOURCE_MAIL_CODE_V1 && image.code->actor_count == image.types.size();
+}
+// What the code of an actor type is, or null if the compiler did not write it down.
+const uint8_t *code_digest(const MailImage &image, size_t type) {
+    const auto position = mail_position(image, type);
+    if (!code_known(image) || position >= image.types.size())
+        return nullptr;
+    return reinterpret_cast<const uint8_t *>(image.code) + ATTO_SOURCE_MAIL_CODE_FIRST + 32 * position;
 }
 bool key_argument_valid(const MailImage &image, size_t type, uint64_t argument) {
     const auto *descriptor = image.find(type);
@@ -194,7 +205,7 @@ void mail_key_code_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
 }
 // Whether the actor can go back to this image and its kept state without a loss.
 bool mail_exact_locked(const MailActor &mail, const MailImage &image) {
-    return !mail.move && mail.kept == image.id && !mail.changes;
+    return !mail.move && !mail.accepted && mail.kept == image.id && !mail.changes;
 }
 // Back to the kept state, at the cost of up to `changes` changes since.
 int upgrade_restore(OresSourceRootContextV1 &context, int64_t id, uint64_t changes, uint64_t &generation) {
@@ -317,6 +328,8 @@ int upgrade_rollout(OresSourceRootContextV1 &context, uint64_t stable, uint64_t 
             ++(&to == next->candidate.get() ? moves->to_candidate : moves->to_stable);
         upgrade_route_locked(context, *actor, to, false, next->cancel);
         actor->mail->may_lose = failing ? UINT64_MAX : 0;
+        if (failing && actor->mail->kept == to.id)
+            actor->mail->accepted = false; // that was for the code that failed
     }
     if (stable == candidate)
         for (auto *actor : staying)

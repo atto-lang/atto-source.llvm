@@ -2,7 +2,7 @@
 +++ b/src/nominal_native.rs
 @@ -1,2 +1,2 @@
 -//! Independent native code generation for the synchronous nominal graph.
-+//! Nominal graph SSA planning pinned from atto-source.cranelift 259894674973.
++//! Nominal graph SSA planning pinned from atto-source.cranelift f3ccda8e3651.
  //! Checked record/String ABI operations are shared with native runtimes; the
 @@ -4,15 +4,12 @@
  use crate::nominal_frontend::{
@@ -25,12 +25,17 @@
 -use cranelift_object::ObjectBuilder;
 +use cranelift_module::{DataDescription, FuncId, Linkage};
  use std::collections::{BTreeMap, BTreeSet};
-@@ -45,2 +42,4 @@
+@@ -45,2 +42,9 @@
  use control::{Control, Reason};
 +#[path = "nominal_actor_sites.rs"]
 +pub(crate) mod actor_sites;
++#[path = "nominal_actor_code.rs"]
++mod actor_code;
++#[cfg(test)]
++#[path = "nominal_actor_code_test.rs"]
++mod actor_code_test;
  #[path = "nominal_mail_native.rs"]
-@@ -49,7 +48,5 @@
+@@ -49,7 +53,5 @@
  mod mail_schema;
 -#[path = "nominal_module.rs"]
 -mod object;
@@ -39,14 +44,14 @@
  use mail::MailImports;
 -use object::ObjectModule;
  
-@@ -73,2 +70,6 @@
+@@ -73,2 +75,6 @@
  const _: () = assert!(ROOT_ARRAY_LIMIT <= ARRAY_SLOT_MASK);
 +// The context starts with its counters and its regions. Behind them is a part of
 +// ARRAY_PART_BYTES for each region: the tokens of its arrays, then their
 +// generations. A frame that makes few arrays has only the parts it can use, and
 +// ARRAY_CAPACITY says how many arrays fit.
  const ARRAY_COUNT: i32 = 0;
-@@ -79,13 +80,19 @@
+@@ -79,13 +85,19 @@
  const ARRAY_SCRATCH_ACTIVE: i32 = 40;
 -const ARRAY_REGIONS: i32 = 48;
 +const ARRAY_CLI_ROOT: i32 = 48;
@@ -75,7 +80,7 @@
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -137,2 +144,14 @@
+@@ -137,2 +149,14 @@
      builder.ins().iadd(start, displacement)
 +}
 +/// Where the token of an array is, or with ARRAY_GENERATIONS its generation.
@@ -90,61 +95,66 @@
 +    let index = builder.ins().iadd(slot, before);
 +    indexed_address(builder, context, offset, index)
  }
-@@ -231,3 +250,3 @@
+@@ -231,3 +255,3 @@
      fn declare(
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          program: &Program,
-@@ -462,3 +481,3 @@
+@@ -462,3 +486,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -610,3 +629,3 @@
+@@ -591,2 +615,4 @@
+     program: &'a Program,
++    /// The functions that each function calls itself.
++    edges: &'a [Vec<usize>],
+     lifetimes: &'a array_lifetime::ArrayLifetimes,
+@@ -610,3 +636,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -627,3 +646,3 @@
+@@ -627,3 +653,3 @@
  fn serve_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -647,3 +666,3 @@
+@@ -647,3 +673,3 @@
  fn task_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -678,3 +697,3 @@
+@@ -678,3 +704,3 @@
  fn v2_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -729,2 +748,3 @@
+@@ -729,2 +755,3 @@
  /// What a function does with `Instruction::Cover`.
 +#[allow(dead_code)] // this backend refuses coverage and call counters
  #[derive(Clone, Copy)]
-@@ -757,3 +777,3 @@
+@@ -757,3 +784,3 @@
              let counter = row * 3 + event as u32;
 -            crate::linked_native::count_to(builder, base, counter, CALLS_MAX);
 +            unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter} {CALLS_MAX}");
          }
-@@ -836,3 +856,3 @@
+@@ -836,3 +863,3 @@
          let slot = self.builder.ins().iadd_imm_s(slot_one, -1);
 -        let generation_slot = indexed_address(self.builder, context, ARRAY_GENERATIONS, slot);
 +        let generation_slot = array_address(self.builder, context, ARRAY_GENERATIONS, slot);
          let expected = self
-@@ -848,3 +868,3 @@
+@@ -848,3 +875,3 @@
              .load(I64, MemFlagsData::new(), address, 0);
 -        let address = indexed_address(self.builder, context, ARRAY_TOKENS, slot);
 +        let address = array_address(self.builder, context, ARRAY_TOKENS, slot);
          let token = self
-@@ -863,3 +883,3 @@
+@@ -863,3 +890,3 @@
          let slot = self.builder.ins().iadd_imm_s(slot, -1);
 -        let address = indexed_address(self.builder, context, ARRAY_TOKENS, slot);
 +        let address = array_address(self.builder, context, ARRAY_TOKENS, slot);
          let zero = constant(self.builder, 0);
-@@ -944,6 +964,10 @@
+@@ -944,6 +971,10 @@
              .load(I64, MemFlagsData::new(), context, ARRAY_COUNT);
 -        let admitted =
 +        let capacity =
@@ -157,56 +167,56 @@
 +            .ins()
 +            .icmp(IntCC::UnsignedLessThan, count, capacity);
          guard(self.builder, admitted, self.fail);
-@@ -978,3 +1002,3 @@
+@@ -978,3 +1009,3 @@
              .load(I64, MemFlagsData::new(), region_slot, 0);
 -        let address = indexed_address(self.builder, context, ARRAY_TOKENS, count);
 +        let address = array_address(self.builder, context, ARRAY_TOKENS, count);
          let status = call(self.builder, arrays.new, &[region, address]);
-@@ -989,3 +1013,3 @@
+@@ -989,3 +1020,3 @@
                  .load(I64, MemFlagsData::new(), context, ARRAY_GENERATION);
 -        let generation_slot = indexed_address(self.builder, context, ARRAY_GENERATIONS, count);
 +        let generation_slot = array_address(self.builder, context, ARRAY_GENERATIONS, count);
          self.builder
-@@ -1360,4 +1384,3 @@
+@@ -1360,4 +1391,3 @@
                      Binary::Rem | Binary::Mod => {
 -                        let valid = self.builder.ins().icmp_imm_s(IntCC::NotEqual, rhs, 0);
 -                        self.check(valid, Reason::ZeroDivisor);
 +                        self.fault_unless(rhs, control::ZERO_DIVISOR);
                          // MIN rem -1 is 0, but a native remainder may trap on
-@@ -2096,3 +2119,3 @@
+@@ -2096,3 +2126,3 @@
                  let counter = order[site as usize];
 -                crate::linked_native::count_hit(self.builder, base, counter);
 +                unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
              }
-@@ -2598,3 +2621,3 @@
+@@ -2598,3 +2628,3 @@
  fn emit_function(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2793,3 +2816,3 @@
+@@ -2793,3 +2823,3 @@
      let next = builder.ins().iadd_imm_s(count, -1);
 -    let address = indexed_address(builder, context, ARRAY_TOKENS, next);
 +    let address = array_address(builder, context, ARRAY_TOKENS, next);
      let token = builder.ins().load(I64, MemFlagsData::new(), address, 0);
-@@ -2912,2 +2935,5 @@
+@@ -2912,2 +2942,5 @@
  fn init_array_context(builder: &mut FunctionBuilder<'_>, context: Value) {
 +    init_array_context_of(builder, context, ROOT_ARRAY_LIMIT);
 +}
 +fn init_array_context_of(builder: &mut FunctionBuilder<'_>, context: Value, capacity: i64) {
      let zero = constant(builder, 0);
-@@ -2932,2 +2958,6 @@
+@@ -2932,2 +2965,6 @@
          .store(MemFlagsData::new(), first, context, ARRAY_GENERATION);
 +    let capacity = constant(builder, capacity);
 +    builder
 +        .ins()
 +        .store(MemFlagsData::new(), capacity, context, ARRAY_CAPACITY);
  }
-@@ -2935,3 +2965,3 @@
+@@ -2935,3 +2972,3 @@
  fn emit_wrapper(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3032,82 +3062,11 @@
+@@ -3032,82 +3069,18 @@
  
 -fn object_module() -> Result<ObjectModule, String> {
 -    let mut flags = settings::builder();
@@ -225,8 +235,13 @@
  
 -pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
 -    emit_with(program, |_| Ok(Counters::Refused))
--}
--
++pub(crate) fn emit_with_address_sanitizer(
++    program: &Program,
++    sanitize_address: bool,
++) -> Result<String, String> {
++    emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
+ }
+ 
 -/// The object of a program from `parse_covered`. Site `i` is counter `order[i]`.
 -#[allow(dead_code)] // used by the CLI, not the library build
 -pub(crate) fn emit_covered(program: &Program, order: &[u32]) -> Result<Vec<u8>, String> {
@@ -252,8 +267,7 @@
 -/// tell the runtime their statement: row `rows[i]` of the list named `digest` for site `i`.
 -#[allow(dead_code)] // used by the CLI, not the library build
 -pub(crate) fn emit_actor_sites(
-+pub(crate) fn emit_with_address_sanitizer(
-     program: &Program,
+-    program: &Program,
 -    digest: [u8; 32],
 -    rows: &[Option<u32>],
 -) -> Result<Vec<u8>, String> {
@@ -291,11 +305,13 @@
 -#[allow(dead_code)] // used by the CLI, not the library build
 -pub(crate) fn emit_uncounted(program: &Program) -> Result<Vec<u8>, String> {
 -    emit_with(program, |_| Ok(Counters::Skipped))
-+    sanitize_address: bool,
-+) -> Result<String, String> {
-+    emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
++/// One line for the code outside the actors and one for each actor type: its
++/// name and the SHA-256 of its code, as in `atto_source_mail_code_v1`.
++pub(crate) fn actor_code(program: &Program) -> Result<String, String> {
++    let (_, code) = build(program, |_| Ok(Counters::Refused))?;
++    Ok(code.ok_or("E_ACTOR_CODE: the program has no general actors")?.to_string())
  }
-@@ -3116,5 +3075,6 @@
+@@ -3116,5 +3089,13 @@
      program: &Program,
 -    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 -) -> Result<Vec<u8>, String> {
@@ -303,12 +319,38 @@
 +    sanitize_address: bool,
 +    counters: impl FnOnce(&mut IrModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 +) -> Result<String, String> {
++    build(program, counters)?.0.finish_llvm(sanitize_address)
++}
++
++fn build<'a>(
++    program: &Program,
++    counters: impl FnOnce(&mut IrModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
++) -> Result<(IrModule, Option<actor_code::ActorCode>), String> {
 +    let mut module = IrModule::new();
      if module.target_config().pointer_type() != I64 {
-@@ -3392,4 +3352,3 @@
+@@ -3359,2 +3340,3 @@
+         program,
++        edges: &edges,
+         lifetimes: &lifetimes,
+@@ -3379,2 +3361,3 @@
+     }
++    let mut code = None;
+     if hosted {
+@@ -3384,2 +3367,10 @@
+             mail::emit_descriptors(&mut module, &graph, program)?;
++            let mut recorder = actor_code::Recorder::default();
++            for (id, function) in module.functions() {
++                recorder.function(*id, function, module.declarations());
++            }
++            for (id, data) in module.data() {
++                recorder.data(*id, data);
++            }
++            code = Some(mail::emit_code(&mut module, &recorder, program)?);
+         }
+@@ -3392,4 +3383,3 @@
      }
 -    module.close()?;
 -    module.finish().emit().map_err(|e| e.to_string())
 -}
-+    module.finish_llvm(sanitize_address)
++    Ok((module, code))
 +}

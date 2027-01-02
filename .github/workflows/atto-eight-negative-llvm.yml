@@ -6,6 +6,7 @@ on:
       - 'tests/formal-policy-atto/negative/**'
       - 'tests/atto_negative_semantic_gate.rs'
       - 'scripts/verify-atto-negative-aot-artifacts.sh'
+      - 'scripts/audit_no_gc_ir.rs'
       - '.github/workflows/atto-eight-negative-llvm.yml'
       - 'src/main/cpp/oreslang/**'
       - 'CMakeLists.txt'
@@ -54,7 +55,8 @@ jobs:
         run: |
           set -euo pipefail
           cmake -G Ninja -S . -B "$RUNNER_TEMP/atto-negative-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/atto-negative-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
+          cmake --build "$RUNNER_TEMP/atto-negative-build" --target oreslang-llvmc --parallel 2
+          rustc --edition=2021 -D warnings scripts/audit_no_gc_ir.rs -o "$RUNNER_TEMP/atto-negative-build/oreslang-no-gc-ir-audit"
           test -x "$RUNNER_TEMP/atto-negative-build/oreslang-no-gc-ir-audit"
           test -x "$RUNNER_TEMP/atto-negative-build/oreslang-llvmc"
           sha256sum "$RUNNER_TEMP/atto-negative-build/oreslang-llvmc"

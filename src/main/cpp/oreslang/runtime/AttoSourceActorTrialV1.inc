@@ -9,6 +9,7 @@
 //     kept state only if that fails and the loss is allowed;
 //   - its code fails for good: by itself, in the same two steps, and once more to
 //     the kept state if the state that was carried back fails the old code too.
+//     A version that an operator has published meanwhile comes before that.
 // What is lost is always reported, and so is an actor that goes back because its
 // code failed.
 void mail_move(OresSourceRootContextV1 &context, LocalActor &actor);
@@ -94,10 +95,50 @@ void mail_restore(OresSourceRootContextV1 &context, LocalActor &actor, uint64_t 
     mail_report(context, actor, "ended, because there is no room for that state");
     mail_end(context, actor, true);
 }
+void mail_report_unread(const OresSourceRootContextV1 &context, const LocalActor &actor, size_t lost, const char *code) {
+    if (lost)
+        mail_report(context, actor, "lost " + std::to_string(lost) + (lost == 1 ? " message" : " messages") + " that its " + code + " code cannot read");
+}
+// The same case, when the route already leads to a third version: the actor takes
+// that up with its last committed state, and the trial goes on. If the state
+// cannot migrate, the failed code gets one more start, and then the actor goes
+// back. False if there is no such version or no room.
+bool mail_fall_forward(OresSourceRootContextV1 &context, LocalActor &actor) {
+    auto &mail = *actor.mail;
+    const auto chosen = [&] {
+        const auto *to = mail.route.image.get();
+        return mail.adopted != mail.generation && to != mail.code.image.get() && to != mail.trial->from.image.get();
+    };
+    {
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        if (!mail.memory || !chosen())
+            return false;
+    }
+    if (!mail_renew(mail))
+        return false;
+    size_t lost = 0;
+    {
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        if (!chosen()) // the operator has changed the route again
+            return false;
+        mail.accepted = false; // that was for the code that failed
+        lost = mail_drop_unread_locked(context, mail);
+        mail.move = std::make_unique<MailMove>();
+        mail.move->to = mail.route;
+        mail.move->generation = mail.generation;
+    }
+    mail.failures.clear();
+    mail_report_unread(context, actor, lost, "newer");
+    mail_report(context, actor, "goes on with the version that was published meanwhile, because its code failed");
+    mail_move(context, actor);
+    return true;
+}
 // The code that this actor runs has failed for good. Its frames are gone, and its
 // start hook has yet to run. Messages that only the failed code can read are lost.
 void mail_fall_back(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
+    if (mail_fall_forward(context, actor))
+        return;
     const bool carry = mail.memory && mail.changes && mail.code.image.get() != mail.trial->from.image.get() && mail_renew(mail);
     mail.failures.clear();
     size_t lost = 0;
@@ -118,8 +159,7 @@ void mail_fall_back(OresSourceRootContextV1 &context, LocalActor &actor) {
             mail.move->generation = generation;
         }
     }
-    if (lost)
-        mail_report(context, actor, "lost " + std::to_string(lost) + (lost == 1 ? " message" : " messages") + " that its earlier code cannot read");
+    mail_report_unread(context, actor, lost, "earlier");
     if (carry) {
         mail_report(context, actor, "goes back to its code from before the upgrade");
         mail_move(context, actor);

@@ -470,6 +470,9 @@ fn lower(options: &Options) -> Result<String, Refused> {
         fs::write(work.file("contract.inc"), contract)?;
         defines.push("-DATTO_VM_HAS_CONTRACT=1".into());
     }
+    if interface.is_some() && report.exports.contains("atto_waiting") {
+        defines.push("-DORES_VM_WAITS=1".into());
+    }
     let library = fs::read(compile(options, &work, &report, &defines)?)?;
     let digest = sha256::hex(&library);
     let version = |name: &str, tool: &str| -> Result<String, Refused> {

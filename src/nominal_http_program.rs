@@ -122,6 +122,17 @@ impl RootLayout {
                     .map(|(i, _)| i),
             );
         }
+        // Only what this frame can call needs room in it. Otherwise every actor
+        // would hold slots for main, and a change there would change them all.
+        let mut called = Vec::new();
+        collect_code(&function.body, &mut BTreeMap::new(), &mut called);
+        let mut reached = BTreeSet::new();
+        while let Some(index) = called.pop() {
+            if reached.insert(index) {
+                called.extend(&graph.edges[index]);
+            }
+        }
+        inline.retain(|index| reached.contains(index));
         // A round may end after a suspension, so its marks are in the frame. Those
         // of a function that calls itself are saved with its other slots.
         let mut rounds = RoundSlots::new();
@@ -2251,8 +2262,7 @@ impl<'a, 'b: 'a> Control<'a, 'b> for RootLower<'a, 'b, '_> {
         in_actor
     }
     fn cleanup_running(&mut self, begins: bool) {
-        let Some(cli) = (self.lower.imports.cli.as_ref()).filter(|_| self.program.uses_task_scopes)
-        else {
+        let Some(cli) = &self.lower.imports.cli else {
             return;
         };
         let runtime = cli.cleanup_running;

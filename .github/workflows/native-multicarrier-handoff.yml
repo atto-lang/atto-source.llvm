@@ -1,7 +1,14 @@
 name: Native two-carrier cooperation handoff
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
-    paths: ['src/main/cpp/oreslang/runtime/**','tests/native_multicarrier_handoff_test.c','.github/workflows/native-multicarrier-handoff.yml']
+    paths:
+      - tests/native_multicarrier_handoff_test.c
+      - .github/workflows/native-multicarrier-handoff.yml
+  schedule:
+    - cron: 54 2 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -20,15 +27,15 @@ jobs:
     steps:
       - name: Require local head
         env:
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Execute real native scheduler handoffs
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           CC: ${{ matrix.cc }}
         run: |
           set -euo pipefail

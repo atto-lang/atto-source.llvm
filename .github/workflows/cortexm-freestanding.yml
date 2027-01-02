@@ -1,7 +1,14 @@
 name: Freestanding Cortex-M3 real Atto guest
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
+    paths:
+      - .github/workflows/cortexm-freestanding.yml
+      - ci/test_freestanding_cortexm.sh
+  schedule:
+    - cron: 12 1 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
