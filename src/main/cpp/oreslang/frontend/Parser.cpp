@@ -2679,9 +2679,9 @@ public:
             } else if (!locals.count(name) || !locals.at(name).writable) {
                 fail("native continuation assignment requires a mutable local");
             }
-            if (token_.text == "=") assign_needs_arrow(name);
-            if (!explicit_update) fail("native continuation statement is not supported");
-            require_binding_arrow();
+            if (declare) require("=");
+            else if (token_.text == "=") assign_needs_arrow(name);
+            else require_binding_arrow();
             auto value = continuation_scalar(locals);
             require(";");
             if (declare) locals.emplace(name, ContinuationLocal{mutable_local});
@@ -6504,12 +6504,11 @@ private:
             ActorFieldWrite write;
             write.offset = token_.offset;
             const bool explicit_update = accept("set");
-            if (explicit_update) {
-                if (token_.text != "self") require_sealed_handler_field(std::string(token_.text));
-                require("self"); require(".");
-            } else if (accept("self")) require(".");
+            const bool own_field = accept("self");
+            if (own_field) require(".");
             require_sealed_handler_field(std::string(token_.text));
             write.field = identifier();
+            if (!own_field && token_.text == "=") assign_needs_arrow(write.field);
             if (explicit_update) require_binding_arrow();
             else require("=");
             write.expression = expression();
