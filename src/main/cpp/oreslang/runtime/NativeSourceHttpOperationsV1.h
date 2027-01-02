@@ -55,6 +55,10 @@ int32_t ores_source_http_root_request_end(OresSourceHttpRootContextV1* context);
 int32_t ores_source_http_listen(OresSourceStringHandleV1 host, int64_t port,
     int64_t backlog, int64_t max_body_bytes, int64_t timeout_ms,
     OresSourceHttpHandleV1* server_out);
+/* listen that also admits absolute-form targets, and authority-form for CONNECT. */
+int32_t ores_source_http_listen_proxy(OresSourceStringHandleV1 host, int64_t port,
+    int64_t backlog, int64_t max_body_bytes, int64_t timeout_ms,
+    OresSourceHttpHandleV1* server_out);
 int32_t ores_source_http_server_port(OresSourceHttpHandleV1 server, int64_t* value_out);
 int32_t ores_source_http_server_active(OresSourceHttpHandleV1 server, int64_t* value_out);
 int32_t ores_source_http_server_accepted(OresSourceHttpHandleV1 server, int64_t* value_out);

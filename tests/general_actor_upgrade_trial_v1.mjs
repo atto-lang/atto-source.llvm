@@ -57,6 +57,9 @@ const sources = {
   // Tills that take another Entry, and fail on each.
   tills: change(desk, ['desk1', 'desk2'], ['pub val int scale;', 'pub val bool scale;'], ['to_string(mail.value.cost.scale)', '(mail.value.cost.scale ? "yes" : "no")'],
     ['new Money(5, 2)', 'new Money(5, true)'], ['    stdio.println(line);', '    panic! new Error(line);']),
+  // Tills that take another Entry, and have a state that they never change.
+  tillsState: change(desk, ['desk1', 'desk2'], ['till1', 'till2'], ['pub val int scale;', 'pub val bool scale;'], ['to_string(mail.value.cost.scale)', '(mail.value.cost.scale ? "yes" : "no")'],
+    ['new Money(5, 2)', 'new Money(5, true)'], ['define serial actor Till as\n', 'define serial actor Till as\n  state { let int seen = 0; }\n'], ['ms: 400, text: "slow"', 'ms: 2500, text: "slow"']),
 };
 const back = 'went back to its code and state from before the upgrade';
 const count = (text, part) => text.split(part).length - 1;
@@ -360,6 +363,22 @@ const scenarios = {
     await app.finish();
     assert(app.errors.includes('actor Till lost 2 messages that its earlier code cannot read'), app.errors);
   },
+  // The same for an operator whose time for the change is over.
+  async 'late mail that the kept code cannot read is lost with the way back'(app, images) {
+    const id = await app.load(images.tillsState), till = (await app.actor('Till')).id;
+    for (const type of ['Till', 'Desk']) {
+      await app.done(`publish ${(await app.actor(type)).id} ${id} 1`, 'ok generation=2');
+      await app.adopted(type, 2);
+    }
+    for (const line of ['slow sale', 'sale', 'sale']) app.send(line);
+    while ((await app.actor('Till')).queued < 2) await new Promise((done) => setTimeout(done, 5));
+    await app.done(`rollback ${till} 2`, 'ok generation=3');
+    const after = await app.adopted('Till', 3);
+    assert.deepEqual([after.image, after.failed], [1, undefined]);
+    await app.finish();
+    assert.equal(app.errors, 'actor Till changes its code late: receives cancelled=1 messages lost=0\nactor Till changes its code late: receives cancelled=0 messages lost=2\n');
+    assert.deepEqual(app.lines.filter((line) => line.startsWith('till')), ['till2 waits']);
+  },
   async 'a trial ends after enough receives'(app, images) {
     const { store } = await moved(app, images.store2);
     for (const expected of [1, 1, undefined]) {
@@ -413,6 +432,7 @@ const scenarios = {
   },
 };
 const launch = {
+  'late mail that the kept code cannot read is lost with the way back': ['--actor-drain-policy', 'cancel', '--actor-drain-ms', '200'],
   'a trial ends after enough receives': ['--actor-trial-ms', '0', '--actor-trial-receives', '3'],
   'nothing is kept without a trial': ['--actor-trial-ms', '0', '--actor-trial-receives', '0'],
   'kept states go when memory is short': ['--actor-heaps-total-bytes', String(1 << 20)],
@@ -420,6 +440,7 @@ const launch = {
 const programs = {
   'a restart keeps lists of texts': 'notes', 'lists of texts are kept too': 'notes', 'failing code goes back by itself to lists of texts': 'notes',
   'arrays are kept too': 'shelf', 'mail that only failed code reads is lost aloud': 'desk',
+  'late mail that the kept code cannot read is lost with the way back': 'desk',
 };
 
 try {
