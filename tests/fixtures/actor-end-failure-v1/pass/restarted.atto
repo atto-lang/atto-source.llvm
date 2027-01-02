@@ -15,8 +15,8 @@ pub susp fnc main(): int {
   w.send(2);
   stop! w;
   val first = trap! await w.get_done();
-  do match first over on Ok -> { stdio.println("fine"); } on Err(e) -> { stdio.println("error: " + e.message); } end
+  do match first over on Err(e) -> { stdio.println("error: " + e.message); } on _ -> { stdio.println("fine"); } end
   val second = trap! await w.get_done();
-  do match second over on Ok -> { stdio.println("fine"); } on Err(e) -> { stdio.println("error: " + e.message); } end
+  do match second over on Err(e) -> { stdio.println("error: " + e.message); } on _ -> { stdio.println("fine"); } end
   return 42;
 }

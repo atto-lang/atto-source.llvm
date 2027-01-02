@@ -228,9 +228,8 @@ impl<'b> Lower<'_, 'b> {
     /// `panic! error;`. Whoever waits for the end of an actor may ask why.
     pub(super) fn panic_with(&mut self, source: &Guest, error: Value) {
         // A panic that the compiler writes itself has no Error.
-        if !matches!(source, Guest::Int(_) | Guest::Text(_))
-            && let Some(cli) = &self.imports.cli
-        {
+        let compiled = matches!(source, Guest::Int(_) | Guest::Text(_));
+        if let (false, Some(cli)) = (compiled, &self.imports.cli) {
             call(self.builder, cli.panicked, &[error]);
         }
         self.panic();

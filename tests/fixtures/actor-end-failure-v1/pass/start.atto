@@ -10,6 +10,6 @@ define actor Worker as
 end
 pub susp fnc main(): int {
   val w = trap! await spawn Worker();
-  do match w over on Ok(worker) -> { stdio.println("fine"); } on Err(e) -> { stdio.println("error: " + e.message); } end
+  do match w over on Err(e) -> { stdio.println("error: " + e.message); } on _ -> { stdio.println("fine"); } end
   return 7;
 }

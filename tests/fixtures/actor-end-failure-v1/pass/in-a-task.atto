@@ -18,6 +18,6 @@ pub susp fnc main(): int {
   w.send(3);
   w.send(4);
   val outcome = trap! await w.get_done();
-  do match outcome over on Ok -> { stdio.println("fine"); } on Err(e) -> { stdio.println("error: " + e.message); } end
+  do match outcome over on Err(e) -> { stdio.println("error: " + e.message); } on _ -> { stdio.println("fine"); } end
   return 7;
 }

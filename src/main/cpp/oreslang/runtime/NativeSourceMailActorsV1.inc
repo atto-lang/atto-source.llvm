@@ -1,8 +1,3 @@
-    auto cause = std::move(frame.task->guest_error);
-    if (const auto *const child = mail_unheard(mail, id); child && (status == ORES_SOURCE_ROOT_COMPLETED || child->panicked)) {
-        status = child->panicked ? ORES_SOURCE_ROOT_FAILED : ORES_SOURCE_ROOT_THROWN;
-        cause = child->panicked ? child->guest_error : child->error;
-    }
 // General actors, included by NativeSourceRootV1.cpp.
 //
 // Everything below "lane state" is touched only by code running on the
@@ -1403,8 +1398,11 @@ void mail_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
         mail_task_finish(context, actor, id, status);
         return;
     }
-    if (const auto *const child = mail_unheard(mail, id); child && (status == ORES_SOURCE_ROOT_COMPLETED || child->panicked))
+    auto cause = std::move(frame.task->guest_error);
+    if (const auto *const child = mail_unheard(mail, id); child && (status == ORES_SOURCE_ROOT_COMPLETED || child->panicked)) {
         status = child->panicked ? ORES_SOURCE_ROOT_FAILED : ORES_SOURCE_ROOT_THROWN;
+        cause = child->panicked ? child->guest_error : child->error;
+    }
     const auto ran = std::move(frame.image); // keeps the image loaded until its result is counted
     auto sample = mail.sample && mail.sample->frame == id ? std::move(mail.sample) : nullptr;
     const auto fault = frame.task->fault;
