@@ -270,15 +270,21 @@ int upgrade_publish(OresSourceRootContextV1 &context, int64_t id, uint64_t image
     return ATTO_UPGRADE_OK;
 }
 struct RolloutMoves {
-    size_t to_candidate = 0, to_stable = 0;
+    size_t to_candidate = 0, to_stable = 0, restored = 0, carried = 0;
+    std::string why; // it was refused
 };
 // Moves every actor of the type to where the new shares put it, or none. A `drain`
 // that is not the default replaces --actor-drain-policy for these moves. `failing`:
 // the candidate failed, so an actor may lose changes that cannot be carried back.
-// With one image for both, the actors that run it have proven it.
+// With one image for both, the actors that run it have proven it. `lose`: all go back to
+// the stable code, and those that keep their state from before the upgrade get exactly that,
+// at the cost of up to `lose` changes each. If one has made more, none goes back. An actor
+// without such a state, because it started on the candidate or has proven it, goes back with
+// its present one.
 int upgrade_rollout(OresSourceRootContextV1 &context, uint64_t stable, uint64_t candidate, uint64_t share, uint64_t salt,
                     uint64_t &generation, const std::string &name, uint64_t argument = 0,
-                    AttoDeployDrainPolicyV1 drain = ATTO_DEPLOY_DRAIN_DEFAULT, RolloutMoves *moves = nullptr, bool failing = false) {
+                    AttoDeployDrainPolicyV1 drain = ATTO_DEPLOY_DRAIN_DEFAULT, RolloutMoves *moves = nullptr, bool failing = false,
+                    const uint64_t *lose = nullptr) {
     auto next = std::make_shared<MailRollout>();
     next->stable = mail_image(context, stable);
     next->candidate = mail_image(context, candidate);
@@ -304,13 +310,27 @@ int upgrade_rollout(OresSourceRootContextV1 &context, uint64_t stable, uint64_t 
     const auto current = context.mail_rollouts.find(number);
     if (generation != (current == context.mail_rollouts.end() ? 0 : current->second->generation) || generation == UINT64_MAX)
         return ATTO_UPGRADE_STALE_GENERATION;
-    std::vector<LocalActor *> moving, staying;
+    std::vector<LocalActor *> moving, staying, restoring;
+    const auto refuse = [&](int status, std::string why) {
+        if (moves)
+            moves->why = std::move(why);
+        return status;
+    };
     std::map<std::pair<const MailImage *, const MailImage *>, bool> possible;
     for (auto &[id, actor] : context.actors) {
         if (!actor.mail || actor.mail->type != number || actor.mail->life.ended() || actor.mail->stopping || actor.mail->life.given_up())
             continue;
         const auto *from = actor.mail->route.image.get();
         const auto &to = rollout_image_locked(*next, actor);
+        if (lose && actor.mail->kept == to.id && !actor.mail->accepted && (from != &to || actor.mail->changes)) {
+            if (const auto changes = actor.mail->changes.load(); changes > *lose)
+                return refuse(ATTO_UPGRADE_ROLLBACK_UNAVAILABLE, "actor " + std::to_string(id) + " has changed its state " + std::to_string(changes) +
+                                                                     (changes == 1 ? " time" : " times") + " since the upgrade");
+            restoring.push_back(&actor);
+            continue;
+        }
+        if (lose && from != &to && actor.mail->move && actor.mail->move->to.image.get() != &to)
+            return refuse(ATTO_UPGRADE_BUSY, "actor " + std::to_string(id) + " is changing its code right now");
         if (from == &to) {
             staying.push_back(&actor);
             continue;
@@ -320,13 +340,28 @@ int upgrade_rollout(OresSourceRootContextV1 &context, uint64_t stable, uint64_t 
         if (unseen)
             known->second = mail_plan(*source, to, number).has_value();
         if (!known->second && !mail_exact_locked(*actor.mail, to) && !(failing && actor.mail->kept == to.id))
-            return &to == next->stable.get() ? ATTO_UPGRADE_ROLLBACK_UNAVAILABLE : ATTO_UPGRADE_INCOMPATIBLE;
+            return &to == next->stable.get() ? refuse(ATTO_UPGRADE_ROLLBACK_UNAVAILABLE, "the present state of actor " + std::to_string(id) + " cannot be carried back" +
+                                                                                             (lose ? ", and it has none from before the upgrade" : ""))
+                                              : ATTO_UPGRADE_INCOMPATIBLE;
         moving.push_back(&actor);
+    }
+    for (auto *actor : restoring) {
+        const auto &to = rollout_image_locked(*next, *actor);
+        if (moves) {
+            ++moves->restored;
+            moves->to_stable += actor->mail->route.image.get() != &to;
+        }
+        upgrade_route_locked(context, *actor, to, false, next->cancel);
+        actor->mail->restoring = true;
+        actor->mail->may_lose = std::min(*lose, UINT64_MAX - 1); // the largest one means that its code failed
+        mail_plan_route_locked(context, *actor->mail);
     }
     for (auto *actor : moving) {
         const auto &to = rollout_image_locked(*next, *actor);
-        if (moves)
+        if (moves) {
             ++(&to == next->candidate.get() ? moves->to_candidate : moves->to_stable);
+            moves->carried += lose && &mail_source_locked(*actor->mail) != &to;
+        }
         upgrade_route_locked(context, *actor, to, false, next->cancel);
         actor->mail->may_lose = failing ? UINT64_MAX : 0;
         if (failing && actor->mail->kept == to.id)

@@ -74,7 +74,53 @@ static int descriptors(void) {
     return open;
 }
 
+/* The guest is tests/fixtures/app-host-v1/files.atto. The app names a folder for its files,
+ * which is not the working folder. */
+static int files(const char *carriers) {
+    char folder[] = "/tmp/atto-app-folder-XXXXXX", inside[64], outside[64], file[64], error[200];
+    CHECK(mkdtemp(folder));
+    snprintf(inside, sizeof inside, "%s/inside", folder);
+    snprintf(outside, sizeof outside, "%s/notes.txt", folder);
+    snprintf(file, sizeof file, "%s/notes.txt", inside);
+    CHECK(mkdir(inside, 0700) == 0);
+    const char *paths[] = {outside, file}, *lines[] = {"outside\n", "first\ninside\n"};
+    for (int i = 0; i < 2; ++i) {
+        FILE *out = fopen(paths[i], "w");
+        CHECK(out && fputs(lines[i], out) >= 0 && fclose(out) == 0);
+    }
+    const struct { const char *folder, *allow, *expected; } cases[] = {
+        {inside, "--allow-read=notes.txt", "read inside\nrefused\nrefused\n"},
+        {folder, "--allow-read=notes.txt", "read outside\nrefused\nread outside\n"},
+        {inside, "--allow-read=other.txt", "refused\nrefused\nrefused\n"},
+        {NULL, "--allow-read=notes.txt", "refused\nrefused\nrefused\n"}, /* the working folder */
+    };
+    AttoAppV1 *app = NULL;
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const char *all[] = {"--folder", cases[i].folder, "--carriers", carriers, cases[i].allow, "--", outside};
+        const int skip = cases[i].folder ? 0 : 2;
+        forget();
+        CHECK(atto_app_start_v1(7 - skip, all + skip, &app, error, sizeof error) == 0);
+        to_end(atto_app_output_v1(app));
+        finish(app, 0);
+        CHECK(strcmp(heard, cases[i].expected) == 0);
+    }
+    /* Folders that are refused. */
+    const struct { const char *folder; int status; } wrong[] = {
+        {"inside", EINVAL}, {"", EINVAL}, {file, ENOTDIR}, {"/tmp/atto-app-folder-none/x", ENOENT}};
+    for (size_t i = 0; i < sizeof wrong / sizeof *wrong; ++i) {
+        const char *all[] = {"--folder", wrong[i].folder};
+        CHECK(atto_app_start_v1(2, all, &app, error, sizeof error) == wrong[i].status && !app && strstr(error, "folder"));
+    }
+    const char *alone[] = {"--folder"}, *late[] = {"--carriers", "1", "--folder", inside};
+    CHECK(atto_app_start_v1(1, alone, &app, error, sizeof error) == EINVAL && !app && strstr(error, "folder"));
+    CHECK(atto_app_start_v1(4, late, &app, error, sizeof error) == EINVAL && !app);
+    CHECK(unlink(file) == 0 && unlink(outside) == 0 && rmdir(inside) == 0 && rmdir(folder) == 0);
+    printf("PASS app files: %d checks\n", checks);
+    return 0;
+}
+
 int main(int count, char **arguments) {
+    if (count > 2) return files(arguments[1]);
     const char *carriers = count > 1 ? arguments[1] : "2";
     /* The app has handlers of its own, and its streams are as they were. */
     struct sigaction action = {0};
