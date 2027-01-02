@@ -839,6 +839,7 @@ impl Declarations {
             isolated: actor.isolated,
             serial: actor.serial,
             unary: false,
+            converses: actor.converses,
             function,
             fields,
             init: Some(init),
@@ -1816,9 +1817,7 @@ impl Checker<'_> {
                 (message, Some(limit))
             }
             _ => {
-                return Err(error(
-                    "expected message and optional timeout_ms on ask",
-                ));
+                return Err(error("expected message and optional timeout_ms on ask"));
             }
         };
         let message = self.expression(scope, message)?;
@@ -2111,7 +2110,7 @@ impl Declarations {
                     serial: actor.serial,
                     isolated: actor.isolated,
                     hosted: mail.durable || mail.outputs,
-                    converses: mail.converses,
+                    converses: actor.converses,
                     outputs: mail.outputs,
                     messages: mail.message_layouts.clone(),
                     answers: mail

@@ -21,6 +21,9 @@ enum {
     /* A function value. Its children are the records it can be, which have different schemas.
      * A function may keep another one of the same type, so this kind may close a cycle. */
     ORES_SOURCE_VALUE_FUNCTION = 12,
+    /* A Future. It goes to the task that reads the value, which may await it but
+     * only observes it: when that task ends first, the Future goes back. */
+    ORES_SOURCE_VALUE_FUTURE = 13,
     ORES_SOURCE_ACTOR_ABI_V2 = 2
 };
 typedef struct {
@@ -122,6 +125,18 @@ int32_t ores_source_cli_task_hand_over(int64_t future);
    nearest `task scope` block, or else to the running frame, and not to the function that stored it.
    A block waits for it and passes its failure on. Its result can still be awaited afterwards. */
 int32_t ores_source_cli_task_keep(int64_t future);
+/* A Future of the number 0 that ends when all of `futures` have ended, or as soon as one of them
+ * has failed or was cancelled. `futures` is an array of Futures, or one Future without `access`. */
+int32_t atto_source_future_watch_v1(const OresSourceValueAccessV2 *access, int64_t futures, int64_t *out_future);
+enum {
+    ATTO_SOURCE_FUTURE_RUNS = 0,
+    ATTO_SOURCE_FUTURE_GAVE_A_VALUE = 1,
+    ATTO_SOURCE_FUTURE_FAILED = 2,
+    ATTO_SOURCE_FUTURE_WAS_CANCELLED = 3
+};
+int32_t atto_source_future_state_v1(int64_t future, int64_t *out);
+/* The calling task is cancelled, as if its owner had done it. It stops at its next wait. */
+int32_t atto_source_task_end_cancelled_v1(void);
 /* A `task scope` block. Closing it waits for the children, and cancels them first
    if the body failed. A failed child stops the body on its failure edge. */
 int32_t ores_source_cli_task_scope_open(int64_t* scope);

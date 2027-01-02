@@ -172,6 +172,138 @@ fn erase_swap_moves_the_last_row() {
 }
 
 #[test]
+fn insert_and_remove_at_keep_the_order() {
+    // Each digit is one row.
+    let digits =
+        "let int all = 0; for (const p of ps) { set all <- all * 10 + p.x + p.y - 7; } return all;";
+    for (edits, expected) in [
+        (
+            "ps.insert(0, 1, 7); ps.insert(1, 2, 7); ps.insert(0, 3, 7); ps.insert(1, 4, 7);",
+            3412,
+        ),
+        (
+            "for (let int i = 1; i < 7; i++) { ps.insert(i - 1, i, 7); } ps.remove_at(0); ps.remove_at(2); ps.remove_at(3);",
+            235,
+        ),
+        (
+            "for (let int i = 1; i < 7; i++) { ps.insert(0, Point { x: i, y: 7 }); } ps.insert(2, ps.snapshot(5));",
+            6_514_321,
+        ),
+        ("ps.push(1, 7); ps.remove_at(0); ps.insert(0, 2, 7);", 2),
+    ] {
+        check(&points(&format!("{edits} {digits}")), expected);
+    }
+    for edit in [
+        "insert(3, 1, 7)",
+        "insert(-1, 1, 7)",
+        "remove_at(2)",
+        "remove_at(-1)",
+    ] {
+        let source = points(&format!(
+            "ps.push(1, 7); ps.push(2, 7); ps.{edit}; return 1;"
+        ));
+        assert_eq!(run(&source), None, "{source}");
+    }
+    for edit in ["ps.insert(0);", "ps.insert(0, 1);", "ps.remove_at();"] {
+        assert!(compile(&points(&format!("{edit} return 0;"))).is_err());
+    }
+    rejects(
+        &points("for (const p of ps) { ps.remove_at(0); } return 0;"),
+        "E_BORROW",
+    );
+    rejects(
+        &format!(
+            "{POINT}fnc change(InvertedArray<Point> ps): void {{ ps.insert(0, 1, 2); }} pub fnc main(): int {{ return 0; }}"
+        ),
+        "E_BORROW",
+    );
+}
+
+/// Seven rows, and the digits of their ids in the order they have after `edits`.
+fn rows_by(edits: &str) -> String {
+    format!(
+        "define inverted class Row as
+  pub let int id; pub let String name; pub let double weight; pub let bool gone;
+end
+fnc broken(Row r): int {{ if (r.id == 5) {{ throw new Error(\"no key\"); }} return r.id; }}
+fnc by_id(Row r): int {{ return r.id; }}
+pub fnc main(): int {{
+  const mut rows = new InvertedArray<Row>();
+  rows.sort_by_key(|r| -> r.id);
+  rows.push(1, \"\u{10000}\", 0.0, true); rows.push(2, \"\u{e000}\", -0.0, false);
+  rows.push(3, \"ab\", 0.0 / 0.0, true); rows.push(4, \"a\", -1.0 / 0.0, true);
+  rows.push(5, \"\u{e9}\", 1.0 / 0.0, false); rows.push(6, \"ab\", 0.0 / 0.0, false); rows.push(7, \"\", 0.0, true);
+  {edits}
+  let int all = 0;
+  for (const r of rows) {{ set all <- all * 10 + r.id; }}
+  return all;
+}}"
+    )
+}
+
+#[test]
+fn rows_are_sorted_by_a_key() {
+    for (edits, expected) in [
+        ("rows.sort_by_key(|r| -> r.name);", 7_436_521),
+        ("rows.sort_by_key(|r| -> r.weight);", 4_217_536),
+        ("rows.sort_by_key(|r| -> r.gone);", 2_561_347),
+        ("rows.sort_by_key(|r| -> 0 - r.id);", 7_654_321),
+        (
+            "rows.sort_by_key(|Row r| -> r.gone); rows.sort_by_key(by_id);",
+            1_234_567,
+        ),
+        (
+            "const int base = 3; rows.sort_by_key(|r|: int -> { const int far = r.id - base; return far * far; });",
+            3_241_567,
+        ),
+        (
+            "try { rows.sort_by_key(|r| -> 0 - broken(r)); } catch (e) { rows.erase_swap(0); }",
+            723_456,
+        ),
+    ] {
+        check(&rows_by(edits), expected);
+    }
+    for (edits, message) in [
+        ("rows.sort_by_key(5);", "E_SORT_KEY"),
+        ("rows.sort_by_key(|a, b| -> 1);", "E_FUNCTION_TYPE"),
+        ("rows.sort_by_key(susp |r| -> r.id);", "E_SORT_KEY"),
+        ("const x = rows.sort_by_key(|r| -> r.id);", "E_SORT_KEY"),
+        ("rows.sort_by_key(|r| -> new Array<int>());", "E_SORT_KEY"),
+        (
+            "for (const r of rows) { rows.sort_by_key(|q| -> q.id); }",
+            "E_BORROW",
+        ),
+        (
+            "const qs = new InvertedArray<Row>(); qs.sort_by_key(|r| -> r.id);",
+            "E_MUTABILITY",
+        ),
+        (
+            "rows.sort_by_key(|r|: int -> { r.id = 4; return 1; });",
+            "E_BORROW",
+        ),
+    ] {
+        rejects(&rows_by(edits), message);
+    }
+}
+
+#[test]
+fn rows_with_equal_keys_keep_their_order() {
+    let source = points(
+        "let int seed = 12345;
+         for (let int i = 0; i < 60; i++) {
+           set seed <- Integer.rem(seed * 1103515245 + 12345, 2147483648);
+           ps.push(Integer.rem(seed, 7), i);
+         }
+         ps.sort_by_key(|p| -> p.x);
+         for (let int i = 1; i < ps.size; i++) {
+           if (ps[i - 1].x > ps[i].x || (ps[i - 1].x == ps[i].x && ps[i - 1].y > ps[i].y)) { return 0; }
+         }
+         return ps.size;",
+    );
+    check(&source, 60);
+}
+
+#[test]
 fn columns_that_grow_are_read_where_they_are_now() {
     check(
         &format!(
