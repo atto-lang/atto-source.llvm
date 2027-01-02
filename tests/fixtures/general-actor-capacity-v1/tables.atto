@@ -1,5 +1,5 @@
-// Each receive has room for as many arrays as the compiler counted. These make
-// none, a few, just more than one region of 64, and a number nobody can count.
+// A receive has room for arrays unless it can never have one. These make none, a
+// few, just more than one region of 64, and a number that nobody can count.
 fnc pair(int n): Array<int> { return [n, n + 1]; }
 fnc ten(int n): int {
   val a = pair(n); val b = pair(n); val c = pair(n); val d = pair(n); val e = pair(n);

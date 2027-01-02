@@ -38,11 +38,11 @@ fn main() {
         Case { name: "class-pub-abstract", source: "define class Base as\n pub abstract mtd hook(): int;\nend\npub fnc main(): int { return 0; }\n", diagnostic: ABSTRACT },
         Case { name: "class-inherits", source: "define class Child extends Base as\nend\npub fnc main(): int { return 0; }\n", diagnostic: ABSTRACT },
         Case { name: "class-from-parent", source: "define class Child from Base as\nend\npub fnc main(): int { return 0; }\n", diagnostic: ABSTRACT },
-        Case { name: "actor-direct-receive-call", source: "define actor Worker as\n let count: int = 0;\n receive(ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { return oreslang_actor_Worker_receive_i64(42); }\n", diagnostic: "unknown function" },
-        Case { name: "actor-explicit-self-receive", source: "define actor Worker as\n let count: int = 0;\n receive(self, ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { return 0; }\n", diagnostic: INGRESS },
-        Case { name: "actor-pub-receive", source: "define actor Worker as\n let count: int = 0;\n pub receive(ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { return 0; }\n", diagnostic: INGRESS },
-        Case { name: "actor-private-abstract", source: "define actor Worker as\n let count: int = 0;\n private abstract receive(ActorMail<int> mail): void;\nend\npub fnc main(): int { return 0; }\n", diagnostic: INGRESS },
-        Case { name: "actor-external-receive", source: "define actor Worker as\n let count: int = 0;\n external mtd receive(ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { return 0; }\n", diagnostic: INGRESS },
+        Case { name: "actor-direct-receive-call", source: "define actor Worker as\n state { let count: int = 0; }\n receive(ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { return oreslang_actor_Worker_receive_i64(42); }\n", diagnostic: "unknown function" },
+        Case { name: "actor-explicit-self-receive", source: "define actor Worker as\n state { let count: int = 0; }\n receive(self, ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { return 0; }\n", diagnostic: INGRESS },
+        Case { name: "actor-pub-receive", source: "define actor Worker as\n state { let count: int = 0; }\n pub receive(ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { return 0; }\n", diagnostic: INGRESS },
+        Case { name: "actor-private-abstract", source: "define actor Worker as\n state { let count: int = 0; }\n private abstract receive(ActorMail<int> mail): void;\nend\npub fnc main(): int { return 0; }\n", diagnostic: INGRESS },
+        Case { name: "actor-external-receive", source: "define actor Worker as\n state { let count: int = 0; }\n external mtd receive(ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { return 0; }\n", diagnostic: INGRESS },
     ];
     for case in &cases {
         let path = dir.join(format!("{}.ores", case.name));

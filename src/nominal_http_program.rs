@@ -95,7 +95,6 @@ struct RootLayout {
     scratch: i32,
     initialized: i32,
     array_offset: Option<i32>,
-    array_capacity: i64,
     select_cursors: i32,
 }
 /// The functions that run inside this frame: where their slots are, and how many.
@@ -124,14 +123,7 @@ impl RootLayout {
         }
         // Only what this frame can call needs room in it. Otherwise every actor
         // would hold slots for main, and a change there would change them all.
-        let mut called = Vec::new();
-        collect_code(&function.body, &mut BTreeMap::new(), &mut called);
-        let mut reached = BTreeSet::new();
-        while let Some(index) = called.pop() {
-            if reached.insert(index) {
-                called.extend(&graph.edges[index]);
-            }
-        }
+        let reached = graph.reached(function);
         inline.retain(|index| reached.contains(index));
         // A round may end after a suspension, so its marks are in the frame. Those
         // of a function that calls itself are saved with its other slots.
@@ -172,21 +164,11 @@ impl RootLayout {
                 scratch: locals + 8,
                 initialized: locals + 16,
                 array_offset: arrays.then_some(array_offset),
-                array_capacity: ROOT_ARRAY_LIMIT,
                 select_cursors,
             },
             inline_offsets,
             rounds,
         ))
-    }
-    /// A task has a frame of its own, and an actor one for every receive, so
-    /// each has room only for the arrays it can make.
-    fn with_array_capacity(mut self, capacity: i64) -> Self {
-        if let Some(offset) = self.array_offset {
-            self.array_capacity = capacity;
-            self.bytes = i64::from(offset + array_context_bytes(capacity));
-        }
-        self
     }
 }
 
@@ -4665,13 +4647,17 @@ fn emit_task(
     let task = &program.tasks[index];
     let function = &task.function;
     let (init, resume, retire) = *graph.tasks.get(&index).ok_or("E_TASK_CALLBACK")?;
-    let (layout, inline_offsets, rounds) =
+    let (mut layout, inline_offsets, rounds) =
         RootLayout::for_function(function, imports.arrays.is_some(), program, graph)?;
-    let layout = layout.with_array_capacity(graph.lifetimes.task_capacity(
-        program,
-        task,
-        mail::state_arrays(program, index),
-    ));
+    // The tables are most of a frame, and the runtime clears it for every message.
+    let mut array_limit = ROOT_ARRAY_LIMIT;
+    if layout.array_offset.is_some()
+        && mail::state_arrays(program, index) == 0
+        && !array_lifetime::can_hold_arrays(program, &graph.reached(function), function)
+    {
+        array_limit = 0;
+        layout.bytes -= i64::from(ARRAY_CONTEXT_BYTES - ARRAY_HEADER_BYTES);
+    }
     if let Some(prepare) = graph.task_v2_prepare.get(&index).copied() {
         let mut ctx = module.make_context();
         ctx.func.signature = module
@@ -4702,7 +4688,7 @@ fn emit_task(
         );
         let offset = layout.array_offset.ok_or("E_TASK_V2_ARRAY_OWNER")?;
         let array = b.ins().iadd_imm_s(storage, i64::from(offset));
-        init_array_context_of(&mut b, array, layout.array_capacity);
+        init_array_context_for(&mut b, array, array_limit);
         let arrays = mail::state_arrays(program, index);
         if arrays != 0 {
             mail::attach_state_arrays(&mut b, &runtime, array, arrays, fail)?;
@@ -4780,7 +4766,7 @@ fn emit_task(
     b.ins()
         .store(MemFlagsData::new(), one, storage, layout.initialized);
     if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
-        init_array_context_of(&mut b, arrays, layout.array_capacity);
+        init_array_context_for(&mut b, arrays, array_limit);
     }
     let mut lower = Lower {
         builder: &mut b,

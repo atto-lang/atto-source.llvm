@@ -11,10 +11,8 @@
 //!
 //! Text and objects have a bounded table too, in the region of the invocation.
 //! The same analysis finds the rounds after which none of theirs is reachable.
-use super::{
-    Binary, Function, Guest, Instruction, Program, Ty, ARRAYS_PER_REGION, ROOT_ARRAY_LIMIT,
-};
-use crate::nominal_frontend::{CliOp, NioOp, TaskSignature};
+use super::{Binary, Function, Guest, Instruction, Program, Ty};
+use crate::nominal_frontend::{CliOp, NioOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -56,8 +54,6 @@ pub(super) struct ArrayLifetimes {
     leaves_arrays: Vec<bool>,
     /// The tables of text and objects that a call adds to.
     makes: Vec<u8>,
-    /// How many arrays a call can make, none if nothing bounds it.
-    most_arrays: Vec<Option<u64>>,
 }
 enum Node<'a> {
     Code(&'a Instruction),
@@ -237,6 +233,91 @@ fn not_followed(kind: Kind, value: &Guest) -> bool {
     )
 }
 
+/// Whether a frame can ever have an array: one that its code or a function in
+/// `reached` makes, or one in a value that the runtime gives it, which is then the
+/// type of a local. What this does not know may have one.
+pub(super) fn can_hold_arrays(
+    program: &Program,
+    reached: &BTreeSet<usize>,
+    function: &Function,
+) -> bool {
+    // A reference to an actor and what a send returns are numbers.
+    let number = |ty: &Ty| {
+        matches!(
+            ty,
+            Ty::ActorRef(_) | Ty::MailToken | Ty::SendAck | Ty::SendError
+        )
+    };
+    let free = |ty: &Ty| number(ty) || program.array_free.ty(*ty);
+    let reached = reached.iter().map(|index| &program.functions[*index]);
+    std::iter::once(function).chain(reached).any(|function| {
+        let mut found = function.local_types.len() != function.locals
+            || !free(&function.result)
+            || !function.local_types.iter().all(free);
+        walk_code(&function.body, &mut |node| {
+            if let Node::Value(value) = node {
+                found |= !makes_no_array(program, value);
+            }
+        });
+        found
+    })
+}
+/// The operation itself makes no array and gets none from the runtime.
+fn makes_no_array(program: &Program, value: &Guest) -> bool {
+    match value {
+        Guest::Await(ty, _) => program.array_free.ty(*ty),
+        Guest::Cli(op, _) => matches!(
+            op,
+            CliOp::Nio(NioOp::Sleep)
+                | CliOp::Write(..)
+                | CliOp::TaskScopeOpen
+                | CliOp::TaskScopeClose
+                | CliOp::MailSpawn(..)
+                | CliOp::MailSend(..)
+                | CliOp::MailReserve(_)
+                | CliOp::MailStart(_)
+                | CliOp::MailSlotDrop
+                | CliOp::MailRestarted
+                | CliOp::MailStateGet(_)
+                | CliOp::MailStateSet(_)
+        ),
+        Guest::Int(_)
+        | Guest::Text(_)
+        | Guest::Local(_)
+        | Guest::Viewed(_)
+        | Guest::Process(_)
+        | Guest::Unary(..)
+        | Guest::Binary(..)
+        | Guest::Choose(..)
+        | Guest::New(..)
+        | Guest::Field(..)
+        | Guest::TextField(..)
+        | Guest::Call(..)
+        | Guest::CallOrdered(..)
+        | Guest::SuspCall(..)
+        | Guest::InterfaceCall(..)
+        | Guest::InterfaceCast(_)
+        | Guest::Replace(..)
+        | Guest::TextLength(_)
+        | Guest::StartsWith(..)
+        | Guest::TextContains(..)
+        | Guest::Product(..)
+        | Guest::ProductIndex(..)
+        | Guest::Sum(..)
+        | Guest::SumTest(..)
+        | Guest::SumUnwrap(..)
+        | Guest::SumUnwrapOr(..)
+        | Guest::Print(..)
+        | Guest::ToText(..)
+        | Guest::TrapCall(..)
+        | Guest::TrapFlat(..)
+        | Guest::StateGuard(..)
+        | Guest::ActorInline(..)
+        | Guest::Block(..) => true,
+        _ => false,
+    }
+}
+
 /// The runtime keeps no handle that it is given: it copies text and messages.
 fn copies_its_values(op: CliOp) -> bool {
     matches!(
@@ -252,20 +333,6 @@ fn copies_its_values(op: CliOp) -> bool {
             | CliOp::MailStateSet(_)
             | CliOp::MailStateArray(..)
     )
-}
-/// The runtime makes no array in the frame that asks for this.
-fn makes_no_array(op: CliOp) -> bool {
-    copies_its_values(op)
-        || matches!(
-            op,
-            CliOp::MailReserve(_)
-                | CliOp::MailStart(_)
-                | CliOp::MailSlotDrop
-                | CliOp::MailReport
-                | CliOp::MailStateAssign(_)
-                | CliOp::TaskScopeOpen
-                | CliOp::TaskScopeClose
-        )
 }
 /// Values of this type are plain numbers, never a place in the region.
 fn scalar(ty: Ty) -> bool {
@@ -592,11 +659,7 @@ impl ArrayLifetimes {
             stores: vec![Stores::default(); count],
             leaves_arrays: vec![false; count],
             makes: vec![0; count],
-            most_arrays: vec![Some(0); count],
         };
-        if kind == Kind::Arrays {
-            lifetimes.bound_arrays(program);
-        }
         if kind == Kind::Arrays && !program.uses_arrays {
             return lifetimes;
         }
@@ -642,106 +705,6 @@ impl ArrayLifetimes {
             }
         }
         changed
-    }
-    /// First finds the functions that make no array, then counts for the others
-    /// once all they call is counted. That never happens to one that calls itself.
-    fn bound_arrays(&mut self, program: &Program) {
-        for counting in [false, true] {
-            let mut changed = true;
-            while changed {
-                changed = false;
-                for (index, function) in program.functions.iter().enumerate() {
-                    if self.most_arrays[index].is_some() == counting {
-                        continue;
-                    }
-                    let most = self.most_in(program, &function.body);
-                    if counting && most.is_some() || !counting && most != Some(0) {
-                        self.most_arrays[index] = most.filter(|_| counting);
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-    fn most_in(&self, program: &Program, code: &[Instruction]) -> Option<u64> {
-        let mut most = Some(0u64);
-        walk_code(code, &mut |node| {
-            let made = match node {
-                // What a loop makes in one round, it can make in every round.
-                Node::Code(at) => match self.most_in_round(program, at) {
-                    Some(0) => Some(0),
-                    _ => None,
-                },
-                Node::Value(value) => self.most_of(program, value),
-            };
-            most = most.zip(made).and_then(|(a, b)| a.checked_add(b));
-        });
-        most
-    }
-    fn most_in_round(&self, program: &Program, at: &Instruction) -> Option<u64> {
-        match at {
-            Instruction::For(_, condition, step, body, _) => {
-                let mut most = Some(0u64);
-                walk_value(condition, &mut |node| {
-                    if let Node::Value(value) = node {
-                        let made = self.most_of(program, value);
-                        most = most.zip(made).and_then(|(a, b)| a.checked_add(b));
-                    }
-                });
-                let rest = [self.most_in(program, step)?, self.most_in(program, body)?];
-                most?.checked_add(rest[0])?.checked_add(rest[1])
-            }
-            Instruction::ForEach(.., body) | Instruction::Loop(body, _) => {
-                self.most_in(program, body)
-            }
-            _ => Some(0),
-        }
-    }
-    /// The arrays that this operation makes itself, without its operands.
-    fn most_of(&self, program: &Program, value: &Guest) -> Option<u64> {
-        let called = |function: usize| self.most_arrays[function];
-        match value {
-            Guest::ArrayNew(_) | Guest::TextSplit(..) | Guest::TextCodepoints(_) => Some(1),
-            Guest::Call(function, _)
-            | Guest::CallOrdered(function, ..)
-            | Guest::SuspCall(function, _) => called(*function),
-            Guest::InterfaceCall(implementations, ..) => implementations
-                .list()
-                .iter()
-                .try_fold(0, |most, (_, function)| Some(called(*function)?.max(most))),
-            Guest::StateGuard(..) | Guest::ActorInline(..) => Some(0),
-            // The runtime makes the arrays of a result that holds some.
-            Guest::Await(ty, _) => program.array_free.ty(*ty).then_some(0),
-            Guest::Cli(op, _) => makes_no_array(*op).then_some(0),
-            value => (!not_followed(Kind::Arrays, value)).then_some(0),
-        }
-    }
-    /// How many arrays the frame of a task needs room for, in whole regions.
-    /// Allocation checks this number too, so one too low fails the task.
-    pub(super) fn task_capacity(
-        &self,
-        program: &Program,
-        task: &TaskSignature,
-        state_arrays: usize,
-    ) -> i64 {
-        // The arrays of an actor's state take the whole first region.
-        let attached = if state_arrays == 0 {
-            0
-        } else {
-            ARRAYS_PER_REGION
-        };
-        let captured = task
-            .captures
-            .iter()
-            .all(|(_, ty)| program.array_free.ty(*ty));
-        let made = captured
-            .then(|| self.most_in(program, &task.function.body))
-            .flatten()
-            .and_then(|most| i64::try_from(most).ok())
-            .filter(|most| *most <= ROOT_ARRAY_LIMIT - attached);
-        made.map_or(ROOT_ARRAY_LIMIT, |most| {
-            attached + (most + ARRAYS_PER_REGION - 1) / ARRAYS_PER_REGION * ARRAYS_PER_REGION
-        })
     }
     fn nothing_escapes(&self, program: &Program, index: usize) -> bool {
         let function = &program.functions[index];

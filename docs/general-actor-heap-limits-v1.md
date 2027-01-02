@@ -19,10 +19,9 @@ applies to programs compiled by LLVM and by Cranelift.
   `--actor-heap-bytes` cannot be larger than the default.
 - A heap counts with the memory it has committed, in steps of up to 64 KiB. That
   memory counts until the actor ends or restarts, also while it is unused.
-- With LLVM, a receive takes room for the arrays that it can make. The compiler counts
-  them, and a small actor whose receives make none or a few counts with 64 KiB. Where
-  it cannot count, for instance because a loop makes arrays, a receive takes room for
-  4,096 arrays, which is 64 KiB more.
+- A receive takes room for 4,096 arrays, which is 66 KB, unless the compiler knows that
+  neither its code nor anything that it calls can have one. A small actor without arrays
+  counts with 64 KiB.
 - An actor whose receive needs more than either limit allows fails: that turn is
   undone and the actor restarts with its last committed state. Other actors are
   not affected. If there is no room for a new actor, `spawn` fails or the actor
