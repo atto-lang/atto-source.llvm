@@ -169,6 +169,16 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
     assert.match(await refusal({'bank_account.atto': bank.replace('pub durable', 'durable')}), /BankAccount/);
     const publishing = readFileSync(join(root, 'tests/fixtures/event-sourced-actor-v1/publishing_account.atto'), 'utf8');
     assert.match(await refusal({'bank_account.atto': publishing}), /E_EVENT_SOURCED_CALL: \w+ publishes messages/);
+    // An actor cannot start a transaction while it decides or applies an event.
+    for (const [from, to, message] of [
+      ['use namespace demo.bank;', 'use namespace demo.bank;\nimport transaction from std.distributed.transaction;', /expected 'define'/],
+      ['if (account.closed) {', 'const other = BankAccount.ref_for("bob");\n    if (account.closed) {', /unknown name 'BankAccount'/],
+      ['if (account.closed) {', 'await transaction.submit("x", 1);\n    if (account.closed) {', /only const, if, do match and return/],
+      ['return match event over', 'const sent = transaction.commit("x", 1);\n    return match event over', /unknown name 'transaction'/],
+    ]) {
+      assert(bank.includes(from));
+      assert.match(await refusal({'bank_account.atto': bank.replace(from, to)}), message);
+    }
     const again = {'copy.atto': bank, 'main.atto': `import class BankAccount as One from "./bank_account.atto";
 import class BankAccount as Two from "./copy.atto";
 pub fnc main(): int { return 0; }`};
