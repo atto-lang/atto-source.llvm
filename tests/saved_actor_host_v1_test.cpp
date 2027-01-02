@@ -698,6 +698,17 @@ void deploys_change_the_version() {
         need(h.run().empty(), "it runs on the old version");
         is(file, last, "start,one,two,wait,slow, 4 0", 0);
         need(atto.becomes("images", "0"), "unloaded");
+        // Nor for the cleanup after a throw, which would fail at its limit of 5 seconds and stop the key.
+        const auto &other = keys[6]; // of the same shard
+        need(atto.stage("Slow") == 0 && atto.change("traffic", "10000") == 0, atto.reply);
+        need(h.tell(other, "stuck", "stuck") == ATTO_SAVED_OK && atto_saved_start(h.table, 3) == ATTO_SAVED_OK, "a message that throws");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500)); // by now its task cleans up
+        need(atto_saved_finish(h.table, 3, 0, nullptr) == ATTO_SAVED_BUSY && atto.change("traffic", "0") == 0 && atto.change("abort") == 0, atto.reply);
+        need(atto_saved_finish(h.table, 3, 20000, nullptr) == ATTO_SAVED_OK, "it is taken back and has not failed");
+        is(file, other, "start,one,two, 2 0", 1);
+        need(h.run().empty(), "it runs on the old version");
+        is(file, other, "start,one,two,stuck, 3 1", 0);
+        need(atto.becomes("images", "0"), "unloaded");
 
         // A shard that goes back before its message starts: the sink has the time here.
         need(atto.stage("V2") == 0 && atto.change("traffic", "10000") == 0, atto.reply);

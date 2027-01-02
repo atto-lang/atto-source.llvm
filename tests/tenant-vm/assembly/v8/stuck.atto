@@ -1,0 +1,20 @@
+// A start step that never ends, in its start number `at`.
+fnc mixed(int x): int { return Integer.rem(x * 31 + 7, 1000003); }
+define serial actor Stuck as
+  state { let int starts = 0; let int at = 0; let int turns = 0; }
+  init(int at) using state.read, state.write {
+    self.handle_state(critical-write |s| -> { set s.at <- at; });
+  }
+  on_start(): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.starts += 1; });
+    val int at = self.handle_state(critical-read |s| -> s.at);
+    val int starts = self.handle_state(critical-read |s| -> s.starts);
+    let int x = 1;
+    while starts == at do set x <- mixed(x); done
+  }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    if mail.value == 13 { panic! new Error("unlucky"); }
+    self.handle_state(critical-write |s| -> { s.turns += 1; });
+  }
+end
+pub fnc main(): int { return 0; }
