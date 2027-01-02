@@ -1,0 +1,12 @@
+define serial actor Worker as
+  susp receive(ActorMail<int> mail): void {
+    await process.sleep_async(1);
+    stdio.println(to_string(mail.value));
+    return;
+  }
+end
+pub fnc main(): int {
+  val w = spawn Worker();
+  w.send(17); w.send(25);
+  return 0;
+}

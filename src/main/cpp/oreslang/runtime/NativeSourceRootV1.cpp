@@ -449,6 +449,9 @@ struct EnvGrants {
 };
 struct ProcessOptions {
     size_t carriers = 4;
+    OresNativeQueuePolicy queue_policy = ORES_NATIVE_QUEUE_AUTO;
+    bool report_scheduler = false;
+    bool single_threaded = false;
     size_t threads = 0; // how many native threads may run at once
     size_t isolated_actors = 64; // how many may live at once; each has a carrier of its own
     size_t workers_max_children = max_local_actors;
@@ -532,6 +535,8 @@ void grant_env(std::vector<std::string> &scopes, std::string_view list) {
 }
 ProcessOptions options(int argc, char **argv) {
     ProcessOptions result;
+    bool explicit_policy = false, explicit_carriers = false, explicit_threads = false;
+    std::set<std::string_view> single_options;
     result.files.root = working_folder();
     if (const char *strict = std::getenv("ATTO_REQUIRE_EXPLICIT_SUPERVISOR")) {
         const std::string_view value(strict);
@@ -595,11 +600,32 @@ ProcessOptions options(int argc, char **argv) {
         } else if (arg == "--schedule-trace" && i + 1 < argc) {
             result.schedule_trace = argv[++i];
 #endif
+        } else if (arg.rfind("--scheduler-mode=", 0) == 0 || arg.rfind("--scheduler=", 0) == 0) {
+            if (std::exchange(explicit_policy, true))
+                throw std::runtime_error("duplicate scheduler mode");
+            const auto mode = arg.substr(arg.find('=') + 1);
+            if (mode == "auto" || mode == "0")
+                result.queue_policy = ORES_NATIVE_QUEUE_AUTO;
+            else if (mode == "round-robin" || mode == "2")
+                result.queue_policy = ORES_NATIVE_QUEUE_ROUND_ROBIN;
+            else if (mode == "work-stealing" || mode == "3")
+                result.queue_policy = ORES_NATIVE_QUEUE_WORK_STEALING;
+            else
+                throw std::runtime_error("scheduler mode must be auto, round-robin or work-stealing");
+        } else if (arg == "--report-scheduler") {
+            if (std::exchange(result.report_scheduler, true))
+                throw std::runtime_error("duplicate --report-scheduler");
+        } else if (arg == "--single-threaded" || arg == "--max-threads-per-space=1" ||
+                   arg == "--mode=single-threaded") {
+            if (!single_options.insert(arg).second)
+                throw std::runtime_error("duplicate " + std::string(arg));
+            result.single_threaded = true;
         } else if (arg == "--carriers" && i + 1 < argc) {
-            const auto raw = std::string(argv[++i]);
-            size_t end = 0;
-            const auto n = std::stoul(raw, &end);
-            if (end != raw.size() || !n || n > 64)
+            const std::string_view raw(argv[++i]);
+            size_t n = 0;
+            const auto [end, code] = std::from_chars(raw.data(), raw.data() + raw.size(), n);
+            if (std::exchange(explicit_carriers, true) || code != std::errc{} ||
+                end != raw.data() + raw.size() || !n || n > 64 || raw.front() == '0')
                 throw std::runtime_error("invalid carrier count");
             result.carriers = n;
         } else if ((arg == "--actor-heap-bytes" || arg == "--actor-heaps-total-bytes" || arg == "--actor-mailbox-bytes") && i + 1 < argc) {
@@ -613,7 +639,8 @@ ProcessOptions options(int argc, char **argv) {
         } else if (arg == "--threads" && i + 1 < argc) {
             const std::string_view raw(argv[++i]);
             const auto [end, code] = std::from_chars(raw.data(), raw.data() + raw.size(), result.threads);
-            if (code != std::errc{} || end != raw.data() + raw.size() || result.threads > max_threads)
+            if (std::exchange(explicit_threads, true) || code != std::errc{} ||
+                end != raw.data() + raw.size() || result.threads > max_threads)
                 throw std::runtime_error("invalid thread limit");
         } else if (arg == "--isolated-actors" && i + 1 < argc) {
             const std::string_view raw(argv[++i]);
@@ -675,7 +702,14 @@ ProcessOptions options(int argc, char **argv) {
 #endif
         } else
             throw std::runtime_error(
-                "source launcher expects --allow-read=PATHS, --allow-write=PATHS, --allow-env=NAMES, --carriers N, --threads N, then -- guest arguments");
+                "source launcher expects --allow-read=PATHS, --allow-write=PATHS, --allow-env=NAMES, "
+                "--carriers N, --threads N, --scheduler-mode=auto|round-robin|work-stealing, "
+                "--single-threaded, --report-scheduler, then -- guest arguments");
+    }
+    if (result.single_threaded) {
+        if ((explicit_carriers && result.carriers != 1) || result.threads != 0)
+            throw std::runtime_error("single-threaded requires one carrier and no extra guest threads");
+        result.carriers = 1;
     }
     for (; i < argc; ++i) {
         const auto text = std::string_view(argv[i]);
@@ -3755,6 +3789,12 @@ void open_vm(OresSourceRootContextV1 &context) {
     tasks.on_task_cancel[ORES_NATIVE_VM_MAIN] = cancelled_task;
     context.vm = ores_native_vm_open_with_wakes_and_tasks(&config, &wakes, &tasks);
     require(context.vm);
+    // Bootstrap before publishing the first actor. Queues, wake credits and
+    // worker identities stay private to their respective scheduler domains.
+    for (int i = 0; i < ORES_NATIVE_VM_DOMAIN_COUNT; ++i) {
+        const auto domain = static_cast<OresNativeVMDomain>(i);
+        require(ores_native_vm_configure_queue_policy(context.vm, domain, context.config.queue_policy));
+    }
     context.scheduler = ores_native_vm_host_scheduler(context.vm, ORES_NATIVE_VM_MAIN);
     require(context.scheduler &&
             ores_native_actor_scheduler_configure_retained_cleanup(context.scheduler, retained_cleanup));
@@ -3774,6 +3814,16 @@ void open_vm(OresSourceRootContextV1 &context) {
         atto_schedule_on_idle(schedule_idle, &context);
     }
 #endif
+    if (context.config.report_scheduler) {
+        OresNativeQueuePolicy effective{};
+        require(ores_native_vm_queue_policy(context.vm, ORES_NATIVE_VM_MAIN, &effective));
+        const auto workers = ores_native_vm_workers(context.vm, ORES_NATIVE_VM_MAIN);
+        if (std::fprintf(stderr, "{\"schema\":\"atto.compiled.scheduler.v1\",\"mode\":%u,"
+                         "\"root_limit\":%zu,\"single_threaded\":%s}\n",
+                         static_cast<unsigned>(effective), workers,
+                         context.config.single_threaded ? "true" : "false") < 0 || std::fflush(stderr))
+            throw std::runtime_error("scheduler report failed");
+    }
     context.root = ores_native_actor_scheduler_spawn(context.scheduler, 0);
     require(context.root.scheduler_domain);
     context.shared_domain = context.root.scheduler_domain;

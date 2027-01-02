@@ -30,7 +30,7 @@ export const change = (text, ...pairs) => {
   return text;
 };
 // `edit` may change the LLVM IR of a program or image before it is compiled.
-async function compile(name, source, { compiler, emit }, edit) {
+export async function compile(name, source, { compiler, emit }, edit) {
   const guest = join(work, `${name}.atto`), object = join(work, `${name}.o`);
   writeFileSync(guest, source);
   if (emit) {

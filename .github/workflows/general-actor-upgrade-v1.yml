@@ -22,6 +22,9 @@ on:
       - tests/schedule_control_v1.mjs
       - tests/fixtures/schedule-control-v1/**
       - tests/general_actor_heap_v1.mjs
+      - tests/compiled_scheduler_v1.mjs
+      - tests/fixtures/compiled-scheduler-v1/**
+      - tests/fixtures/tasks-v1/pass/channels.atto
       - tests/loop_rounds_v1.mjs
       - tests/general_actor_mailbox_v1.mjs
       - tests/fixtures/loop-rounds-v1/**
@@ -114,6 +117,10 @@ jobs:
       - name: Run a program inside an app
         run: |
           node tests/app_host_v1.mjs --android "$ANDROID_NDK_LATEST_HOME" \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Run suspended mail and channel cancellation under each queue policy
+        run: |
+          node tests/compiled_scheduler_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Keep what a receive creates in its actor's heap
         run: |
