@@ -132,6 +132,49 @@ fn an_edit_changes_every_type_that_can_reach_it_and_no_other() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A larger `main` needs more room for itself and leaves the types as they are.
+#[test]
+fn a_larger_main_changes_no_type() {
+    let lines = |count: usize, line: &dyn Fn(usize) -> String| -> String {
+        let more: String = (0..count).map(line).collect();
+        let end = PROGRAM.rfind("  return 0;").unwrap();
+        format!("{}{more}{}", &PROGRAM[..end], &PROGRAM[end..])
+    };
+    let helper = lines(1, &|_| "  log.send(helper(4));\n".into()).replace(
+        "pub susp",
+        "fnc helper(int n): int { return n * 7; }\npub susp",
+    );
+    let first = lines(1, &|_| "  log.send(zero(4));\n".into());
+    let cases = [
+        ("sends", lines(10, &|n| format!("  cart.send({n});\n"))),
+        (
+            "locals",
+            lines(40, &|n| {
+                format!("  val int v{n} = {n} + 1;\n  log.send(v{n});\n")
+            }),
+        ),
+        (
+            "text",
+            lines(30, &|n| {
+                format!("  stdio.println(\"line {n} \" + to_string({n}));\n")
+            }),
+        ),
+        (
+            "actors",
+            lines(12, &|n| {
+                format!("  val more{n} = spawn Cart();\n  more{n}.send({n});\n")
+            }),
+        ),
+        ("a function at the end", helper),
+        (
+            "a function at the start",
+            format!("fnc zero(int n): int {{ return n * 7; }}\n{first}"),
+        ),
+    ];
+    let found = cases.map(|(what, source)| (what, changed(what, PROGRAM, &source)));
+    assert!(found.iter().all(|(_, names)| names == "main"), "{found:#?}");
+}
+
 /// A call names a type by its position. When another type stands there, the code
 /// that starts it does something else, also if it looks the same.
 #[test]

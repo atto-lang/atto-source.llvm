@@ -336,6 +336,10 @@ Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
 `tests/atto_deploy_general_actors_v1.mjs` covers general actors with the same
 `atto-deploy` binary.
 
+`tests/atto_deploy_release_v1.mjs` covers `atto-deploy release`: a new version of a program whose actor types talk to each
+other, in processes under load. It needs a compiler that prints who sends what, which is only Cranelift's so far
+(`--emit emit-hosted-nominal-object-v1`).
+
 `tests/tenant-vm/deploy_test.cpp` covers tenants.
 
 With `ATTO_DEPLOY_CRASH`, `scripts/test-atto-deploy-control-v1.sh` also checks every moment at which the process or the power
