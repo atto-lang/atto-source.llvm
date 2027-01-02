@@ -139,7 +139,6 @@ fn walk_value<'a>(value: &'a Guest, visit: &mut dyn FnMut(Node<'a>)) {
         | Guest::ArrayGetCopy(_, a, b)
         | Guest::ArrayAdd(a, b, _)
         | Guest::FlatArrayAdd(_, a, b)
-        | Guest::SumUnwrapOr(_, a, b)
         | Guest::Row(a, b) => {
             walk_value(a, visit);
             walk_value(b, visit);
@@ -309,7 +308,6 @@ fn makes_no_array(program: &Program, value: &Guest) -> bool {
         | Guest::Sum(..)
         | Guest::SumTest(..)
         | Guest::SumUnwrap(..)
-        | Guest::SumUnwrapOr(..)
         | Guest::Print(..)
         | Guest::ToText(..)
         | Guest::TrapCall(..)
@@ -325,7 +323,7 @@ fn makes_no_array(program: &Program, value: &Guest) -> bool {
 fn copies_its_values(op: CliOp) -> bool {
     matches!(
         op,
-        CliOp::Nio(NioOp::Sleep | NioOp::ReadText | NioOp::WriteText)
+        CliOp::Nio(NioOp::Sleep | NioOp::ReadText | NioOp::WriteText | NioOp::DurableCall)
             | CliOp::EnvState
             | CliOp::EnvText
             | CliOp::Write(..)
@@ -426,7 +424,10 @@ impl<'a> Region<'a> {
     }
     fn fresh_value(&self, value: &Guest) -> bool {
         match value {
-            Guest::New(..) | Guest::ArrayNew(_) | Guest::TextSplit(..) => true,
+            Guest::New(..)
+            | Guest::ArrayNew(_)
+            | Guest::TextSplit(..)
+            | Guest::TextCodepoints(_) => true,
             Guest::Local(local) => self.fresh.contains(local),
             Guest::Call(function, _) | Guest::CallOrdered(function, _, _) => {
                 self.lifetimes.fresh_result[*function]
@@ -454,7 +455,6 @@ impl<'a> Region<'a> {
             | Guest::TextField(..)
             | Guest::Replace(..)
             | Guest::TextLength(_)
-            | Guest::TextCodepoints(_)
             | Guest::TextFromCodepoints(..)
             | Guest::StartsWith(..)
             | Guest::TextContains(..)
@@ -474,7 +474,6 @@ impl<'a> Region<'a> {
             Guest::New(class, ..) => types.class(*class),
             Guest::Field(class, field, _) => types.field(*class, *field),
             Guest::Choose(_, yes, no) => self.free(yes) && self.free(no),
-            Guest::SumUnwrapOr(_, _, fallback) => self.free(fallback),
             Guest::Sum(_, _, payload) => payload.as_ref().is_none_or(|payload| self.free(payload)),
             Guest::Block(_, value) => self.free(value),
             _ => false,
@@ -512,6 +511,9 @@ impl<'a> Region<'a> {
             Guest::Local(local) if self.whole && *local < self.function.parameters => {
                 stores.parameters.insert(*local);
             }
+            // An object owns what its fields and elements hold, and what several
+            // owners share never changes. So nothing else can reach the target.
+            Guest::Field(_, _, owner) | Guest::ArrayGet(owner, _) => self.store_into(owner, stores),
             _ => stores.anywhere = true,
         }
     }
@@ -592,7 +594,9 @@ impl<'a> Region<'a> {
     fn makes_arrays(&self) -> bool {
         self.nodes.iter().any(|node| match node {
             Node::Code(_) => false,
-            Node::Value(Guest::ArrayNew(_) | Guest::TextSplit(..)) => true,
+            Node::Value(Guest::ArrayNew(_) | Guest::TextSplit(..) | Guest::TextCodepoints(_)) => {
+                true
+            }
             Node::Value(Guest::Call(function, _) | Guest::CallOrdered(function, ..)) => {
                 self.lifetimes.leaves_arrays[*function]
             }

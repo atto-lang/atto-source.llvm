@@ -390,6 +390,18 @@ impl<'s> Stores<'_, 's> {
         if held.0.is_empty() {
             return held;
         }
+        // A `try` value runs before the statement does anything with it.
+        let held = match statement {
+            Stmt::Let(_, _, value, _)
+            | Stmt::Set(_, value)
+            | Stmt::Eval(value)
+            | Stmt::Give(value)
+            | Stmt::Return(Some(value)) => match only_choice(value) {
+                Some(Expr::Try(attempt)) => self.block(attempt, held),
+                _ => held,
+            },
+            _ => held,
+        };
         match statement {
             Stmt::Set(Expr::Name(target), value) if target == self.name => Held(vec![Some(value)]),
             Stmt::Break => {
@@ -588,17 +600,13 @@ impl Checker<'_> {
         value
     }
     /// The names that hold a loan, or that a block of `statement` may set to one.
+    /// A `try` value is such a block too.
     fn may_lend<'s>(scope: &'s Scope, statement: &'s Stmt) -> impl Iterator<Item = &'s String> {
-        let blocks = !matches!(
-            statement,
-            Stmt::Let(..) | Stmt::Set(..) | Stmt::Eval(..) | Stmt::Give(..) | Stmt::Return(..)
-        );
         scope
             .iter()
             .filter(move |(name, binding)| {
                 binding.open_loan()
-                    || blocks
-                        && binding.flavor.rebinds()
+                    || binding.flavor.rebinds()
                         && binding.ty.owner()
                         && statement_names(statement, name)
             })

@@ -103,10 +103,6 @@ std::optional<MailPlan> mail_plan(const MailImage &from, const MailImage &to, si
     if (!from.schemas || !to.schemas)
         return std::nullopt;
     const auto a = mail_position(from, type), b = mail_position(to, type);
-    // The elements of an array are not in the cells that a plan moves.
-    for (const auto *each : {from.descriptors[a], to.descriptors[b]})
-        if (std::any_of(each->state_kinds, each->state_kinds + each->state_count, mail_is_array))
-            return std::nullopt;
     const auto &old_schema = from.schemas[a], &new_schema = to.schemas[b];
     for (uint64_t i = 0; i < new_schema.migration_count; ++i)
         if (const auto &block = new_schema.migrations[i]; !block.reverse && same_fields(block, old_schema, plan.read)) {
@@ -131,7 +127,7 @@ std::optional<MailPlan> mail_plan(const MailImage &from, const MailImage &to, si
             for (size_t cell = 0; cell < field.cells; ++cell)
                 plan.write.push_back(first + cell);
             ++carried;
-        } else if (field.has_default)
+        } else if (mail_is_array(to.descriptors[b]->state_kinds[first]) ? field.default_word == 1 : field.has_default)
             plan.defaults.emplace_back(first, &field);
         else
             return std::nullopt;
@@ -311,13 +307,15 @@ void mail_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) 
     if (mail.lane)
         return mail_lane_moved(context, actor, done);
     if (done) {
-        mail.memory->commit(mail_is_text(mail));
+        mail_settle_state(mail);
         if (!mail.trial && mail_wants_trial(context) && !mail.hidden)
-            mail_keep_heap(context, actor, std::move(mail.move->old));
+            mail_keep_heap(context, actor, std::move(mail.move->old), std::move(mail.move->old_arrays));
     } else {
         if (mail_goes_back(mail) && mail.changes <= mail_may_lose(context, mail))
             return mail_restore(context, actor, mail.move->generation);
+        mail.arrays.reset(); // before the heap they are in
         mail.memory = std::move(mail.move->old);
+        mail.arrays = std::move(mail.move->old_arrays);
         mail_report(context, actor, "could not migrate its state and keeps its old code");
     }
     mail_try(mail);
@@ -359,9 +357,10 @@ void mail_move(OresSourceRootContextV1 &context, LocalActor &actor) {
         mail_try(mail);
         return mail_arrive(context, actor);
     }
-    auto next = plan ? atto::runtime::ActorMemory::create(move.to.descriptor->state_count) : nullptr;
     move.old = std::move(mail.memory);
-    mail.memory = std::move(next);
+    move.old_arrays = std::move(mail.arrays);
+    if (plan)
+        mail_make_state(mail, *move.to.descriptor);
     if (!mail.memory)
         return mail_moved(context, actor, false);
     move.plan = *plan;
@@ -373,10 +372,14 @@ void mail_move(OresSourceRootContextV1 &context, LocalActor &actor) {
         const auto from = move.plan.read[i], to = move.plan.write[i];
         if (kinds[to] == ORES_SOURCE_MAIL_STATE_TEXT)
             done = mail.memory->set_text(to, move.old->text(from));
+        else if (mail_is_array(kinds[to]))
+            done = mail_carry_array(mail, from, to);
         else
             mail.memory->set_number(to, move.old->number(from));
     }
     for (const auto &[to, field] : move.plan.defaults) {
+        if (mail_is_array(kinds[to])) // a new one starts without elements
+            continue;
         if (kinds[to] != ORES_SOURCE_MAIL_STATE_TEXT)
             mail.memory->set_number(to, field->default_word);
         else if (done)

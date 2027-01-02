@@ -289,6 +289,42 @@ static void owned_validation_is_linear(void) {
     oreslang_int_array_region_close(region);
 }
 
+/* One more array costs the same in a full region as in an empty one, until an array
+ * owns another. A dropped slot is used again before a new one. */
+static void plain_arrays_are_not_scanned(void) {
+    enum { MANY = 1000 };
+    OresNativeIntArrayRegion* region = NULL;
+    CHECK(oreslang_int_array_try_region_open_with_limit(MANY + 2, &region) == ORES_NATIVE_ARRAY_OK);
+    uint64_t all[MANY];
+    (void)oreslang_int_array_test_take_validation_steps();
+    for (int i = 0; i < MANY; ++i) {
+        all[i] = oreslang_int_array_new(region);
+        for (int j = 0; j < 9; ++j) oreslang_int_array_add(region, all[i], i + j);
+    }
+    for (int i = 0; i < MANY; i += 3) {
+        oreslang_int_array_clear(region, all[i]);
+        oreslang_int_array_drop(region, all[i]);
+    }
+    for (int i = 0; i < MANY; i += 3) {
+        all[i] = oreslang_int_array_new(region);
+        oreslang_int_array_add(region, all[i], i);
+    }
+    CHECK(oreslang_int_array_test_take_validation_steps() == 0);
+    for (int i = 0; i < MANY; ++i) CHECK(oreslang_int_array_get(region, all[i], 0) == i);
+    uint64_t child = oreslang_int_array_new(region);
+    uint64_t* places[] = {&child};
+    CHECK(oreslang_int_array_try_add_owned(region, all[0], 1, 1, places) == ORES_NATIVE_ARRAY_OK);
+    (void)oreslang_int_array_test_take_validation_steps();
+    oreslang_int_array_drop(region, all[1]);
+    CHECK(oreslang_int_array_test_take_validation_steps() >= MANY);
+    oreslang_int_array_drop(region, all[0]); // the last owner: the next change looks once more
+    oreslang_int_array_drop(region, all[2]);
+    (void)oreslang_int_array_test_take_validation_steps();
+    for (int i = 3; i < MANY; ++i) oreslang_int_array_drop(region, all[i]);
+    CHECK(oreslang_int_array_test_take_validation_steps() == 0);
+    oreslang_int_array_region_close(region);
+}
+
 /* Case 0 is the intact control. Every other case breaks one ownership rule and
  * must abort in the next whole-region check. */
 enum { OWNER_CORRUPTIONS = 10 };
@@ -401,6 +437,7 @@ int main(void) {
         CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
     }
     owned_validation_is_linear();
+    plain_arrays_are_not_scanned();
     for (unsigned i = 0; i != OWNER_CORRUPTIONS; ++i) {
         pid_t child = fork(); CHECK(child >= 0);
         if (!child) corrupt_owner(i);

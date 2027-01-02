@@ -1,5 +1,10 @@
 //! Source-only nominal graph frontend, pinned from the Atto Cranelift compiler.
 //! Native backends independently lower the checked source graph.
+mod event_sourced_calls;
+/// The reader of event-sourced actors, which Cranelift keeps a copy of.
+mod event_sourced_reader {
+    pub(crate) use atto_compiler::event_sourced;
+}
 mod frontend;
 mod functional_pipelines;
 mod index_nominal_v1;
@@ -8,8 +13,8 @@ mod module_names;
 mod sha256;
 
 pub use frontend::nominal::{
-    ERROR_SCHEMA, ERROR_HAS_FIELDS, IO_ERROR_SCHEMA, DB_ERROR_SCHEMA, SELECT_RESULT_SCHEMA, CliOp, SupervisorSelection, ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA, PIPE_ERROR_SCHEMA, RESULT_SCHEMAS, PipeActorSignature, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA, ActorInterface, ActorKind, ActorSignature, ActorStateField, ActorType, Binary, CoverSite, DoubleOp, Function, MailDefault, MailField, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY, FlatShape, HttpOp, BytesOp, NioOp, NIO_PAIR_SCHEMA, Instruction, StreamStage, TrapLayers, LoopScratch, ProcessOp,
-    Program, Says, TaskSignature, Ty, Unary, Value, Widths, actor_messages, actor_outside, actor_sites, loop_can_exit, check, parse, parse_covered,
+    ERROR_SCHEMA, ERROR_HAS_FIELDS, IO_ERROR_SCHEMA, DB_ERROR_SCHEMA, SELECT_RESULT_SCHEMA, CliOp, SupervisorSelection, ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA, PIPE_ERROR_SCHEMA, RESULT_SCHEMAS, PipeActorSignature, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA, ActorInterface, ActorKind, Reference, ActorSignature, ActorStateField, ActorType, Binary, CoverSite, Inventory, DoubleOp, Function, MailDefault, MailField, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY, FlatShape, HttpOp, BytesOp, NioOp, NIO_PAIR_SCHEMA, Instruction, StreamStage, TrapLayers, LoopScratch, ProcessOp,
+    Program, Says, TaskSignature, Ty, Unary, Value, Widths, actor_messages, actor_outside, actor_sites, entry_sites, loop_can_exit, check, parse, parse_covered,
 };
 pub use functional_pipelines::{LinkedImportKind, LinkedUnit};
 
@@ -20,6 +25,26 @@ use std::path::Path;
 /// module are bounded, no-follow admitted and checked by the typed source reader.
 pub fn parse_file(path: &Path) -> Result<Program, String> {
     compile_graph(path, parse)
+}
+
+/// As [`parse_file`], with the source of each file that defines an event-sourced actor and
+/// that the program imports. The program itself has only a class that sends commands to it.
+pub fn parse_file_with_actors(path: &Path) -> Result<(Program, Vec<String>), String> {
+    fn find(units: &[LinkedUnit], files: &mut std::collections::BTreeSet<std::path::PathBuf>) {
+        for unit in units {
+            if let (true, Some(file)) = (event_sourced_calls::is_callable(&unit.source), &unit.source_identity) {
+                files.insert(file.clone());
+            }
+            find(&unit.imports, files);
+        }
+    }
+    compile_graph(path, |body, units| {
+        let program = parse(body, units)?;
+        let mut files = std::collections::BTreeSet::new();
+        find(units, &mut files);
+        let sources = files.iter().map(|file| module_link::load_source(file)).collect::<Result<_, _>>()?;
+        Ok((program, sources))
+    })
 }
 
 /// A program of one file, for tools that do not follow imports.
