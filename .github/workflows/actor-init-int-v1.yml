@@ -36,7 +36,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           node compiler/actor-init/check.mjs
-          python3 compiler/actor-init/native.py llvm
+          node compiler/actor-init/native.mjs
           cd frontend
           cargo test --locked --test actor_typed_start --test actor_handle_state
           cargo build --locked --bin attoc

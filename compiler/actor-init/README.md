@@ -6,12 +6,12 @@ The hosted `atto-llvm` compiler and Wasm backend use the shared frontend's typed
 
 With `ATTO_ACTOR_RESTART_LIMIT` enabled, a checked integer overflow during a local, unticketed message on an initialized worker restores its last committed scalar state. The failed message consumes its sequence and the remaining mailbox stays in order. The host retains original startup values separately for explicit resets. The compiler still rejects spawning or sending from inside native actor turns. Unsupervised overflow, startup faults and budget exhaustion remain fatal on this trusted native path.
 
-The CLI suite covers ordered arguments, signed siblings, failed writes to multiple fields, the 256-field boundary, sixteen restarts and nineteen invalid programs. macOS runs emitted LLVM IR through Clang. Linux x86-64 also exercises direct executable generation.
+The CLI suite covers ordered arguments, signed siblings, failed writes to multiple fields, the 256-field boundary, sixteen restarts and twenty-one invalid programs. macOS runs emitted LLVM IR through Clang. Linux x86-64 also exercises direct executable generation.
 
 Run from the checkout root.
 
 ```sh
-python3 compiler/actor-init/native.py llvm
+node compiler/actor-init/native.mjs
 ```
 
 ## Initial experimental runner
