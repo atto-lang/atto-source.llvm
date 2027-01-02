@@ -540,6 +540,7 @@ struct MailMove {
     MailPlan plan;
     std::unique_ptr<atto::runtime::ActorMemory> old;
     bool forward = false; // away from code that failed for good (mail_fall_forward)
+    bool late = false;    // the time for the change was over: what only the old code can read is lost with the switch
 };
 // The state of an actor outside any heap.
 struct MailState {
@@ -585,7 +586,7 @@ struct MailActor {
     bool drain_cancel = false; // what happens then: whoever changed the route last chose it
     uint64_t key = 0, key_argument = 0; // the key made from that constructor argument; 0: none yet
     size_t unread = 0;              // accepted messages that the route cannot read; the code handles them first
-    bool cancelling = false;        // the time for the change is over: unread mail and, if moving, receives are given up
+    bool cancelling = false;        // the time for the change is over: receives are given up, and unread mail once the code has changed
     bool moving = false;            // the route is other code: once unread is 0, no new receive starts, and the code changes when no frame is left
     std::unique_ptr<MailMove> move; // set and cleared by the lane, which alone uses what is in it
     uint64_t kept = 0;              // the image that `trial` can go back to, for others than the lane; 0: none
@@ -1482,8 +1483,9 @@ void mail_resume(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
 // (atto-spec chapter 27, rule 13), so other code waits until no frame is left.
 // True when more than the code changes: the state has to migrate, to be kept, or
 // to go back to what it was.
-bool mail_adopt_locked(const OresSourceRootContextV1 &context, MailActor &mail) {
-    if (mail.adopted == mail.generation || mail.exclusive || mail.holder || mail.unread)
+bool mail_adopt_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
+    auto &mail = *actor.mail;
+    if (mail.adopted == mail.generation || mail.exclusive || mail.holder || mail_waits_for_mail_locked(mail))
         return false;
     if (mail.moving && !mail.frames.empty())
         return false;
@@ -1502,6 +1504,8 @@ bool mail_adopt_locked(const OresSourceRootContextV1 &context, MailActor &mail) 
     mail.code = mail.route;
     mail.adopted = mail.generation;
     mail.moving = mail.cancelling = false;
+    if (mail.unread)
+        mail_lose_old_locked(context, actor);
     return false;
 }
 // An actor that was told to end, from here to mail_unwind: its suspended frames
@@ -1649,7 +1653,7 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
         }
         return;
     }
-    const bool move = !unwinds && mail_adopt_locked(context, mail);
+    const bool move = !unwinds && mail_adopt_locked(context, actor);
     const auto maximum = mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives;
     const bool idle = !mail.exclusive && !mail.holder;
     if (unwinds ? mail_can_unwind(context, mail) : move || mail.accepted || (!mail.holder && !mail.held.empty()) || (idle && !mail.started) ||
@@ -1679,15 +1683,16 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
                 return;
             convert = std::exchange(mail.lane->convert, false);
         }
-        if (!unwinds && mail_adopt_locked(context, mail)) {
+        if (!unwinds && mail_adopt_locked(context, actor)) {
             move = true;
             mail.move = std::make_unique<MailMove>();
             mail.move->to = mail.route;
             mail.move->generation = mail.generation;
+            mail.move->late = mail.unread != 0;
         }
         give_way = !unwinds && !move && mail_gives_way_locked(mail);
         if (give_way)
-            dropped = mail_drop_unread_locked(context, mail);
+            dropped = mail_drop_unread_locked(context, mail, mail.route.message_type(mail.type), mail.code.message_type(mail.type));
         const bool idle = !unwinds && !move && !give_way && !convert && mail.started && !mail.exclusive && !mail.holder && mail.held.empty();
         if (idle && mail_takes_mail(mail) && !mail.inbox.empty() && mail.receives < (mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives)) {
             message = std::move(mail.inbox.front());
