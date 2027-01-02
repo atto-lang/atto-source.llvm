@@ -27,6 +27,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = '${{ github.event.pull_request.head.sha || github.sha }}'
           ulimit -c 0
+          # A piped core_pattern ignores the limit, and each of the 1200 traps would start the crash reporter.
+          sudo sysctl -w kernel.core_pattern=core
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object tests/checked_i64_reassociation.mjs)" = fa3794f8a990a53009784d5d55d28fbcd67144f7
           cmake -G Ninja -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
@@ -48,6 +50,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = '${{ github.event.pull_request.head.sha || github.sha }}'
           ulimit -c 0
+          # A piped core_pattern ignores the limit, and each of the 1200 traps would start the crash reporter.
+          sudo sysctl -w kernel.core_pattern=core
           test "$(git hash-object tests/checked_i64_reassociation.mjs)" = fa3794f8a990a53009784d5d55d28fbcd67144f7
           sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang nodejs
           node tests/checked_i64_reassociation.mjs reference | tee "$RUNNER_TEMP/ref.log"

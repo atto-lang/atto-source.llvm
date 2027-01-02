@@ -10,8 +10,6 @@ int main() {
         std::cerr << "core-four registry: " << what << '\n';
         return 1;
     };
-    // range/cell come from this PR; num is the v1 unit. contracts needs native
-    // `rt fail`, so it stays a source candidate (stdlib/policy/core).
     for (const auto name : {"range", "cell", "num"}) {
         const std::string base(name);
         const auto* a = find_core_library_source("core/" + base);
@@ -40,8 +38,13 @@ int main() {
     for (const auto candidate : {"std/num", "atto.std/num", "alloc/num"}) {
         if (find_core_library_source(candidate)) return fail("hosted/alloc namespace admitted as core");
     }
+    // Its messages are Strings, so contracts is an alloc unit and not a core one.
+    const auto* contracts = find_alloc_library_source("alloc/contracts");
+    if (!contracts || contracts->tier != CompilerLibraryTier::Alloc || contracts->module_name != "contracts" ||
+        contracts->source.find("define module contracts as") == std::string_view::npos)
+        return fail("alloc/contracts is missing or wrong");
     if (find_core_library_source("core/contracts"))
-        return fail("contracts must stay unregistered until rt fail lowers natively");
-    std::cout << "CORE_FOUR_LLVM_REGISTRY_HOST_ONLY_PASS aliases=3 modules=3 shadowed=NO\n";
+        return fail("contracts must not be registered as a core module");
+    std::cout << "CORE_FOUR_LLVM_REGISTRY_HOST_ONLY_PASS aliases=3 modules=4 shadowed=NO\n";
     return 0;
 }

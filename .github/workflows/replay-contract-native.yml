@@ -1,16 +1,18 @@
 name: LLVM real replay contract and ACK-order parity
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'contracts/replay_stream_v1/**'
-      - 'tests/formal/ReplayAckOrder.smt2'
-      - 'tests/formal/TerminalFailurePropagation.mjs'
-      - 'tests/run-replay-contract-native.sh'
-      - 'tests/rt-fail-native-admission.sh'
-      - '.github/workflows/replay-contract-native.yml'
-      - 'src/main/cpp/oreslang/**'
-      - 'scripts/compile-aot.sh'
-      - 'CMakeLists.txt'
+      - contracts/replay_stream_v1/**
+      - tests/formal/ReplayAckOrder.smt2
+      - tests/formal/TerminalFailurePropagation.mjs
+      - tests/run-replay-contract-native.sh
+      - tests/rt-fail-native-admission.sh
+      - .github/workflows/replay-contract-native.yml
+  schedule:
+    - cron: 36 3 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -25,11 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify and execute exact proof
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -60,7 +62,7 @@ jobs:
         run: bash tests/rt-fail-native-admission.sh "$RUNNER_TEMP/replay-build/oreslang-llvmc" clang
       - name: Compile and execute native guest at O0 and O2
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           ORESLANG_LLVMC: ${{ runner.temp }}/replay-build/oreslang-llvmc
           ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/replay-build/oreslang-no-gc-ir-audit
         run: |

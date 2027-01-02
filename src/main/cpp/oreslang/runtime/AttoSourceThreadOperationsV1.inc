@@ -19,7 +19,7 @@ extern "C" int32_t atto_source_thread_create(const AttoSourceThreadDescriptorV1 
     auto *context = request_caller(caller_id, pending, true);
     if (!context || caller_id < 0 || pending->kind != PendingKind::none || !descriptor ||
         !descriptor->entry || !out_thread || !ores::source_transfer::valid_layout(descriptor->argument) ||
-        !ores::source_transfer::valid_layout(descriptor->result))
+        !ores::source_transfer::valid_layout(descriptor->result) || mail_saved_turn())
         return ORES_SOURCE_OP_DENIED;
     auto thread = std::make_unique<AttoSourceThreadV1>();
     thread->owner = context;

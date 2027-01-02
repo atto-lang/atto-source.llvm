@@ -1,8 +1,27 @@
 name: Sealed serialization boundary policy (static only)
 
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   push:
+    paths:
+      - .github/workflows/serde-boundary-contract.yml
+      - contracts/v1/design/messagepack_collection_vectors.json
+      - contracts/v1/serde_boundary_v1.json
+      - scripts/test_messagepack_vectors.py
+      - scripts/test_serde_contract.py
+      - scripts/verify_messagepack_vectors.py
+      - scripts/verify_serde_contract.py
   pull_request:
+    paths:
+      - .github/workflows/serde-boundary-contract.yml
+      - contracts/v1/design/messagepack_collection_vectors.json
+      - contracts/v1/serde_boundary_v1.json
+      - scripts/test_messagepack_vectors.py
+      - scripts/test_serde_contract.py
+      - scripts/verify_messagepack_vectors.py
+      - scripts/verify_serde_contract.py
+  schedule:
+    - cron: 54 3 * * *
   workflow_dispatch:
 
 permissions:

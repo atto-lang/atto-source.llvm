@@ -11,8 +11,8 @@ define actor DataPath as
 
     if request.method eq "CONNECT" || path eq "/tunnel" do
       val String authority = if path eq "/tunnel" then "127.0.0.1:21101" else path fi;
-      val done = trap! await request.tunnel(authority, 300);
-      if done.is_err() && request.can_respond do
+      val ended = trap! await request.tunnel(authority, 300);
+      if ended.is_err() && request.can_respond do
         await request.respond(403, "text/plain", "no tunnel");
       fi
       return;

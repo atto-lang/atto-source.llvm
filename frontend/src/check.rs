@@ -1656,12 +1656,13 @@ fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &[EnumDecl
     }
 }
 
-/// Actors are isolated from sibling classes, enums and other actors.
+/// Actors are isolated from sibling classes and enums. An actor may name a
+/// sibling actor, as in the Java reference: starting and messaging one shares
+/// no state.
 fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     match t {
         Type::Class(i) => Err(isolation(pos, actor, "sibling class", &g.classes[i as usize].name)),
         Type::Enum(i) => Err(isolation(pos, actor, "sibling enum", &g.enums[i as usize].name)),
-        Type::ActorRef(i) => Err(isolation(pos, actor, "actor", &g.actors[i as usize].name)),
         _ => Ok(()),
     }
 }
@@ -3647,13 +3648,6 @@ impl<'a> FnCx<'a> {
             }
             ExprKind::New(class, args) => self.new_object(class, args, pos)?,
             ExprKind::Spawn(actor) => {
-                if let Some(me) = self.actor_name() {
-                    return Err(Diagnostic::new(
-                        pos,
-                        "E_UNSUPPORTED",
-                        format!("spawning from inside actor '{me}' is not supported by the browser compiler yet"),
-                    ));
-                }
                 if matches!(self.owner, Owner::FieldInit { .. }) {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "spawn in a field initializer"));
                 }

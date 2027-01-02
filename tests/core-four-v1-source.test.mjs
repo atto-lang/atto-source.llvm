@@ -10,7 +10,7 @@ const MASK=(1n<<64n)-1n, wrap=n=>BigInt.asIntN(64,n);
 const range=read('../core/range.atto');
 const cell=read('../stdlib/core/cell.atto');
 const num=read('../stdlib/core/num.atto');
-const contracts=read('../stdlib/policy/core/contracts.atto');
+const contracts=read('../stdlib/alloc/contracts.atto');
 const manifest=JSON.parse(read('../contracts/core-four-v1.json'));
 function add(a,b) {
   if(b>0n && a>MAX-b) return MIN+(a-(MAX-b)-1n);
@@ -119,14 +119,34 @@ test('guest runner fails closed without configured real compiler',()=>{
   assert.ok(report.failed>0);
 });
 
-test('range/cell are registered library units; num/contracts stay source candidates',()=>{
+test('the four modules are registered library units',()=>{
   const libraries=read('../stdlib/LIBRARIES.txt');
   assert.match(libraries,/^core\s+range\s+core\/range\.atto\s+any$/m);
   assert.match(libraries,/^core\s+cell\s+stdlib\/core\/cell\.atto\s+any$/m);
-  assert.doesNotMatch(libraries,/contracts/);
+  assert.match(libraries,/^core\s+num\s+stdlib\/core\/num\.atto\s+any$/m);
+  assert.match(libraries,/^alloc\s+contracts\s+stdlib\/alloc\/contracts\.atto\s+any$/m);
   assert.doesNotMatch(libraries,/ores\./);
   for(const fixture of ['smoke.atto','contract-failure.atto']) {
     const src=read('../tests/fixtures/core-four-v1/'+fixture);
     assert.doesNotMatch(src,/"std\/core\//);
   }
+});
+
+test('the failing guest must print its message and may end only by a status or a trap',()=>{
+  const message='echo "uncaught Error: core-four-v1: precondition failed" >&2';
+  const run=(smoke,failure)=>{
+    const env={...process.env,ATTO_CORE_FOUR_LANE:'stand-in',
+      ATTO_CORE_FOUR_COMPILE_ARGV_JSON:'["cp","{source}","{artifact}"]',
+      ATTO_CORE_FOUR_RUN_ARGV_JSON:JSON.stringify(['sh','-c',
+        'case $0 in *smoke*) '+smoke+';; *) '+failure+';; esac','{artifact}'])};
+    const r=spawnSync(process.execPath,
+      [new URL('../scripts/run-core-four-guest.mjs',import.meta.url).pathname],
+      {env,encoding:'utf8',timeout:20000});
+    return JSON.parse(r.stdout).passed;
+  };
+  for(const end of ['exit 1','kill -ILL $$','kill -TRAP $$'])
+    assert.equal(run('exit 42',message+'; '+end),2,end);
+  for(const failure of [message+'; exit 0',message+'; exit 42',message+'; kill -SEGV $$',message+'; kill -KILL $$','kill -ILL $$','exit 1'])
+    assert.equal(run('exit 42',failure),1,failure);
+  assert.equal(run('kill -TRAP $$',message+'; exit 1'),1,'the smoke guest must not trap');
 });

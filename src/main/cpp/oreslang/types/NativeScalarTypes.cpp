@@ -404,6 +404,7 @@ void validate_native_scalar_types(const Program& program) {
             case E::RecordConstruct: {
                 const bool owning = owned_result(e.name);
                 const auto& cls = owning ? *classes.at(e.name) : immutable_record(e.name);
+                if (e.struct_literal) fail(e.offset, "E_UNSUPPORTED: a struct value is not supported here");
                 if (e.arguments.size() != cls.constructor_parameters.size()) fail(e.offset, "record constructor argument arity mismatch");
                 for (std::size_t i = 0; i < e.arguments.size(); ++i) {
                     const auto expected = constructor_parameter_type(cls, i);
@@ -547,6 +548,8 @@ void validate_native_scalar_types(const Program& program) {
                 } else if (item.kind == Statement::Kind::Return) {
                     if (item.expression) require(expression(*item.expression, scope), result_type(fn), item.offset, "structured return type");
                     else if (!fn.returns_void) fail(item.offset, "non-void structured return requires value");
+                } else if (item.kind == Statement::Kind::Throw) {
+                    if (item.expression) require(expression(*item.expression, scope), scalar(ScalarType::String), item.offset, "throw message requires String");
                 } else if (item.kind == Statement::Kind::ForEach) {
                     const auto source = expression(*item.expression, scope);
                     if (source.kind != Kind::Array) fail(item.offset, "for-of requires an array");

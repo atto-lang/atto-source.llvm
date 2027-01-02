@@ -1,7 +1,14 @@
 name: Experimental Oreslang XDP IR and BPF ELF
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
+    paths:
+      - .github/workflows/experimental-ebpf-xdp.yml
+      - scripts/verify-ebpf-admission.sh
+  schedule:
+    - cron: 30 1 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

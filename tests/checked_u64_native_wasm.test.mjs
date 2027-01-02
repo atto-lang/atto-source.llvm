@@ -52,6 +52,19 @@ try {
     const source='pub fnc main(): uint { return later((4+5)*6)-3-2; } fnc later(u64 n): u64 { return n+1; }';
     for(const opt of ['-O0','-O2']) for(const wasm of [false,true]) await observe(source,'50',opt,wasm);
   });
+  await test('Integer.div_trunc is the checked whole-number quotient',async()=>{
+    const guest=body=>'pub fnc main(): u64 {return '+body+';} fnc first(u64 a,u64 b):u64{return a;}';
+    // A failed division must trap even when its result is not used.
+    for(const [body,expected] of [['Integer.div_trunc(7,2)','3'],['Integer.div_trunc(18446744073709551615,2)','9223372036854775807'],['first(42,Integer.div_trunc(1,0))','overflow']])
+      for(const opt of ['-O0','-O2']) for(const wasm of [false,true]) await observe(guest(body),expected,opt,wasm);
+  });
+  await test("refuse '/' on two integers in both emitters",()=>{
+    for(const target of ['--emit=llvm','--emit=cpp']) for(const body of ['7/2','8/2','1/0','2+7/2','(7)/2']) {
+      const r=run(compiler,[target],'pub fnc main(): u64 {return '+body+';}');
+      assert.ifError(r.error); assert.equal(r.status,2); assert.equal(r.stdout,'');
+      assert.match(r.stderr,/^E_U64_PROFILE: E_INT_DIVISION: .*Integer\.div_trunc\(a, b\)/);
+    }
+  });
   await test('explicit target selection and no implicit unsupported target',()=>{
     const source='pub fnc main():u64{return 42;}';
     assert.equal(success(run(compiler,['--emit=llvm'],source)),lower(source));
