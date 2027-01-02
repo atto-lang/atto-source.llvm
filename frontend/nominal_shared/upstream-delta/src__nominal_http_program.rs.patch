@@ -171,17 +171,34 @@
 -        let depth = constant(&mut builder, control::IN_ACTOR);
 +        let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
          let mut lower = Lower {
-@@ -4572,3 +4580,3 @@
+@@ -4413,2 +4421,16 @@
+         heap_slots: actor.fields.len() as u64,
++        state: actor
++            .fields
++            .iter()
++            .map(|field| {
++                let ty = match field.ty {
++                    Ty::Int => "int",
++                    Ty::Double => "double",
++                    Ty::Bool => "bool",
++                    Ty::Text => "String",
++                    _ => "?",
++                };
++                format!("{}:{ty};", field.name)
++            })
++            .collect(),
+         isolated: actor.isolated,
+@@ -4572,3 +4594,3 @@
              Instruction::Loop(body, _) => http_statement_ops(body, ops),
 -            Instruction::Protect(body, _, _, cleanup) => {
 +            Instruction::Protect(body, _, _, cleanup, _) => {
                  http_statement_ops(body, ops);
-@@ -4636,3 +4644,3 @@
+@@ -4636,3 +4658,3 @@
  fn emit_task(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4646,4 +4654,13 @@
+@@ -4646,4 +4668,13 @@
      let (init, resume, retire) = *graph.tasks.get(&index).ok_or("E_TASK_CALLBACK")?;
 -    let (layout, inline_offsets, rounds) =
 +    let (mut layout, inline_offsets, rounds) =
@@ -196,19 +213,19 @@
 +        layout.bytes -= i64::from(ARRAY_CONTEXT_BYTES - ARRAY_HEADER_BYTES);
 +    }
      if let Some(prepare) = graph.task_v2_prepare.get(&index).copied() {
-@@ -4678,3 +4695,3 @@
+@@ -4678,3 +4709,3 @@
          let array = b.ins().iadd_imm_s(storage, i64::from(offset));
 -        init_array_context(&mut b, array);
 +        init_array_context_for(&mut b, array, array_limit);
          let arrays = mail::state_arrays(program, index);
-@@ -4743,3 +4760,5 @@
+@@ -4743,3 +4774,5 @@
          .map(|offset| b.ins().iadd_imm_s(storage, i64::from(offset)));
 -    let (depth, cancelled) = cleanup_state(&mut b, &refs, program, context);
 +    let (in_actor, cancelled) = cleanup_state(&mut b, &refs, program, context);
 +    let depth = control::entry_depth(&mut b, &refs, 0);
 +    let depth = b.ins().bor(depth, in_actor);
      b.ins().jump(dispatch, &[]);
-@@ -4753,6 +4772,4 @@
+@@ -4753,6 +4786,4 @@
          .store(MemFlagsData::new(), one, storage, layout.initialized);
 -    if let Some(arrays) = array_context
 -        && task.layout.is_none()
@@ -217,32 +234,117 @@
 +    if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
 +        init_array_context_for(&mut b, arrays, array_limit);
      }
-@@ -4909,3 +4926,3 @@
+@@ -4909,3 +4940,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4961,3 +4978,3 @@
+@@ -4961,3 +4992,3 @@
  pub(super) fn emit_pipe_receive(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -5021,3 +5038,3 @@
+@@ -5021,3 +5052,3 @@
      );
 -    let depth = constant(&mut b, control::IN_ACTOR);
 +    let depth = control::entry_depth(&mut b, &refs, control::IN_ACTOR);
      b.ins().jump(dispatch, &[]);
-@@ -5177,3 +5194,3 @@
+@@ -5177,3 +5208,3 @@
      fn client_capabilities_and_array_owners_survive_native_actor_continuations() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imported = LinkedUnit {
-@@ -5243,3 +5260,3 @@
+@@ -5230,2 +5261,84 @@
+ 
++    #[test]
++    fn proxy_data_path_operations_lower_and_keep_their_ownership_rules() {
++        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
++        let imports = [LinkedUnit {
++            kind: LinkedImportKind::Module,
++            exported_name: "http".into(),
++            local_name: "client".into(),
++            expected_namespace: None,
++            compiler_owned: true,
++            source: "define pub module http as end".into(),
++            imports: vec![],
++            source_identity: None,
++            scope: None,
++            importer_scope: None,
++            package: None,
++            importer_package: None,
++        }];
++        let source = r#"
++            define actor Proxy as
++              susp receive(ActorMail<String> mail):void {
++                val request=http.claim(mail.value);
++                if request.method eq "CONNECT" do await request.tunnel(request.target,1000); return; fi
++                val opened=trap! await client.forward(borrow! request,request.method,"http://127.0.0.1:18081/",Array.of(Tuple.of("Via","1.1 atto")),65536);
++                if opened.is_err() do await request.respond(502,"text/plain","unavailable"); return; fi
++                val response=(take! opened).unwrap();
++                if request.target eq "/body" do
++                  val body=response.take_body();
++                  await request.relay(200,"text/plain",take! body,65536);
++                  await response.close();
++                  return;
++                fi
++                await request.relay_response(take! response,65536);
++              }
++            end
++            pub susp fnc main():void {
++              val server=http.listen_proxy("127.0.0.1",18080,16,65536,1000);
++              return;
++            }
++        "#;
++        let program = nominal_frontend::parse(source, &imports).expect("checked data path");
++        let object = super::super::emit(&program).expect("native data path");
++        for symbol in [
++            "ores_source_http_listen_proxy",
++            "ores_source_http_client_forward",
++            "ores_source_http_exchange_relay",
++            "ores_source_http_exchange_relay_response",
++            "ores_source_http_exchange_tunnel",
++        ] {
++            assert!(
++                object.contains(&format!("@{symbol}(")),
++                "{symbol}"
++            );
++        }
++        for (from, to) in [
++            // The runtime consumes the body and the response.
++            ("take! body,", "body,"),
++            ("take! response,", "response,"),
++            ("take! response,", "borrow! response,"),
++            (
++                "take! response,65536);",
++                "take! response,65536); await response.close();",
++            ),
++            // The exchange is lent, so the guest can still respond.
++            ("borrow! request,", "take! request,"),
++            ("borrow! request,", "request,"),
++            ("request.method,\"http", "1,\"http"),
++            ("request.target,1000", "request.target"),
++            ("http.listen_proxy(\"127.0.0.1\",", "http.listen_proxy("),
++        ] {
++            let wrong = source.replace(from, to);
++            assert_ne!(wrong, source, "{from}");
++            assert!(nominal_frontend::parse(&wrong, &imports).is_err(), "{to}");
++        }
++        // Only an actor that owns the exchange may hand its socket over.
++        let root = source.replace(
++            "return;\n            }\n        ",
++            "val request=await server.accept(); await request.tunnel(\"127.0.0.1:1\",1); return;\n            }\n        ",
++        );
++        assert_ne!(root, source);
++        assert!(nominal_frontend::parse(&root, &imports).is_err());
++    }
++
+     fn actor_source(effects: &str, state: &str, receive: &str) -> String {
+@@ -5243,3 +5356,3 @@
      #[test]
 -    fn checked_state_loan_and_timer_emit_real_native_object() {
 +    fn checked_state_loan_and_timer_emit_llvm_ir() {
          let source = actor_source(
-@@ -5258,4 +5275,5 @@
+@@ -5258,4 +5371,5 @@
          let program = nominal_frontend::parse(&source, &[]).expect("typed actor source");
 -        let object = super::super::emit(&program).expect("native actor object");
 -        assert!(object.len() > 1000);

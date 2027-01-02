@@ -89,6 +89,13 @@ pub fn run_cases(compiler: &Path, clang: &Path) -> Result<(), String> {
         ("overflow-catch-abs", "pub fnc main():int{try{return Math.abs(-9223372036854775808);}catch(err){return 42;}finally{}}", 42),
         ("overflow-catch-not-taken", "fnc sum(int a,int b):int{return a+b;} pub fnc main():int{try{return sum(a:40,b:2);}catch(ArithmeticOverflowError e){return 7;}finally{}}", 42),
         ("overflow-catch-nested-call", "fnc sum(int a,int b):int{return a+b;} pub fnc main():int{val int k=42;try{return 1+sum(b:9223372036854775807,a:2)*3;}catch(Error e){return k;}finally{}}", 42),
+        // Constants at the limits of int are valid.
+        ("const-max", "pub fnc main():int{const a=9223372036854775806+1;return a-9223372036854775765;}", 42),
+        ("const-min", "pub fnc main():int{const a=-9223372036854775807-1;return a+9223372036854775807+43;}", 42),
+        ("const-negate-max", "pub fnc main():int{const a=-(9223372036854775807);return a+9223372036854775807+42;}", 42),
+        ("const-chain", "pub fnc main():int{const a=40;const b=a+1;const c=(b+1) as int;return c;}", 42),
+        ("const-branch-chain", "pub fnc main():int{const a=40;if true do const b=a+2;return b;fi return 0;}", 42),
+        ("const-skipped-conditional", "pub fnc main():int{const a=true?42:9223372036854775807+1;return a;}", 42),
         // An intermediate overflow is caught even when the final value would fit.
         ("overflow-catch-intermediate", "fnc f(int n):int{try{return (9223372036854775807-n+5)-10;}catch(e){return 42;}finally{}} pub fnc main():int{return f(0);}", 42),
     ];
@@ -144,8 +151,41 @@ pub fn run_cases(compiler: &Path, clang: &Path) -> Result<(), String> {
         // Intermediate overflow is not redeemed by a later zero multiply.
         ("oreslana-overflow-before-zero", "pub fnc main():int{return (9223372036854775807+1)*0;}", "llvm.sadd.with.overflow.i64"),
         ("overflow-uncaught-in-callee", OVERFLOW_UNCAUGHT, "llvm.sadd.with.overflow.i64"),
-        ("const-unused-eager", "pub fnc main():int{const unused=9223372036854775807+1;return 7;}", "llvm.sadd.with.overflow.i64"),
+        // A `const` whose value is not known when compiling still runs its
+        // initializer once, even when nothing reads it.
+        ("const-unused-eager", "fnc top():int{return 9223372036854775807;} pub fnc main():int{const unused=top()+1;return 7;}", "llvm.sadd.with.overflow.i64"),
+        // Only a `const` is evaluated by the compiler. These keep the run-time check.
+        ("val-literal-overflow", "pub fnc main():int{val x=9223372036854775807+1;return 7;}", "llvm.sadd.with.overflow.i64"),
+        ("let-literal-overflow", "pub fnc main():int{let x=9223372036854775807+1;return 7;}", "llvm.sadd.with.overflow.i64"),
+        ("const-from-val-overflow", "pub fnc main():int{val a=9223372036854775807;const b=a+1;return 7;}", "llvm.sadd.with.overflow.i64"),
     ];
+    // atto-spec compile-time-constants-v1: overflow in a constant initializer
+    // is a compile error, with or without a written type, used or not.
+    let constant_overflows = [
+        ("inferred-add", "pub fnc main():int{const x=9223372036854775807+1;return 7;}"),
+        ("inferred-subtract", "pub fnc main():int{const x=-9223372036854775808-1;return 7;}"),
+        ("inferred-multiply", "pub fnc main():int{const x=3037000500*3037000500;return 7;}"),
+        ("inferred-negate-min", "pub fnc main():int{const x=-(-9223372036854775807-1);return 7;}"),
+        ("inferred-intermediate", "pub fnc main():int{const x=(9223372036854775807+1)*0;return 7;}"),
+        ("inferred-cast", "pub fnc main():int{const x=(9223372036854775807+1) as int;return 7;}"),
+        ("inferred-comparison", "pub fnc main():int{const x=9223372036854775807+1>0;return 7;}"),
+        ("through-const", "pub fnc main():int{const a=9223372036854775807;const b=a+1;return 7;}"),
+        ("typed-first", "pub fnc main():int{const int x=9223372036854775807+1;return 7;}"),
+        ("typed-after", "pub fnc main():int{const x:int=9223372036854775807+1;return 7;}"),
+        ("bare-type", "pub fnc main():int{int x=9223372036854775807+1;return 7;}"),
+        ("branch-inferred", "pub fnc main():int{if false do const x=9223372036854775807+1;return x;fi return 7;}"),
+        ("branch-typed", "pub fnc main():int{if false do const int x=9223372036854775807+1;return x;fi return 7;}"),
+        ("branch-through-outer-const", "pub fnc main():int{const a=9223372036854775807;if false do const b=a+1;return b;fi return 7;}"),
+        ("helper-function", "fnc f():int{const x=9223372036854775807+1;return x;} pub fnc main():int{return 7;}"),
+    ];
+    for (name, source) in constant_overflows {
+        let input = temp.path.join(format!("const-overflow-{name}.atto"));
+        fs::write(&input, source).map_err(|e| e.to_string())?;
+        let refused = run(compiler, [input.as_os_str()])?;
+        require(!refused.status.success(), format!("{name}: compiled a constant that overflows"))?;
+        require(refused.stdout.is_empty(), format!("{name}: emitted LLVM IR for a refused program"))?;
+        require(stderr(&refused).contains("E_CONST_OVERFLOW"), format!("{name}: {}", stderr(&refused)))?;
+    }
     let mut executions = 0;
     for optimization in ["-O1", "-O2"] {
         for (name, source, expected, intrinsic) in positives.iter().map(|(n,s,e)| (*n,*s,Some(*e),None))

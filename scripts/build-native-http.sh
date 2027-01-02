@@ -31,6 +31,7 @@ done
 "$cxx" "${flags[@]}" ${resume_flags[@]+"${resume_flags[@]}"} -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" \
   "$root/examples/native-http/server.cpp" "$root/src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp" \
   "$root/src/main/cpp/oreslang/runtime/NativeHttpClientV1.cpp" \
+  "$root/src/main/cpp/oreslang/runtime/NativeHttpProxyV1.cpp" \
   "$output/worker.o" "${runtime[@]}" -o "$output/native-http-server"
 python3 - "$root" "$output" "$compiler" "$clang" "$cxx" "$worker" <<'PYTHON'
 import hashlib, json, pathlib, subprocess, sys
