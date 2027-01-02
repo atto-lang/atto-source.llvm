@@ -1,6 +1,8 @@
 // Linux trusted-host test. No database credentials are passed as arguments.
 import { strict as assert } from 'node:assert';
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 
@@ -32,7 +34,28 @@ async function worker(owner) {
     return pid;
 }
 try {
-    if (mode === 'seed') {
+    if (mode === 'stale') {
+        // Keep the old connection across shutdown. The shell controls only
+        // its own throwaway pair of PostgreSQL clusters.
+        invoke(binary,['init','7','5','701','counter.main'],true);
+        const old = start('start');
+        assert.equal(await old.next(),'ready 2 processed 0 blocked 0');
+        assert.match(await old.next('admit counter.main 1 17'),/^admitted /);
+        writeFileSync('primary-ready','ready',{flag:'wx'});
+        while (!existsSync('promoted')) await delay(50);
+        process.env.PGPORT = '54982';
+        const replacement = start('start');
+        assert.equal(await replacement.next(),'ready 3 processed 1 blocked 0');
+        old.child.stdin.end('admit counter.main 2 12\n');
+        assert.deepEqual(await old.exited,[1,null]);
+        assert.equal(await replacement.next('state counter.main'),'state 17');
+        assert.match(await replacement.next('send counter.main 2 12'),/^admitted /);
+        assert.equal(await replacement.next(),'ready 3 processed 1 blocked 0');
+        assert.equal(await replacement.next('state counter.main'),'state 29');
+        replacement.child.stdin.end();
+        assert.deepEqual(await replacement.exited,[0,null]);
+        console.log('PASS former primary controller rejected after promotion');
+    } else if (mode === 'seed') {
         const init = ['init','7','5','701','counter.main','counter.alias'];
         invoke(binary,[...init,'bad..name'],false);
         invoke(binary,init,true); // invalid provisioning rolled back, including DDL
@@ -70,6 +93,9 @@ try {
         const owner = start('start');
         assert.equal(await owner.next(),'ready 5 processed 0 blocked 0');
         assert.equal(await owner.next('state counter.main'),'state 50');
+        assert.match(await owner.next('send counter.main 504 9'),/^admitted /);
+        assert.equal(await owner.next(),'ready 5 processed 1 blocked 0');
+        assert.equal(await owner.next('state counter.alias'),'state 59');
         owner.child.stdin.end();
         assert.deepEqual(await owner.exited,[0,null]);
         console.log('PASS checkpoint restored with empty FIFO');
