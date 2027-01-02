@@ -5,7 +5,7 @@ define class Item as
   pub val String text;
 end
 define actor Worker as
-  state { let int done = 0; }
+  state { let int ended = 0; }
   susp receive(ActorMail<int> mail): void using state.write {
     val int n = mail.value;
     let String text = "n" + to_string(n);
@@ -28,7 +28,7 @@ define actor Worker as
     await process.sleep_async(1);
     let bool same = false;
     if again.text eq text + "!" do if again.value == n + 1 do if sum == n + n * 780 do set same <- true; fi fi fi
-    val int d = self.handle_state(critical-write |s| -> { s.done = s.done + 1; return s.done; });
+    val int d = self.handle_state(critical-write |s| -> { s.ended = s.ended + 1; return s.ended; });
     if !same do stdio.println("wrong " + to_string(n)); fi
     if d == 300 do stdio.println("done " + to_string(d)); fi
   }
