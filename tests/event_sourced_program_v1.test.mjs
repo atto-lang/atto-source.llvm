@@ -236,32 +236,85 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
     assert.deepEqual(await start(path, ['--journal', one]), {code: 0, lines: expected.lines, errors: ''});
   });
 
-  test('a transfer that a killed program left open ends while another program runs', async () => {
-    const path = await transfers, idle = await waits, files = [1, 2, 3].map(() => fresh('.db')), args = files.flatMap(file => ['--journal', file]);
-    const open = () => files.flatMap(file => {
-      const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
-      try { return db.prepare('SELECT operation FROM prepared').all(); } finally { db.close(); }
+  // A transfer between two files is open from the promise of one account until that account has the
+  // decision. The other account stores the decision, in its own file. While the test has the write
+  // lock of a file, no program can store anything in it, so it can stop a transfer at each step.
+  for (const decided of [false, true]) {
+    test(`a transfer that a killed program left open ${decided ? 'after' : 'before'} its decision ends while another program runs`, async () => {
+      const path = await transfers, idle = await waits, files = [1, 2, 3].map(() => fresh('.db')), args = files.flatMap(file => ['--journal', file]);
+      const read = (file, query, ...values) => {
+        const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
+        try { return db.prepare(query).all(...values); } finally { db.close(); }
+      };
+      // The first four bytes of a home are the number of its journal.
+      const open = () => files.flatMap(file => read(file, 'SELECT operation, home FROM prepared')
+        .map(({operation, home}) => ({file, operation, home: files[Buffer.from(home).readUInt32BE(0)]})));
+      const knows = (file, operation) => read(file, 'SELECT 1 FROM operations WHERE operation = ?', operation).length > 0;
+      const lock = file => {
+        const db = new DatabaseSync(file, {timeout: 5000});
+        db.exec('BEGIN IMMEDIATE');
+        return () => { if (db.isOpen) db.close(); };
+      };
+      const until = async (found, time) => {
+        for (const end = Date.now() + time; Date.now() < end; await new Promise(done => setTimeout(done, 5))) if (found()) return true;
+        return false;
+      };
+      // The accounts are open after 8 lines. Hold one file after the other, until a transfer has
+      // the promise and waits for the file of the decision.
+      await start(path, args, {lines: 8, after: 0});
+      let left;
+      for (let tries = 0; !left; ++tries) {
+        assert(tries < 20, 'no transfer between two files');
+        const child = spawn(path, args, {stdio: 'ignore'});
+        running.add(child);
+        const closed = new Promise(done => child.on('close', done));
+        for (let i = 0; !left && child.exitCode === null; ++i) {
+          const home = files[i % files.length], unlock = lock(home);
+          let other;
+          try {
+            // No other program can decide it now, so it stays open.
+            let found;
+            await until(() => child.exitCode !== null || (found = open().find(one => one.home === home && !knows(home, one.operation))), 1000);
+            if (!found) continue;
+            const {file, operation} = found;
+            if (decided) {
+              other = lock(file);
+              unlock();
+              if (!await until(() => knows(home, operation), 4000)) continue;
+            }
+            child.kill('SIGKILL');
+            await closed;
+            left = {home, file, operation};
+          } finally {
+            unlock();
+            other?.();
+          }
+        }
+        await closed;
+        running.delete(child);
+        if (!left) { // All are done, so begin again.
+          for (const file of files) rmSync(file);
+          await start(path, args, {lines: 8, after: 0});
+        }
+      }
+      assert.deepEqual(open(), [left]);
+      assert.deepEqual([knows(left.home, left.operation), knows(left.file, left.operation)], [decided, false]);
+      const child = spawn(idle, args, {stdio: ['ignore', 'pipe', 'inherit']});
+      running.add(child);
+      let said = '';
+      child.stdout.on('data', text => { said += text; });
+      for (const end = Date.now() + 25_000; open().length; await new Promise(done => setTimeout(done, 100))) assert(Date.now() < end, 'it is still open');
+      assert.equal(child.exitCode, null);
+      child.kill('SIGKILL');
+      await new Promise(done => child.on('close', done));
+      assert.equal(said, 'ready\n');
+      running.delete(child);
+      // A decision that was stored holds for both accounts. Without one, neither has the transfer.
+      if (decided) assert(knows(left.file, left.operation), 'the other account did not get the decision');
+      assert.deepEqual(await start(path, args), {code: 0, lines: expected.lines, errors: ''});
+      assert.deepEqual(files.map(stored).flatMap(one => one.balances).sort((a, b) => a - b), [0, ...expected.balances].sort((a, b) => a - b));
     });
-    await start(path, args, {lines: 8, after: 0});
-    for (let tries = 0; open().length === 0; ++tries) {
-      assert(tries < 400, 'no transfer was open after a kill');
-      const {code} = await start(path, args, {lines: 8 + tries % 20, after: Math.random() * 20});
-      if (code === 0) for (const file of files) rmSync(file); // All are done, so begin again.
-      if (code === 0) await start(path, args, {lines: 8, after: 0});
-    }
-    const child = spawn(idle, args, {stdio: ['ignore', 'pipe', 'inherit']});
-    running.add(child);
-    let said = '';
-    child.stdout.on('data', text => { said += text; });
-    for (const end = Date.now() + 25_000; open().length; await new Promise(done => setTimeout(done, 100))) assert(Date.now() < end, 'it is still open');
-    assert.equal(child.exitCode, null);
-    child.kill('SIGKILL');
-    await new Promise(done => child.on('close', done));
-    assert.equal(said, 'ready\n');
-    running.delete(child);
-    assert.deepEqual(await start(path, args), {code: 0, lines: expected.lines, errors: ''});
-    assert.deepEqual(files.map(stored).flatMap(one => one.balances).sort((a, b) => a - b), [0, ...expected.balances].sort((a, b) => a - b));
-  });
+  }
 
   test('a program without its journal does not start', async () => {
     const path = await answers;
