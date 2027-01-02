@@ -3,7 +3,8 @@
 // (SqliteDurableActorStore) and atto-source.net (AttoSqliteActorStoreV1). Any of
 // the three can continue an actor that another one saved.
 //
-// Every call blocks until the drive has the data. A Store has one user at a time.
+// Every call blocks until the drive has the data. Several threads may use a Store: `save` lets
+// those that write at once share a transaction.
 // Owners in other processes may use the same file: each activation raises the
 // actor's epoch, and after that an earlier owner can write nothing. `share` divides the
 // shards of an actor type among them, by the rules of AttoDurableShardStoreV1.cs and
@@ -24,10 +25,15 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <climits>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <initializer_list>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -90,6 +96,20 @@ class Store {
     static constexpr const char *of_type = "tenant=?1 AND workflow=?2 AND run=?3";
     sqlite3 *db_ = nullptr;
     bool open_transaction_ = false;
+    /// Whoever uses the connection has it, and a transaction has it to its end, so that
+    /// nobody reads what is not committed.
+    mutable std::recursive_mutex using_;
+
+    struct Work {
+        const std::function<void()> &run;
+        std::optional<std::string> failure;
+        bool done = false, leads = false;
+        std::condition_variable turn; // one of the two is true
+    };
+    static constexpr std::size_t most_works_at_once = 64;
+    std::mutex queue_; // of the next two. Taken before `using_`, and not kept
+    std::deque<Work *> works_;
+    bool working_ = false;
 
     [[noreturn]] void fail(const char *step) const {
         throw Error(std::string("saved actor store, ") + step + ": " + (db_ ? sqlite3_errmsg(db_) : "out of memory"));
@@ -102,11 +122,12 @@ class Store {
 
     class Statement {
         const Store &store_;
+        std::lock_guard<std::recursive_mutex> using_;
         sqlite3_stmt *statement_ = nullptr;
         int next_ = 1;
 
       public:
-        Statement(const Store &store, const std::string &sql) : store_(store) {
+        Statement(const Store &store, const std::string &sql) : store_(store), using_(store.using_) {
             if (sqlite3_prepare_v2(store.db_, sql.c_str(), -1, &statement_, nullptr) != SQLITE_OK)
                 store.fail("prepare");
         }
@@ -160,6 +181,32 @@ class Store {
         }
     };
 
+    /// Each in its own savepoint. Sets the failures.
+    void together(const std::vector<Work *> &group) {
+        const bool alone = group.size() == 1;
+        try {
+            Transaction saving(*this);
+            for (auto *work : group) {
+                if (!alone)
+                    run("SAVEPOINT one");
+                try {
+                    work->run();
+                } catch (const std::exception &failure) {
+                    work->failure = failure.what();
+                    if (alone || sqlite3_get_autocommit(db_)) // a full disk, for example, ends the whole transaction
+                        throw;
+                    run("ROLLBACK TO one");
+                }
+                if (!alone)
+                    run("RELEASE one");
+            }
+            saving.commit();
+        } catch (const std::exception &failure) {
+            for (auto *work : group)
+                if (!work->failure)
+                    work->failure = failure.what();
+        }
+    }
     /// Another connection is writing. SQLite's own waits grow to 100 ms. A process that saves
     /// one message after the other leaves the file free for much less than that in between, so
     /// the others would hardly ever get it. This gives up after about 30 seconds.
@@ -196,9 +243,10 @@ class Store {
     /// it is undone. A failed `commit` may have happened all the same.
     class Transaction {
         Store &store_;
+        std::lock_guard<std::recursive_mutex> using_;
 
       public:
-        explicit Transaction(Store &store) : store_(store) {
+        explicit Transaction(Store &store) : store_(store), using_(store.using_) {
             if (store.open_transaction_)
                 throw Error("saved actor store: a transaction is open already");
             store.run("BEGIN IMMEDIATE");
@@ -218,6 +266,40 @@ class Store {
             store_.open_transaction_ = false;
         }
     };
+
+    /// Runs `run` in a transaction and returns when the drive has it. It may run on another
+    /// thread. Callers that wait for each other share one transaction, since each commit takes
+    /// as long as the drive needs, whatever is in it: while one thread commits, others queue
+    /// here, and then the first of them runs all. One that throws is undone without the
+    /// others. If the commit fails, all of them fail, and it may have happened all the same.
+    void save(const std::function<void()> &run) {
+        Work mine{run, {}, false, false, {}};
+        std::unique_lock<std::mutex> lock(queue_);
+        works_.push_back(&mine);
+        if (working_)
+            mine.turn.wait(lock, [&] { return mine.done || mine.leads; });
+        if (!mine.done) {
+            working_ = true;
+            const auto count = static_cast<std::ptrdiff_t>(std::min(works_.size(), most_works_at_once));
+            const std::vector<Work *> group(works_.begin(), works_.begin() + count);
+            works_.erase(works_.begin(), works_.begin() + count);
+            lock.unlock();
+            together(group);
+            lock.lock();
+            for (auto *work : group) {
+                work->done = true;
+                work->turn.notify_one(); // with the lock, as it is gone once its thread has seen this
+            }
+            if (works_.empty())
+                working_ = false;
+            else {
+                works_.front()->leads = true;
+                works_.front()->turn.notify_one();
+            }
+        }
+        if (mine.failure)
+            throw Error(*mine.failure);
+    }
 
     explicit Store(const std::string &file) {
         try {

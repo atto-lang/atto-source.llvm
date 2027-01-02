@@ -27,8 +27,9 @@ extern "C" {
  * turn it is: memory and actor limits depend on the shards, not on the keys.
  * A receive that waits holds no thread.
  *
- * Storage happens on the calling thread. Different threads may use a host at the
- * same time, except to close it. No thread is made besides the carriers.
+ * Storage happens on the calling thread, or on that of another caller that saves at the
+ * same time. Different threads may use a host at the same time, except to close it. No
+ * thread is made besides the carriers.
  *
  * This is trusted host code. Loading a version runs code that the host vouches
  * for; the SHA-256 only makes sure that it is the file that was meant. */
