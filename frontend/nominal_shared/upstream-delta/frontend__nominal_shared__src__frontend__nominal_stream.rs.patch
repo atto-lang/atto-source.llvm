@@ -11,3 +11,7 @@
 +    pub expression: Value,
 +    pub filter: bool,
  }
+@@ -517,2 +517,3 @@
+                     }
++                    self.channel_reads += 1;
+                     let (ty, result, option) = self.cli_line_type();

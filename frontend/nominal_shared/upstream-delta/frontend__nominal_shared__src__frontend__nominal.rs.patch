@@ -213,12 +213,24 @@
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -4376,3 +4383,3 @@
+@@ -4376,3 +4383,15 @@
  }
 -pub(crate) struct Program {
++/// A class whose fields are numbers, text and arrays of numbers, so that a loop can build an
++/// object of it again after it freed its round.
++#[derive(Clone, Copy)]
++pub struct PlainClass {
++    pub fields: usize,
++    /// The fields that hold text, those that own an array, and those that may change.
++    pub text: u64,
++    pub arrays: u64,
++    pub writable: u64,
++}
 +pub struct Program {
++    /// Per class, its fields if they are that simple.
++    pub plain_classes: Vec<Option<PlainClass>>,
      /// The types of the locals, by statement. Empty in an ordinary build.
-@@ -4382,48 +4389,48 @@
+@@ -4382,48 +4401,48 @@
      other_constants: HashSet<String>,
 -    pub(crate) functions: Vec<Function>,
 -    pub(crate) array_free: ArrayFreeTypes,
@@ -303,12 +315,12 @@
 -    pub(crate) widths_with_errors: Widths,
 +    pub widths_with_errors: Widths,
      /// For each function and then each task that suspends, how each local is laid
-@@ -4431,3 +4438,3 @@
+@@ -4431,3 +4450,3 @@
      #[allow(dead_code)]
 -    pub(crate) local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
 +    pub local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
      /// For each error class the fields that follow the message, in the same way. The
-@@ -4436,5 +4443,5 @@
+@@ -4436,5 +4455,5 @@
      #[allow(dead_code)]
 -    pub(crate) error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
 +    pub error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
@@ -316,7 +328,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4651,22 +4658,22 @@
+@@ -4651,22 +4670,22 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -357,25 +369,72 @@
 +    pub fields: Vec<ActorStateField>,
 +    pub init: Option<usize>,
      /// Whether `init` runs each time the actor starts, as a lone `on_start`
-@@ -4674,4 +4681,4 @@
+@@ -4674,4 +4693,4 @@
      #[allow(dead_code)]
 -    pub(crate) starts_again: bool,
 -    pub(crate) retire: Option<usize>,
 +    pub starts_again: bool,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -12930,3 +12937,3 @@
+@@ -4800,2 +4819,32 @@
+         matches!(ty, Ty::Array(id) if self.lists.borrow().contains(&id))
++    }
++    fn plain_class(&self, class: &Class) -> Option<PlainClass> {
++        if class.inverted || class.store.is_some() || class.rows.is_some() {
++            return None;
++        }
++        let mut plain = PlainClass {
++            fields: class.fields.len(),
++            text: 0,
++            arrays: 0,
++            writable: 0,
++        };
++        for (index, field) in class.fields.iter().enumerate() {
++            match field.ty {
++                Ty::Int | Ty::Double | Ty::Bool | Ty::Enum(_) | Ty::ActorRef(_) => {}
++                Ty::Text => plain.text |= 1 << index,
++                Ty::Array(id)
++                    if matches!(
++                        self.array_element(id),
++                        Ty::Int | Ty::Double | Ty::Bool | Ty::Enum(_)
++                    ) =>
++                {
++                    plain.arrays |= 1 << index;
++                }
++                _ => return None,
++            }
++            if field.mutable {
++                plain.writable |= 1 << index;
++            }
++        }
++        Some(plain)
+     }
+@@ -6824,2 +6873,4 @@
+     tail_initial_reads: usize,
++    /// Waits for a channel, a stream or a select. A loop that has one runs for as
++    /// long as there is input, so its rounds free what they made if they can.
+     channel_reads: usize,
+@@ -12930,3 +12981,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -12937,3 +12944,3 @@
+@@ -12937,3 +12988,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -12952,3 +12959,3 @@
+@@ -12952,3 +13003,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
+@@ -13328,4 +13379,8 @@
+     let array_free = declarations.array_free_types();
++    let plain_classes = declarations.classes.iter();
++    let plain_classes = plain_classes.map(|class| declarations.plain_class(class));
++    let plain_classes = plain_classes.collect();
+     let threads = declarations.thread_entries.take();
+     Ok(entry.map(|entry| Program {
++        plain_classes,
+         local_types: declarations.local_types.take(),

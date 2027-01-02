@@ -1,7 +1,7 @@
 //! Native source-supervisor and stateless HTTP continuation entries. The
 //! shared transport runtime alone owns socket readiness and wake admission.
 //! Root and actor continuation PCs represent compiled guest control flow.
-use super::array_lifetime::{RoundFrees, RECORDS, TEXT};
+use super::array_lifetime::{KeptObject, RoundFrees, RECORDS, TEXT};
 use super::*;
 use crate::nominal_frontend::{
     ActorSignature, CliOp, HttpOp, NioOp, TrapLayers, SELECT_RESULT_SCHEMA,
@@ -110,9 +110,15 @@ struct RootLayout {
 }
 /// The functions that run inside this frame: where their slots are, and how many.
 type InlineSlots = BTreeMap<usize, (i32, usize)>;
-/// The loops whose rounds free their text and objects: which, and where the
-/// marks are. A loop is known by its place in the program.
-type RoundSlots = BTreeMap<*const Instruction, (RoundFrees, i32)>;
+/// The loops whose rounds free what they made. A loop is known by its place in the
+/// program.
+#[derive(Default)]
+struct RoundSlots {
+    /// Those that free text and objects: which, and where the marks are.
+    handles: BTreeMap<*const Instruction, (RoundFrees, i32)>,
+    /// The loops whose rounds free their arrays, and the objects that stay.
+    arrays: BTreeMap<*const Instruction, Vec<KeptObject>>,
+}
 impl RootLayout {
     fn for_function(
         function: &Function,
@@ -138,14 +144,19 @@ impl RootLayout {
         inline.retain(|index| reached.contains(index));
         // A round may end after a suspension, so its marks are in the frame. Those
         // of a function that calls itself are saved with its other slots.
-        let mut rounds = RoundSlots::new();
-        let mut mark = |function, mut words: usize, offset: i32| {
+        let mut rounds = RoundSlots::default();
+        let waits = |called: usize| inline.contains(&called) || graph.prepared[called].is_some();
+        let mut mark = |function: &Function, mut words: usize, offset: i32| {
+            let arrays = graph.lifetimes.waiting_rounds(program, function, &waits);
+            for (at, kept) in arrays {
+                rounds.arrays.insert(std::ptr::from_ref(at), kept);
+            }
             for (at, frees) in graph.handles.rounds(program, function) {
                 let slot = i32::try_from(words * 8).map_err(|e| e.to_string())?;
                 let slot = offset
                     .checked_add(slot)
                     .ok_or("E_HTTP_ROOT_ROUND_STORAGE")?;
-                rounds.insert(std::ptr::from_ref(at), (frees, slot));
+                rounds.handles.insert(std::ptr::from_ref(at), (frees, slot));
                 words += 2;
             }
             Ok::<_, String>(words)
@@ -288,7 +299,7 @@ struct RootLower<'a, 'b, 'p> {
 impl RootLower<'_, '_, '_> {
     /// Whether the rounds of this loop free what they made.
     fn mark_round(&mut self, at: &Instruction) -> bool {
-        let Some((frees, slot)) = self.rounds.get(&std::ptr::from_ref(at)) else {
+        let Some((frees, slot)) = self.rounds.handles.get(&std::ptr::from_ref(at)) else {
             return false;
         };
         let marks = self.lower.handle_marks(frees.tables);
@@ -303,8 +314,20 @@ impl RootLower<'_, '_, '_> {
         }
         true
     }
+    /// How the rounds of a loop find the arrays to free. Inside scratch the scratch
+    /// frees them. Nothing in the loop waits, so the marks can stay in registers.
+    fn mark_arrays(&mut self, at: &Instruction) -> Option<RoundArrays> {
+        let kept = self.rounds.arrays.get(&std::ptr::from_ref(at))?;
+        let outside = self.scratch_loop_depth == 0 && !self.lane_callback && !self.pipe_stage;
+        let context = self.lower.array_context.filter(|_| outside)?;
+        let kept = kept.clone();
+        Some(young_arrays(self.lower.builder, context, kept))
+    }
+    fn end_round_arrays(&mut self, arrays: Option<&RoundArrays>) -> Result<(), String> {
+        arrays.map_or(Ok(()), |arrays| self.lower.free_round_arrays(arrays))
+    }
     fn end_round(&mut self, at: &Instruction) -> Result<(), String> {
-        let Some((frees, slot)) = self.rounds.get(&std::ptr::from_ref(at)) else {
+        let Some((frees, slot)) = self.rounds.handles.get(&std::ptr::from_ref(at)) else {
             return Ok(());
         };
         let marks = [(TEXT, *slot), (RECORDS, *slot + 8)].map(|(table, offset)| {
@@ -316,7 +339,7 @@ impl RootLower<'_, '_, '_> {
                     .load(I64, flags, self.storage, offset)
             })
         });
-        self.lower.release_handles(marks, &frees.kept)
+        self.lower.release_handles(marks, frees)
     }
     fn return_status(&mut self, status: i64) {
         let status = constant(self.lower.builder, status);
@@ -592,7 +615,6 @@ impl RootLower<'_, '_, '_> {
             let [lease] = args.as_slice() else {
                 return Err("E_STREAM_NEXT_ARITY".into());
             };
-            self.end_scratch()?;
             let lease = self.lower.expression(lease)?;
             let function = self
                 .lower
@@ -604,7 +626,6 @@ impl RootLower<'_, '_, '_> {
             let pc = constant(self.lower.builder, pc);
             let status = call(self.lower.builder, function, &[lease, pc]);
             self.await_stage(status, resume);
-            self.begin_scratch()?;
             return Ok(self.lower.cli_line_result(*result, *option)?.1);
         }
         if let Guest::Cli(CliOp::ActorAwaitSpawn, args) = expression {
@@ -775,14 +796,15 @@ impl RootLower<'_, '_, '_> {
             let [stream] = args.as_slice() else {
                 return Err("E_CLI_READ_ARITY".into());
             };
-            self.end_scratch()?;
+            // What the program made before this wait can still be in use after
+            // it. Only a loop that keeps nothing may free it, in `end_scratch`
+            // or `end_round`.
             let stream = self.lower.expression(stream)?;
             let runtime = self.lower.imports.cli.as_ref().ok_or("E_CLI_RUNTIME")?;
             let function = if select { runtime.select } else { runtime.read };
             let pc = constant(self.lower.builder, pc);
             let status = call(self.lower.builder, function, &[stream, pc]);
             self.await_stage(status, resume);
-            self.begin_scratch()?;
             let (ordinal, result) = self.lower.cli_line_result(result_schema, option_schema)?;
             return if select {
                 self.lower
@@ -1714,7 +1736,6 @@ impl RootLower<'_, '_, '_> {
         result_schema: i64,
         option_schema: i64,
     ) -> Result<Value, String> {
-        self.end_scratch()?;
         let mut operands = Vec::new();
         for (kind, stream) in streams {
             operands.push(constant(self.lower.builder, *kind));
@@ -1742,11 +1763,6 @@ impl RootLower<'_, '_, '_> {
             .mixed_select;
         let status = call(self.lower.builder, function, &[ptr, count, cursor, pc]);
         self.await_stage(status, resume);
-        // Lines of input are dropped at the next wait. What channels and tasks give
-        // is kept like the value of `readch`, and so is what the program makes of it.
-        if streams.iter().any(|(kind, _)| *kind == 1) {
-            self.begin_scratch()?;
-        }
         let access = self.lower.value_access()?;
         let receipt = self.lower.cli_stack(6);
         let function = self.lower.imports.v2.as_ref().unwrap().mixed_result;
@@ -1933,7 +1949,6 @@ impl RootLower<'_, '_, '_> {
         streams: &[Guest],
         arms: &[(usize, Guest)],
     ) -> Result<Value, String> {
-        self.end_scratch()?;
         let mut operands = Vec::new();
         for stream in streams {
             operands.push(self.lower.expression(stream)?);
@@ -1957,7 +1972,6 @@ impl RootLower<'_, '_, '_> {
             .select_once;
         let status = call(self.lower.builder, function, &[ptr, count, cursor, pc]);
         self.await_stage(status, resume);
-        self.begin_scratch()?;
         let (ordinal, result) = self.lower.cli_line_result(result_schema, option_schema)?;
         let valid = self.lower.builder.ins().icmp_imm_s(
             IntCC::UnsignedLessThan,
@@ -2165,10 +2179,12 @@ impl RootLower<'_, '_, '_> {
                 }
                 Instruction::Loop(body, scoped) => {
                     let scoped = *scoped && self.may_scope_loop();
+                    let arrays = (!scoped).then(|| self.mark_arrays(instruction)).flatten();
                     let frees = !scoped && self.mark_round(instruction);
                     let header = self.lower.builder.create_block();
                     let exit = self.lower.builder.create_block();
-                    let next = if scoped || frees {
+                    let ends = scoped || frees || arrays.is_some();
+                    let next = if ends {
                         self.lower.builder.create_block()
                     } else {
                         header
@@ -2192,12 +2208,13 @@ impl RootLower<'_, '_, '_> {
                     if !terminated {
                         self.lower.builder.ins().jump(next, &[]);
                     }
-                    if scoped || frees {
+                    if ends {
                         self.lower.builder.switch_to_block(next);
                         self.lower.builder.seal_block(next);
                         if scoped {
                             self.end_scratch()?;
                         } else {
+                            self.end_round_arrays(arrays.as_ref())?;
                             self.end_round(instruction)?;
                         }
                         self.lower.builder.ins().jump(header, &[]);
@@ -2205,6 +2222,7 @@ impl RootLower<'_, '_, '_> {
                     self.lower.builder.seal_block(header);
                     self.lower.builder.switch_to_block(exit);
                     self.lower.builder.seal_block(exit);
+                    self.lower.leave_rounds(arrays)?;
                     if scoped {
                         self.end_scratch()?;
                     }
@@ -2252,6 +2270,7 @@ impl RootLower<'_, '_, '_> {
                     let channel_scope = *scoped == LoopScratch::Channel;
                     let scoped = *scoped != LoopScratch::None && self.may_scope_loop();
                     self.statements(init)?;
+                    let arrays = (!scoped).then(|| self.mark_arrays(instruction)).flatten();
                     let frees = !scoped && self.mark_round(instruction);
                     let header = self.lower.builder.create_block();
                     let loop_body = self.lower.builder.create_block();
@@ -2287,6 +2306,7 @@ impl RootLower<'_, '_, '_> {
                         self.channel_scratch_depth -= usize::from(channel_scope);
                         self.end_scratch()?;
                     }
+                    self.end_round_arrays(arrays.as_ref())?;
                     if frees {
                         self.end_round(instruction)?;
                     }
@@ -2294,6 +2314,7 @@ impl RootLower<'_, '_, '_> {
                     self.lower.builder.seal_block(header);
                     self.lower.builder.switch_to_block(exit);
                     self.lower.builder.seal_block(exit);
+                    self.lower.leave_rounds(arrays)?;
                     if scoped {
                         self.end_scratch()?;
                     }
@@ -2303,6 +2324,7 @@ impl RootLower<'_, '_, '_> {
                     self.lower.store_local(*array_index, token)?;
                     let zero = constant(self.lower.builder, 0);
                     self.lower.store_local(*counter_index, zero)?;
+                    let arrays = self.mark_arrays(instruction);
                     let frees = self.mark_round(instruction);
                     let header = self.lower.builder.create_block();
                     let loop_body = self.lower.builder.create_block();
@@ -2339,6 +2361,7 @@ impl RootLower<'_, '_, '_> {
                     let counter = self.lower.load_local(*counter_index)?;
                     let next = self.lower.builder.ins().iadd_imm_s(counter, 1);
                     self.lower.store_local(*counter_index, next)?;
+                    self.end_round_arrays(arrays.as_ref())?;
                     if frees {
                         self.end_round(instruction)?;
                     }
@@ -2346,6 +2369,7 @@ impl RootLower<'_, '_, '_> {
                     self.lower.builder.seal_block(header);
                     self.lower.builder.switch_to_block(exit);
                     self.lower.builder.seal_block(exit);
+                    self.lower.leave_rounds(arrays)?;
                 }
                 Instruction::Try(body, slot, catch) => {
                     if self.lower_try(body, *slot, catch)? {

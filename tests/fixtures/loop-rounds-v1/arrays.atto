@@ -1,0 +1,82 @@
+// Loops that replace an object which owns arrays. A call has room for 4,096 arrays.
+define class Box as
+  let Array<int> items;
+  pub let int n;
+  constructor(rebind Array<int> items, int n) { self.items = take! items; self.n = n; }
+  pub sum(): int { let int t = 0; for (let int i = 0; i < self.items.size; set i <- i + 1) { set t <- t + self.items.get(i); } return t + self.n; }
+  pub more(): Box {
+    let mut Array<int> out = new Array<int>();
+    for (let int i = 0; i < self.items.size; set i <- i + 1) { out.add(self.items.get(i)); }
+    if self.items.size < 9 do out.add(self.items.size); fi
+    return new Box(take! out, self.n + 1);
+  }
+end
+define class Tag as
+  let Array<int> left;
+  pub let String name;
+  let Array<double> right;
+  constructor(rebind Array<int> left, String name, rebind Array<double> right) { self.left = take! left; self.name = name; self.right = take! right; }
+  pub next(int n): Tag { return new Tag([n, n + 1], "t" + to_string(n), [0.5, 1.5, 2.5]); }
+  pub shown(): String { return self.name + " " + to_string(self.left.get(0) + self.left.get(1)) + " " + to_string(self.right.get(2)) + " " + to_string(self.right.size); }
+end
+fnc start(): Box { let mut Array<int> out = new Array<int>(); out.add(1); return new Box(take! out, 0); }
+fnc tag(): Tag { return new Tag([0, 1], "none", [0.5]); }
+fnc grown(Box old, int times): Box {
+  let Box a = old.more();
+  for (let int i = 1; i < times; set i <- i + 1) { set a <- a.more(); }
+  return a;
+}
+// The arrays of round 3,000 have to survive the rounds after it.
+fnc sometimes(): String {
+  let Box a = start();
+  let int t = 0;
+  for (let int i = 0; i < 20000; set i <- i + 1) {
+    val b = a.more();
+    set t <- t + b.n;
+    if i == 3000 do set a <- a.more(); fi
+  }
+  return to_string(a.sum()) + " " + to_string(t);
+}
+fnc nested(): String {
+  let Box a = start();
+  let int t = 0;
+  for (let int i = 0; i < 9000; set i <- i + 1) {
+    let Box c = start();
+    for (let int j = 0; j < 4; set j <- j + 1) { set c <- c.more(); set a <- a.more(); }
+    set t <- t + c.n;
+  }
+  return to_string(a.sum()) + " " + to_string(t);
+}
+fnc bad(int i): int { if i == 2 do throw new Error("x"); fi return i; }
+define actor Work as
+  receive(ActorMail<int> mail): void {
+    stdio.println("sometimes " + sometimes());
+    stdio.println("nested " + nested());
+  }
+end
+pub susp fnc main(): int {
+  let Box a = start();
+  let Box b = start();
+  let Tag tagged = tag();
+  let Array<int> old = [7, 8];
+  for (let int i = 0; i < 20000; set i <- i + 1) {
+    set a <- grown(a, 3);
+    set b <- a;
+    set tagged <- tagged.next(i);
+    if i == 17000 do break; fi
+  }
+  stdio.println("main " + to_string(a.sum()) + " " + to_string(b.sum()) + " " + tagged.shown() + " " + to_string(old.get(1)));
+  let int sizes = 0;
+  for (let int i = 0; i < 20000; set i <- i + 1) { val x = "ab".codepoints(); set sizes <- sizes + x.size; }
+  stdio.println("sizes " + to_string(sizes));
+  let int caught = 0;
+  for (let int j = 0; j < 400; set j <- j + 1) {
+    try {
+      let Box c = start();
+      for (let int i = 0; i < 9; set i <- i + 1) { set c <- c.more(); val int d = bad(i); }
+    } catch (Error e) { set caught <- caught + 1; }
+  }
+  stdio.println("caught " + to_string(caught));
+  val work = spawn Work(); work.send(0);
+  return 0;
+}
