@@ -1,0 +1,51 @@
+// The running program of the comparison scenarios. main turns each input line
+// into one message for the bank. The bank answers every message but Pause
+// through the log, so the lines show that a comparison changes nothing.
+define enum Order { Add { by: int }, Refuse, Pause { ms: int }, Name { text: String } }
+define actor Log as
+  receive(ActorMail<String> mail): void { stdio.println(mail.value); }
+end
+define actor Bank as
+  state {
+    val ActorRef<Log> log;
+    let int total = 0;
+    let int orders = 0;
+    let String title = "none";
+  }
+  init(ActorRef<Log> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- log; });
+  }
+  susp receive(ActorMail<Order> mail): void using state.read, state.write {
+    val log = self.handle_state(critical-read |s| -> s.log);
+    do match mail.value over
+      on Add { by } -> { self.handle_state(critical-write |s| -> { set s.total <- s.total + by; set s.orders <- s.orders + 1; }); }
+      on Refuse -> { panic! new Error("refused"); }
+      on Pause { ms } -> { await process.sleep_async(ms); }
+      on Name { text } -> { self.handle_state(critical-write |s| -> { set s.title <- text; }); }
+    end
+    val total = self.handle_state(critical-read |s| -> s.total);
+    val title = self.handle_state(critical-read |s| -> s.title);
+    log.send(title + " " + to_string(total));
+  }
+end
+pub susp fnc main(): int {
+  val log = await spawn Log();
+  val bank = await spawn Bank(log);
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    if text eq "add" do bank.send(Order.Add { by: 1 });
+    elif text eq "add40" do bank.send(Order.Add { by: 40 });
+    elif text eq "refuse" do bank.send(Order.Refuse);
+    elif text eq "pause" do bank.send(Order.Pause { ms: 400 });
+    else bank.send(Order.Name { text: text }); fi
+  }
+  stop! bank;
+  await bank.get_done();
+  return 0;
+}

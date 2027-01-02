@@ -75,6 +75,8 @@ int32_t ores_source_cli_actor_spawn_under_workers_v2(uint64_t descriptor, const 
                                       const OresSourceValueAccessV2* access, int64_t* out_future);
 int32_t ores_source_cli_actor_await_spawn_v2(int64_t future, int64_t pc);
 int32_t ores_source_cli_actor_spawn_result_v2(int64_t* actor, OresSourceErrorV1* error);
+int32_t ores_source_cli_actor_ask_v2(int64_t actor, uint64_t protocol, int64_t payload, int64_t ms,
+                                     const OresSourceValueAccessV2 *access, int64_t *out_future);
 int32_t ores_source_cli_actor_request_v2(int64_t actor, uint64_t protocol, int64_t payload,
                                         const OresSourceValueAccessV2* access, int64_t* out_future);
 int32_t ores_source_cli_actor_stage_reply_v2(int64_t mail, int64_t reply, OresSourceErrorV1* error);

@@ -343,9 +343,17 @@ fn run(program: &str, args: &[&str]) -> Option<(i32, Vec<u8>, String)> {
     Some((code, out.stdout, String::from_utf8_lossy(&out.stderr).into_owned()))
 }
 
-// Only this reviewed, exact repository path is an intentional abort guest.
+/// How an intentional failure ends: `expect` aborts, and an uncaught Error
+/// writes its message and then runs the target's trap instruction.
+#[derive(Clone, Copy)]
+enum Ending { Abort, Trap }
+// Only these reviewed, exact repository paths are intentional failures:
+// fixture, exact stdout, the exact first line of stderr, and the ending.
 // All other processes retain the ordinary fail-closed signal/timeout policy.
-const EXPECTED_PANIC_FIXTURE: &str = "tests/fixtures/atto_parity_syntax/expect_err.atto";
+const EXPECTED_PANICS: &[(&str, &[u8], &str, Ending)] = &[
+    ("tests/fixtures/atto_parity_syntax/expect_err.atto", b"before\nPARITY_FAIL|differs\n", "parity assertion failed", Ending::Abort),
+    ("tests/fixtures/core-four-v1/contract-failure.atto", b"", "uncaught Error: core-four-v1: precondition failed", Ending::Trap),
+];
 const EXPECTED_ARITHMETIC_TRAPS: &[&str] = &[
     "tests/fixtures/logical-punctuation-v1/and-reached-rhs-trap.atto",
     "tests/fixtures/logical-punctuation-v1/or-reached-rhs-trap.atto",
@@ -429,8 +437,8 @@ fn run_deadlock(program: &str) -> Option<(i32, Vec<u8>, String)> {
     Some((125, out.stdout, String::new()))
 }
 
-fn run_guest(program: &str, args: &[&str], expected_panic: bool) -> Option<(i32, Vec<u8>, String)> {
-    if !expected_panic { return run(program, args); }
+fn run_guest(program: &str, args: &[&str], expected_panic: Option<(&[u8], &str, Ending)>, trap_signal: i32) -> Option<(i32, Vec<u8>, String)> {
+    let Some((expected_stdout, expected_message, ending)) = expected_panic else { return run(program, args) };
     use std::os::unix::process::ExitStatusExt;
     let out = Command::new("timeout")
         .args(["--kill-after=5s", "--", "120s"])
@@ -438,24 +446,31 @@ fn run_guest(program: &str, args: &[&str], expected_panic: bool) -> Option<(i32,
         .unwrap_or_else(|e| fail(&format!("cannot start expected panic guest {program}: {e}")));
     let stderr = String::from_utf8_lossy(&out.stderr);
     let mut lines = stderr.lines();
-    let message = lines.next() == Some("parity assertion failed");
+    let message = lines.next() == Some(expected_message);
+    let signal = match ending { Ending::Abort => 6, Ending::Trap => trap_signal };
+    let qemu_line = match signal {
+        4 => "qemu: uncaught target signal 4 (Illegal instruction) - core dumped",
+        5 => "qemu: uncaught target signal 5 (Trace/breakpoint trap) - core dumped",
+        6 => "qemu: uncaught target signal 6 (Aborted) - core dumped",
+        _ => fail("unsupported panic signal"),
+    };
     let mut qemu_abort = false;
     let mut timeout_abort = false;
     let mut clean = true;
     for line in lines {
         match line {
-            "qemu: uncaught target signal 6 (Aborted) - core dumped" if !qemu_abort => qemu_abort = true,
+            _ if line == qemu_line && !qemu_abort => qemu_abort = true,
             "timeout: the monitored command dumped core" if !timeout_abort => timeout_abort = true,
             _ => clean = false,
         }
     }
-    let abort = out.status.signal() == Some(6) ||
-        (out.status.code() == Some(134) && qemu_abort);
-    if !abort || !message || !clean || out.stdout != b"before\nPARITY_FAIL|differs\n" {
-        fail(&format!("{program} {args:?}: expected exact panic, observed status={:?}, stdout={:?}, stderr={stderr}", out.status, out.stdout));
+    let ended = out.status.signal() == Some(signal) ||
+        (out.status.code() == Some(128 + signal) && qemu_abort);
+    if !ended || !message || !clean || out.stdout != expected_stdout {
+        fail(&format!("{program} {args:?}: expected exact panic with signal {signal}, observed status={:?}, stdout={:?}, stderr={stderr}", out.status, out.stdout));
     }
-    // Canonicalize the proven abort, not arbitrary signal exits.
-    Some((134, out.stdout, "parity assertion failed\n".into()))
+    // Canonicalize the proven ending, not arbitrary signal exits.
+    Some((134, out.stdout, format!("{expected_message}\n")))
 }
 
 fn fixtures(root: &Path) -> Vec<PathBuf> {
@@ -523,7 +538,7 @@ fn main() {
         }
     }
     let mut required_passed = BTreeSet::new();
-    let mut expected_panic_passed = BTreeSet::new();
+    let mut expected_panic_passed: BTreeSet<(String, String)> = BTreeSet::new();
     let mut arithmetic_traps_passed = BTreeSet::new();
     let mut host_only_refused = BTreeSet::new();
     let mut required_runtime_passed = BTreeSet::new();
@@ -625,7 +640,9 @@ fn main() {
             needs_runtime = true;
             runtime_linked += 1;
         }
-        let expected_panic = name == EXPECTED_PANIC_FIXTURE;
+        let expected_panic = EXPECTED_PANICS.iter()
+            .find(|(fixture, _, _, _)| name == *fixture).map(|(_, stdout, message, ending)| (*stdout, *message, *ending));
+        let host_trap = if cfg!(target_arch="aarch64") { 5 } else { 4 };
         let arithmetic_trap = EXPECTED_ARITHMETIC_TRAPS.contains(&name.as_str());
         let deadlock = name == EXPECTED_DEADLOCK_FIXTURE;
         if arithmetic_trap && !String::from_utf8_lossy(&host_ir).contains("call void @llvm.trap(") {
@@ -633,9 +650,8 @@ fn main() {
         }
         println!("EXEC host oracle {i}: {name}");
         let host_result = if arithmetic_trap {
-            let signal = if cfg!(target_arch="aarch64") { 5 } else { 4 };
-            run_arithmetic_trap(&hbin, &[], signal)
-        } else if deadlock { run_deadlock(&hbin) } else { run_guest(&hbin, &[], expected_panic) };
+            run_arithmetic_trap(&hbin, &[], host_trap)
+        } else if deadlock { run_deadlock(&hbin) } else { run_guest(&hbin, &[], expected_panic, host_trap) };
         let Some((host_code, host_out, _)) = host_result else { fail(&format!("{name}: host binary did not start")) };
 
         if host_code < 0 { fail(&format!("{name}: host oracle terminated by signal")); }
@@ -709,24 +725,25 @@ fn main() {
             }
             require_elf(&bin, triple, true);
             println!("EXEC target {triple} fixture {i}: {name}");
+            let target_trap = if triple.starts_with("aarch64-") { 5 } else { 4 };
             let result = match o.runners.get(triple) {
                 Some(prefix) => {
                     let mut args: Vec<&str> = prefix[1..].iter().map(String::as_str).collect();
                     args.push(&bin);
                     if arithmetic_trap {
-                        run_arithmetic_trap(&prefix[0], &args, if triple.starts_with("aarch64-") { 5 } else { 4 })
-                    } else { run_guest(&prefix[0], &args, expected_panic) }
+                        run_arithmetic_trap(&prefix[0], &args, target_trap)
+                    } else { run_guest(&prefix[0], &args, expected_panic, target_trap) }
                 }
                 None => if arithmetic_trap {
-                    run_arithmetic_trap(&bin, &[], if triple.starts_with("aarch64-") { 5 } else { 4 })
-                } else { run_guest(&bin, &[], expected_panic) },
+                    run_arithmetic_trap(&bin, &[], target_trap)
+                } else { run_guest(&bin, &[], expected_panic, target_trap) },
             };
             let entry = compared.get_mut(triple).expect("triple");
             match result {
                 Some((code, out, _)) if code == host_code && out == host_out => {
-                    if expected_panic {
-                        expected_panic_passed.insert(triple.clone());
-                        println!("PASS intentional panic guest {triple} {name}: drained stdout + diagnosed abort");
+                    if expected_panic.is_some() {
+                        expected_panic_passed.insert((triple.clone(), name.clone()));
+                        println!("PASS intentional panic guest {triple} {name}: exact output and ending");
                     } else if arithmetic_trap {
                         arithmetic_traps_passed.insert((triple.clone(), name.clone()));
                         println!("PASS intentional arithmetic trap {triple} {name}");
@@ -771,8 +788,10 @@ fn main() {
                     failures.push(format!("{triple}: host-only program {fixture} was not refused"));
                 }
             }
-            if !expected_panic_passed.contains(triple) {
-                failures.push(format!("{triple}: mandatory intentional panic guest did not execute successfully"));
+            for (fixture, _, _, _) in EXPECTED_PANICS {
+                if !expected_panic_passed.contains(&(triple.clone(), (*fixture).to_owned())) {
+                    failures.push(format!("{triple}: mandatory intentional panic guest {fixture} did not execute successfully"));
+                }
             }
             for (fixture, _, _) in REQUIRED_RUNTIME_GUESTS {
                 if !required_runtime_passed.contains(&(triple.clone(), (*fixture).to_owned())) {

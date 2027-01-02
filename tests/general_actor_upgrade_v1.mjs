@@ -38,9 +38,9 @@ for (const [salt, key, expected] of [[0n, 1n, 2465], [0n, 0x1efan, 7935], [2n **
 const refused = {
   'renamed-field': change(v1, ['int total = 0', 'int sum = 0'], ['s.total', 's.sum']),
   // An upgrade does not run on_start, which gives this field its value.
-  'new-field-from-hook': change(v1, ['let int total = 0;', 'let int total = 0;\n  let int extra = 0;'],
+  'new-field-from-hook': change(v1, ['let int total = 0;', 'let int total = 0; let int extra = 0;'],
     ['on_start(): void {', 'on_start(): void using state.write { self.handle_state(critical-write |s| -> { set s.extra <- 5; });']),
-  'lost-field': change(v1, ['  let String label = "none";\n', ''], ['set s.label <- text;', ''], ['self.handle_state(critical-read |s| -> s.label)', '"none"']),
+  'lost-field': change(v1, ['let String label = "none"; ', ''], ['set s.label <- text;', ''], ['self.handle_state(critical-read |s| -> s.label)', '"none"']),
   'other-type': change(v1, ['let String label = "none";', 'let bool label = false;'], ['set s.label <- text;', 'set s.label <- true;'],
     ['val label = self.handle_state(critical-read |s| -> s.label);', 'val named = self.handle_state(critical-read |s| -> s.label);\n    val label = named ? "yes" : "no";']),
   'init-argument': change(v1, ['init(ActorRef<Log> log)', 'init(ActorRef<Log> log, int first)'], ['spawn Counter(log)', 'spawn Counter(log, 1)']),
@@ -94,12 +94,12 @@ const ownPool = (source) => change(source, ['define actor Store', 'define isolat
 const adapted = {
   'mutable-field': change(v1, ['val ActorRef<Log> log;', 'let ActorRef<Log> log;'], ['"v1 "', '"v3 "']),
   'more-fields': change(v1,
-    ['let int total = 0;\n  let String label = "none";', 'let String motto = "hé";\n  let String label = "none";\n  let int spare = -3;\n  let bool open = true;\n  let int total = 0;'],
+    ['let int total = 0; let String label = "none";', 'let String motto = "hé"; let String label = "none"; let int spare = -3; let bool open = true; let int total = 0;'],
     ['"v1 " + label', '"v3 " + self.handle_state(critical-read |s| -> s.motto) + to_string(self.handle_state(critical-read |s| -> s.spare)) + (open ? "+" : "-") + label'],
     ['val label = self', 'val open = self.handle_state(critical-read |s| -> s.open);\n    val label = self']),
 };
 const jobs = ['let int jobs = 0;', 'let int done = 0;'];
-const migrating = (blocks) => change(fleet, ['"v1 worker', '"v2 worker'], jobs, ['s.jobs', 's.done'], ['let int done = 0;', `let int done = 0;\n  ${blocks}`]);
+const migrating = (blocks) => change(fleet, ['"v1 worker', '"v2 worker'], jobs, ['s.jobs', 's.done'], ['state { let int done = 0; }', `state { let int done = 0; }\n  ${blocks}`]);
 // Versions of the desk and the till with other messages.
 const steps = /define enum Step \{.*\}\n/.exec(desk)[0];
 const next = change(desk, ['desk1', 'desk2'], ['till1', 'till2']);
@@ -125,7 +125,7 @@ const mailVersions = {
 const meshVersions = {
   mesh2: change(mesh, ['hub1', 'hub2'], ['log1', 'log2']),
   meshRoute: change(mesh, ['hub1', 'hub3'], ['define enum Order', 'define enum Route { Nowhere, Direct { urgent: bool, to: ActorRef<Log>, name: String } }\ndefine enum Order'],
-    ['  let Link link = Link.Nobody;', `  let Route route = Route.Nowhere;
+    ['  state { let Link link = Link.Nobody; }', `  state { let Route route = Route.Nowhere; }
   upgrade from (Link link) as |old, s| -> {
     s.route = match old.link over on Link.Nobody -> Route.Nowhere, on Link.Peer { to, name } -> Route.Direct { urgent: false, to: to, name: name } end;
   }
@@ -1106,7 +1106,7 @@ try {
     fleetPanics: change(fleet, ['stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));',
       'stdio.println("v2 worker " + to_string(mail.value) + " job " + to_string(jobs));\n    if jobs > 0 do panic! new Error("asked to fail"); fi']),
     fleet2: change(fleet, ['"v1 worker', '"v2 worker']),
-    fleetState: change(fleet, ['let int jobs = 0;', 'let int jobs = 0;\n  let bool busy = false;']),
+    fleetState: change(fleet, ['let int jobs = 0;', 'let int jobs = 0; let bool busy = false;']),
   }).map(async ([name, source]) => { images[name] = await image(name, source); }));
   const text = join(work, 'text.image');
   writeFileSync(text, 'not a shared object');

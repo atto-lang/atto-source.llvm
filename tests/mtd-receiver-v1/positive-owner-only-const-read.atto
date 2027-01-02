@@ -1,0 +1,9 @@
+// (Tally) without a write needs no writable object. Exit 42.
+define class Tally as
+  let int total = 42;
+end
+pub mtd (Tally) read(): int { return self.total; }
+pub fnc main(): int {
+  const t = new Tally();
+  return t.read();
+}

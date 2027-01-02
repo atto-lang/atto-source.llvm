@@ -5,8 +5,7 @@ fnc one_after_work(int n, int total): int {
   return one_after_work(n - 1, total + n);
 }
 define serial actor Pair as {
-  let first: int = 0;
-  let second: int = 0;
+  state { let int first = 0; let int second = 0; }
   pub fnc on_message(int n): int {
     self.handle_state(critical-write |s| -> {
       s.first = s.first + one_after_work(n, 0);
