@@ -42,6 +42,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endif()
   add_test(NAME linux_scoped_host_fs_broker COMMAND atto_host_fs_broker_test)
   set_tests_properties(linux_scoped_host_fs_broker PROPERTIES TIMEOUT 15)
+  # The same test for the way that Android opens a path.
+  add_executable(atto_host_fs_broker_stepwise_test src/host_fs_broker.c tests/host_fs_broker_test.c)
+  target_include_directories(atto_host_fs_broker_stepwise_test PRIVATE include)
+  target_compile_definitions(atto_host_fs_broker_stepwise_test PRIVATE ATTO_FS_STEPWISE=1)
+  target_link_libraries(atto_host_fs_broker_stepwise_test PRIVATE Threads::Threads)
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(atto_host_fs_broker_stepwise_test PRIVATE -Wall -Wextra -Wconversion -Werror -UNDEBUG)
+  endif()
+  add_test(NAME stepwise_scoped_host_fs_broker COMMAND atto_host_fs_broker_stepwise_test)
+  set_tests_properties(stepwise_scoped_host_fs_broker PROPERTIES TIMEOUT 15)
 endif()
 
 # Host-side offset32 cage adapter, NOT an admitted Atto guest or compiler ABI.
