@@ -1,4 +1,5 @@
 #include "EventSourcedHostV1.h"
+#include "EventSourcedCallsV1.hpp"
 #include "EventSourcedJournalsV1.hpp"
 
 #include <cstdint>
@@ -412,3 +413,52 @@ void atto_event_sourced_transaction_reply_v1(const Transaction_* all, atto_event
     const TransactionReply& reply = all->reply;
     *out = {static_cast<std::int32_t>(reply.status), all->stored, reply.part ? static_cast<std::int64_t>(*reply.part) : -1, view(reply.detail)};
 }
+
+struct atto_event_sourced_calls_v1 {
+    atto_event_sourced_calls_v1(atto_event_sourced_store_v1& from, const void* const* programs, std::size_t count, std::size_t most_open)
+        : store(from), calls(journals(from), list(programs, count).data(), count, most_open, watched) {}
+    static std::vector<Storage*> journals(atto_event_sourced_store_v1& from) {
+        std::vector<Storage*> out;
+        for (auto& one : from.journals) out.push_back(one.storage.get());
+        return out;
+    }
+    static std::vector<const Program*> list(const void* const* programs, std::size_t count) {
+        std::vector<const Program*> out;
+        for (std::size_t i = 0; i < count; ++i) out.push_back(static_cast<const Program*>(programs[i]));
+        return out;
+    }
+
+    atto_event_sourced_store_v1& store;
+    /// Uses the journals only while this holds all their locks. Renewing a lease waits for it.
+    Calls calls;
+    std::vector<std::string> answers;
+};
+using Calls_ = atto_event_sourced_calls_v1;
+
+Calls_* atto_event_sourced_calls_new_v1(atto_event_sourced_store_v1* store, const void* const* programs, std::int64_t count, std::int64_t most_open, char* error) try {
+    if (count < 1 || most_open < 1) fail("INVALID_CALLS");
+    return new Calls_(*store, programs, static_cast<std::size_t>(count), static_cast<std::size_t>(most_open));
+} catch (const std::exception& e) { return failed<Calls_>(error, e.what()); }
+void atto_event_sourced_calls_free_v1(Calls_* calls) {
+    atto_event_sourced_store_v1& store = calls->store;
+    const auto locks = store.hold();
+    delete calls;
+}
+std::int32_t atto_event_sourced_calls_run_v1(Calls_* calls, const Input* requests, std::int64_t count) try {
+    calls->answers.clear();
+    std::vector<std::string_view> all;
+    for (std::int64_t i = 0; i < count; ++i)
+        all.emplace_back(reinterpret_cast<const char*>(requests[i].data), static_cast<std::size_t>(requests[i].length));
+    const auto locks = calls->store.hold();
+    calls->answers = calls->calls.call(all);
+    return 1;
+} catch (const std::bad_alloc&) { return 0; }
+std::int32_t atto_event_sourced_calls_answer_v1(const Calls_* calls, std::int64_t index, Input* out) {
+    const std::string& answer = calls->answers.at(static_cast<std::size_t>(index));
+    *out = view(answer);
+    return Calls::again(answer);
+}
+std::int64_t atto_event_sourced_calls_finish_open_v1(Calls_* calls) try {
+    const auto locks = calls->store.hold();
+    return static_cast<std::int64_t>(calls->calls.finish_open());
+} catch (const std::bad_alloc&) { return 0; }  // The next call can have the memory.

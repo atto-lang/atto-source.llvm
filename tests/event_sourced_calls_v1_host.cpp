@@ -6,7 +6,8 @@
 // "busy N" makes the Nth promise or cancellation from now fail, and nothing of it is stored.
 // "finish" ends open transfers, see Journals::finish_open(), and gives their number.
 // "stop WHEN N" ends the program the Nth time that it gets to this step of a transaction.
-// With C_HOST, the requests go through the C interface, one after the other.
+// With C_HOST, the requests go through the actors of the C interface, one after the other. With
+// C_CALLS, they go through its calls.
 #include <sqlite3.h>
 
 #include <string>
@@ -25,6 +26,8 @@ static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, cha
 #define sqlite3_exec failing_exec
 #ifdef C_HOST
 #include "event_sourced_calls_v1_c_host.hpp"
+#elif defined(C_CALLS)
+#include "event_sourced_calls_v1_c_calls.hpp"
 #else
 #include "EventSourcedCallsV1.hpp"
 #endif
@@ -38,7 +41,7 @@ static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, cha
 
 using namespace atto::event_sourced_v1;
 
-#ifndef C_HOST
+#if !defined(C_HOST) && !defined(C_CALLS)
 // As a group of computers that has no majority at the moment.
 static int busy = 0;
 struct Journal : Store {
@@ -67,6 +70,8 @@ int main(int count, char** args) {
     };
 #ifdef C_HOST
     c_host::Calls calls(names, programs, probe);
+#elif defined(C_CALLS)
+    c_calls::Calls calls(names, programs, std::stoul(args[2]), probe);
 #else
     std::vector<std::unique_ptr<Store>> stores;
     std::vector<Storage*> journals;

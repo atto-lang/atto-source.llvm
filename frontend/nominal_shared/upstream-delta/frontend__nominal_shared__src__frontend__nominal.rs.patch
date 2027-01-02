@@ -315,7 +315,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4609,20 +4618,20 @@
+@@ -4609,20 +4618,22 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -349,18 +349,20 @@
 +    pub isolated: bool,
 +    pub serial: bool,
 +    pub unary: bool,
++    /// It implements a protocol, so only whoever started it may talk to it.
++    pub converses: bool,
 +    pub function: usize,
 +    pub fields: Vec<ActorStateField>,
 +    pub init: Option<usize>,
      /// Whether `init` runs each time the actor starts, as a lone `on_start`
-@@ -4630,4 +4639,4 @@
+@@ -4630,4 +4641,4 @@
      #[allow(dead_code)]
 -    pub(crate) starts_again: bool,
 -    pub(crate) retire: Option<usize>,
 +    pub starts_again: bool,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -6161,31 +6170,3 @@
+@@ -6161,31 +6172,3 @@
                      let reply = result.resolve_sent(unit, &reply)?;
 -                    let requests = result.union_members(message);
 -                    let allowed = result.union_members(reply);
@@ -393,33 +395,68 @@
 -                    }
 +                    let protocols = result.actor_protocols(message, reply)?;
                      if actor.unary && protocols.iter().any(|p| p.reply != reply) {
-@@ -6786,2 +6767,4 @@
+@@ -6436,2 +6419,3 @@
+                     unary: actor.unary,
++                    converses: actor.converses,
+                     function: index,
+@@ -6786,2 +6770,4 @@
      reply_protocol: Option<usize>,
 +    /// The messages of the arms that are lowered next.
 +    message_arms: Vec<usize>,
      state_taken: HashSet<usize>,
-@@ -6928,2 +6911,3 @@
+@@ -6928,2 +6914,3 @@
              reply_protocol: None,
 +            message_arms: Vec::new(),
              state_taken: HashSet::new(),
-@@ -10091,2 +10075,5 @@
+@@ -10091,2 +10078,5 @@
          if let Some(value) = self.mail_output(scope, callee, args)? {
 +            return Ok(value);
 +        }
 +        if let Some(value) = self.mail_reply(scope, callee, args)? {
              return Ok(value);
-@@ -12708,3 +12695,3 @@
+@@ -12708,3 +12698,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -12715,3 +12702,3 @@
+@@ -12715,3 +12705,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -12730,3 +12717,3 @@
+@@ -12730,3 +12720,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
+@@ -13203,2 +13193,30 @@
+     #[test]
++    fn an_actor_says_whether_it_implements_a_protocol() {
++        let program = parse(
++            r#"
++            define protocol Counting as
++              initial Idle
++              state Idle as on Start -> Done replies bool end
++              terminal state Done
++            end
++            define class Start implements UnaryRequest<bool> as pub val int base; end
++            define actor Quick implements Counting as
++              receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }
++            end
++            define actor Slow implements Counting as
++              susp receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }
++            end
++            define serial actor Open receives Start sends bool as
++              receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }
++            end
++            pub fnc main(): int { return 0; }
++            "#,
++            &[],
++        )
++        .unwrap();
++        let said: Vec<_> = program.actors.iter().map(|a| (a.name.as_str(), a.converses)).collect();
++        assert_eq!(said, [("Quick", true), ("Slow", true), ("Open", false)]);
++    }
++
++    #[test]
+     fn suspending_functions_have_layouts_for_their_locals() {

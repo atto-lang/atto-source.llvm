@@ -169,6 +169,36 @@ ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_transaction_next_v1(atto_event
 ATTO_EVENT_SOURCED_API void atto_event_sourced_transaction_reply_v1(
     const atto_event_sourced_transaction_v1 *, atto_event_sourced_transaction_reply_v1_t *);
 
+/*
+ * The commands of an Atto program to its event-sourced actors, and the answers, as the text
+ * that std.distributed.transaction uses. EventSourcedCallsV1.hpp describes it. This opens the
+ * actors by itself, so a compiler needs nothing else from here.
+ *
+ * Use a store either for this or for the functions above, because both take an actor from
+ * the other one. Use it from one thread at a time. */
+typedef struct atto_event_sourced_calls_v1 atto_event_sourced_calls_v1;
+
+/* `programs` are as for an actor, one for each type. They and the store must outlive the
+ * result. At most `most_open` actors stay open while nobody uses them. Null if it fails, and
+ * then `error`, with room for 64 bytes, holds the zero-ended code. Does not block. */
+ATTO_EVENT_SOURCED_API atto_event_sourced_calls_v1 *atto_event_sourced_calls_new_v1(
+    atto_event_sourced_store_v1 *, const void *const *programs, int64_t count, int64_t most_open, char *error);
+/* Lets go of all actors, so that other programs need not wait. Blocks. */
+ATTO_EVENT_SOURCED_API void atto_event_sourced_calls_free_v1(atto_event_sourced_calls_v1 *);
+/* Answers all of them. Requests that come together share disk writes, and those for the same
+ * actor are done in their order. 0 if there is not enough memory. Then nobody knows which of
+ * them are stored. Blocks. */
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_calls_run_v1(
+    atto_event_sourced_calls_v1 *, const atto_event_sourced_bytes_v1 *requests, int64_t count);
+/* The answer to a request of the last run, counted from 0. Valid until the next run. The
+ * result is 1 if another program has one of the actors. Then nothing is stored, and the same
+ * request can succeed a moment later. */
+ATTO_EVENT_SOURCED_API int32_t atto_event_sourced_calls_answer_v1(
+    const atto_event_sourced_calls_v1 *, int64_t index, atto_event_sourced_bytes_v1 *out);
+/* As atto_event_sourced_store_finish_open_v1. Use this one instead, because it knows which
+ * actors are open here. Blocks. */
+ATTO_EVENT_SOURCED_API int64_t atto_event_sourced_calls_finish_open_v1(atto_event_sourced_calls_v1 *);
+
 #ifdef __cplusplus
 }
 #endif

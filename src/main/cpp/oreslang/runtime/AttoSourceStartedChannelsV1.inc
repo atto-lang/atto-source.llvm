@@ -50,7 +50,7 @@ bool serve_queue_locked(OresSourceRootContextV1 &context, int64_t id, LocalChann
         auto &operation = *context.tasks.at(queue.front());
         const bool fails = channel.closed && (kind == PendingKind::channel_write || channel.values.empty());
         if ((!fails && frame_before(context, id, kind, operation.pending.order)) ||
-            !move_through_channel(channel, operation.pending))
+            !move_through_channel(context, channel, operation.pending))
             break;
         queue.pop_front();
         settle_started_locked(context, operation);
@@ -75,6 +75,10 @@ void serve_started_locked(OresSourceRootContextV1 &context) {
 }
 // The scope or the task that started it is over, so nobody can await it any more.
 void orphan_started_locked(OresSourceTaskContextV1 &operation) {
+    if (auto &context = *operation.owner; context.watches.erase(operation.id)) {
+        context.tasks.erase(operation.id);
+        return;
+    }
     operation.owner_task = operation.scope_id = 0;
     operation.result_discarded = true;
 }
