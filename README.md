@@ -288,3 +288,9 @@ For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->
 CPU/GPU execution expressions, nested placement and `nb`/stream parity: see [proposed v1 contract](docs/CPU_GPU_NB_GRAPH_V1.md). This is **not** a claim that the backend executes GPU or streamed source blocks.
+
+## Compiler threads
+
+`--pthreads=N` sets how many threads the compiler itself may use, from 1 to 256. The default is 4. It can stand anywhere before a `--`. The output is the same for every N, and a bad count stops with `E_PTHREADS` and exit status 2. It does not change how many threads the compiled program uses.
+
+Two steps use the threads. Functions of a nominal program are checked and written as LLVM IR side by side. For an executable that needs a C or C++ runtime source, that source and the program are compiled by separate `clang` processes side by side, then linked. LLVM optimizes one program on one thread, because splitting it would change the machine code. With `--pthreads=1` every step follows the one before.

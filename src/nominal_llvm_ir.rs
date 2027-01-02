@@ -23,6 +23,13 @@ pub(crate) struct IrModule {
     functions: BTreeMap<FuncId, Function>,
     data: BTreeMap<DataId, DataDescription>,
 }
+/// One function as LLVM IR, with what the module must declare for it.
+#[derive(Default)]
+struct Lowered {
+    text: String,
+    intrinsics: BTreeSet<String>,
+    regions: BTreeSet<u32>,
+}
 impl IrModule {
     pub(crate) fn new() -> Self {
         Self {
@@ -125,8 +132,6 @@ impl IrModule {
         if context.func.signature != self.declarations.get_function_decl(id).signature {
             return Err("LLVM graph signature mismatch".into());
         }
-        verifier::verify_function(&context.func, &settings::Flags::new(settings::builder()))
-            .map_err(|e| format!("Invalid LLVM input graph: {e}\n{}", context.func.display()))?;
         if self.functions.insert(id, context.func.clone()).is_some() {
             return Err("duplicate LLVM function body".into());
         }
@@ -252,6 +257,28 @@ impl IrModule {
             values.join(", ")
         ))
     }
+    /// Checks one function and writes it as LLVM IR.
+    fn lower(
+        &self,
+        id: FuncId,
+        function: &Function,
+        sanitize_address: bool,
+    ) -> Result<Lowered, String> {
+        verifier::verify_function(function, &settings::Flags::new(settings::builder()))
+            .map_err(|e| format!("Invalid LLVM input graph: {e}\n{}", function.display()))?;
+        let mut lowered = Lowered::default();
+        let mut emitter = Emitter {
+            module: self,
+            function,
+            out: &mut lowered.text,
+            intrinsics: &mut lowered.intrinsics,
+            regions: &mut lowered.regions,
+            temp: 0,
+        };
+        let linkage = self.declarations.get_function_decl(id).linkage;
+        emitter.emit(&self.function_name(id)?, linkage, sanitize_address)?;
+        Ok(lowered)
+    }
     pub(crate) fn finish_llvm(&self, sanitize_address: bool) -> Result<String, String> {
         let mut out = String::from("; Atto verified nominal graph to LLVM IR\n");
         for (id, decl) in self.declarations.get_data_objects() {
@@ -276,17 +303,24 @@ impl IrModule {
         }
         let mut intrinsics = BTreeSet::new();
         let mut regions = BTreeSet::new();
+        // Each function is checked and lowered on its own, then added in order,
+        // so the text is the same for every number of threads.
+        let bodies: Vec<_> = self.functions.iter().collect();
+        let lowered = crate::pthreads::map(bodies.len(), |index| {
+            let (id, function) = bodies[index];
+            self.lower(*id, function, sanitize_address)
+        });
+        let mut lowered = self
+            .functions
+            .keys()
+            .zip(lowered)
+            .collect::<BTreeMap<_, _>>();
         for (id, decl) in self.declarations.get_functions() {
-            if let Some(function) = self.functions.get(&id) {
-                let mut emitter = Emitter {
-                    module: self,
-                    function,
-                    out: &mut out,
-                    intrinsics: &mut intrinsics,
-                    regions: &mut regions,
-                    temp: 0,
-                };
-                emitter.emit(&self.function_name(id)?, decl.linkage, sanitize_address)?;
+            if let Some(function) = lowered.remove(&id) {
+                let function = function?;
+                out.push_str(&function.text);
+                intrinsics.extend(function.intrinsics);
+                regions.extend(function.regions);
             } else {
                 if decl.linkage != Linkage::Import {
                     return Err(format!("missing body for {}", self.function_name(id)?));

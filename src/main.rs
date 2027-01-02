@@ -33,6 +33,7 @@ mod reactive_int;
 mod supervised_actor;
 mod event_sourced_native;
 mod select_arms_v1;
+mod pthreads;
 use atto_compiler::reactive_plan;
 // Explicit host-side experimental API; no default CLI activation.
 pub mod incremental_core;
@@ -1681,9 +1682,30 @@ fn validate_native_artifact(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-fn cli() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+/// Runs clang, with `input` as its standard input if it reads the program.
+fn run_clang(command: &mut Command, input: Option<&str>) -> Result<(), String> {
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+    let mut child = command.stdin(stdin).spawn()
+        .map_err(|e|format!("E_CLANG: {e}"))?;
+    if let Some(input) = input {
+        let written = match child.stdin.take() {
+            Some(mut stdin) => stdin.write_all(input.as_bytes()),
+            None => Err(std::io::Error::other("clang stdin unavailable")),
+        };
+        if let Err(err) = written {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("E_CLANG_INPUT: {err}"));
+        }
+    }
+    let status = child.wait().map_err(|e|format!("E_CLANG_WAIT: {e}"))?;
+    if !status.success() {
+        return Err(format!("E_CLANG: compilation failed ({status})"));
+    }
+    Ok(())
+}
 
+fn cli(args: Vec<String>) -> Result<(), String> {
     // Diagnostic-only compiler facts. Never reflect requested lock values as
     // measured capabilities; a separate trusted receipt must bind the binary.
     if args.iter().any(|a| a == "--venv-compiler-facts-v1") {
@@ -1957,24 +1979,22 @@ fn cli() -> Result<(), String> {
     // No Wasm runtime, guest interpreter, dynamic language VM, or collector.
     let native_actor_mode = ir.contains("define void @atto_actor_init(i32 %kind)");
     let reactive = ir.lines().any(|line| line == "define i64 @atto_guest(ptr %g) {");
-    let mut compiler = Command::new(if reactive { "clang++" } else { "clang" });
-    compiler.args(["-x", "ir", "-O2", "-o"])
-        .arg(&staged.temp)
-        .arg("-");
+    let driver = if reactive { "clang++" } else { "clang" };
+    let pthread = native_actor_mode || supervised || emit_debug_probes;
+    // The C or C++ sources that are linked with the program.
+    let mut runtimes: Vec<Vec<std::ffi::OsString>> = Vec::new();
     if reactive {
         let root = std::path::Path::new(option_env!("ATTO_LLVM_REPO_ROOT").unwrap_or(env!("CARGO_MANIFEST_DIR")));
-        compiler.args(["-x", "c++", "-std=c++17", "-I"])
-            .arg(root.join("src/main/cpp"))
-            .arg(root.join("runtime/reactive_guest.cpp"));
+        runtimes.push(vec!["-x".into(), "c++".into(), "-std=c++17".into(), "-I".into(),
+            root.join("src/main/cpp").into(), root.join("runtime/reactive_guest.cpp").into()]);
     }
-    if supervised { compiler.arg("-Wno-override-module"); }
     if native_actor_mode || supervised {
         let runtime = std::path::Path::new(option_env!("ATTO_LLVM_REPO_ROOT").unwrap_or(env!("CARGO_MANIFEST_DIR")))
             .join(if supervised { "runtime/supervised_actor_v1.c" } else { "runtime/actor_runtime.c" });
         if !runtime.is_file() {
             return Err("E_NATIVE_ACTOR_RUNTIME: native C actor runtime missing".into());
         }
-        compiler.args(["-x", "c"]).arg(runtime).arg("-pthread");
+        runtimes.push(vec!["-x".into(), "c".into(), runtime.into()]);
     }
     if emit_debug_probes {
         let probes = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1982,32 +2002,53 @@ fn cli() -> Result<(), String> {
         if !probes.is_file() {
             return Err("E_DEBUG_PROBES_RUNTIME: native C debug probe runtime missing".into());
         }
-        compiler.args(["-x", "c"]).arg(probes);
-        if !native_actor_mode {
-            compiler.arg("-pthread");
-        }
+        runtimes.push(vec!["-x".into(), "c".into(), probes.into()]);
     }
-    let mut child = compiler.stdin(Stdio::piped()).spawn()
-        .map_err(|e|format!("E_CLANG: {e}"))?;
-    let write_result = match child.stdin.take() {
-        Some(mut input) => input.write_all(ir.as_bytes()),
-        None => Err(std::io::Error::other("clang stdin unavailable")),
+    let clang = || {
+        let mut clang = Command::new(driver);
+        clang.arg("-O2");
+        if pthread { clang.arg("-pthread"); }
+        if supervised { clang.arg("-Wno-override-module"); }
+        clang
     };
-    if let Err(err) = write_result {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!("E_CLANG_INPUT: {err}"));
-    }
-    let status = child.wait().map_err(|e|format!("E_CLANG_WAIT: {e}"))?;
-    if !status.success() {
-        return Err(format!("E_CLANG: compilation failed ({status})"));
+    if runtimes.is_empty() {
+        run_clang(clang().args(["-x", "ir", "-", "-o"]).arg(&staged.temp), Some(&ir))?;
+    } else {
+        // One object for the program and one for each runtime source, made side
+        // by side, then linked in this order. `--pthreads=1` takes the same
+        // steps one after another, so the executable is the same.
+        let mut objects = Vec::new();
+        for _ in 0..=runtimes.len() {
+            objects.push(OutputStage::create(std::path::Path::new(src), std::path::Path::new(out))?.0);
+        }
+        pthreads::map(objects.len(), |index| {
+            let mut compiler = clang();
+            compiler.arg("-c");
+            let input = match index.checked_sub(1) {
+                None => { compiler.args(["-x", "ir", "-"]); Some(ir.as_str()) }
+                Some(runtime) => { compiler.args(&runtimes[runtime]); None }
+            };
+            run_clang(compiler.arg("-o").arg(&objects[index].temp), input)
+        }).into_iter().collect::<Result<(), _>>()?;
+        // The staged names end in `.tmp`, which clang hands to the linker.
+        run_clang(clang().args(objects.iter().map(|object| &object.temp))
+            .arg("-o").arg(&staged.temp), None)?;
     }
     validate_native_artifact(&staged.temp)?;
     staged.publish()
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = std::env::args_os().skip(1).collect();
+    match pthreads::take(&mut args) {
+        Ok(threads) => pthreads::set(threads),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    }
+    let args: Vec<String> = args.into_iter()
+        .map(|arg| arg.into_string().expect("arguments are UTF-8")).collect();
     #[cfg(not(target_arch = "wasm32"))]
     if args.first().is_some_and(|a| a == "--machine-v1") {
         use atto_compiler::machine_v1::{compile, Target};
@@ -2023,7 +2064,7 @@ fn main() {
     if args.first().is_some_and(|a| a == "--check" || a == "--permission-check=runtime") {
         std::process::exit(launcher_check::run(&args));
     }
-    if let Err(e) = cli() {
+    if let Err(e) = cli(args) {
         eprintln!("{e}");
         std::process::exit(1);
     }
