@@ -199,6 +199,9 @@ pub(super) fn attach_state_arrays(
             .ins()
             .store(MemFlagsData::new(), count, context, offset);
     }
+    // The runtime gives out the slots of this table.
+    let none = constant(builder, -1);
+    restore_freed(builder, context, none);
     Ok(())
 }
 

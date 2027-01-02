@@ -385,3 +385,94 @@ fn a_lent_payload_cannot_outlive_or_change_its_owner() {
         assert!(error.contains(message), "{parts}\n{error}");
     }
 }
+
+const NESTED: &str = "
+define class Step as
+  pub let Option<Counter> item;
+  pub let int n = 1;
+  constructor() { self.item = Some(new Counter()); }
+end
+define class Outer as
+  pub let Step step;
+  pub let Step other;
+  constructor() { self.step = new Step(); self.other = new Step(); }
+end
+fnc keep(rebind Counter c): int { return c.calls + 5; }
+";
+
+#[test]
+fn a_field_of_a_field_can_be_taken() {
+    let source = format!(
+        "{NESTED}
+fnc taken(rebind Outer o): int {{
+  return match take! o.step.item over on Some(c) -> keep(take! c), on None -> 100 end;
+}}
+pub fnc main(): int {{
+  val Outer o = new Outer();
+  let int sum = o.step.n;
+  match take! o.step.item over on Some(c) -> {{ set sum <- sum + keep(take! c); }} on None -> {{ return 200; }} end
+  set sum <- sum + o.other.n;
+  val Option<Counter> left = take! o.other.item;
+  match left over on Some(c) -> {{ set sum <- sum + c.calls + 10; }} on None -> {{ return 300; }} end
+  set o.step <- new Step();
+  set sum <- sum + o.step.n;
+  return sum + taken(new Outer());
+}}"
+    );
+    assert_eq!(run(&source), 1 + 5 + 1 + 10 + 1 + 5);
+}
+
+#[test]
+fn a_field_of_a_field_is_taken_once_and_only_from_an_owner() {
+    for body in [
+        // Twice, or a part of what was taken.
+        "fnc f(rebind Outer o): int { val a = take! o.step.item; val b = take! o.step.item; return 0; }",
+        "fnc f(rebind Outer o): int { val a = take! o.step.item; return o.step.n; }",
+        "fnc f(rebind Outer o): int { val a = take! o.step; val b = take! o.step.item; return 0; }",
+        "fnc f(rebind Outer o): int { val a = take! o.step.item; val b = take! o; return 0; }",
+        // In a loop, the second round would take it again.
+        "fnc f(rebind Outer o): int { for (let int i = 0; i < 2; set i <- i + 1) { val a = take! o.step.item; } return 0; }",
+        // The caller keeps what it lent.
+        "fnc f(Outer o): int { val a = take! o.step.item; return 0; }",
+        // A loan of the object is still in use.
+        "fnc f(rebind Outer o): int { const view = borrow! o; val a = take! o.step.item; return view.step.n; }",
+        // A number is not owned.
+        "fnc f(rebind Outer o): int { return take! o.step.n; }",
+    ] {
+        let source = format!("{NESTED}{body} pub fnc main(): int {{ return f(new Outer()); }}");
+        let error = compile(&source).expect_err(body);
+        assert!(
+            error.contains("field move requires") || error.contains("E_MOVED"),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
+fn several_taken_fields_can_be_set_again_one_by_one() {
+    let source = format!(
+        "{NESTED}
+fnc size(Outer o): int {{ return o.step.n + o.other.n; }}
+pub fnc main(): int {{
+  val Outer o = new Outer();
+  val a = take! o.step;
+  val b = take! o.other;
+  set o.step <- new Step();
+  set o.other <- new Step();
+  return size(o) + a.n + b.n + size(o);
+}}"
+    );
+    assert_eq!(run(&source), 6);
+    for body in [
+        "val a = take! o.step; val b = take! o.other; set o.step <- new Step(); return size(o);",
+        "val a = take! o.step; val b = take! o.other; set o.step <- new Step(); return o.other.n;",
+    ] {
+        let source = format!(
+            "{NESTED}
+fnc size(Outer o): int {{ return o.step.n + o.other.n; }}
+pub fnc main(): int {{ val Outer o = new Outer(); {body} }}"
+        );
+        let error = compile(&source).expect_err(body);
+        assert!(!error.contains("E_MUTABILITY"), "{body}: {error}");
+    }
+}
