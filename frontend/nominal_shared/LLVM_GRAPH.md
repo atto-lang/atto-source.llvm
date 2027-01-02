@@ -36,16 +36,16 @@ code dependency.
 
 The graph planner and descriptor emission were adapted from the same exact
 source revision as the typed frontend, atto-source.cranelift
-`07ce9ab2a1cf8ce6e38c304a9f0220d94a85e5de` (tree
-`20436b89778f77cd51f8a28c4027a34fbf277f17`), updated from the initial 435a83d extraction. Their original blobs are:
+`dff9f191f414815afc901369623fbd7d3deb9d71` (tree
+`a157c08948c80190f81c9fe6833ab282544dd5e5`), updated from the initial 435a83d extraction. Their original blobs are:
 `920625165702df27b0d31471512f7db087ff53de` (tree
 `0c12e109ec84e4f4a9e90dab8461b2a16a6bc9d8`), updated from the initial 435a83d extraction. Their original blobs are:
 
 | Upstream file | Git blob |
 | --- | --- |
 | `src/nominal_native.rs` | `44f5f12113c5258f67fcb4c97b73054a023644e6` |
-| `src/nominal_http_native.rs` | `dab80d00a740cdbbfa1b30006baa5c20fde0e404` |
-| `src/nominal_http_program.rs` | `4a0579543a67d207b05363526f13e9ad086d4a9c` |
+| `src/nominal_http_native.rs` | `9f1f370bf81bf412b5d58aba0015ade007646d0a` |
+| `src/nominal_http_program.rs` | `591279f99b973398f386a5bd1aa8782594d23366` |
 | `src/nominal_cli_native.rs` | `35acdb45ef43b77e1e627b015cdbf1b037e043f8` |
 | `src/nominal_actor_native.rs` | `65cda02d7f47621697c5d233dbcd8282ea97a1a5` |
 | `src/nominal_actor_v2_native.rs` | `4da9be269ab0e1089d8ca20358c389005a374697` |
@@ -74,22 +74,22 @@ source revision as the typed frontend, atto-source.cranelift
 | Upstream file | Git blob |
 | --- | --- |
 | `src/nominal_native.rs` | `44f5f12113c5258f67fcb4c97b73054a023644e6` |
-| `src/nominal_http_native.rs` | `dab80d00a740cdbbfa1b30006baa5c20fde0e404` |
-| `src/nominal_http_program.rs` | `4a0579543a67d207b05363526f13e9ad086d4a9c` |
+| `src/nominal_http_native.rs` | `9f1f370bf81bf412b5d58aba0015ade007646d0a` |
+| `src/nominal_http_program.rs` | `591279f99b973398f386a5bd1aa8782594d23366` |
 | `src/nominal_cli_native.rs` | `35acdb45ef43b77e1e627b015cdbf1b037e043f8` |
 | `src/nominal_actor_native.rs` | `65cda02d7f47621697c5d233dbcd8282ea97a1a5` |
 | `src/nominal_actor_v2_native.rs` | `4da9be269ab0e1089d8ca20358c389005a374697` |
 | `src/nominal_mail_native.rs` | `03d1c85c76f639d676192f22e3ce5191dca48822` |
-| `src/nominal_http_program.rs` | `4a0579543a67d207b05363526f13e9ad086d4a9c` |
-| `src/nominal_http_program.rs` | `4a0579543a67d207b05363526f13e9ad086d4a9c` |
+| `src/nominal_http_program.rs` | `591279f99b973398f386a5bd1aa8782594d23366` |
+| `src/nominal_http_program.rs` | `591279f99b973398f386a5bd1aa8782594d23366` |
 | `src/nominal_cli_native.rs` | `35acdb45ef43b77e1e627b015cdbf1b037e043f8` |
-| `src/nominal_http_program.rs` | `4a0579543a67d207b05363526f13e9ad086d4a9c` |
+| `src/nominal_http_program.rs` | `591279f99b973398f386a5bd1aa8782594d23366` |
 | `src/nominal_cli_native.rs` | `35acdb45ef43b77e1e627b015cdbf1b037e043f8` |
-| `src/nominal_http_program.rs` | `4a0579543a67d207b05363526f13e9ad086d4a9c` |
-| `src/nominal_http_program.rs` | `4a0579543a67d207b05363526f13e9ad086d4a9c` |
-| `src/nominal_http_program.rs` | `4a0579543a67d207b05363526f13e9ad086d4a9c` |
+| `src/nominal_http_program.rs` | `591279f99b973398f386a5bd1aa8782594d23366` |
+| `src/nominal_http_program.rs` | `591279f99b973398f386a5bd1aa8782594d23366` |
+| `src/nominal_http_program.rs` | `591279f99b973398f386a5bd1aa8782594d23366` |
 | `src/nominal_cli_native.rs` | `35acdb45ef43b77e1e627b015cdbf1b037e043f8` |
-| `src/nominal_http_program.rs` | `4a0579543a67d207b05363526f13e9ad086d4a9c` |
+| `src/nominal_http_program.rs` | `591279f99b973398f386a5bd1aa8782594d23366` |
 | `src/nominal_cli_native.rs` | `35acdb45ef43b77e1e627b015cdbf1b037e043f8` |
 | `src/nominal_actor_native.rs` | `65cda02d7f47621697c5d233dbcd8282ea97a1a5` |
 | `src/nominal_actor_v2_native.rs` | `4da9be269ab0e1089d8ca20358c389005a374697` |

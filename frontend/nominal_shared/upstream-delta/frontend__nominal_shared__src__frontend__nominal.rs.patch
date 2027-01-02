@@ -34,8 +34,8 @@
 -pub(crate) use function::Targets;
 +pub use function::Targets;
  #[allow(unused_imports)] // Used by the copy in atto-source.rs.
--pub(crate) use interface::{ActorInterface, ActorKind, ActorType};
-+pub use interface::{ActorInterface, ActorKind, ActorType};
+-pub(crate) use interface::{ActorInterface, ActorKind, ActorType, Widths};
++pub use interface::{ActorInterface, ActorKind, ActorType, Widths};
  #[path = "nominal_export.rs"]
 @@ -73,2 +76,3 @@
  #[path = "nominal_messages.rs"]
@@ -198,7 +198,7 @@
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -4175,36 +4180,36 @@
+@@ -4175,38 +4180,38 @@
  }
 -pub(crate) struct Program {
 +pub struct Program {
@@ -263,13 +263,16 @@
      #[allow(dead_code)]
 -    pub(crate) actor_interfaces: Vec<ActorInterface>,
 +    pub actor_interfaces: Vec<ActorInterface>,
+     #[allow(dead_code)]
+-    pub(crate) widths: Widths,
++    pub widths: Widths,
      /// For each function and then each task that suspends, how each local is laid
-@@ -4212,3 +4217,3 @@
+@@ -4214,3 +4219,3 @@
      #[allow(dead_code)]
 -    pub(crate) local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
 +    pub local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
      /// For each error class the fields that follow the message, in the same way. The
-@@ -4217,5 +4222,5 @@
+@@ -4219,5 +4224,5 @@
      #[allow(dead_code)]
 -    pub(crate) error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
 +    pub error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
@@ -277,7 +280,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4422,21 +4427,21 @@
+@@ -4424,21 +4429,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -317,17 +320,17 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -11851,3 +11856,3 @@
+@@ -11853,3 +11858,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11858,3 +11863,3 @@
+@@ -11860,3 +11865,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11873,3 +11878,3 @@
+@@ -11875,3 +11880,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(

@@ -134,51 +134,51 @@
 -        let depth = constant(&mut builder, control::IN_ACTOR);
 +        let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
          let mut lower = Lower {
-@@ -4650,3 +4647,3 @@
+@@ -4664,3 +4661,3 @@
  fn emit_task(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4766,3 +4763,5 @@
+@@ -4780,3 +4777,5 @@
          .map(|offset| b.ins().iadd_imm_s(storage, i64::from(offset)));
 -    let (depth, cancelled) = cleanup_state(&mut b, &refs, program, context);
 +    let (in_actor, cancelled) = cleanup_state(&mut b, &refs, program, context);
 +    let depth = control::entry_depth(&mut b, &refs, 0);
 +    let depth = b.ins().bor(depth, in_actor);
      b.ins().jump(dispatch, &[]);
-@@ -4776,5 +4775,3 @@
+@@ -4790,5 +4789,3 @@
          .store(MemFlagsData::new(), one, storage, layout.initialized);
 -    if let Some(arrays) = array_context
 -        && task.layout.is_none()
 -    {
 +    if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
          init_array_context_for(&mut b, arrays, array_limit);
-@@ -4932,3 +4929,3 @@
+@@ -4946,3 +4943,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4984,3 +4981,3 @@
+@@ -4998,3 +4995,3 @@
  pub(super) fn emit_pipe_receive(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -5044,3 +5041,3 @@
+@@ -5058,3 +5055,3 @@
      );
 -    let depth = constant(&mut b, control::IN_ACTOR);
 +    let depth = control::entry_depth(&mut b, &refs, control::IN_ACTOR);
      b.ins().jump(dispatch, &[]);
-@@ -5200,3 +5197,3 @@
+@@ -5214,3 +5211,3 @@
      fn client_capabilities_and_array_owners_survive_native_actor_continuations() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imported = LinkedUnit {
-@@ -5266,3 +5263,3 @@
+@@ -5364,3 +5361,3 @@
      #[test]
 -    fn checked_state_loan_and_timer_emit_real_native_object() {
 +    fn checked_state_loan_and_timer_emit_llvm_ir() {
          let source = actor_source(
-@@ -5281,4 +5278,5 @@
+@@ -5379,4 +5376,5 @@
          let program = nominal_frontend::parse(&source, &[]).expect("typed actor source");
 -        let object = super::super::emit(&program).expect("native actor object");
 -        assert!(object.len() > 1000);
