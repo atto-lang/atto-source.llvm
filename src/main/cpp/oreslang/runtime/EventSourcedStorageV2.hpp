@@ -185,6 +185,12 @@ public:
         for (const auto& one : cases_) most = std::max(most, one.fields.size());
         return most + 1;
     }
+    /// The fields of a case, counted from 1, in stored order. A record and a plain value
+    /// have one case. Null if there is no such case.
+    const std::vector<std::pair<std::string, Kind>>* fields_of(std::int64_t position) const {
+        if (position < 1 || static_cast<std::uint64_t>(position) > cases_.size()) return nullptr;
+        return &cases_[static_cast<std::size_t>(position - 1)].fields;
+    }
     /// True if this enum only adds cases after the older one's.
     bool extends(const Type& older) const {
         return text_ == older.text_ ||

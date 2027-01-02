@@ -1,0 +1,197 @@
+// Sends requests as std.distributed.transaction writes them to event-sourced actors.
+//   ATTO_LLVM=path/to/atto-llvm node --test tests/event_sourced_calls_v1.test.mjs
+import {after, describe, test} from 'node:test';
+import assert from 'node:assert/strict';
+import {execFile, spawn} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createInterface} from 'node:readline';
+import {DatabaseSync} from 'node:sqlite';
+import {promisify} from 'node:util';
+
+const run = promisify(execFile);
+const root = new URL('..', import.meta.url).pathname;
+const compiler = process.env.ATTO_LLVM ?? join(root, 'nominal-compiler/target/debug/atto-llvm');
+const cxx = process.env.CXX ?? 'clang++';
+const checks = process.env.ES_SANITIZE ?? 'address,undefined', sanitize = checks && [`-fsanitize=${checks}`];
+const dir = mkdtempSync(join(tmpdir(), 'atto-calls-'));
+const running = new Set();
+let files = 0;
+const fresh = suffix => join(dir, `${++files}${suffix}`);
+
+const bank = readFileSync(join(root, 'tests/fixtures/event-sourced-actor-v1/bank_account.atto'), 'utf8');
+const mixed = `
+use namespace demo.mixed;
+define enum Change { Set { open: bool, note: string, by: int }, Silent }
+define record Seen as bool open; string note; int by; end
+define durable actor Mixed implements EventSourced<Seen, Change, Change> as
+  state { let Seen seen = Seen { open: false, note: "", by: 0 }; }
+  pure decide(Seen seen, Change change): Result<Array<Change>, string> {
+    do match change over
+      on Change.Set { open, note, by } -> { return Ok([Change.Set({ open: open, note: note, by: by })]); }
+      on Change.Silent -> { return Err(""); }
+    end
+  }
+  pure apply_event(Seen seen, Change event): Seen {
+    return match event over
+      on Change.Set { open, note, by } -> Seen { open: open, note: note, by: by };
+      on Change.Silent -> seen;
+    end;
+  }
+end`;
+const number = `
+use namespace demo.count;
+define durable actor Counter implements EventSourced<int, int, int> as
+  state { let int total = 0; }
+  pure decide(int total, int change): Result<Array<int>, string> { return Ok([change]); }
+  pure apply_event(int total, int event): int { return total + event; }
+end`;
+
+const host = (async () => {
+  const out = fresh('.host');
+  await run(cxx, ['-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pedantic', ...sanitize, `-I${join(root, 'src/main/cpp/oreslang/runtime')}`,
+    join(root, 'tests/event_sourced_calls_v1_host.cpp'), '-lsqlite3', ...(process.platform === 'linux' ? ['-ldl'] : []), '-o', out]);
+  return out;
+})();
+host.catch(() => {});
+const libraries = Promise.all([bank, mixed, number].map(async source => {
+  const [atto, ir, out] = [fresh('.atto'), fresh('.ll'), fresh('.so')];
+  writeFileSync(atto, source);
+  await run(compiler, ['--event-sourced-actor-v1', atto, '-o', ir]);
+  await run(cxx, ['-O1', '-shared', '-fPIC', '-Wno-override-module', ir, '-o', out]);
+  return out;
+}));
+libraries.catch(() => {});
+
+const item = text => `${[...String(text)].length}:${text}`;
+const list = (...texts) => texts.map(item).join('');
+const account = (key, ...command) => list('demo.bank', 'BankAccount.account', key, ...command);
+const open = owner => [1, owner], deposit = amount => [2, amount], withdraw = amount => [3, amount], close = [4];
+
+async function start(db = fresh('.db'), most = 1024) {
+  const child = spawn(await host, [db, most, ...await libraries], {stdio: ['pipe', 'pipe', 'inherit']});
+  running.add(child);
+  child.stdin.on('error', () => {});
+  const ended = new Promise(done => child.on('exit', code => { running.delete(child); done(code); }));
+  const lines = createInterface({input: child.stdout})[Symbol.asyncIterator]();
+  const raw = async request => {
+    child.stdin.write(Buffer.from(request).toString('hex') + '\n');
+    return Buffer.from((await lines.next()).value, 'hex').toString();
+  };
+  return {
+    db, raw,
+    submit: (operation, command) => raw(list('submit', operation, command)),
+    commit: (operation, ...commands) => raw(list('commit', operation, ...commands)),
+    fail: () => child.stdin.write('fail\n'),
+    close() { child.stdin.end(); return ended; },
+  };
+}
+const done = list('committed', '');
+const sql = (file, text) => { const db = new DatabaseSync(file, {readOnly: true}); try { return db.prepare(text).all(); } finally { db.close(); } };
+const count = (file, table) => sql(file, `SELECT count(*) AS n FROM ${table}`)[0].n;
+
+describe('requests to event-sourced actors', {concurrency: 4, timeout: 120_000}, () => {
+  after(() => {
+    for (const child of running) child.kill('SIGKILL');
+    rmSync(dir, {recursive: true, force: true});
+  });
+
+  test('one command, a repeat, a refusal and another command with the same ID', async () => {
+    const bank = await start();
+    assert.equal(await bank.submit('open', account('ada', ...open('Zoë'))), done);
+    assert.equal(await bank.submit('first', account('ada', ...deposit(5))), done);
+    assert.equal(await bank.submit('first', account('ada', ...deposit(5))), done);
+    assert.equal(count(bank.db, 'events'), 3); // The event type is the first one.
+    assert.equal(await bank.submit('much', account('ada', ...withdraw(6))), list('refused', '', 0, 'insufficient funds'));
+    assert.equal(await bank.submit('first', account('ada', ...deposit(6))), list('conflict', ''));
+    assert.equal(await bank.close(), 0);
+  });
+
+  test('a transfer between two accounts is done once, or not at all', async () => {
+    const bank = await start();
+    await bank.submit('open', account('ada', ...open('Ada')));
+    await bank.submit('open', account('bob', ...open('Bob')));
+    await bank.submit('first', account('ada', ...deposit(100)));
+    const transfer = [account('ada', ...withdraw(70)), account('bob', ...deposit(70))];
+    assert.equal(await bank.commit('t1', ...transfer), done);
+    assert.equal(await bank.commit('t1', ...transfer.toReversed()), done);
+    const before = count(bank.db, 'events');
+    assert.equal(await bank.commit('t2', ...transfer), list('refused', '', 0, 'insufficient funds'));
+    assert.equal(await bank.commit('t3', account('bob', ...deposit(0)), account('ada', ...withdraw(-1)), account('cy', ...close)),
+      list('refused', '', 0, 'the amount must be positive', 1, 'the amount must be positive'));
+    assert.equal(count(bank.db, 'events'), before);
+    assert.equal(await bank.submit('all', account('ada', ...withdraw(30))), done);
+    assert.equal(await bank.submit('more', account('ada', ...withdraw(1))), list('refused', '', 0, 'insufficient funds'));
+    assert.equal(await bank.close(), 0);
+  });
+
+  test('every field type, also over different actor types', async () => {
+    const owner = await start();
+    const change = (...fields) => list('demo.mixed', 'Mixed.seen', 'x', 1, ...fields); // by, note, open
+    const add = amount => list('demo.count', 'Counter.total', 'x', amount);
+    assert.equal(await owner.commit('all', change(-9223372036854775808n, '3:é\n', 'true'), add(7), account('x', ...open('X'))), done);
+    const payloads = sql(owner.db, "SELECT hex(payload) AS p FROM events WHERE kind > 0 ORDER BY length(payload)").map(row => row.p);
+    assert.deepEqual(payloads, ['0000000158', '0000000000000007', '800000000000000000000005333AC3A90A01']);
+    // A refusal without a reason is still one.
+    const silent = list('demo.mixed', 'Mixed.seen', 'x', 2);
+    assert.equal(await owner.submit('no', silent), list('refused', '', 0, ''));
+    assert.equal(await owner.commit('no2', account('x', ...withdraw(1)), silent), list('refused', '', 0, 'insufficient funds', 1, ''));
+    assert.equal(await owner.submit('much', add('9223372036854775807')), list('fault', 'ArithmeticOverflowError'));
+    assert.equal(await owner.close(), 0);
+  });
+
+  test('a wrong request changes nothing', async () => {
+    const bank = await start();
+    const good = account('ada', ...open('Ada'));
+    const wrong = ['', 'x', '5:comm', ':', '-1:', '99999999999999999999999:', '3', list('commit'), list('delete', 'id', good), list('submit', 'id'),
+      list('submit', 'id', good, good), list('submit', 'id', ''), list('submit', 'id', account('ada')), list('submit', 'id', account('ada', 0)),
+      list('submit', 'id', account('ada', 5)), list('submit', 'id', account('ada', 1)), list('submit', 'id', account('ada', 4, 1)),
+      list('submit', 'id', account('ada', 2, '1x')), list('submit', 'id', account('ada', 2, '')), list('submit', 'id', account('ada', 2, '9223372036854775808')),
+      list('submit', 'id', list('demo.mixed', 'Mixed.seen', 'x', 1, 1, '', 'yes')), list('submit', 'id', good + 'x')];
+    for (const request of wrong) assert.equal(await bank.raw(request), list('fault', 'INVALID_REQUEST'), request);
+    assert.equal(await bank.submit('id', list('demo.bank', 'Other.account', 'a', 4)), list('fault', 'UNKNOWN_ACTOR_TYPE'));
+    assert.match(await bank.submit('id', account('', ...close)), /^5:fault/);
+    assert.match(await bank.submit('', good), /^5:fault/);
+    assert.equal(await bank.commit('id'), list('fault', 'INVALID_TRANSACTION'));
+    assert.equal(await bank.commit('id', ...Array.from({length: 65}, (_, i) => account(`k${i}`, ...open('K')))), list('fault', 'INVALID_TRANSACTION'));
+    assert.equal(await bank.commit('id', good, good), list('fault', 'command 1: SAME_ACTOR_TWICE'));
+    assert.deepEqual([count(bank.db, 'events'), count(bank.db, 'operations')], [0, 0]);
+    assert.equal(await bank.submit('id', good), done);
+    assert.equal(await bank.close(), 0);
+  });
+
+  test('the same ID settles an unknown outcome', async () => {
+    const bank = await start();
+    await bank.submit('open', account('ada', ...open('Ada')));
+    await bank.submit('open', account('bob', ...open('Bob')));
+    await bank.submit('first', account('ada', ...deposit(10)));
+    const transfer = [account('ada', ...withdraw(10)), account('bob', ...deposit(10))];
+    bank.fail();
+    assert.equal(await bank.commit('t', ...transfer), list('unknown', 'COMMIT_FAILED'));
+    assert.equal(await bank.commit('t', ...transfer), done);
+    assert.equal(await bank.submit('rest', account('ada', ...withdraw(1))), list('refused', '', 0, 'insufficient funds'));
+    assert.equal(await bank.submit('back', account('bob', ...withdraw(10))), done);
+    assert.equal(await bank.close(), 0);
+  });
+
+  test('another program takes the actors, and they come back', async () => {
+    const first = await start();
+    await first.submit('open', account('ada', ...open('Ada')));
+    const second = await start(first.db);
+    assert.equal(await second.submit('a', account('ada', ...deposit(1))), done);
+    assert.equal(await first.submit('b', account('ada', ...deposit(1))), list('unavailable', 'STALE_EPOCH'));
+    assert.equal(await first.submit('b', account('ada', ...deposit(1))), done);
+    assert.equal(await first.submit('c', account('ada', ...withdraw(3))), list('refused', '', 0, 'insufficient funds'));
+    assert.deepEqual([await first.close(), await second.close()], [0, 0]);
+  });
+
+  test('more actors than stay open', async () => {
+    const bank = await start(undefined, 3);
+    for (let round = 0; round < 3; ++round)
+      for (let i = 0; i < 10; ++i) assert.equal(await bank.submit(`r${round}`, account(`k${i}`, ...(round ? deposit(1) : open('K')))), done);
+    for (let i = 0; i < 10; ++i) assert.equal(await bank.submit('end', account(`k${i}`, ...withdraw(3))), list('refused', '', 0, 'insufficient funds'));
+    assert.equal(await bank.commit('all', ...Array.from({length: 10}, (_, i) => account(`k${i}`, ...withdraw(2)))), done);
+    assert.equal(await bank.close(), 0);
+  });
+});

@@ -1799,10 +1799,13 @@ fn cli() -> Result<(), String> {
                     [option] if option == "--sanitize-address" => true,
                     _ => return Err("E_ARGS: unknown nominal LLVM emission option".into()),
                 };
-                let program = nominal_frontend::parse_file(std::path::Path::new(src))?;
-                let ir = if sanitize_address {
+                let (program, actors) = nominal_frontend::parse_file_with_actors(std::path::Path::new(src))?;
+                let mut ir = if sanitize_address {
                     nominal_native::emit_with_address_sanitizer(&program, true)?
                 } else { nominal_native::emit(&program)? };
+                if program.uses_durable_calls || !actors.is_empty() {
+                    event_sourced_native::add_to_program(&mut ir, &actors)?;
+                }
                 let (stage, mut file) = OutputStage::create(std::path::Path::new(src), std::path::Path::new(out))?;
                 file.write_all(ir.as_bytes()).map_err(|e| format!("E_OUTPUT: {e}"))?;
                 file.flush().map_err(|e| format!("E_OUTPUT: {e}"))?;

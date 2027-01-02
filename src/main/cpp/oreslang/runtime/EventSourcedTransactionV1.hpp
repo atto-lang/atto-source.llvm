@@ -18,6 +18,8 @@ struct TransactionReply {
     /// One for each actor, if the transaction is stored. In a refused one, all of them are
     /// Refused, and `detail` is empty for an actor that would have said yes.
     std::vector<Reply> replies;
+    /// Every actor that said no, in the order of the commands.
+    std::vector<std::size_t> refusals = {};
 };
 
 /// All actors must use the same Storage. They are different actors, and there are at most
@@ -79,6 +81,7 @@ public:
             Outcome one;
             one.receipt = std::move(receipt);
             all.replies.push_back(machines_[i]->finish(std::move(one)));
+            if (refused) all.refusals.push_back(i);
             if (refused && !all.part) {
                 all.part = i;
                 all.detail = all.replies.back().detail;
