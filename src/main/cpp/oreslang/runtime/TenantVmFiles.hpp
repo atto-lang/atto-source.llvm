@@ -1,7 +1,8 @@
 #pragma once
 // A service that reads and writes files for tenants. A tenant can reach only what its grant allows, and nothing without one.
 //
-// The guest declares an actor of any name that receives these two classes, and never answers them itself:
+// A guest that awaits the functions of std.fs has the kind `atto.std.fs`, and nothing to declare. Open the service for that
+// kind. Another guest declares an actor of any name that receives these two classes, and never answers them itself:
 //
 //   define class ReadText as pub val int id; pub val String path; end
 //   define class WriteText as pub val int id; pub val String path; pub val String text; end

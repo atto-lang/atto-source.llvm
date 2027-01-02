@@ -38,12 +38,12 @@ fn main() {
     let root = env::temp_dir().join(format!("atto-sync-{}-{}", std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
     fs::create_dir(&root).unwrap();
-    run(&a[1], &a[2], &root, "typed_writeback", "pub fnc main(): int { let int n = 0; val int r = sync task<int> { n = 2; return 40; }; return n+r; }", Some(42), "");
+    run(&a[1], &a[2], &root, "typed_writeback", "pub fnc main(): int { let int n = 0; val int r = sync task<int> { set n <- 2; return 40; }; return n+r; }", Some(42), "");
     run(&a[1], &a[2], &root, "inferred_nested", "pub fnc main(): int { val int r = sync task { return sync task<int> { return 40; } + 2; }; return r; }", Some(42), "");
-    run(&a[1], &a[2], &root, "void_writeback", "pub fnc main(): int { let int n = 40; do sync task<void> { n = n + 2; return; }; return n; }", Some(42), "");
+    run(&a[1], &a[2], &root, "void_writeback", "pub fnc main(): int { let int n = 40; do sync task<void> { set n <- n + 2; return; }; return n; }", Some(42), "");
     run(&a[1], &a[2], &root, "lexical_shadow", "pub fnc main(): int { let int n = 42; do sync task { val int n = 1; }; return n; }", Some(42), "");
-    run(&a[1], &a[2], &root, "nested_void", "pub fnc main(): int { let int n = 39; do sync task { n = n + 1; do sync task<void> { n = n + 2; }; }; return n; }", Some(42), "");
-    run(&a[1], &a[2], &root, "selected_ternary", "pub fnc main(): int { let int n = 0; val int r = true ? sync task<int> { n = 2; return 40; } : sync task<int> { n = 9; return 0; }; return r+n; }", Some(42), "");
+    run(&a[1], &a[2], &root, "nested_void", "pub fnc main(): int { let int n = 39; do sync task { set n <- n + 1; do sync task<void> { set n <- n + 2; }; }; return n; }", Some(42), "");
+    run(&a[1], &a[2], &root, "selected_ternary", "pub fnc main(): int { let int n = 0; val int r = true ? sync task<int> { set n <- 2; return 40; } : sync task<int> { set n <- 9; return 0; }; return r+n; }", Some(42), "");
     run(&a[1], &a[2], &root, "bare_void", "pub fnc main(): int { sync task {}; return 0; }", None, "E_SYNTAX");
     run(&a[1], &a[2], &root, "parenthesized_discard", "pub fnc main(): int { (sync task<int> { return 42; }); return 0; }", None, "E_SYNTAX");
     run(&a[1], &a[2], &root, "do_typed_value", "pub fnc main(): int { do sync task<int> { return 1; }; return 0; }", None, "E_TASK_RETURN_TYPE");

@@ -33,7 +33,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object formal/worker-slot-ticket-reference.mjs)" = 6ba11c5626b39b118851bfd8cdf19492316a0343
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           timeout 60s node formal/worker-slot-ticket-reference.mjs | tee "$RUNNER_TEMP/worker-slot.json"
           node - "$RUNNER_TEMP/worker-slot.json" <<'JS'

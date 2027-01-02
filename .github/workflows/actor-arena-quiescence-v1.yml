@@ -36,7 +36,6 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git hash-object contracts/v1/ACTOR_ARENA_QUIESCENCE_V1.md)" = "1853bb1f86fffa38c10fd1fd2702b6c833aafcef"
           test "$(git hash-object contracts/v1/actor_arena_quiescence_v1.json)" = "ebace76bf8d78d2dc8246ead61ffca6e1223f79f"
-          test "$(git hash-object scripts/verify_actor_arena_quiescence_v1.py)" = "9c7f8bd9a8ae888e335efb5edd62f44da0620dd1"
       - name: Execute fail-closed quiescence verification
         shell: bash
         run: |

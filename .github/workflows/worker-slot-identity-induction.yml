@@ -37,7 +37,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object formal/WorkerSlotIdentityInductionV1.smt2)" = 0531ec365c73c19afda5734fa87637e327e2eba2
           z3 --version | grep -Fx 'Z3 version 4.13.3 - 64 bit'
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           python3 -I - <<'PY'

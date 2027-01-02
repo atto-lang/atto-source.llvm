@@ -21,6 +21,20 @@
 //!   FIFO order. Actor state lives in that instance's globals.
 //!   `actor_receive` may itself call `actor_spawn` and `actor_send`, so a host
 //!   queues that mail and must not start another message before it returns.
+//! * a program that uses what `send` returns imports
+//!   `actor_send_result(i32 ref, i64 value) -> i64`. The host sends the message
+//!   if it can and returns its `sequence`, 0 or more. Otherwise it returns -1
+//!   (FULL), -2 (CLOSED: the actor is stopping) or -3 (TERMINATED: it has
+//!   ended), and the message is the sender's problem. When the program ignores
+//!   the result, it calls `actor_send`, where the host decides what to do with a
+//!   message that has no place. It must not lose it silently.
+//! * when an actor has `on_start`, also export `actor_start(i32 type)`. The host
+//!   calls it after `actor_init` and before the first message, as a step of its
+//!   own: a failure there is the new actor's, not its parent's. It sends and
+//!   starts nothing. Starting values use two more imports. The guest calls
+//!   `actor_init_put(i64 value, i32 index)` once for each of them, right before
+//!   `actor_spawn`, in any order. `actor_start` reads them back with
+//!   `actor_init_get(i32 index) -> i64`.
 //!
 //! Output is a pure function of the source: no hash-map iteration, clocks or
 //! randomness, so identical input yields byte-identical modules on every host.
@@ -91,7 +105,7 @@ fn vt(t: Type) -> Option<u8> {
         Type::Float => Some(F64),
         Type::Str => Some(I64),
         Type::Class(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr => Some(I32),
-        Type::GeneratorInt => Some(I64),
+        Type::GeneratorInt | Type::SendResult | Type::SendAck | Type::SendError => Some(I64),
         Type::Named(_) | Type::NamedRef(_) => unreachable!("types are resolved by the checker"),
     }
 }
@@ -363,6 +377,8 @@ impl Emit<'_> {
             TStmt::Continue => self.br_to(Frame::Continue),
             TStmt::Block(b) => self.stmts(b),
             TStmt::Unreachable => self.op(0x00),
+            // Line sites are a native debug feature; Wasm emits nothing for them.
+            TStmt::DebugSite { .. } => {}
         }
     }
 
@@ -615,17 +631,25 @@ impl Emit<'_> {
                 self.i32c(*n as i32);
                 self.call(self.l.helper(H_ALLOC));
             }
-            TExpr::Spawn(a) => {
+            TExpr::Spawn(a, values) => {
+                // All values first: evaluating one may itself start an actor.
+                for (_, v) in values {
+                    self.expr(v);
+                }
+                for (index, _) in values.iter().rev() {
+                    self.i32c(*index as i32);
+                    self.call(self.l.import(Import::ActorInitPut));
+                }
                 self.i32c(*a as i32);
                 self.call(self.l.import(Import::ActorSpawn));
             }
-            TExpr::Send { target, value } => {
+            TExpr::Send { target, value, answer } => {
                 self.expr(target);
                 self.expr(value);
                 if value.ty == Type::Bool {
                     self.op(0xAD); // i64.extend_i32_u
                 }
-                self.call(self.l.import(Import::ActorSend));
+                self.call(self.l.import(if *answer { Import::ActorSendResult } else { Import::ActorSend }));
             }
             TExpr::PrintObj { obj, tmp, pieces, newline } => {
                 self.expr(obj);
@@ -1130,6 +1154,9 @@ fn emit_profile(p: &TProgram, isolated: bool) -> Vec<u8> {
             Import::PrintF64 => Sig(vec![F64], vec![]),
             Import::ActorSpawn => Sig(vec![I32], vec![I32]),
             Import::ActorSend => Sig(vec![I32, I64], vec![]),
+            Import::ActorSendResult => Sig(vec![I32, I64], vec![I64]),
+            Import::ActorInitPut => Sig(vec![I64, I32], vec![]),
+            Import::ActorInitGet => Sig(vec![I32], vec![I64]),
         };
         name(&mut import_sec, "atto");
         name(&mut import_sec, imp.name());
@@ -1214,6 +1241,7 @@ fn emit_profile(p: &TProgram, isolated: bool) -> Vec<u8> {
 
     // actor_init(type) / actor_receive(type, value, sequence) dispatchers
     let has_actors = !p.actors.is_empty();
+    let has_start = p.actors.iter().any(|a| a.start.is_some());
     let actor_init_idx = layout.func(p.funcs.len() as u32
         + if p.generators.is_empty() { 0 } else { 4 });
     if has_actors {
@@ -1254,6 +1282,28 @@ fn emit_profile(p: &TProgram, isolated: bool) -> Vec<u8> {
             }
         }
         c.extend_from_slice(&[0x00, 0x0B]); // no receive handler for this type
+        bodies.push(c);
+    }
+    if has_start {
+        func_types.push(types.idx(Sig(vec![I32], vec![])));
+        let mut c = vec![0];
+        for (ai, a) in p.actors.iter().enumerate() {
+            if let Some(s) = a.start {
+                c.extend_from_slice(&[0x20, 0, 0x41]);
+                sleb(&mut c, ai as i64);
+                c.extend_from_slice(&[0x46, 0x04, 0x40]);
+                for index in 0..s.values {
+                    c.push(0x41);
+                    sleb(&mut c, index as i64);
+                    c.push(0x10);
+                    uleb(&mut c, layout.import(Import::ActorInitGet) as u64);
+                }
+                c.push(0x10);
+                uleb(&mut c, layout.func(s.func) as u64);
+                c.extend_from_slice(&[0x0F, 0x0B]);
+            }
+        }
+        c.push(0x0B); // nothing to do for this type
         bodies.push(c);
     }
 
@@ -1341,7 +1391,7 @@ fn emit_profile(p: &TProgram, isolated: bool) -> Vec<u8> {
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, 1 + u64::from(!isolated) + u64::from(has_memory) + if has_actors { 2 } else { 0 });
+    uleb(&mut exp, 1 + u64::from(!isolated) + u64::from(has_memory) + if has_actors { 2 } else { 0 } + u64::from(has_start));
     name(&mut exp, "main");
     exp.push(0x00);
     uleb(&mut exp, isolated_main.unwrap_or_else(|| layout.func(p.main)) as u64);
@@ -1362,6 +1412,11 @@ fn emit_profile(p: &TProgram, isolated: bool) -> Vec<u8> {
         name(&mut exp, "actor_receive");
         exp.push(0x00);
         uleb(&mut exp, actor_init_idx as u64 + 1);
+    }
+    if has_start {
+        name(&mut exp, "actor_start");
+        exp.push(0x00);
+        uleb(&mut exp, actor_init_idx as u64 + 2);
     }
     section(&mut out, 7, exp);
 
@@ -1415,6 +1470,7 @@ fn emit_profile(p: &TProgram, isolated: bool) -> Vec<u8> {
         all.push("atto.actor_init".into());
         all.push("atto.actor_receive".into());
     }
+    if has_start { all.push("atto.actor_start".into()); }
     if isolated { all.push("atto.isolated_main".into()); }
     let mut sub = Vec::new();
     uleb(&mut sub, all.len() as u64);

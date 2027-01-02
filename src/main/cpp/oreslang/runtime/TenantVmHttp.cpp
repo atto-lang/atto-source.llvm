@@ -35,6 +35,7 @@ using http::ResponseReader;
 
 struct Grant {
     std::uint32_t kind = 0;
+    std::string names; // what comes before the names of HttpCall and HttpAnswer
     std::shared_ptr<const ActorTypes> types;
     std::vector<http::Ceiling> ceilings;
     std::uint32_t max_open = 0;
@@ -199,7 +200,7 @@ struct Call {
 };
 
 Status send(ServiceMail& mail, const Grant& grant, const std::string& id, const std::string& outcome) {
-    return mail.answer(grant.types->to_frame(mail.sender_kind, "HttpAnswer", "{\"id\":" + id + ",\"outcome\":" + outcome + "}"));
+    return mail.answer(grant.types->to_frame(mail.sender_kind, grant.names + "HttpAnswer", "{\"id\":" + id + ",\"outcome\":" + outcome + "}"));
 }
 void fail(ServiceMail& mail, const Grant& grant, const std::string& id, const char* why) {
     try {
@@ -291,7 +292,7 @@ struct TenantHttp::Impl {
     }
     void begin(ServiceMail& mail, const std::shared_ptr<Grant>& grant, std::string& id) {
         const Json message = JsonReader(grant->types->message_from_frame(grant->kind, mail.payload.data(), mail.payload.size())).read();
-        if (message.find("type")->text != "HttpCall") return; // the kind may receive more, but not from here
+        if (message.find("type")->text != grant->names + "HttpCall") return; // the kind may receive more, but not from here
         const Json& asked = *message.find("value");
         id = std::to_string(asked.find("id")->number);
         const std::string& method = asked.find("method")->text;
@@ -515,11 +516,29 @@ TenantHttp::TenantHttp(TenantVmHost& host, std::uint32_t lookups, const std::str
     : impl_(std::make_unique<Impl>(host, lookups, ca_file)) {}
 TenantHttp::~TenantHttp() = default;
 
+namespace {
+// Refuses a kind that does not take a call with these fields and no others.
+void check_kind(const ActorTypes& types, std::uint32_t kind, const std::string& names) {
+    types.to_frame(kind, names + "HttpCall", "{\"id\":0,\"method\":\"\",\"url\":\"\",\"headers\":[{\"name\":\"\",\"value\":\"\"}],\"body\":\"\"}");
+}
+// The compiler's own kind for std.http takes `std.http.HttpCall`, and one that the guest declares `HttpCall`.
+std::string names_of(const ActorTypes& types, std::uint32_t kind) {
+    try {
+        check_kind(types, kind, "std.http.");
+        return "std.http.";
+    } catch (const ValueRefused&) {
+    }
+    check_kind(types, kind, "");
+    return "";
+}
+} // namespace
+
 VmSpawnResult TenantHttp::open(const VmHandle& vm, std::uint32_t kind, std::shared_ptr<const ActorTypes> types, const HttpGrant& grant) {
-    types->to_frame(kind, "HttpCall", "{\"id\":0,\"method\":\"\",\"url\":\"\",\"headers\":[{\"name\":\"\",\"value\":\"\"}],\"body\":\"\"}");
+    std::string names = names_of(*types, kind);
     if (!grant.max_open || !grant.timeout_ms) refuse("the grant allows no call at all");
     auto made = std::make_shared<Grant>();
     made->kind = kind;
+    made->names = std::move(names);
     made->types = std::move(types);
     for (const HttpScopes& scopes : grant.ceilings) made->ceilings.push_back({http::Scope(scopes.allow), http::Scope(scopes.deny)});
     made->max_open = grant.max_open;

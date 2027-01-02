@@ -63,8 +63,8 @@ fn field_name(tokens: &[Token], at: usize, binder: &str) -> Option<String> {
     }
 }
 
-fn guard(write: bool, binder: &str) -> Result<Vec<Token>, String> {
-    crate::actor_init::state_guard(write, binder).map_err(|e| e.to_string())
+fn guard(write: bool, binder: &str, pos: Pos) -> Result<Vec<Token>, String> {
+    crate::actor_init::state_guard(write, binder, pos).map_err(|e| e.to_string())
 }
 
 /// Authenticate the concrete nominal actor field before erasing the binder.
@@ -120,7 +120,7 @@ fn lower_callback(tokens: &[Token], open: usize, end: usize,
         let field = field_name(tokens, start, binder)
             .ok_or_else(|| error("E_SEALED", "critical-read requires s.field"))?;
         require_state_field(owner, &field, false)?;
-        let mut out = guard(write, binder)?;
+        let mut out = guard(write, binder, pos)?;
         out.extend([t(Tok::Ident(binder.into()),pos), t(Tok::Dot,pos),
                     t(Tok::Ident(field),pos), t(Tok::RParen,pos)]);
         return Ok((out,close+1));
@@ -145,7 +145,7 @@ fn lower_callback(tokens: &[Token], open: usize, end: usize,
     if rhs >= rhs_end {
         return Err(error("E_UNSUPPORTED_CRITICAL", "empty critical-write RHS"));
     }
-    let mut out = guard(write, binder)?;
+    let mut out = guard(write, binder, pos)?;
     out.extend([t(Tok::LBrace,pos), t(Tok::Ident(binder.into()),pos), t(Tok::Dot,pos),
                 t(Tok::Ident(field),pos), t(Tok::Assign,pos)]);
     let mut i = rhs;

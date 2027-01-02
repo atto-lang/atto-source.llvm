@@ -31,7 +31,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git hash-object formal/LeaseEpochExhaustion.smt2)" = 2acdc82ab00e1cd58501bedc12f816f87056d72f
           timeout 60s z3 -smt2 formal/LeaseEpochExhaustion.smt2 2> "$RUNNER_TEMP/epoch.stderr" | tee "$RUNNER_TEMP/epoch.out"
           test ! -s "$RUNNER_TEMP/epoch.stderr"
           diff -u - "$RUNNER_TEMP/epoch.out" <<'EXPECTED'

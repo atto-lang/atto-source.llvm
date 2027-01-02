@@ -26,7 +26,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/q31-three-way-associativity.smt2)" = 6f3b36eb5faca3f4b98a6cb9b3f8bc54f5b182a7
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

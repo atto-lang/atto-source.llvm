@@ -15,7 +15,7 @@ export const option = (name, value) => {
   return at < 0 ? value : process.argv[at + 1];
 };
 export const root = resolve(import.meta.dirname, '..');
-const forProgram = { compiler: resolve(option('compiler')), emit: option('emit') };
+export const forProgram = { compiler: resolve(option('compiler')), emit: option('emit') };
 export const forImages = option('image-compiler') ? { compiler: resolve(option('image-compiler')), emit: option('image-emit') } : forProgram;
 export const clang = option('cc', 'clang');
 export const sanitize = option('sanitize', '0');
@@ -29,6 +29,28 @@ export const change = (text, ...pairs) => {
   }
   return text;
 };
+// The shelf with its arrays in other fields, and with the way back.
+export const shelfMoved = (source) => change(source, ['v1', 'v3'], ['s.items', 's.goods'], ['s.names', 's.titles'], ['s.log', 's.history'], [/  state \{[^}]*\}\n/.exec(source)[0], `  state {
+    let InvertedArray<Item> goods = new InvertedArray<Item>();
+    let Array<String> titles = new Array<String>();
+    let int extra = 5;
+    let Array<bool> flags = new Array<bool>();
+    let Array<String> notes = new Array<String>();
+    let Array<int> history = new Array<int>();
+  }
+  upgrade from (Array<int> log, Array<bool> flags, InvertedArray<Item> items, Array<String> names) as |old, s| -> {
+    s.history = take! old.log;
+    s.goods = take! old.items;
+    s.titles = take! old.names;
+  }
+  downgrade to (Array<int> log, Array<bool> flags, InvertedArray<Item> items, Array<String> names) as |cur, s| -> {
+    s.log = take! cur.history;
+    s.items = take! cur.goods;
+    s.names = take! cur.titles;
+    drop! cur.extra;
+    drop! cur.notes;
+  }
+`]);
 // `edit` may change the LLVM IR of a program or image before it is compiled.
 async function compile(name, source, { compiler, emit }, edit) {
   const guest = join(work, `${name}.atto`), object = join(work, `${name}.o`);
@@ -50,8 +72,14 @@ export async function image(name, source, edit) {
 }
 export async function program(name, source, edit) {
   await run('bash', [join(root, 'scripts/build-native-source-cli.sh'), await compile(name, source, forProgram, edit), join(work, name)],
-    { env: { ...process.env, ATTO_ACTOR_UPGRADE: '1', SANITIZE: sanitize, ATTO_RUNTIME_OBJECTS: process.env.ATTO_RUNTIME_OBJECTS ?? join(work, 'runtime') } });
+    { env: { ...process.env, ATTO_ACTOR_UPGRADE: '1', ATTO_ACTOR_BOUNDARY: '1', SANITIZE: sanitize, ATTO_RUNTIME_OBJECTS: process.env.ATTO_RUNTIME_OBJECTS ?? join(work, 'runtime') } });
   return join(work, name, 'native-cli');
+}
+
+export async function server(name, source) {
+  await run('bash', [join(root, 'scripts/build-native-source-http.sh'), await compile(name, source, forProgram), join(work, name)],
+    { env: { ...process.env, ATTO_ACTOR_UPGRADE: '1', SANITIZE: sanitize, CLANG: clang, CXX: clang.replace(/clang(?=(-\d+)?$)/, 'clang++') }, maxBuffer: 1 << 26 });
+  return join(work, name, 'native-http-server');
 }
 
 // The running program: its lines, and the operator's end of the socket.
@@ -71,6 +99,7 @@ export class Running {
     split(this.child.stdout, this.lines);
     split(this.child.stdio[3], this.answers);
     this.child.stdio[3].on('error', () => {});
+    this.child.stdin.on('error', () => {}); // a write to a program that was killed would hide why
     this.child.stderr.setEncoding('utf8').on('data', (text) => { this.errors += text; });
     this.exit = new Promise((done) => this.child.on('close', (code, signal) => { this.closed = true; this.wake(); done(code ?? signal); }));
   }

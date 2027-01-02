@@ -83,7 +83,7 @@ fnc payload(Option<int> o): int { return o.unwrap().inc(); }
 fnc branch(int n): int { if n.even() { return 1.inc(); } else { return n.plus(0, 6); } }
 fnc loops(): int {
     let s = 0;
-    for (let int i = 0; i < 3; i = i.inc()) { s = s.plus(0, i.inc()); }
+    for (let int i = 0; i < 3; set i <- i.inc()) { set s <- s.plus(0, i.inc()); }
     return s;
 }
 fnc arrays(): int {
@@ -134,7 +134,7 @@ fnc payload(Option<string> o): string { return o.unwrap().wrap("o"); }
 fnc items(Array<int> a): int { return a.get(0).inc() + a.size; }
 fnc grow(string s): string {
     let string out = "";
-    for (let int i = 0; i < 300; i = i.inc()) { out = out.me() + s.wrap("-").me(); }
+    for (let int i = 0; i < 300; set i <- i.inc()) { set out <- out.me() + s.wrap("-").me(); }
     return out;
 }
 ]=] [=[
@@ -182,7 +182,7 @@ stdio.println("a");
 if three(6) { return 2; }
 let int k = 4;
 if k == 5 { return 3; }
-k = k + 1;
+set k <- k + 1;
 stdio.println("b");
 if k == 5 { return 6; }
 return 7;]=] "5
@@ -323,8 +323,10 @@ return ints.double(21);]=] "3\n1\n2\n<a!!>\n")
 set(prelude "use namespace numbers;\nextension mtd (int self) twice(): int { return self * 2; }\nfnc three(): int { return 3; }\n")
 runs(namespaced_entry 6 "" "return three().twice();")
 
-# Class receivers. geo.atto names a private helper after a private member.
+# Class receivers. Files without a header share the namespace of this folder, so
+# a file whose types are extended here has one. geo.atto names a private helper after a private member.
 file(WRITE "${WORK}/types.atto" [=[
+use namespace forms;
 pub define class Point as
   pub let int x=3; pub let int y=4; let int secret=9; pub let string name="pt";
   pub next(): int { return self.x + 1; }
@@ -343,13 +345,14 @@ pub extension mtd (self: Point) label(string a): string { return a + self.name +
 pub extension mtd (Node self) twice(): int { return self.v * 2; }
 extension mtd (Point self) quiet(): int { return 1; }
 ]=])
-file(WRITE "${WORK}/other.atto" "pub define class Point as pub let int x=100; end\n")
+file(WRITE "${WORK}/other.atto" "use namespace other;\npub define class Point as pub let int x=100; end\n")
 file(WRITE "${WORK}/more.atto" [=[
 import class Point from "./other.atto";
 pub extension mtd (Point self) area(): int { return self.x + 1; }
 ]=])
 # This class uses an extension on itself, through an import cycle.
 file(WRITE "${WORK}/self_a.atto" [=[
+use namespace values;
 import extension dbl from "./self_b.atto";
 pub define class Value as pub let int x=5; let int sec=1; pub two(): int { return self.dbl(); } end
 pub fnc go(): int { let Value v = new Value(); return v.dbl() + v.two(); }
@@ -382,7 +385,7 @@ define class Holder as pub val Leaf inner; pub go(): int { return self.inner.twi
 fnc trace(int n): int { stdio.println(n); return n; }
 fnc look(Point p): int { return p.area() + p.scaled(1, 0); }
 fnc widen(mut Point p): int { return p.grow(1); }
-fnc again(mut Point p): void { for (let int i = 0; i < 3; i = i + 1) { p.grow(1); } return; }
+fnc again(mut Point p): void { for (let int i = 0; i < 3; set i <- i + 1) { p.grow(1); } return; }
 ]=] [=[
 let mut Point p = new Point();
 let Other o = new Other();
@@ -451,7 +454,7 @@ foreach(name to_string call init)
 endforeach()
 rejects_import(class_alias_to_string "E_EXTENSION_SHADOWS_MEMBER" "import extension area as to_string from \"./geo.atto\";" "return 0;")
 # A private member is visible in the file that declares the class.
-file(WRITE "${WORK}/own_a.atto" "import extension sec from \"./own_b.atto\";\npub define class Value as let int sec=1; end\npub fnc go(): int { return 1; }\n")
+file(WRITE "${WORK}/own_a.atto" "use namespace own;\nimport extension sec from \"./own_b.atto\";\npub define class Value as let int sec=1; end\npub fnc go(): int { return 1; }\n")
 file(WRITE "${WORK}/own_b.atto" "import class Value from \"./own_a.atto\";\npub extension mtd (Value self) sec(): int { return 1; }\n")
 rejects_import(class_own_private_member "E_EXTENSION_SHADOWS_MEMBER: Value already has a member named 'sec'"
     "import fnc go from \"./own_a.atto\";" "return go();")
@@ -508,8 +511,8 @@ rejects_import(namespaced_entry_functions "NAMESPACE_RUNTIME_BACKEND_UNSUPPORTED
 # `extension` stays an ordinary name here, not an import kind.
 rejects_import(extension_as_name "expected 'module'" "import extension from \"./ints.atto\";" "return 0;")
 
-# Structs: declaration, literals, imports and receivers. figures.atto is read
-# only under its `use namespace` header; folks.atto has none.
+# Structs: declaration, literals, imports and receivers. Files that
+# declare an extended struct have a `use namespace` header; loose.atto has none.
 file(WRITE "${WORK}/figures.atto" [=[
 use namespace figures;
 define pub struct Dot as
@@ -520,7 +523,21 @@ define struct Hidden as int x; end
 pub define class Crate as pub let int x=1; end
 pub fnc make_dot(int x): Dot { return Dot{x: x, y: 2}; }
 ]=])
+file(WRITE "${WORK}/loose.atto" [=[
+define pub struct Loose as int x; end
+pub define class Free as pub let int x=1; end
+pub fnc make_loose(int x): Loose { return Loose{x: x}; }
+]=])
+file(WRITE "${WORK}/sub-parts/part.atto" "define pub struct Part as int x; end\n")
+file(WRITE "${WORK}/sub-parts/beside.atto" "import type Part from \"./part.atto\";\npub extension mtd (Part self) bad(): int { return self.x; }\n")
+# The default entry of a package is in its root namespace, not in its folder's.
+file(WRITE "${WORK}/pkg/.atto.pkg.toml" "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n[namespaces]\ndefault = \"src/entry.atto\"\n")
+file(WRITE "${WORK}/pkg/src/entry.atto" "define pub struct Entry as int x; end\n")
+file(WRITE "${WORK}/pkg/src/sibling.atto" "define pub struct Sibling as int x; end\n")
+file(WRITE "${WORK}/pkg/src/user.atto" "import type Entry from \"./entry.atto\";\npub extension mtd (Entry self) got(): int { return self.x; }\npub fnc used(): int { return Entry{x: 40}.got(); }\n")
+file(WRITE "${WORK}/pkg/src/wrong.atto" "import type Sibling from \"./sibling.atto\";\npub extension mtd (Sibling self) got(): int { return self.x; }\n")
 file(WRITE "${WORK}/folks.atto" [=[
+use namespace folks;
 pub define struct User as string name; bool active; int points; end
 pub fnc rename(mut User u, string name): void { u.name = name; }
 ]=])
@@ -569,9 +586,20 @@ if crate.x != 1 { return 8; }
 val figures.Dot g = figures.Dot{x: 8, y: 9};
 if g.sum() != 17 { return 6; }
 let t = 0;
-for (let int i = 0; i < 2; i = i + 1) { let mut p = Point{x: trace(i), y: 1}; p.move_by(1); t = t + p.sum(); }
+for (let int i = 0; i < 2; set i <- i + 1) { let mut p = Point{x: trace(i), y: 1}; p.move_by(1); set t <- t + p.sum(); }
 if t != 5 { return 7; }
 return 42;]=] "1\n2\n3\n4\n0\n1\n")
+
+# A header-less file is in the namespace of its own folder, and a header can name it.
+set(loose "import type Loose from \"./loose.atto\";\n")
+set(part "import type Part from \"./sub-parts/part.atto\";\n")
+set(got "extension mtd (Part self) got(): int { return self.x; }\n")
+set(prelude "${loose}${part}import class Free from \"./loose.atto\";\nimport fnc make_loose from \"./loose.atto\";\n${got}")
+runs(folder_namespaces 7 "" "return Loose{x: 1}.x + make_loose(2).x + (new Free()).x + Part{x: 3}.got();")
+set(prelude "use namespace app;\n${loose}extension mtd (Loose self) got(): int { return self.x; }\n")
+runs(folder_and_header 5 "" "return Loose{x: 5}.got();")
+set(prelude "import fnc used from \"./pkg/src/user.atto\";\n")
+runs(folder_default_entry 40 "" "return used();")
 
 set(dot "import type Dot from \"./figures.atto\";\n")
 set(pair "define struct Pair as int a; int b; end\nfnc one(): int { return 1; }\n")
@@ -593,6 +621,11 @@ rejects_import(class_as_struct "E_IMPORT_KIND: 'Crate' is a class" "import type 
 rejects_import(function_as_struct "E_IMPORT_KIND: 'make_dot' is not a struct" "import type make_dot from \"./figures.atto\";" "return 0;")
 rejects_import(struct_owned "E_EXTENSION_OWNED: struct 'Pair'" "${pair}extension mtd (Pair self) f(): int { return 1; }" "return 0;")
 rejects_import(struct_owned_by_namespace "E_EXTENSION_OWNED: struct 'Dot' is declared in this file's own namespace 'figures'" "use namespace figures;\n${dot}extension mtd (Dot self) f(): int { return 1; }" "return 0;")
+rejects_import(struct_owned_by_folder "E_EXTENSION_OWNED: struct 'Loose' is declared in this file's own namespace, which files without" "${loose}extension mtd (Loose self) f(): int { return 1; }" "return 0;")
+rejects_import(class_owned_by_folder "E_EXTENSION_OWNED: class 'Free'" "import class Free from \"./loose.atto\";\nextension mtd (Free self) f(): int { return 1; }" "return 0;")
+rejects_import(struct_owned_by_named_folder "E_EXTENSION_OWNED: struct 'Part' is declared in this file's own namespace 'sub_parts'" "use namespace sub_parts;\n${part}${got}" "return 0;")
+rejects_import(struct_owned_in_subfolder "beside.atto: E_EXTENSION_OWNED" "import extension bad from \"./sub-parts/beside.atto\";" "return 0;")
+rejects_import(struct_owned_in_package "wrong.atto: E_EXTENSION_OWNED" "import extension got from \"./pkg/src/wrong.atto\";" "return 0;")
 rejects_import(struct_field_type "E_UNSUPPORTED: a struct field" "define struct Bad as float x; end" "return 0;")
 rejects_import(struct_generic "E_UNSUPPORTED: generic structs" "define struct Bad<T> as int x; end" "return 0;")
 rejects_import(struct_duplicate_field "duplicate struct field 'x'" "define struct Bad as int x; int x; end" "return 0;")

@@ -16,7 +16,7 @@ import tempfile
 # queue repository's merged 2df46251 commit. An edited snapshot needs review.
 FIXTURES = {
     "src/int_linked_queue.ores": (
-        "2a250d3d8721ecd0817dce6c3adc50b5dfe7f52f",
+        "f02b867215a84923a777d8e2a0895e994f7cce6a",
         "oreslang-llvmc: expected 'int' at byte 1073 [file: int_linked_queue.ores]",
     ),
     "tests/smoke.ores": (

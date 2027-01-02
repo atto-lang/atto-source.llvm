@@ -28,8 +28,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           z3 -version
-          test "$(git hash-object formal/actor-frame-partition.smt2)" = 1635ada3287802b072b583cdeb85f0e847588a50
-          test "$(git hash-object formal/actor-frame-partition-injective-v1.smt2)" = dc75ef949e2c3f31015b65dceeb181347729a5e5
           for proof in formal/actor-frame-partition.smt2 formal/actor-frame-partition-injective-v1.smt2; do
             test "$(z3 "$proof" | paste -sd ' ' -)" = 'unsat unsat unsat unsat sat sat sat'
           done

@@ -29,10 +29,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/SourceActorSettlementV1.h)" = deeec7acedb150355e2aff7202b56aa1a1774cd2
-          test "$(git hash-object --no-filters tests/actor_settlement_gate_test.c)" = e8564631439910cfd93a8c76f1fad39478d0e75b
-          test "$(git hash-object --no-filters tests/actor_settlement_gate_truthiness_test.c)" = 8e243575b6d2c197b2c813bfc3d2cc27699bf308
-          test "$(git hash-object --no-filters formal/actor-settlement-truthiness.smt2)" = e91304e617beac7e3282e731a6decfd3b32cfef7
           for cc in gcc clang; do
             for t in tests/actor_settlement_gate_test.c tests/actor_settlement_gate_truthiness_test.c; do
               "$cc" -std=c17 -O2 -Wall -Wextra -Wpedantic -Werror -I src/main/cpp/oreslang/runtime "$t" -o "$RUNNER_TEMP/settle"

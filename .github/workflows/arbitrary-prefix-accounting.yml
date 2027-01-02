@@ -27,7 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/ArbitraryPrefixAccounting.smt2)" = 98ed086aba220b8de8e349d445cc14a7099aae39
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

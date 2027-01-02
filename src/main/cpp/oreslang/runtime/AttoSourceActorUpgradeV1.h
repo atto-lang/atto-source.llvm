@@ -67,10 +67,31 @@ typedef struct {
     uint64_t bytes;
 } AttoSourceMailArgumentsV1;
 
+/* `atto_source_mail_outside_v1`, in the same order: the first thing in a receive
+ * that reaches outside the actor, such as "await". Empty: it only changes the
+ * state of the actor, sends and prints, so it can run on a hidden copy of an actor
+ * that does neither. An object of an older compiler has no such table. */
+typedef struct {
+    const char *text;
+    uint64_t bytes;
+} AttoSourceMailOutsideV1;
+
+/* `atto_source_mail_code_v1`: a SHA-256 for the code outside the actors, then at
+ * `ATTO_SOURCE_MAIL_CODE_FIRST` one of 32 bytes for each descriptor in the same
+ * order. Two programs have the same one for a type when everything that its code
+ * can reach is the same. Only operators see them, and an older compiler writes
+ * none, so the table is looked up by name. */
+enum { ATTO_SOURCE_MAIL_CODE_V1 = 1, ATTO_SOURCE_MAIL_CODE_FIRST = 40 };
+typedef struct {
+    uint32_t abi_version, actor_count;
+    uint8_t main[32];
+} AttoSourceMailCodeV1;
+
 enum { ATTO_SOURCE_MAIL_SCHEMA_V1 = 1 };
 /* One state field, written `name:type` as in the contract. An enum value takes
  * several cells. The default is the literal that a new field starts from; it
- * is left out when a start hook would replace it. */
+ * is left out when a start hook would replace it. An array has no default; its
+ * default_word is 1 if a new one starts without elements. */
 typedef struct {
     const char *text;
     uint64_t text_bytes, cells, has_default;
@@ -82,7 +103,8 @@ typedef struct {
  * state_get(i) reads cell i of the old state and state_set(i) writes cell i of
  * the new one. `fields` is the other version's complete state, and its order
  * decides those cells: the old ones for `upgrade from`, the new ones for
- * `downgrade to`. The hook writes every cell. */
+ * `downgrade to`. The hook writes every cell, except those of an array that
+ * starts without elements. The value for another array is its old cell. */
 typedef struct {
     uint64_t reverse; /* 1 for `downgrade to` */
     const AttoSourceMailFieldV1 *fields;
@@ -108,6 +130,10 @@ extern const AttoSourceMailSchemaV1 atto_source_mail_schema_table_v1[];
  *   load SHA256 PATH                    ok image=N
  *   publish ACTOR IMAGE GENERATION      ok generation=N
  *   rollback ACTOR GENERATION           ok generation=N
+ *   restore ACTOR GENERATION CHANGES    ok generation=N; to the state kept from
+ *                                       before the upgrade, losing at most CHANGES
+ *                                       changes of the state since
+ *   accept ACTOR GENERATION             ok; the kept state is given up
  *   unload IMAGE                        ok
  *   rollout STABLE CANDIDATE SHARE SALT GENERATION TYPE
  *                                       ok generation=N
@@ -154,9 +180,11 @@ enum {
 };
 #ifdef __cplusplus
 }
+static_assert(sizeof(AttoSourceMailCodeV1) == ATTO_SOURCE_MAIL_CODE_FIRST, "mail actor code ABI");
 static_assert(sizeof(AttoSourceMailContractV1) == 56 && sizeof(AttoSourceMailFieldV1) == 56 && sizeof(AttoSourceMailMigrationV1) == 56 &&
                   sizeof(AttoSourceMailSchemaV1) == 40, "mail actor contract ABI");
 #else
+_Static_assert(sizeof(AttoSourceMailCodeV1) == ATTO_SOURCE_MAIL_CODE_FIRST, "mail actor code ABI");
 _Static_assert(sizeof(AttoSourceMailContractV1) == 56 && sizeof(AttoSourceMailFieldV1) == 56 && sizeof(AttoSourceMailMigrationV1) == 56 &&
                   sizeof(AttoSourceMailSchemaV1) == 40, "mail actor contract ABI");
 #endif

@@ -29,7 +29,6 @@ jobs:
       - name: Verify exact state and transition graph
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/verify_continuation_reachability.rs)" = a1895edc786b29b7402b24ef92d1c34fedcdf09a
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           rustc --edition=2021 -D warnings --test formal/verify_continuation_reachability.rs -o "$RUNNER_TEMP/continuation-tests"

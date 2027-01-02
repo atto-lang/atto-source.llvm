@@ -2,7 +2,7 @@ define class ValueCell as
   let int value = 40;
   read(): int { return self.value; }
   pub answer(): int {
-    for (let int read = 0; read < 2; read = read + 1) {
+    for (let int read = 0; read < 2; set read <- read + 1) {
       self.read();
     }
     return read() + 2;

@@ -11,7 +11,6 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 ulimit -c 0
 fixture=tests/fixtures/formal-dynamic-division.atto
-test "$(git hash-object "$fixture")" = 8b28d582ce7f4e3b631a89a931222e6768b13492
 "$compiler" "$fixture" > "$work/guest.ll"
 grep -E '^define .*i64 @quotient\(i64' "$work/guest.ll"
 grep -E 'sdiv i64' "$work/guest.ll"

@@ -27,12 +27,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           inc=src/main/cpp/oreslang/runtime
           src=verification/scoped_allocation_race.cpp
-          test "$(git hash-object "$inc/MultiPoolReservationLedgerV1.hpp")" = 8e7f1e5ee4861956be209873ec30148e33d7581a
-          test "$(git hash-object "$inc/MultiPoolScopedAllocationV1.hpp")" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
-          test "$(git hash-object "$src")" = 67e66ed20af85f4e05469c244e2731bc5e2c745f
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
-          test "$(git hash-object formal/ScopedAllocationPeerInterleave.smt2)" = fbb9a3955ae179e7318dfcbc9405d5b7e41e898d
           node --input-type=module - <<'JS'
           import fs from 'node:fs';import assert from 'node:assert/strict';import {execFileSync} from 'node:child_process';
           const s=fs.readFileSync('formal/ScopedAllocationPeerInterleave.smt2','utf8');

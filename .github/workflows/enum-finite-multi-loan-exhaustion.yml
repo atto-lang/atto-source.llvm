@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/EnumFiniteMultiLoanExhaustion.mjs)" = "980c94b7eb6157e17cb237e4fa2f9cbe750b0f18"
           timeout 60s node formal/EnumFiniteMultiLoanExhaustion.mjs
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

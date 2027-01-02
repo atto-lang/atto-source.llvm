@@ -1,3 +1,6 @@
+#if !defined(_GNU_SOURCE) && defined(__linux__)
+#define _GNU_SOURCE /* pthread_getattr_np */
+#endif
 #include "NativeRecordRegion.h"
 #include "NativeRegionHandle.h"
 #include <stddef.h>
@@ -6,6 +9,82 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__) || defined(__linux__)
+#include <pthread.h>
+#endif
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
+#if defined(__APPLE__) || defined(__linux__)
+/* The sanitizers make the frames of the runtime larger. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define STACK_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define STACK_SANITIZED 1
+#endif
+#endif
+#if defined(STACK_SANITIZED)
+#define STACK_RESERVE ((uintptr_t)128 * 1024)
+#else
+#define STACK_RESERVE ((uintptr_t)64 * 1024)
+#endif
+/* Finds the lowest address and the size of the calling thread's stack. */
+static int stack_bounds(uintptr_t* lowest, uintptr_t* bytes) {
+#if defined(__APPLE__)
+    const pthread_t self = pthread_self();
+    *bytes = (uintptr_t)pthread_get_stacksize_np(self);
+    *lowest = (uintptr_t)pthread_get_stackaddr_np(self) - *bytes;
+    return 1;
+#else
+    pthread_attr_t attributes;
+    if (pthread_getattr_np(pthread_self(), &attributes) != 0) return 0;
+    void* address = NULL;
+    size_t size = 0, guard = 0;
+    const int known = pthread_attr_getstack(&attributes, &address, &size) == 0
+        && pthread_attr_getguardsize(&attributes, &guard) == 0;
+    (void)pthread_attr_destroy(&attributes);
+    if (!known) return 0;
+    *lowest = (uintptr_t)address;
+    *bytes = (uintptr_t)size;
+#if !defined(__GLIBC__)
+    /* musl reports how far the first thread's stack has grown so far, not how
+     * far it may grow. */
+    if (syscall(SYS_gettid) == (long)getpid()) {
+        struct rlimit limit;
+        const uintptr_t top = *lowest + *bytes;
+        if (getrlimit(RLIMIT_STACK, &limit) != 0) return 0;
+        if (limit.rlim_cur == RLIM_INFINITY) return 0;
+        *bytes = (uintptr_t)limit.rlim_cur;
+        *lowest = top - *bytes;
+    }
+#endif
+    /* Some versions of glibc count the guard pages as part of the stack. */
+    if (guard >= *bytes) return 0;
+    *lowest += guard;
+    *bytes -= guard;
+    return 1;
+#endif
+}
+uint64_t atto_native_stack_limit_v1(void) {
+    static _Thread_local uint64_t limit;
+    static _Thread_local int known;
+    if (known) return limit;
+    known = 1;
+    uintptr_t lowest = 0, bytes = 0;
+    const uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    if (!stack_bounds(&lowest, &bytes)) return 0;
+    /* Code on a stack of its own is not on the one that the system knows. */
+    if (here < lowest || here - lowest > bytes) return 0;
+    limit = lowest + (bytes / 4 < STACK_RESERVE ? bytes / 4 : STACK_RESERVE);
+    return limit;
+}
+#else
+uint64_t atto_native_stack_limit_v1(void) { return 0; }
+#endif
 
 /* Compact region storage. Records used to be a fixed 152-byte struct (16
  * int64 slots whatever the real field count). They are now packed in a bump
@@ -237,6 +316,27 @@ static int locate(int64_t handle, RecordHeader* header,
     return 1;
 }
 
+/* The record, if it belongs to the running region and has this schema. NULL
+ * does not say why not: the caller then takes the full path, which also reads
+ * other regions and records the failure. A generation is never used twice, so a
+ * match cannot be a persistent or a retained record. Use the pointer for this
+ * access only, because growth may move the arena. */
+static inline unsigned char* own_record(Region* r, int64_t handle, int64_t schema) {
+    const uint32_t slot = ores_region_handle_slot(handle);
+    if (!r->active || r->failed || handle <= 0 || slot == 0 || slot > r->count ||
+            ores_region_handle_generation(handle) != r->generation) return NULL;
+    unsigned char* record = r->arena + r->index[slot - 1];
+    int64_t found;
+    memcpy(&found, record + offsetof(RecordHeader, schema), sizeof found);
+    return schema > 0 && found == schema ? record : NULL;
+}
+
+static inline uint32_t header_word(const unsigned char* record, size_t at) {
+    uint32_t word;
+    memcpy(&word, record + at, sizeof word);
+    return word;
+}
+
 static int lookup(int64_t handle, int64_t schema, RecordHeader* header,
                   size_t* fields_at, Region** owner) {
     if (!locate(handle, header, fields_at, owner)) return 0;
@@ -260,6 +360,7 @@ int64_t ores_record_check_shape(int64_t handle, int64_t schema, int64_t fields) 
 }
 
 int64_t ores_record_check(int64_t handle, int64_t schema) {
+    if (own_record(current_region(), handle, schema)) return 0;
     RecordHeader header;
     size_t at;
     Region* owner;
@@ -274,10 +375,16 @@ int64_t ores_record_schema(int64_t handle) {
 }
 
 int64_t ores_record_set(int64_t handle, int64_t schema, int64_t field, int64_t value) {
+    Region* current = current_region();
+    unsigned char* own = own_record(current, handle, schema);
+    if (own && field >= 0 && (uint64_t)field < header_word(own, offsetof(RecordHeader, count)) &&
+            (header_word(own, offsetof(RecordHeader, writable_fields)) & (UINT32_C(1) << (unsigned)field))) {
+        memcpy(own + sizeof(RecordHeader) + (size_t)field * sizeof value, &value, sizeof value);
+        return 0;
+    }
     RecordHeader header;
     size_t at;
     Region* owner;
-    Region* current = current_region();
     if (!lookup(handle, schema, &header, &at, &owner) || owner != current ||
             field < 0 || (uint64_t)field >= header.count ||
             !(header.writable_fields & (UINT32_C(1) << (unsigned)field))) {
@@ -309,6 +416,12 @@ int64_t ores_record_set_scalar(int64_t handle, int64_t schema, int64_t field, in
 }
 
 int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field) {
+    int64_t value;
+    const unsigned char* own = own_record(current_region(), handle, schema);
+    if (own && field >= 0 && (uint64_t)field < header_word(own, offsetof(RecordHeader, count))) {
+        memcpy(&value, own + sizeof(RecordHeader) + (size_t)field * sizeof value, sizeof value);
+        return value;
+    }
     RecordHeader header;
     size_t at;
     Region* owner;
@@ -322,20 +435,42 @@ int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field) {
         current_region()->failed = 1; /* typed String projection required */
         return 0;
     }
-    int64_t value;
     memcpy(&value, owner->arena + at + (size_t)field * sizeof(int64_t), sizeof value);
     return value;
+}
+
+_Static_assert(sizeof(OresRecordField) == 16, "generated code takes the result from two registers");
+OresRecordField ores_record_read(int64_t handle, int64_t schema, int64_t fields, int64_t field) {
+    OresRecordField read = {0, 0};
+    const unsigned char* own = own_record(current_region(), handle, schema);
+    if (own) {
+        const uint32_t count = header_word(own, offsetof(RecordHeader, count));
+        if (field >= 0 && (uint64_t)field < count && (fields < 0 || (uint64_t)fields == count)) {
+            memcpy(&read.value, own + sizeof(RecordHeader) + (size_t)field * sizeof read.value, sizeof read.value);
+            return read;
+        }
+    }
+    read.status = fields < 0 ? ores_record_check(handle, schema) : ores_record_check_shape(handle, schema, fields);
+    if (read.status) return read;
+    read.value = ores_record_get(handle, schema, field);
+    read.status = current_region()->failed != 0;
+    return read;
+}
+
+static void erase_bytes(void* data, size_t count) {
+    if (!count) return;
+    /* The empty asm reads the memory, so the compiler cannot drop the clear. */
+    memset(data, 0, count);
+    __asm__ __volatile__("" : : "r"(data) : "memory");
 }
 
 static void retained_destroy(RetainedRecord* record) {
     if (!record) return;
     for (size_t i = 0; i < FIELD_LIMIT; ++i) {
-        volatile char* bytes = record->text[i];
-        for (size_t j = 0; j < record->lengths[i]; ++j) bytes[j] = 0;
+        erase_bytes(record->text[i], record->lengths[i]);
         atto_region_give(record->storage.memory, record->text[i]);
     }
-    volatile unsigned char* data = record->storage.arena;
-    for (size_t i = 0; i < record->storage.used; ++i) data[i] = 0;
+    erase_bytes(record->storage.arena, record->storage.used);
     atto_region_give(record->storage.memory, record->storage.arena);
     free(record);
 }
@@ -566,10 +701,8 @@ static int64_t end_region(Region* r) {
         free(attachment);
     }
     if (!r->memory) { /* otherwise giving it back clears it */
-        volatile unsigned char* bytes = (volatile unsigned char*)r->arena;
-        for (size_t i = 0; i < r->arena_capacity; ++i) bytes[i] = 0;
-        volatile unsigned char* slots = (volatile unsigned char*)r->index;
-        for (size_t i = 0; i < r->capacity * sizeof(uint32_t); ++i) slots[i] = 0;
+        erase_bytes(r->arena, r->arena_capacity);
+        erase_bytes(r->index, r->capacity * sizeof(uint32_t));
     }
     atto_region_give(r->memory, r->arena);
     atto_region_give(r->memory, r->index);

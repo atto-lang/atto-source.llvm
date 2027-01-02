@@ -15,7 +15,7 @@ define class FileAnswer as
   pub val Result<String, FsErrorKind> outcome;
 end
 define class Copy as
-  pub val String from;
+  pub val String source;
   pub val String to;
 end
 define actor Files as
@@ -33,8 +33,7 @@ fnc name_of(FsErrorKind kind): String {
   end
 }
 define actor Copier as
-  val ActorRef<Files> files;
-  let String target = "";
+  state { val ActorRef<Files> files; let String target = ""; }
   init(ActorRef<Files> files): void using state.write {
     self.handle_state(critical-write |s| -> { set s.files <- files; });
   }
@@ -43,7 +42,7 @@ define actor Copier as
     do match mail.value over
       on is Copy as val copy -> {
         self.handle_state(critical-write |s| -> { set s.target <- copy.to; });
-        files.send(new ReadText(1, copy.from));
+        files.send(new ReadText(1, copy.source));
       }
       on is FileAnswer as val answer -> {
         if answer.id == 1 do

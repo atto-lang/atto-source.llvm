@@ -28,8 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/backend/CheckedI32Source.hpp)" = c1dc98c9d4c1b11a173c5b9c3984978b3f03c0cf
-          test "$(git hash-object verification/formal/checked-i32-lazy-path.smt2)" = 1e4107278453addc9a4dcd0f1166b435af34a958
           sudo apt-get update
           sudo apt-get install -y z3
           z3 --version

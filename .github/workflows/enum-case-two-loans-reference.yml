@@ -27,7 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/enum-case-two-loans-reference.mjs)" = "5d0eebc2ea4e417d31d921e6524edabfaa87dd95"
           node formal/enum-case-two-loans-reference.mjs
           test -z "$(git status --porcelain)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

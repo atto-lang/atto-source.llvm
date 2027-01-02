@@ -119,6 +119,8 @@ struct FunctionEmitter<'a> {
     loop_targets: Vec<(String, String)>,
     // Explicit `--emit-debug-probes` opt-in; false emits zero probe IR.
     emit_debug_probes: bool,
+    // Line sites of a probed build; None emits none of their IR.
+    debug_image: Option<&'a std::cell::RefCell<debug_probes_v1::Image>>,
     // Only the validated closed portable provider uses status/out returns.
     portable_provider: bool,
 }
@@ -145,6 +147,7 @@ impl<'a> FunctionEmitter<'a> {
             initialized_actor: false, terminated: false, block_name: String::new(), slots, allow_float, direct_params, stable_symbols: None, direct_callees: Default::default(),
             loop_targets: Vec::new(),
             emit_debug_probes: false,
+            debug_image: None,
             portable_provider: false,
         })
     }
@@ -171,7 +174,7 @@ impl<'a> FunctionEmitter<'a> {
                     Self::scan_parameter_writes(body, direct);
                     Self::scan_parameter_writes(update, direct);
                 }
-                TStmt::Break | TStmt::Continue => {}
+                TStmt::Break | TStmt::Continue | TStmt::DebugSite { .. } => {}
                 TStmt::If(arms, fallback) => {
                     for (_, nested) in arms {
                         Self::scan_parameter_writes(nested, direct);
@@ -407,10 +410,10 @@ impl<'a> FunctionEmitter<'a> {
             }
             // The runtime refuses a spawn or send once `main` has finished, even
             // from a turn that is still running, so these would depend on timing.
-            TExpr::Spawn(_) | TExpr::Send { .. } if self.in_actor() => {
+            TExpr::Spawn(..) | TExpr::Send { .. } if self.in_actor() => {
                 Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor that starts actors or sends messages".into())
             }
-            TExpr::Spawn(actor_type) => {
+            TExpr::Spawn(actor_type, _) => {
                 if self.program.actors.is_empty() {
                     return Err("E_UNSUPPORTED_NATIVE_ACTOR: no actor table".into());
                 }
@@ -419,7 +422,7 @@ impl<'a> FunctionEmitter<'a> {
                 self.checked_actor_result(&format!("%{result}"), "i32", "0");
                 Ok(format!("%{result}"))
             }
-            TExpr::Send { target, value } => {
+            TExpr::Send { target, value, .. } => {
                 let target_ref = self.expr(target)?;
                 let payload = self.expr(value)?;
                 let promoted = match value.ty {
@@ -552,6 +555,40 @@ impl<'a> FunctionEmitter<'a> {
         }
     }
 
+    fn leave_debug_frame(&mut self) {
+        if self.debug_image.is_some() { self.instr(debug_probes_v1::FRAME_LEAVE); }
+    }
+
+    /// One guarded site. The cold path copies the visible scalars out of the
+    /// guest's slots, so a debugger reads a copy and cannot write guest state.
+    fn debug_site(&mut self, kind: &str, pos: atto_compiler::diag::Pos, visible: &[(String, u32, Type)]) -> Result<(), String> {
+        let Some(image) = self.debug_image else { return Ok(()) };
+        let visible = &visible[..visible.len().min(debug_probes_v1::MAX_FIELDS)];
+        let fields = visible.iter().map(|(name, _, ty)|
+            (name.clone(), if *ty == Type::Bool { "bool" } else { "int" })).collect();
+        let site = image.borrow_mut().add(kind, &self.func.name, self.func.params.len(), pos.line, fields);
+        let (hit, go) = (self.id("dbg_hit"), self.id("dbg_go"));
+        for line in debug_probes_v1::site_guard(site, &hit, &go) { self.instr(line); }
+        self.terminated = true;
+        self.label(&hit);
+        for (i, (_, slot, _)) in visible.iter().enumerate() {
+            let slot_ty = *self.slots.get(*slot as usize).ok_or("E_INTERNAL: bad debug slot")?;
+            let value = self.expr(&TE { e: TExpr::Local(*slot), ty: slot_ty })?;
+            let word = if slot_ty == Type::Bool {
+                let wide = self.id("dbg_bool");
+                self.instr(format!("%{wide} = zext i1 {value} to i64"));
+                format!("%{wide}")
+            } else { value };
+            let at = self.id("dbg_at");
+            self.instr(format!("%{at} = getelementptr i64, ptr %dbg_values, i64 {i}"));
+            self.instr(format!("store i64 {word}, ptr %{at}"));
+        }
+        self.instr(debug_probes_v1::fire_call(site, visible.len()));
+        self.branch(&go);
+        self.label(&go);
+        Ok(())
+    }
+
     fn block(&mut self, statements: &[TStmt]) -> Result<(), String> {
         for statement in statements {
             if self.terminated {
@@ -602,13 +639,17 @@ impl<'a> FunctionEmitter<'a> {
                 if self.portable_provider {
                     self.instr(format!("store i64 {x}, ptr %portable_out, align 8"));
                     self.instr("ret i32 0");
-                } else { self.instr(format!("ret {ty} {x}")); }
+                } else {
+                    self.leave_debug_frame();
+                    self.instr(format!("ret {ty} {x}"));
+                }
                 self.terminated = true;
             }
             TStmt::Return(None) => {
                 if self.func.ret != Type::Void {
                     return Err("E_INTERNAL: return without value".into());
                 }
+                self.leave_debug_frame();
                 self.instr("ret void");
                 self.terminated = true;
             }
@@ -658,6 +699,7 @@ impl<'a> FunctionEmitter<'a> {
                 // exit. The existing function terminator policy remains.
                 self.label(&done);
             }
+            TStmt::DebugSite { pos, visible } => self.debug_site("statement", *pos, visible)?,
             TStmt::Break | TStmt::Continue => {
                 let (done, step) = self.loop_targets.last()
                     .ok_or("E_INTERNAL: loop transfer outside scalar loop")?;
@@ -736,6 +778,15 @@ impl<'a> FunctionEmitter<'a> {
         }
         if self.emit_debug_probes {
             self.instr(debug_probes_v1::safepoint_call((index as u32) + 1));
+        }
+        if let Some(image) = self.debug_image {
+            // The frame names its function by its first site, so a function
+            // whose statements have no site still appears in the stack.
+            let entry_site = image.borrow().next_site();
+            for line in debug_probes_v1::frame_enter(entry_site, self.slots.len()) { self.instr(line); }
+            let (pos, visible) = debug_probes_v1::first_site(&self.func.body).unwrap_or_default();
+            let kind = if self.program.actors.iter().any(|a| a.receive == Some(index as u32)) { "actor_receive" } else { "fn_entry" };
+            self.debug_site(kind, pos, visible)?;
         }
         self.block(&self.func.body)?;
         if !self.terminated {
@@ -1125,12 +1176,13 @@ fn compile_hosted_ir(
     compile_ir_impl(source, profile, effect_profile, None)
 }
 
+#[cfg(test)]
 fn compile_ir_with_debug_probes(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
     emit_debug_probes: bool,
 ) -> Result<String, String> {
-    compile_ir_impl_with_probes(source, profile, effect_profile, None, None, emit_debug_probes)
+    compile_ir_impl_with_probes(source, profile, effect_profile, None, None, emit_debug_probes.then_some("main.atto"))
 }
 
 fn compile_ir_impl(
@@ -1147,7 +1199,7 @@ fn compile_ir_impl_export(
     partitions: Option<&mut Vec<String>>,
     qualified_export: Option<&str>,
 ) -> Result<String, String> {
-    compile_ir_impl_with_probes(source, profile, effect_profile, partitions, qualified_export, false)
+    compile_ir_impl_with_probes(source, profile, effect_profile, partitions, qualified_export, None)
 }
 
 fn compile_ir_impl_with_probes(
@@ -1155,9 +1207,13 @@ fn compile_ir_impl_with_probes(
     effect_profile: Option<effect_check::Profile>,
     partitions: Option<&mut Vec<String>>,
     qualified_export: Option<&str>,
-    emit_debug_probes: bool,
+    // The source name recorded in a probed build; None emits no probe IR.
+    debug_file: Option<&str>,
 ) -> Result<String, String> {
-    match admit_ir_impl(source, profile, effect_profile, partitions.is_some(), qualified_export.is_some())? {
+    let debug_sites = debug_file.is_some() && partitions.is_none() && qualified_export.is_none();
+    match admit_ir_impl(source, profile, effect_profile, partitions.is_some(), qualified_export.is_some(), debug_sites)? {
+        AdmittedIr::Direct(_) if debug_file.is_some() => Err("E_DEBUG_PROBES_PROFILE: --emit-debug-probes has no hooks yet for programs that use signals, \
+            bounded float arrays, sequence indexes or the borrow-default-v1 profile".into()),
         AdmittedIr::Direct(ir) => Ok(ir),
         AdmittedIr::Typed(typed, startup) => {
             let float_allowed = profile == LibraryProfile::Hosted && effect_profile.is_none();
@@ -1165,7 +1221,8 @@ fn compile_ir_impl_with_probes(
                 Some(export) => NativeEntry::Qualified(export),
                 None => NativeEntry::Process,
             };
-            emit_admitted_ir(&typed, startup.as_ref(), float_allowed, partitions, entry, emit_debug_probes)
+            emit_admitted_ir(&typed, startup.as_ref(), float_allowed, partitions, entry,
+                debug_file.map(|file| debug_probes_v1::Source { file, text: source }))
         }
     }
 }
@@ -1210,7 +1267,7 @@ fn unlowered_collection(toks: &[atto_compiler::lexer::Token]) -> Option<&'static
 fn admit_ir_impl(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
-    partitioned: bool, exported: bool,
+    partitioned: bool, exported: bool, debug_sites: bool,
 ) -> Result<AdmittedIr, String> {
     if exported && (partitioned || profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
         return Err("E_QUALIFIED_PROVIDER: closed core export required".into());
@@ -1299,13 +1356,23 @@ fn admit_ir_impl(
         atto_compiler::parser::Parser::new(toks).parse_program()
             .map_err(|e| missing.map_or_else(|| e.to_string(), str::to_owned))?
     };
+    let mut linked_names = Vec::new();
     if let Some(library) = linked_http {
         // Merge independently checked source units at the AST boundary, not
         // by text concatenation. The normal typed checker enforces all call
         // signatures and duplicate declaration rules on the linked program.
+        linked_names.extend(library.funcs.iter().map(|f| f.name.clone()));
         program.funcs.extend(library.funcs);
     }
-    let typed = check::check(&program).map_err(|e|e.to_string())?;
+    let typed = if debug_sites {
+        let mut typed = check::check_with_debug_sites(&program).map_err(|e| e.to_string())?;
+        // Linked library bodies have positions in another file, and a spawn helper
+        // would add a second function to the line of its `spawn`.
+        for func in typed.funcs.iter_mut().filter(|f| linked_names.contains(&f.name) || actor_init::is_spawn_helper(&f.name)) {
+            debug_probes_v1::strip_sites(&mut func.body);
+        }
+        typed
+    } else { check::check(&program).map_err(|e|e.to_string())? };
     if let Some(strict) = effect_profile {
         // Full typed tree, before backend IR or any output-file creation.
         // This is a source-effect gate only, never WCET/AOT certification.
@@ -1333,6 +1400,15 @@ fn admit_ir_impl(
     }
     if !native_actor_mode && (!typed.imports.is_empty() || !typed.globals.is_empty()) {
         return Err("E_UNSUPPORTED_NATIVE_RUNTIME: standalone I/O and actor state require actor runtime".into());
+    }
+    // This compiler lowers starting values itself, for one shape of actor
+    // (src/actor_init.rs). Without this check, other actors would compile
+    // to a program that never runs on_start.
+    if typed.actors.iter().any(|a| a.start.is_some()) {
+        return Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start outside the integer startup profile".into());
+    }
+    if typed.imports.contains(&Import::ActorSendResult) {
+        return Err("E_UNSUPPORTED_NATIVE_ACTOR: a program that uses what send returns".into());
     }
     for import in &typed.imports {
         if !native_actor_mode || !matches!(import,
@@ -1376,7 +1452,7 @@ fn provider_index(typed: &atto_compiler::check::TProgram, symbol: &str, arity: u
 /// Checks a closed freestanding provider without emitting any IR.
 fn admit_provider_source(source: &str, symbol: &str, arity: usize)
     -> Result<atto_compiler::check::TProgram, String> {
-    match admit_ir_impl(source, LibraryProfile::FreestandingCore, None, false, true)? {
+    match admit_ir_impl(source, LibraryProfile::FreestandingCore, None, false, true, false)? {
         AdmittedIr::Typed(typed, _) => {
             provider_index(&typed, symbol, arity)?;
             Ok(typed)
@@ -1386,14 +1462,15 @@ fn admit_provider_source(source: &str, symbol: &str, arity: usize)
 }
 
 fn emit_provider_ir(typed: &atto_compiler::check::TProgram, symbol: &str, arity: usize) -> Result<String, String> {
-    emit_admitted_ir(typed, None, false, None, NativeEntry::Provider(symbol, arity), false)
+    emit_admitted_ir(typed, None, false, None, NativeEntry::Provider(symbol, arity), None)
 }
 
 fn emit_admitted_ir(
     typed: &atto_compiler::check::TProgram, startup: Option<&actor_init::Plan>, float_allowed: bool,
     mut partitions: Option<&mut Vec<String>>,
-    entry: NativeEntry<'_>, emit_debug_probes: bool,
+    entry: NativeEntry<'_>, debug_source: Option<debug_probes_v1::Source<'_>>,
 ) -> Result<String, String> {
+    let emit_debug_probes = debug_source.is_some();
     let native_actor_mode = !typed.actors.is_empty();
     let startup_fn = startup.map(|plan| typed.funcs.iter().position(|f| f.name == plan.start())
         .ok_or("E_INIT_PROFILE: missing startup")).transpose()?;
@@ -1414,6 +1491,10 @@ fn emit_admitted_ir(
              declare void @atto_actor_finish()\n\n"
         );
     }
+    // A partition or an exported provider has no process entry to start an
+    // agent from, so line sites exist only in whole programs.
+    let debug_image = (emit_debug_probes && partitions.is_none() && matches!(entry, NativeEntry::Process))
+        .then(|| std::cell::RefCell::new(debug_probes_v1::Image::default()));
     if emit_debug_probes {
         out.push_str(debug_probes_v1::llvm_ir_prelude());
     }
@@ -1456,6 +1537,7 @@ fn emit_admitted_ir(
         let allow_float = float_allowed && partitions.is_none() && !native_actor_mode && matches!(entry, NativeEntry::Process);
         let mut emitter = FunctionEmitter::new(typed, func, allow_float)?;
         emitter.emit_debug_probes = emit_debug_probes;
+        emitter.debug_image = debug_image.as_ref();
         emitter.initialized_actor = startup.is_some();
         if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
         let (body, direct_callees) = emitter.emit_with_callees(idx)?;
@@ -1503,6 +1585,10 @@ fn emit_admitted_ir(
             out.push('\n');
         }
         let _ = writeln!(out, "define void @atto_actor_init(i32 %kind) {{\nentry:");
+        // Actor code starts at the bottom of its thread's stack. After a fault the runtime
+        // jumped out of the last turn, and its frames are gone without having left the list.
+        let empty_frames = if debug_image.is_some() { debug_probes_v1::NO_FRAMES } else { "" };
+        out.push_str(empty_frames);
         let _ = writeln!(out, "  switch i32 %kind, label %init_invalid [");
         for ai in 0..typed.actors.len() {
             let _ = writeln!(out, "    i32 {ai}, label %init_{ai}");
@@ -1520,6 +1606,7 @@ fn emit_admitted_ir(
             out.push_str("  %dbg_actor_id = zext i32 %kind to i64\n");
             let _ = writeln!(out, "  {}", debug_probes_v1::actor_enter_call("%dbg_actor_id", "0"));
         }
+        out.push_str(empty_frames);
         out.push_str("  switch i32 %kind, label %recv_invalid [\n");
         for ai in 0..typed.actors.len() {
             let _ = writeln!(out, "    i32 {ai}, label %recv_{ai}");
@@ -1556,10 +1643,13 @@ fn emit_admitted_ir(
         }
         NativeEntry::Process => {
             let _ = writeln!(out,
-                "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
-                finish
+                "define i32 @main() {{\nentry:\n{}  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
+                if debug_image.is_some() { debug_probes_v1::START_CALL } else { "" }, finish
             );
         }
+    }
+    if let (Some(image), Some(source)) = (debug_image, debug_source) {
+        out.push_str(&image.into_inner().into_ir(source));
     }
     if let Some(parts) = partitions {
         let mut wrapper = core_prelude;
@@ -1799,10 +1889,13 @@ fn cli() -> Result<(), String> {
                     [option] if option == "--sanitize-address" => true,
                     _ => return Err("E_ARGS: unknown nominal LLVM emission option".into()),
                 };
-                let program = nominal_frontend::parse_file(std::path::Path::new(src))?;
-                let ir = if sanitize_address {
+                let (program, actors) = nominal_frontend::parse_file_with_actors(std::path::Path::new(src))?;
+                let mut ir = if sanitize_address {
                     nominal_native::emit_with_address_sanitizer(&program, true)?
                 } else { nominal_native::emit(&program)? };
+                if program.uses_durable_calls || !actors.is_empty() {
+                    event_sourced_native::add_to_program(&mut ir, &actors)?;
+                }
                 let (stage, mut file) = OutputStage::create(std::path::Path::new(src), std::path::Path::new(out))?;
                 file.write_all(ir.as_bytes()).map_err(|e| format!("E_OUTPUT: {e}"))?;
                 file.flush().map_err(|e| format!("E_OUTPUT: {e}"))?;
@@ -1813,20 +1906,36 @@ fn cli() -> Result<(), String> {
         }
     }
 
-    // The same program for atto-debugger: spawns and sends name their statement.
+    // What the code of each actor type is, for `atto deploy changed`.
     #[cfg(atto_nominal_graph)]
-    if args.first().is_some_and(|a| a == "--emit-debug-nominal-object-v1") {
-        let [_, src, unit, map, flag, out] = args.as_slice() else {
-            return Err("E_ARGS: --emit-debug-nominal-object-v1 source.atto UNIT new-map.json -o output.o".into());
+    if args.first().is_some_and(|a| a == "--print-actor-code-v1") {
+        let [_, src] = args.as_slice() else {
+            return Err("E_ARGS: --print-actor-code-v1 source.atto".into());
         };
-        if flag != "-o" {
-            return Err("E_ARGS: --emit-debug-nominal-object-v1 source.atto UNIT new-map.json -o output.o".into());
-        }
+        let program = nominal_frontend::parse_file(std::path::Path::new(src))?;
+        print!("{}", nominal_native::actor_code(&program)?);
+        print!("{}", nominal_frontend::actor_messages(&program));
+        return Ok(());
+    }
+
+    // The same program for atto-debugger (spawns and sends name their statement),
+    // atto-coverage and atto-profiler (counters).
+    #[cfg(atto_nominal_graph)]
+    if let Some((mode, compile)) = args.first().and_then(|a| match a.as_str() {
+        "--emit-debug-nominal-object-v1" => Some((a, nominal_native::actor_sites::compile as SiteCompiler)),
+        "--emit-coverage-nominal-object-v1" => Some((a, nominal_native::counted::coverage as SiteCompiler)),
+        "--emit-profile-nominal-object-v1" => Some((a, nominal_native::counted::calls as SiteCompiler)),
+        _ => None,
+    }) {
+        let (src, unit, map, out) = match args.as_slice() {
+            [_, src, unit, map, flag, out] if flag == "-o" => (src, unit, map, out),
+            _ => return Err(format!("E_ARGS: {mode} source.atto UNIT new-map.json -o output.o")),
+        };
         let path = std::path::Path::new(src);
         let source = nominal_frontend::read_single_file(path)?;
         let (stage, file) = OutputStage::create(path, std::path::Path::new(out))?;
         drop(file);
-        let text = nominal_native::actor_sites::compile(&source, unit, &stage.temp)?;
+        let text = compile(&source, unit, &stage.temp)?;
         // Never overwrite: a map belongs to exactly one object.
         std::fs::File::create_new(map)
             .and_then(|mut file| file.write_all(text.as_bytes()))
@@ -1867,13 +1976,14 @@ fn cli() -> Result<(), String> {
         [src, flag, out, options @ ..] if flag == "-o" =>
             (src, out, options),
         _ => return Err(
-            "usage: atto-llvm input.atto -o output [--emit-llvm] [--freestanding-core] [--effect-check=pure|deterministic|no-alloc] [--emit-debug-probes] [--select-arms-v1]".into()
+            "usage: atto-llvm input.atto -o output [--emit-llvm] [--freestanding-core] [--effect-check=pure|deterministic|no-alloc] [--emit-debug-probes] [--debug-agent=LIBRARY.a] [--select-arms-v1]".into()
         ),
     };
     let mut supervised = false;
     let mut select_arms = false;
     let mut emit_only = false;
     let mut emit_debug_probes = false;
+    let mut debug_agent = None;
     let mut profile = LibraryProfile::Hosted;
     let mut effect_profile = None;
     for option in options {
@@ -1884,6 +1994,8 @@ fn cli() -> Result<(), String> {
             "--emit-debug-probes" if !emit_debug_probes => emit_debug_probes = true,
             "--freestanding-core" if profile == LibraryProfile::Hosted =>
                 profile = LibraryProfile::FreestandingCore,
+            x if x.starts_with("--debug-agent=") && debug_agent.is_none() =>
+                debug_agent = Some(std::path::PathBuf::from(&x["--debug-agent=".len()..])),
             x if x.starts_with("--effect-check=") && effect_profile.is_none() => {
                 effect_profile = Some(effect_check::Profile::from_flag(
                     &x["--effect-check=".len()..]
@@ -1895,11 +2007,23 @@ fn cli() -> Result<(), String> {
     if profile == LibraryProfile::FreestandingCore && !emit_only {
         return Err("E_ARGS: --freestanding-core requires --emit-llvm".into());
     }
+    if let Some(agent) = &debug_agent {
+        if !emit_debug_probes || emit_only {
+            return Err("E_ARGS: --debug-agent needs --emit-debug-probes and an executable output".into());
+        }
+        if !agent.is_file() {
+            return Err(format!("E_DEBUG_AGENT: no library at {}", agent.display()));
+        }
+    }
     if !src.ends_with(".atto") {
         return Err("E_SOURCE: input must have the .atto extension".into());
     }
     if supervised && select_arms {
         return Err("E_ARGS: --select-arms-v1 cannot be combined with supervised actors".into());
+    }
+    if emit_debug_probes && select_arms {
+        // That pass rewrites the program, so lines and source hash would not be the user's.
+        return Err("E_ARGS: --emit-debug-probes cannot be combined with --select-arms-v1".into());
     }
     let ir = if supervised {
         if profile != LibraryProfile::Hosted || effect_profile.is_some() {
@@ -1920,7 +2044,7 @@ fn cli() -> Result<(), String> {
         if emit_debug_probes {
             // Probe safepoints instrument ordinary functions; the specialized
             // regex lane has none, so probed builds use the general emitter.
-            compile_ir_with_debug_probes(&content, profile, effect_profile, true)?
+            compile_ir_impl_with_probes(&content, profile, effect_profile, None, None, Some(src))?
         } else {
             compile_hosted_ir(&content, profile, effect_profile, !emit_only)?
         }
@@ -1965,7 +2089,13 @@ fn cli() -> Result<(), String> {
         if !probes.is_file() {
             return Err("E_DEBUG_PROBES_RUNTIME: native C debug probe runtime missing".into());
         }
-        compiler.args(["-x", "c"]).arg(probes);
+        if let Some(agent) = &debug_agent {
+            // The agent defines the line-site entry points itself.
+            compiler.args(["-DATTO_DBG_EXTERNAL_AGENT", "-x", "c"]).arg(probes)
+                .args(["-x", "none"]).arg(agent).args(["-ldl", "-lm"]);
+        } else {
+            compiler.args(["-x", "c"]).arg(probes);
+        }
         if !native_actor_mode {
             compiler.arg("-pthread");
         }
@@ -2003,12 +2133,58 @@ fn main() {
     if args.first().is_some_and(|a| a == "--diagnostic-format=jsonl") {
         std::process::exit(portable_diagnostics_v1::run(&args));
     }
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--check") && args.get(2).is_some_and(|a| a == "--index") {
+        std::process::exit(write_index(&args));
+    }
     if args.first().is_some_and(|a| a == "--check" || a == "--permission-check=runtime") {
         std::process::exit(launcher_check::run(&args));
     }
     if let Err(e) = cli() {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+/// Writes an object whose statements have a name, and returns its map.
+#[cfg(atto_nominal_graph)]
+type SiteCompiler = fn(&str, &str, &std::path::Path) -> Result<String, String>;
+
+/// How atto-index asks every compiler for facts (its docs/FACTS_V1.md). Gives 1
+/// for a program that is refused, whose file says why, and 2 without a file.
+#[cfg(atto_nominal_graph)]
+fn write_index(args: &[String]) -> i32 {
+    let (path, out, unit, revision) = match args {
+        [_, path, _, out, flag, unit] if flag == "--index-unit" => (path, out, unit, None),
+        [_, path, _, out, flag, unit, commit, sha]
+            if flag == "--index-unit"
+                && commit == "--compiler-git-sha"
+                && sha.len() == 40
+                && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            (path, out, unit, Some(sha.as_str()))
+        }
+        _ => {
+            eprintln!("E_ARGS: --check SOURCE.atto --index NEW_FILE --index-unit UNIT [--compiler-git-sha SHA]");
+            return 2;
+        }
+    };
+    let written = nominal_frontend::index_file(std::path::Path::new(path), unit, revision).and_then(|(facts, why)| {
+        std::fs::File::create_new(out)
+            .and_then(|mut file| file.write_all(facts.as_bytes()))
+            .map_err(|e| format!("E_OUTPUT: {e}"))?;
+        Ok(why)
+    });
+    match written {
+        Ok(None) => 0,
+        Ok(Some(why)) => {
+            eprintln!("{why}");
+            1
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            2
+        }
     }
 }
 
@@ -2048,6 +2224,39 @@ mod tests {
         for turn in ["val c = spawn Child();", "val c = spawn Child(); c.send(1);"] {
             let error = compile_ir(&program(turn)).unwrap_err();
             assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor that"), "{error}");
+        }
+    }
+
+    #[test]
+    fn on_start_outside_the_startup_profile_is_refused_not_skipped() {
+        let program = |init: &str, take: &str, with: &str| format!("define actor First as
+              receive(ActorMail<int> mail): void {{ return; }}
+            end
+            define actor Worker as
+              {init}
+              state {{ let int count; }}
+              on_start(): void {{ {take} self.handle_state(critical-write |s| -> {{ s.count = 7; }}); return; }}
+              receive(ActorMail<int> mail): void {{ stdio.println(self.handle_state(critical-read |s| -> s.count)); return; }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(){with}; w.send(1); return 0; }}");
+        for source in [program("", "", ""),
+            program("init { int seed; }", "const data = self.take_init();", " with { init { seed = 1; } }")] {
+            let error = compile_ir(&source).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_uses_what_send_returns_is_refused() {
+        let program = |body: &str| format!("define actor Worker as
+              receive(ActorMail<int> mail): void {{ return; }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(); {body} return 0; }}");
+        compile_ir(&program("w.send(1);")).unwrap();
+        for body in ["if w.send(1).is_err() then return 1; fi",
+            "match w.send(1) over on Ok(a) -> { return a.sequence; } on Err(e) -> { return e.code; } end"] {
+            let error = compile_ir(&program(body)).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: a program that uses what send returns"), "{error}");
         }
     }
 
@@ -2321,7 +2530,7 @@ mod incoming_scalar_ssa_tests {
 
     #[test]
     fn conditional_write_retains_slot_and_caller_value() {
-        let source = "fnc bump(int mut n): int { if n > 0 then n = n + 2; fi return n; } pub fnc main(): int { val int n = 20; return bump(n) + n; }";
+        let source = "fnc bump(int mut n): int { if n > 0 then set n <- n + 2; fi return n; } pub fnc main(): int { val int n = 20; return bump(n) + n; }";
         let ir = compile_ir(source).expect("legacy writable copied scalar");
         assert!(ir.contains("%local0 = alloca i64"), "{ir}");
         assert!(ir.contains("store i64 %arg0, ptr %local0"), "{ir}");
@@ -2330,7 +2539,7 @@ mod incoming_scalar_ssa_tests {
 
     #[test]
     fn fixed_parameter_assignment_still_rejected() {
-        let source = "fnc bump(int n): int { n = n + 2; return n; } pub fnc main(): int { return bump(40); }";
+        let source = "fnc bump(int n): int { set n <- n + 2; return n; } pub fnc main(): int { return bump(40); }";
         assert!(compile_ir(source).is_err());
     }
 }
@@ -2597,7 +2806,7 @@ mod native_mixed_scalar_ssa_tests {
     #[test]
     fn readonly_mixed_parameters_deny_rebinding_and_unproved_shapes() {
         for bad in [
-            MIXED.replace("val int left", "let int left").replace("val int right", "left = 1; val int right"),
+            MIXED.replace("val int left", "let int left").replace("val int right", "set left <- 1; val int right"),
             MIXED.replace("val int result = sum(p, n, p);", "let q = p; val int result = sum(q, n, p);"),
             MIXED.replace("sum(p, n, p)", "sum(p, n, new Parcel())"),
             MIXED.replace("Parcel a, int n", "Parcel a, int mut n"),
@@ -2689,6 +2898,172 @@ mod debug_probes_v1_tests {
             .expect("probed actor compile");
         assert!(probed_ir.contains("define void @atto_actor_receive"));
         assert!(probed_ir.contains("call void @__atto_dbg_on_actor_enter(i64 %dbg_actor_id, i64 0)"), "{probed_ir}");
+    }
+
+    /// The site table of a probed compile, as `line kind symbol fields`.
+    /// A function entry is reported on the line of its first statement.
+    fn sites(source: &str) -> Vec<String> {
+        let ir = compile_ir_with_debug_probes(source, LibraryProfile::Hosted, None, true).expect("probed compile");
+        let text = ir.split("@__atto_dbg_manifest = ").nth(1).unwrap().split("c\"").nth(1).unwrap().split("\"\n").next().unwrap()
+            .replace("\\22", "\"").replace("\\5C", "\\");
+        let field = |site: &str, name: &str| site.split(&format!("\"{name}\":")).nth(1).unwrap().split([',', '}']).next().unwrap().trim_matches('"').to_string();
+        let table: Vec<String> = text.split("{\"ordinal\":").skip(1).map(|site| {
+            let fields: Vec<String> = site.split("{\"name\":\"").skip(1).map(|f| {
+                let (name, rest) = f.split_once('"').unwrap();
+                format!("{name}:{}", rest.split('"').nth(3).unwrap())
+            }).collect();
+            format!("{} {} {} {}", field(site, "line"), field(site, "kind"), field(site, "symbol"), fields.join(",")).trim_end().to_string()
+        }).collect();
+        assert!(ir.contains(&format!("@__atto_dbg_armed = internal global [{} x i8] zeroinitializer", table.len())), "one byte for each site");
+        for site in 0..table.len() {
+            assert!(ir.contains(&format!("@__atto_dbg_fire_v1(i32 {site}, ")), "site {site} has a guard");
+        }
+        table
+    }
+
+    #[test]
+    fn every_statement_is_a_site_with_the_scalars_in_scope() {
+        let source = "\
+fnc fee(int subtotal, bool member): int {
+    let cost = 500;
+    if member then
+        set cost <- 250;
+    fi
+    return cost;
+}
+pub fnc main(): int {
+    let total = 0;
+    for (let i = 0; i < 3; set i <- i + 1) {
+        set total <- total + fee(i, true);
+    }
+    return total;
+}";
+        let found = sites(source);
+        for expected in ["2 fn_entry fee subtotal:int,member:bool", "2 statement fee subtotal:int,member:bool",
+            "3 statement fee subtotal:int,member:bool,cost:int", "4 statement fee subtotal:int,member:bool,cost:int",
+            "6 statement fee subtotal:int,member:bool,cost:int", "9 fn_entry main", "9 statement main",
+            "11 statement main total:int,i:int", "13 statement main total:int"] {
+            assert!(found.iter().any(|s| s == expected), "missing `{expected}` in {found:#?}");
+        }
+        assert!(!found.iter().any(|s| s.starts_with("5 ") || s.starts_with("7 ")), "closing lines are not statements: {found:#?}");
+    }
+
+    #[test]
+    fn an_inner_name_hides_the_outer_one() {
+        let source = "\
+pub fnc main(): int {
+    val int n = 1;
+    if n == 1 then
+        val bool n = true;
+        if n then return 7; fi
+    fi
+    return n;
+}";
+        let found = sites(source);
+        assert!(found.iter().any(|s| s == "5 statement main n:bool"), "{found:#?}");
+        assert!(found.iter().any(|s| s == "7 statement main n:int"), "{found:#?}");
+    }
+
+    #[test]
+    fn names_without_a_readable_value_still_hide_outer_ones() {
+        let source = "\
+fnc f(int n): int {
+    val float n = 1.5;
+    return 7;
+}
+pub fnc main(): int { return f(1); }";
+        let found = sites(source);
+        assert!(found.iter().any(|s| s == "2 statement f n:int"), "{found:#?}");
+        assert!(found.iter().any(|s| s == "3 statement f"), "the float hides the parameter: {found:#?}");
+    }
+
+    #[test]
+    fn a_sync_task_with_statements_compiles() {
+        let source = "\
+pub fnc main(): int {
+    let int n = 0;
+    val int r = sync task<int> {
+        set n <- 2;
+        return 40;
+    };
+    return n + r;
+}";
+        let found = sites(source);
+        assert!(found.iter().any(|s| s == "4 statement main n:int"), "{found:#?}");
+        assert!(found.iter().any(|s| s == "7 statement main n:int,r:int"), "{found:#?}");
+    }
+
+    #[test]
+    fn a_leading_block_is_the_line_of_entry() {
+        let source = "\
+pub fnc main(): int {
+    block {
+        val int once = 1;
+    }
+    return 0;
+}";
+        let found = sites(source);
+        assert!(found.iter().any(|s| s == "3 fn_entry main"), "{found:#?}");
+    }
+
+    #[test]
+    fn rewritten_actor_source_keeps_its_lines() {
+        let source = include_str!("../compiler/actor-init/native.atto");
+        let found = sites(source);
+        assert!(found.iter().any(|s| s == "6 statement attoInternalInitStart"), "the statement of on_start: {found:#?}");
+        assert!(found.iter().any(|s| s == "18 statement main step:int"), "the spawn: {found:#?}");
+        assert!(!found.iter().any(|s| s.starts_with("1 ") || s.contains('$') || s.contains("slot")), "{found:#?}");
+        let helpers = found.iter().filter(|s| s.contains("InitSite")).count();
+        assert_eq!(helpers, found.iter().filter(|s| s.starts_with("0 fn_entry attoInternalInitSite")).count(), "{found:#?}");
+    }
+
+    #[test]
+    fn a_program_without_hooks_is_refused() {
+        let source = include_str!("../tests/fixtures/reactive-branch.atto");
+        compile_ir(source).expect("plain compile");
+        let error = compile_ir_with_debug_probes(source, LibraryProfile::Hosted, None, true).unwrap_err();
+        assert!(error.contains("E_DEBUG_PROBES_PROFILE"), "{error}");
+    }
+
+    #[test]
+    fn every_turn_starts_with_an_empty_frame_list() {
+        let source = include_str!("../compiler/actor-init/native.atto");
+        let ir = compile_ir_with_debug_probes(source, LibraryProfile::Hosted, None, true).unwrap();
+        for entry in ["@atto_actor_init(", "@atto_actor_receive("] {
+            let body = ir.split(&format!("define void {entry}")).nth(1).unwrap().split("switch").next().unwrap();
+            assert!(body.contains("store ptr null, ptr @__atto_dbg_top"), "{entry}: {body}");
+        }
+    }
+
+    #[test]
+    fn an_actor_turn_has_its_own_entry_kind() {
+        let source = "\
+define actor Ping as
+    receive(ActorMail<int> message): void {
+        stdio.println(message.value);
+        return;
+    }
+end
+pub fnc main(): int {
+    val p = spawn Ping();
+    p.send(42);
+    return 0;
+}";
+        let found = sites(source);
+        assert!(found.iter().any(|s| s == "3 actor_receive Ping.receive message:int"), "{found:#?}");
+        assert!(found.iter().any(|s| s == "4 statement Ping.receive message:int"), "{found:#?}");
+    }
+
+    #[test]
+    fn a_probed_program_differs_only_in_probes() {
+        // Same functions, same calls and the same exits, with and without probes.
+        let source = "fnc half(int n): int { if n < 2 then return n; fi return half(n - 2); } pub fnc main(): int { return half(41); }";
+        let plain = compile_ir(source).unwrap();
+        let probed = compile_ir_with_debug_probes(source, LibraryProfile::Hosted, None, true).unwrap();
+        for text in ["define ", "call i64 @atto_func_", "ret i64"] {
+            assert_eq!(plain.matches(text).count(), probed.matches(text).count(), "{text}");
+        }
+        assert!(probed.contains("load atomic i8") && !plain.contains("load atomic i8"));
     }
 }
 

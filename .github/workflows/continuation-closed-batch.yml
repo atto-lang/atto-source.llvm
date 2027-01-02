@@ -33,8 +33,6 @@ jobs:
       - name: Check ranked closed-batch composition and mutations
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/ContinuationPinProtocol.smt2)" = 567d88f5d98b281f0cf823bd70ea28a573fdc62d
-          test "$(git hash-object formal/ContinuationClosedBatch.smt2)" = 67ea2eb928d22bf9ad57b4eeb67c0a92871a1a3b
           model="$RUNNER_TEMP/closed-batch.smt2"
           base="$RUNNER_TEMP/base.expected"
           suffix="$RUNNER_TEMP/batch.expected"

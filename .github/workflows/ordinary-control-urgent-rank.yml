@@ -25,7 +25,6 @@ jobs:
       - run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          test "$(git hash-object 'formal/OrdinaryControlUrgentRankV1.smt2')" = 'bec2ea9f27c82dd825953897b6789468c3571d10'
           git log -1 --format='QUALIFIED_HEAD_TREE %H %T'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3

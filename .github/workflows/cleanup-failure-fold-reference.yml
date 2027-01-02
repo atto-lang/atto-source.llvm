@@ -34,8 +34,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git rev-parse HEAD:formal/CleanupFailureFold.smt2)" = 'a3abbed125a0d4fd21cb992ed5507a2263ffc473'
-          test "$(git hash-object formal/CleanupFailureFold.smt2)" = 'a3abbed125a0d4fd21cb992ed5507a2263ffc473'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

@@ -28,7 +28,10 @@ message contents.
 | `send` | the sender | the message is in the mailbox |
 | `mailbox_pressure` | the sender | the mailbox was full and refused the message |
 | `receive` | the receiver | its turn with this message starts |
-| `panic_notice` | the actor | a turn or a hook failed |
+| `panic_notice` | the actor, or `main` | a turn or a hook failed, or `main` did |
+| `catch` | the actor, or `main` | it went on from a failure, in a `catch` or after `trap!` |
+| `suspend` | the actor, or `main` | a receive, a hook or `main` starts to wait |
+| `resume` | the actor, or `main` | it goes on |
 | `restart` | the actor | it continues as a new incarnation |
 | `stop` | the actor | it ended, by itself or after a failure |
 | `cancel` | the actor | it was ended from outside |
@@ -38,18 +41,25 @@ message contents.
 - `panic_notice` says why, and in which statement, if the guest was compiled for
   debugging (below). Otherwise it does not: the runtime cannot tell an uncaught
   `throw` or `raise` from `panic!` or a checked failure such as an overflow.
-- A receive that waits and continues has one `receive`. There are no events for
-  waiting, for the end of a turn, or for hooks that succeed.
+- Only a guest that was compiled for debugging says what it caught. A failure that
+  was caught and then thrown again is a `catch`, and later a `panic_notice` of the
+  statement that threw it again. A `catch` whose type does not match is none.
+- A receive that waits and continues has one `receive`. An `await` whose result is
+  there already does not wait, and neither does code that only writes output. A
+  wait that was given up has no `resume`, for example because its actor ended. One
+  that goes on only to run its cleanup has one.
+- There are no events for tasks that wait, for the end of a turn, or for hooks that
+  succeed.
 
 ## File
 
 Tab-separated lines:
 
 ```
-atto-actor-events-v3
+atto-actor-events-v5
 image  ID  SHA256  SITES
 actor  ID  NAME  KEPT  DROPPED
-event  SEQUENCE  ACTOR  INCARNATION  IMAGE  KIND  PEER  MAIL  SITE  REASON
+event  SEQUENCE  ACTOR  INCARNATION  IMAGE  KIND  PEER  MAIL  SITE  REASON  ORIGIN
 end  EVENTS
 ```
 
@@ -61,21 +71,24 @@ end  EVENTS
   that was waiting during an upgrade ends on its old code, so an older image can
   follow a newer one.
 - `PEER` is the spawned actor or the receiver. `MAIL` is the number of the
-  message in the receiver's mailbox. `-` means none.
+  message in the receiver's mailbox. For `suspend` and `resume` it is the message of
+  the receive that waits. An actor can have several, and a hook has none. `-` means none.
 - `SHA256` is the digest of the file with the code of an image: the program, as it
   was when it started, or an image that was loaded later. Images that were
   unloaded are listed too. `build-receipt.json`, next to the program, has the same
   digest as `binary_sha256`, with what the program was built from.
-- `SITE` is the statement that spawned, sent or failed, as a row of the compiler's list.
+- `SITE` is the statement that spawned, sent, failed, caught or waits, as a row of the compiler's list.
   `-` means that the guest did not say. `SITES` is the digest that names the list
   of an image, or `-`.
-- `REASON` is for `panic_notice`: `throw`, `raise`, `panic`, `overflow`,
+- `REASON` is for `panic_notice` and `catch`: `throw`, `raise`, `panic`, `overflow`,
   `division_by_zero`, `shift_count`, `out_of_bounds`, or `other` for every other
   failure, such as calls that are nested too deeply. `-` means that the guest did
-  not say, and then `SITE` is `-` too.
+  not say. Then the `SITE` of a `panic_notice` and the `ORIGIN` of a `catch` are `-`
+  too.
+- `ORIGIN` is for `catch`: the statement where the failure began, as `SITE`.
 - A file without the `end` line is not complete.
-- Version 2 had no `REASON`, and no `SITE` for a `panic_notice`. Version 1 had no
-  `image` lines and no `SITE`.
+- Version 4 had no `suspend` and `resume`. Version 3 had no `catch` and no `ORIGIN`. Version 2 had no `REASON`, and no
+  `SITE` for a `panic_notice`. Version 1 had no `image` lines and no `SITE`.
 
 ## Limits
 
@@ -83,7 +96,7 @@ Each actor has a buffer for its last 256 events, and so has actor 0. A full
 buffer forgets its oldest event. `DROPPED` counts these, and the numbers in
 `SEQUENCE` then have gaps. If no actor dropped any, the sequence has no gaps.
 
-Recording allocates nothing, takes no lock and cannot fail. The buffers take
+Recording allocates nothing and cannot fail. The buffers take
 about 12 KiB for each actor. They stay until the program ends, so this is for
 debugging and not for a server that spawns actors without end.
 
@@ -110,11 +123,33 @@ void atto_source_mail_fault_v1(const uint8_t *sites, uint64_t row, uint64_t reas
 The first call of a turn or a hook counts, so the event names the statement where
 the failure began, also in a function that the actor called. Callers on the way
 out may call it again. The numbers of the reasons are in
-`NativeSourceMailActorsV1.h`. A turn that comes through forgets what was said. So a
-guest that can catch a failure must not use this yet; the compilers refuse `try`
-and `trap!` in such a guest. Failures in `main` have no event.
+`NativeSourceMailActorsV1.h`. A turn that comes through forgets what was said.
 
-atto-source.cranelift and `atto-llvm` make both calls.
+Where the guest goes on from a failure, it calls
+
+```c
+void atto_source_mail_caught_v1(const uint8_t *sites, uint64_t row);
+```
+
+`row` is the statement with the `catch` or the `trap!`. This records the `catch`
+event, and the turn forgets the failure, so a later one is named on its own. A
+guest without this call must not name failures that it can catch.
+
+Right before the guest returns to the runtime to wait, it calls
+
+```c
+void atto_source_mail_wait_v1(const uint8_t *sites, uint64_t row);
+```
+
+The `suspend` and its `resume` both have this statement. Without the call both are
+recorded with `-`.
+
+A failure in `main` is an event of actor 0, which comes before the `cancel` of the
+actors that it ends. A program that was stopped by a signal has no such event.
+
+atto-source.cranelift and `atto-llvm` make the first two calls. They refuse `catch`
+and `trap!` in such a guest until they make the third one. Waits have no statement
+until they make the fourth one.
 
 atto-source.cranelift compiles such guests with `emit-debug-nominal-object-v1`,
 which also writes the list, and `atto-llvm` with `--emit-debug-nominal-object-v1`:

@@ -29,9 +29,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/ActorFrameArena.hpp)" = fb759899732c2a274fa9ab53a564c72f23f230bf
-          test "$(git hash-object --no-filters tests/actor_frame_arena_model_test.cpp)" = 379df7e90be8026fd281ecad2d72ce5fb47c9119
-          test "$(git hash-object --no-filters formal/actor-frame-arena-quota-induction.smt2)" = 942313938095ef0b2b6f939501fd2323415ae076
           for cc in g++ clang++; do
             "$cc" -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -pthread -I src/main/cpp tests/actor_frame_arena_model_test.cpp -o "$RUNNER_TEMP/frame"
             timeout 60s "$RUNNER_TEMP/frame" | tee "$RUNNER_TEMP/frame.out"

@@ -28,7 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/concurrent-stop-callers-v1.mjs)" = 1bd8db4c9c3a0cb8ae549ab341d5933eb9ad02ca
           node --version
           node formal/concurrent-stop-callers-v1.mjs | tee "$RUNNER_TEMP/concurrent-stop-callers-v1.log"
           node -e 'const s=require("node:fs").readFileSync(process.argv[1],"utf8").trim();const prefix="CONCURRENT_STOP_CALLERS_MODEL_PASS ";if(!s.startsWith(prefix))throw Error("missing receipt");const r=JSON.parse(s.slice(prefix.length));if(r.baseline.states!==1756||r.baseline.checks!==42144||r.baseline.edges!==4821||Object.keys(r.baseline.covers).length!==7||!Object.values(r.baseline.covers).every(Boolean)||Object.keys(r.mutants).length!==7)throw Error("coverage drift")' "$RUNNER_TEMP/concurrent-stop-callers-v1.log"

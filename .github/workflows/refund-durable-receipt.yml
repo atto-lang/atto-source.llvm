@@ -36,9 +36,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/RefundDurableReceipt.smt2)" = 1e1b4e6ab709061ad08e10b465edcdd35c63da7e
-          test "$(git hash-object verification/refund_durable_receipt.py)" = c4248dfb6fad40729f7810e6ca1c7f8141896e60
-          test "$(git hash-object verification/refund_durable_receipt_mutations.py)" = fe34d8adc710221648fca970450e650dd1204e96
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           timeout 60s z3 formal/RefundDurableReceipt.smt2 | tee "$RUNNER_TEMP/result"

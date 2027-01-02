@@ -24,7 +24,7 @@ fnc copy_prefix(borrow Buffer input, borrow mut Buffer output, int count): int {
             if (count > output.values.size) {
                 return 99;
             } else {
-                for (let int i = 0; i < count; i = i + 1) {
+                for (let int i = 0; i < count; set i <- i + 1) {
                     output.values.set(i, input.values.get(i));
                 }
                 return count;

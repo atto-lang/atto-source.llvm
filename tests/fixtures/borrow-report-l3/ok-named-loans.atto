@@ -6,12 +6,12 @@ pub fnc main(): int {
   let mut C c = new C();
   let int k = 0;
   val v = borrow! c;
-  if v.x == 1 { k = v.y; } else { c.x = 3; }
-  for (let int i = 0; i < 3; i = i + 1) {
+  if v.x == 1 { set k <- v.y; } else { c.x = 3; }
+  for (let int i = 0; i < 3; set i <- i + 1) {
     val w = borrow! mut c;
     if w.x > 2 { break; }
     w.x = w.x + 1;
-    k = k + c.x;
+    set k <- k + c.x;
   }
   let mut C d = take! c;
   return k + d.x;

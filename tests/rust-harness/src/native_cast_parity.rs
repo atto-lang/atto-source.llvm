@@ -68,7 +68,7 @@ pub fn run_cases(compiler: &Path, clang: &Path, fixture_root: &Path) -> Result<(
     }
 
     let negative_fixtures = [
-        ("52-type-first-reassign.ores", "1211ca68540a2d0d5a00c8e0251bd53df48553dd", None),
+        ("52-type-first-reassign.ores", "44943a309899024c1c41c6c6044b786d1f350b8e", None),
         ("53-type-first-type-mismatch.ores", "083ee4f3d6557f0d33d232d099a98e483a064eab", Some("requires int, got bool")),
         ("54-type-first-self-reference.ores", "7ab647ca316e1f4586495c02d63d9ebcd780206d", None),
         ("55-type-first-missing-initializer.ores", "47306c46bd9d1914cc46467d23c8b5b89060f1d1", None),

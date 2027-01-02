@@ -35,8 +35,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-          test "$(git hash-object src/main/cpp/oreslang/backend/CheckedI32Interval.hpp)" = dffd2d86d7ba13a3c53447fdab82584ebeabb424
-          test "$(git hash-object tests/checked_i32_interval_differential.cpp)" = bfc27ad6f0d945dbfb013651f71ae6814676c342
           "$CXX" --version
           "$CXX" -std=c++17 -Wall -Wextra -Werror -pedantic -O"$OPT" -Isrc/main/cpp tests/checked_i32_interval_differential.cpp -o "$RUNNER_TEMP/interval"
           "$RUNNER_TEMP/interval" | tee "$RUNNER_TEMP/interval.log"

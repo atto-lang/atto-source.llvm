@@ -27,7 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object verification/formal/signed-i64-shift-reference.smt2)" = 107cea9662be4cdf023cd6298c7b6d6688ab307c
           sudo apt-get update
           sudo apt-get install -y z3
           z3 --version

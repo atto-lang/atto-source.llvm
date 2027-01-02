@@ -454,7 +454,73 @@ static void guest_stops(void) {
     require(guest_signal(1, 0) == SIGABRT);
 }
 
+/* The limit is inside the stack of the thread that asks, and stays the same. */
+static void* stack_limit_of_thread(void* bytes) {
+    const uint64_t limit = atto_native_stack_limit_v1();
+    const uint64_t here = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+    require(atto_native_stack_limit_v1() == limit);
+#if defined(__APPLE__) || defined(__linux__)
+    require(limit != 0);
+#endif
+    if (limit == 0) return NULL;
+    require(limit < here && here - limit < (uint64_t)*(size_t*)bytes);
+    /* At most a quarter of it is kept back. */
+    require(here - limit > (uint64_t)*(size_t*)bytes / 2);
+    return NULL;
+}
+static void stack_limit_profile(void) {
+    size_t sizes[] = {256 * 1024, 1024 * 1024};
+    for (int i = 0; i < 2; ++i) {
+        pthread_attr_t attributes;
+        pthread_t thread;
+        require(pthread_attr_init(&attributes) == 0);
+        require(pthread_attr_setstacksize(&attributes, sizes[i]) == 0);
+        require(pthread_create(&thread, &attributes, stack_limit_of_thread, &sizes[i]) == 0);
+        require(pthread_join(thread, NULL) == 0);
+        require(pthread_attr_destroy(&attributes) == 0);
+    }
+    const uint64_t limit = atto_native_stack_limit_v1();
+    require(limit < (uint64_t)(uintptr_t)__builtin_frame_address(0));
+}
+/* ores_record_read checks and reads in one call. Each refusal says so in its
+ * status, and the region stays failed. */
+static void one_call_profile(void) {
+    const int64_t values[] = {13, 29};
+    OresRecordField read;
+    require(ores_record_region_begin() == 0);
+    const int64_t record = ores_record_new(1, 2, values);
+    for (int64_t field = 0; field < 2; ++field) {
+        read = ores_record_read(record, 1, -1, field);
+        require(read.status == 0 && read.value == values[field]);
+        read = ores_record_read(record, 1, 2, field);
+        require(read.status == 0 && read.value == values[field]);
+    }
+    require(ores_record_region_end() == 0);
+    /* handle (0 means the live record), schema, number of fields, field */
+    const int64_t refused[][4] = {{0, 2, -1, 0}, {0, 0, -1, 0}, {0, 1, 1, 0}, {0, 1, 3, 0}, {0, 1, 17, 0},
+        {0, 1, -1, 2}, {0, 1, -1, -1}, {0, 1, 2, 2}, {record, 1, -1, 0}, {record, 1, 2, 0}, {-1, 1, -1, 0}};
+    for (size_t i = 0; i < sizeof refused / sizeof *refused; ++i) {
+        require(ores_record_region_begin() == 0);
+        const int64_t live = ores_record_new(1, 2, values);
+        read = ores_record_read(refused[i][0] ? refused[i][0] : live, refused[i][1], refused[i][2], refused[i][3]);
+        require(read.status != 0 && read.value == 0);
+        require(ores_record_read(live, 1, -1, 0).status != 0);
+        require(ores_record_region_end() == 1);
+    }
+    /* A request reads the objects that outlive it through the full path. */
+    OresRecordRegionRootHolder* holder = NULL;
+    require(ores_record_region_root_create(&holder) == 1 && ores_record_region_root_attach(holder) == 1);
+    const int64_t persistent = ores_record_new(1, 2, values);
+    require(ores_record_region_scratch_begin() == 1);
+    read = ores_record_read(persistent, 1, 2, 1);
+    require(read.status == 0 && read.value == 29);
+    require(ores_record_region_scratch_end() == 1);
+    require(ores_record_region_root_detach(holder) == 1 && ores_record_region_root_drop(holder) == 1);
+}
+
 int main(void) {
+    stack_limit_profile();
+    one_call_profile();
     const int64_t values[] = {13, 29};
     require(ores_record_region_begin() == 0);
     int64_t mutable = ores_record_new_mutable(1, 2, values, 1);

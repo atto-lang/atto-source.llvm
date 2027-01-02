@@ -13,7 +13,7 @@ const RUNTIME: [&str; 4] = [
     "NativeStringRegion",
     "NativeStringArrayCodec",
 ];
-const FAILED: i32 = 3;
+pub const FAILED: i32 = 3;
 const HOST: &str = "#include <stdint.h>
 #include <stdio.h>
 extern int32_t oreslang_nominal_entry_v1(int64_t *);
@@ -154,6 +154,15 @@ pub fn run_package(source: &str, others: &[(&str, &str)]) -> Option<i64> {
 #[allow(dead_code)]
 pub fn run_object(ir: Vec<u8>) -> Option<i64> {
     print_ir(&ir).map(|text| text.trim().parse().unwrap())
+}
+
+/// Links objects that were compiled before with the runtime and the host.
+#[allow(dead_code)]
+pub fn link(objects: &[PathBuf], program: &Path) {
+    let mut arguments = vec!["-pthread"];
+    arguments.extend(objects.iter().chain(runtime()).map(|object| text(object)));
+    arguments.extend(["-o", text(program)]);
+    clang(&arguments);
 }
 
 /// Everything the program prints, ending with the value of `main`.

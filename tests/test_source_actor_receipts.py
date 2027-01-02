@@ -41,7 +41,8 @@ class ActorReceiptParserTest(unittest.TestCase):
     def setUp(self):
         self.good = (
             "SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 "
-            "released=1 ready=1 accepted=4 processed=4 abandoned=0 last=52"
+            "released=1 ready=1 accepted=4 processed=4 abandoned=0 last=52 "
+            "successful=4 failed=0 failure_code=0"
         )
 
     def test_exact_native_receipt(self):
@@ -54,6 +55,9 @@ class ActorReceiptParserTest(unittest.TestCase):
                 "processed": 4,
                 "abandoned": 0,
                 "last": 52,
+                "successful": 4,
+                "failed": 0,
+                "failure_code": 0,
             },
             parse(self.good),
         )
@@ -70,7 +74,17 @@ class ActorReceiptParserTest(unittest.TestCase):
 
     def test_delivery_count_prefix_does_not_pass(self):
         self.assertNotEqual(
-            4, parse(self.good.replace("processed=4", "processed=40"))["processed"])
+            4, parse(self.good.replace("processed=4", "processed=40").replace(
+                "successful=4", "successful=40"))["processed"])
+
+    def test_outcome_counts_must_match(self):
+        for old, new in (
+            ("successful=4", "successful=3"),
+            ("failed=0", "failed=1"),
+            ("failure_code=0", "failure_code=7"),
+        ):
+            with self.subTest(new=new), self.assertRaises(AssertionError):
+                parse(self.good.replace(old, new))
 
     def test_release_flag_prefix_is_denied(self):
         with self.assertRaises(AssertionError):

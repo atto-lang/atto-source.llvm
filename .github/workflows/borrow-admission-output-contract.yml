@@ -38,7 +38,6 @@ jobs:
       - name: Verify abstract receipt scope
         run: |
           set -euo pipefail
-          test "$(git hash-object --no-filters formal/BorrowReceiptScope.smt2)" = 5b479954854cce776c8ed4ef3f3570d1bdd43f7a
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

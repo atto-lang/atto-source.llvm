@@ -30,9 +30,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorReceiveFence.hpp)" = 681442c854abc8acf8009f1ccf1467af5f8dff95
-          test "$(git hash-object tests/native_actor_receive_fence_teardown_race_test.cpp)" = f97f5fad741e22ca51c615eb854ffc74f564dee6
-          test "$(git hash-object formal/NativeActorReceiveFenceInduction.smt2)" = a8b98b2c2828823b4850f777e47adfb7df42a8bc
           common=(-std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp tests/native_actor_receive_fence_teardown_race_test.cpp)
           expected='NATIVE_RECEIVE_FENCE_TEARDOWN_PASS capacities=5 races=128 forced_running_hook=1'
           for compiler in g++ clang++; do

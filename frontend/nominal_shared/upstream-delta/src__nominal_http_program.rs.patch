@@ -10,19 +10,20 @@
 -    ActorSignature, CliOp, HttpOp, NioOp, SELECT_RESULT_SCHEMA, TrapLayers,
 +    ActorSignature, CliOp, HttpOp, NioOp, TrapLayers, SELECT_RESULT_SCHEMA,
  };
-@@ -19,2 +20,4 @@
- const MAX_RESUME_POINTS: usize = 256;
+@@ -21,2 +22,4 @@
+ const MAX_SELECTS: i32 = 256;
 +/// No handle has this value, so a run that used one would fail at once.
 +const UNSET_LOCAL: i64 = 0x7eee_dead_0000_0000;
  
-@@ -24,2 +27,4 @@
+@@ -26,2 +29,4 @@
      cancels: Vec<(Block, Block)>,
 +    /// What the check of the finished function needs to know about each point.
 +    sites: Vec<Site>,
- }
-@@ -30,2 +35,15 @@
+     selects: i32,
+@@ -33,3 +38,16 @@
              cancels: Vec::new(),
 +            sites: Vec::new(),
+             selects: 0,
 +        }
 +    }
 +    /// Notes the request that may suspend at `resume`, and the status that the
@@ -36,7 +37,7 @@
 +                tested,
 +            });
          }
-@@ -49,3 +67,20 @@
+@@ -60,3 +78,20 @@
          fail: Block,
 -    ) {
 +    ) -> Result<Machine, String> {
@@ -58,38 +59,36 @@
 +            slot_calls: None,
 +        };
          builder.switch_to_block(dispatch);
-@@ -87,2 +122,3 @@
+@@ -98,2 +133,3 @@
          builder.ins().jump(fail, &[]);
 +        Ok(machine)
      }
-@@ -105,2 +141,19 @@
+@@ -116,2 +152,17 @@
  impl RootLayout {
 +    /// Completes what the check needs to know about a frame of this layout.
 +    /// `prepared`: a callback started the array context before the first entry.
 +    fn checked(&self, mut machine: Machine, storage: Value, prepared: bool) -> Machine {
 +        machine.storage = Some(storage);
 +        // The runtime hands out zeroed storage. Only these words rely on it.
-+        machine.given = vec![
-+            i64::from(self.scratch)..i64::from(self.initialized) + 8,
-+            i64::from(self.select_cursors)
-+                ..i64::from(self.select_cursors) + MAX_RESUME_POINTS as i64 * 8,
-+        ];
++        let cursors_end = self.array_offset.map_or(self.bytes, i64::from);
++        machine.given.push(i64::from(self.scratch)..cursors_end);
 +        if let (true, Some(arrays)) = (prepared, self.array_offset) {
-+            let started = ARRAY_CONTEXT_START.map(|at| i64::from(arrays) + i64::from(at));
++            let started = ARRAY_CONTEXT_START.into_iter().chain([ARRAY_LIMIT]);
++            let started = started.map(|at| i64::from(arrays) + i64::from(at));
 +            machine.given.extend(started.map(|at| at..at + 8));
 +        }
 +        machine.suspended = Some(ROOT_SUSPENDED);
 +        machine
 +    }
      fn for_function(
-@@ -326,5 +379,3 @@
+@@ -344,5 +395,3 @@
          zero_guard(self.lower.builder, scratch, self.lower.fail);
 -        let begin = if self.task_result.is_some()
 -            && let Some(v2) = &self.lower.imports.v2
 -        {
 +        let begin = if let (true, Some(v2)) = (self.task_result.is_some(), &self.lower.imports.v2) {
              v2.task_begin
-@@ -379,7 +430,8 @@
+@@ -397,7 +446,8 @@
      fn retire_lane_arrays(&mut self) {
 -        if self.lane_callback
 -            && let (Some(context), Some(arrays)) =
@@ -102,86 +101,83 @@
 +                end_array_scratch(self.lower.builder, arrays, context);
 +            }
          }
-@@ -427,5 +479,3 @@
+@@ -451,5 +501,3 @@
          }
 -        let end = if self.task_result.is_some()
 -            && let Some(v2) = &self.lower.imports.v2
 -        {
 +        let end = if let (true, Some(v2)) = (self.task_result.is_some(), &self.lower.imports.v2) {
              v2.task_end
-@@ -456,4 +506,5 @@
+@@ -480,4 +528,5 @@
      fn await_stage(&mut self, status: Value, resume: Block) {
 -        let status = self.lower.await_commit(status);
--        self.output_stage(status, resume);
+-        self.wait_stage(status, resume, true);
 +        let tested = self.lower.await_commit(status);
 +        self.resumes.requested(resume, status, Some(tested));
-+        self.suspend_stage(tested, resume);
++        self.wait_stage(tested, resume, true);
      }
-@@ -461,2 +512,6 @@
+@@ -485,2 +534,3 @@
      fn output_stage(&mut self, status: Value, resume: Block) {
 +        self.resumes.requested(resume, status, Some(status));
-+        self.suspend_stage(status, resume);
-+    }
-+    fn suspend_stage(&mut self, status: Value, resume: Block) {
-         let ready = self
-@@ -1514,4 +1569,4 @@
+         self.wait_stage(status, resume, false);
+@@ -1640,4 +1690,4 @@
          }
 -        if let Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args) = pending.as_ref()
 -            && let Some(probe) = self.lower.imports.channel_probe
 +        if let (Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args), Some(probe)) =
 +            (pending.as_ref(), self.lower.imports.channel_probe)
          {
-@@ -2371,3 +2426,3 @@
+@@ -2514,3 +2564,3 @@
  fn refs_for_helpers(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -2380,3 +2435,3 @@
+@@ -2523,3 +2573,3 @@
  fn refs_for_text(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -2434,3 +2489,3 @@
+@@ -2577,3 +2627,3 @@
  fn emit_root(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2583,3 +2638,4 @@
+@@ -2728,3 +2778,4 @@
      let resumes = root.resumes;
 -    resumes.dispatch(&mut builder, dispatch, start, pc, cancelled, fail);
 +    let machine = resumes.dispatch(&mut builder, dispatch, start, pc, cancelled, fail)?;
 +    let machine = layout.checked(machine, storage, false);
      builder.switch_to_block(fail);
-@@ -2589,2 +2645,3 @@
+@@ -2734,2 +2785,3 @@
      builder.finalize(module.target_config());
 +    resume_check::check(module.declarations(), step, &ctx.func, &machine)?;
      module
-@@ -2646,3 +2703,3 @@
+@@ -2791,3 +2843,3 @@
  fn emit_serve_lane(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2789,3 +2846,4 @@
+@@ -2934,3 +2986,4 @@
      let resumes = lane.resumes;
 -    resumes.dispatch(&mut builder, dispatch, start, pc, None, fail);
 +    let machine = resumes.dispatch(&mut builder, dispatch, start, pc, None, fail)?;
 +    let machine = layout.checked(machine, storage, false);
      builder.switch_to_block(fail);
-@@ -2795,2 +2853,3 @@
+@@ -2940,2 +2993,3 @@
      builder.finalize(module.target_config());
 +    resume_check::check(module.declarations(), step, &ctx.func, &machine)?;
      module
-@@ -2841,3 +2900,3 @@
+@@ -2986,3 +3040,3 @@
  fn emit_root_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3133,2 +3192,4 @@
+@@ -3277,2 +3331,4 @@
      break_reads: Vec<BTreeSet<usize>>,
 +    /// Where the step itself fails. `lower.fail` may be a `finally` of the guest.
 +    fail: Block,
  }
-@@ -3321,3 +3382,7 @@
+@@ -3467,3 +3523,7 @@
          let status = call(self.lower.builder, pop, &[]);
 -        self.lower.http_status(status);
 +        // The step is over: it parked or returned. A refusal here must not
@@ -190,29 +186,29 @@
 +        let closed = self.lower.builder.ins().icmp_imm_s(IntCC::Equal, status, 1);
 +        guard(self.lower.builder, closed, self.fail);
          let done = constant(self.lower.builder, 0);
-@@ -3367,2 +3432,3 @@
+@@ -3513,2 +3573,3 @@
              };
 +            self.resumes.requested(resume, status, None);
              self.lower.http_status(status);
-@@ -3405,2 +3471,3 @@
+@@ -3551,2 +3612,3 @@
          let status = call(self.lower.builder, function, &[future, pc]);
 +        self.resumes.requested(resume, status, Some(status));
          let join = self.lower.builder.create_block();
-@@ -3581,2 +3648,3 @@
+@@ -3728,2 +3790,3 @@
          let status = call(self.lower.builder, function, &[text, pc]);
 +        self.resumes.requested(resume, status, Some(status));
          let ready = self
-@@ -3929,3 +3997,3 @@
+@@ -4078,3 +4141,3 @@
  fn emit_http_invocation_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3974,3 +4042,3 @@
+@@ -4123,3 +4186,3 @@
  fn emit_actor<'a>(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4051,2 +4119,12 @@
+@@ -4200,2 +4263,12 @@
      let wait = builder.declare_var(I64);
 +    let mut unset = Vec::new();
 +    if !persistent {
@@ -225,22 +221,22 @@
 +        }
 +    }
      let mut array_context = None;
-@@ -4105,2 +4183,3 @@
+@@ -4254,2 +4327,3 @@
      };
 +    let slot_calls = (!persistent).then_some((runtime.actor_store, runtime.actor_load));
-     let depth = constant(&mut builder, control::IN_ACTOR);
-@@ -4108,5 +4187,3 @@
+     let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
+@@ -4257,5 +4331,3 @@
      builder.switch_to_block(start);
 -    if invocation.is_some()
 -        && let Some(context) = array_context
 -    {
 +    if let (true, Some(context)) = (invocation.is_some(), array_context) {
          init_array_context(&mut builder, context);
-@@ -4152,2 +4229,3 @@
+@@ -4301,2 +4373,3 @@
          break_reads: Vec::new(),
 +        fail,
      };
-@@ -4193,3 +4271,6 @@
+@@ -4342,3 +4415,6 @@
      let resumes = emitter.resumes;
 -    resumes.dispatch(&mut builder, dispatch, start, pc, None, fail);
 +    let mut machine = resumes.dispatch(&mut builder, dispatch, start, pc, None, fail)?;
@@ -248,28 +244,28 @@
 +    machine.unset = unset;
 +    machine.slot_calls = slot_calls;
      builder.switch_to_block(fail);
-@@ -4198,3 +4279,3 @@
+@@ -4347,3 +4423,3 @@
      // failure. The runtime sees the incomplete authenticated actor frame.
 -    if !persistent && let (Some(arrays), Some(context)) = (&failure_arrays, array_context) {
 +    if let (false, Some(arrays), Some(context)) = (persistent, &failure_arrays, array_context) {
          close_arrays(&mut builder, arrays, context);
-@@ -4214,2 +4295,3 @@
+@@ -4363,2 +4439,3 @@
      builder.finalize(module.target_config());
 +    resume_check::check(module.declarations(), step, &ctx.func, &machine)?;
      module
-@@ -4637,3 +4719,3 @@
+@@ -4799,3 +4876,3 @@
  fn emit_task(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4754,5 +4836,3 @@
+@@ -4927,5 +5004,3 @@
          .store(MemFlagsData::new(), one, storage, layout.initialized);
 -    if let Some(arrays) = array_context
 -        && task.layout.is_none()
 -    {
 +    if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
-         init_array_context(&mut b, arrays);
-@@ -4824,4 +4904,6 @@
+         init_array_context_for(&mut b, arrays, array_limit);
+@@ -4997,4 +5072,6 @@
      }
 -    root.resumes
 -        .dispatch(&mut b, dispatch, start, pc, cancelled, fail);
@@ -278,21 +274,21 @@
 +        .dispatch(&mut b, dispatch, start, pc, cancelled, fail)?;
 +    let machine = layout.checked(machine, storage, task.layout.is_some());
      b.switch_to_block(fail);
-@@ -4831,2 +4913,3 @@
+@@ -5004,2 +5081,3 @@
      b.finalize(module.target_config());
 +    resume_check::check(module.declarations(), step, &ctx.func, &machine)?;
      module
-@@ -4910,3 +4993,3 @@
+@@ -5083,3 +5161,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4962,3 +5045,3 @@
+@@ -5135,3 +5213,3 @@
  pub(super) fn emit_pipe_receive(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -5079,4 +5162,6 @@
+@@ -5252,4 +5330,6 @@
      }
 -    root.resumes
 -        .dispatch(&mut b, dispatch, start, pc, None, fail);
@@ -301,21 +297,38 @@
 +        .dispatch(&mut b, dispatch, start, pc, None, fail)?;
 +    let machine = layout.checked(machine, storage, true);
      b.switch_to_block(fail);
-@@ -5092,2 +5177,3 @@
+@@ -5265,2 +5345,3 @@
      b.finalize(module.target_config());
 +    resume_check::check(module.declarations(), step, &ctx.func, &machine)?;
      module
-@@ -5178,3 +5264,3 @@
+@@ -5351,3 +5432,3 @@
      fn client_capabilities_and_array_owners_survive_native_actor_continuations() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imported = LinkedUnit {
-@@ -5244,3 +5330,3 @@
+@@ -5406,3 +5487,3 @@
+     fn proxy_data_path_operations_lower_and_keep_their_ownership_rules() {
+-        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
++        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
+         let imports = [LinkedUnit {
+@@ -5451,9 +5532,5 @@
+             "ores_source_http_exchange_tunnel",
++            "@atto_source_http_state_table_v1 = ",
+         ] {
+-            assert!(
+-                object
+-                    .windows(symbol.len())
+-                    .any(|at| at == symbol.as_bytes()),
+-                "{symbol}"
+-            );
++            assert!(object.contains(symbol), "{symbol}");
+         }
+@@ -5501,3 +5578,3 @@
      #[test]
 -    fn checked_state_loan_and_timer_emit_real_native_object() {
 +    fn checked_state_loan_and_timer_emit_llvm_ir() {
          let source = actor_source(
-@@ -5259,4 +5345,5 @@
+@@ -5516,4 +5593,5 @@
          let program = nominal_frontend::parse(&source, &[]).expect("typed actor source");
 -        let object = super::super::emit(&program).expect("native actor object");
 -        assert!(object.len() > 1000);

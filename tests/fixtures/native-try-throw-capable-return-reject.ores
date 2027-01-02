@@ -1,4 +1,4 @@
-fnc work(): int { let int n = 5; n = n + 1; return n; }
+fnc work(): int { let int n = 5; set n <- n + 1; return n; }
 pub fnc main(): int {
   try { return work(); }
   catch (err) { return 0; }

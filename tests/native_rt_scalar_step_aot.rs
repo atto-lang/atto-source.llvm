@@ -288,13 +288,13 @@ fn verify() -> Result<(), String> {
 
     let invalids = [
         ("val count: int = 0;", "val count: int = -1;"),
-        ("count = count + 1;", "count = count + 2;"),
+        ("set count <- count + 1;", "set count <- count + 2;"),
         ("while (count < 1000)", "while (count < 2000000000)"),
         ("return count;", "return 17;"),
         ("val count: int = 0;", "const count: int = 0;"),
-        ("count = count + 1;", "other = other + 1;"),
+        ("set count <- count + 1;", "set other <- other + 1;"),
         ("while (count < 1000)",
-         "while (count < 1000) { count = count + 1; } while (count < 2000)"),
+         "while (count < 1000) { set count <- count + 1; } while (count < 2000)"),
     ];
     for (i, (before, after)) in invalids.iter().enumerate() {
         let source_path = work.join(format!("invalid-{i}.ores"));

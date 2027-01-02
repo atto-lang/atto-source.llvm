@@ -190,7 +190,7 @@ impl<'a> Actor<'a> {
     fn keeps(&mut self, words: &[&'a str]) -> Result<bool, Refused> {
         match (words, self.blocks.last_mut()) {
             (["field", name, forms, literal @ ("0" | "1")], None)
-                if forms.bytes().all(|form| b"IBS".contains(&form)) =>
+                if forms.bytes().all(|form| b"IBSAT".contains(&form)) =>
             {
                 self.fields.push(Field { name: named(name)?, forms, has_literal: *literal == "1" });
             }
@@ -250,14 +250,14 @@ impl<'a> Interface<'a> {
             let keeps = format!("{ADAPTER_STATE}\n{}", actor.state?);
             let (begins, keeps) = (digest(&begins), digest(&keeps));
             lines += &format!(
-                "{{{{{begins}}},\n {{{keeps}}}, ATTO_VM_TAKEN_OVER_AT,\n {},\n {}}},\n",
+                "{{{{{begins}}},\n {{{keeps}}}, ATTO_VM_TAKEN_OVER_AT,\n {},\n {}, ATTO_VM_WAITS_AT}},\n",
                 messages(init.chain(receives)),
                 if migrates(kind) { actor.migration() } else { "0, 0, 0, 0, 0".into() }
             );
         }
         if let Some(main) = &self.main {
             let begins = format!("atto.tenant.interface.v2\n{}", main.line("main"));
-            lines += &format!("{{{{{}}},\n {{0}}, 0, 0, 0, 0, 0, 0, 0, 0}},\n", digest(&begins));
+            lines += &format!("{{{{{}}},\n {{0}}, 0, 0, 0, 0, 0, 0, 0, 0, 0}},\n", digest(&begins));
             // it keeps nothing and takes nothing
         }
         Some(lines)
@@ -416,7 +416,7 @@ mod tests {
         let kinds = |contract: &str| contract.lines().map(String::from).collect::<Vec<_>>();
 
         let first = kinds(&contract(&text(&state("a"), &message)).unwrap());
-        assert_eq!((first.len(), first[4].as_str()), (5, " 0, 0, 0, 0, 0},"));
+        assert_eq!((first.len(), first[4].as_str()), (5, " 0, 0, 0, 0, 0, ATTO_VM_WAITS_AT},"));
         assert_eq!(first[0].matches("0x").count(), 32);
         assert_eq!(first[1].matches("0x").count(), 32);
         let bytes = 4 * (115 + 32);
@@ -438,7 +438,7 @@ mod tests {
         assert_eq!(contract(&text("", &message)), None);
         assert_eq!(contract(&(text(&state("a"), &message) + "actor\tB\n" + &message)), None); // one is not enough
         let main = contract(&(text(&state("a"), &message) + &wire("main", "int", "I"))).unwrap();
-        assert!(main.ends_with("{0}, 0, 0, 0, 0, 0, 0, 0, 0},\n"), "{main}");
+        assert!(main.ends_with("{0}, 0, 0, 0, 0, 0, 0, 0, 0, 0},\n"), "{main}");
 
         for bad in [
             text(&(state("a") + &state("a")), &message),
@@ -473,11 +473,16 @@ mod tests {
         let without = text("");
         let without = Interface::read(&without).unwrap();
         assert!(!without.says_how_to_migrate(0));
-        assert!(without.contract(|_| true).unwrap().ends_with(" ATTO_VM_MIGRATE_AT, 0, 0, 0, 0},\n"));
+        assert!(without.contract(|_| true).unwrap().ends_with(" ATTO_VM_MIGRATE_AT, 0, 0, 0, 0, ATTO_VM_WAITS_AT},\n"));
         assert_eq!(
             without.contract(|_| true).unwrap().split_once("ATTO_VM_MIGRATE_AT").unwrap().0,
             contract.split_once("ATTO_VM_MIGRATE_AT").unwrap().0
         );
+
+        // Arrays of numbers and of strings.
+        let arrays = text("field\tcounts:Array<int>\tA\t1\nfield\tnames:Array<String>\tT\t0\n");
+        let arrays = Interface::read(&arrays).unwrap().contract(|_| true).unwrap();
+        assert!(arrays.contains("1, \"A\", 1}") && arrays.contains("1, \"T\", 0}"), "{arrays}");
 
         let many = |count: usize| (0..count).map(|n| format!("field\tf{n}:int\tI\t0\n")).collect::<String>();
         assert!(Interface::read(&text(&many(MAX_FIELDS))).is_ok());

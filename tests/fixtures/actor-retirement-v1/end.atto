@@ -1,0 +1,20 @@
+// The fourth failure ends the actor. Three messages are still queued then.
+define serial actor Worker receives int as
+  susp receive(ActorMail<int> mail): void {
+    if mail.value < 4 {
+      await process.sleep_async(10);
+      panic! new Error("crash");
+    }
+    stdio.println("job");
+    return;
+  }
+  tear_down(): void { stdio.println("tear_down"); return; }
+end
+pub susp fnc main(): int {
+  val worker = await spawn Worker();
+  for (let int i = 0; i < 7; set i <- i + 1) { worker.send(i); }
+  val ended = trap! await worker.get_done();
+  if ended.is_err() do stdio.println("worker done"); fi
+  if worker.send(7).is_err() do stdio.println("worker refuses mail"); fi
+  return 0;
+}

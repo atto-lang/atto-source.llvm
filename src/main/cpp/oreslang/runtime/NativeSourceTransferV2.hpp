@@ -12,6 +12,7 @@ struct FrozenValue {
     std::string text;
     source_bytes::Storage bytes;
     int64_t source_bytes_handle = 0;
+    bool channel = false; // `scalar` is the handle of a channel
     std::vector<FrozenValue> children;
 };
 /* Channel endpoints are scoped, typed shared capabilities. Only the host
@@ -19,6 +20,7 @@ struct FrozenValue {
 struct CapabilityAccess {
     const void *context = nullptr;
     bool (*channel)(const void *, int64_t, const OresSourceValueLayoutV2 &, bool importing) = nullptr;
+    bool (*future)(const void *, int64_t, bool importing) = nullptr;
 };
 bool valid_layout(const OresSourceValueLayoutV2 &layout);
 bool same_layout(const OresSourceValueLayoutV2 &left, const OresSourceValueLayoutV2 &right);

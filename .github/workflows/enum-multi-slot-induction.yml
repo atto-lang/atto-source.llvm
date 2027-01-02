@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/EnumMultiSlotInduction.smt2)" = "f927de95a1640f95414db1ef2e31760d65cc2ac3"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

@@ -46,6 +46,18 @@ int32_t ores_source_http_client_response_close(int64_t response, int64_t *future
  * consume client read and close receipts respectively. */
 int32_t ores_source_http_exchange_respond_bytes(int64_t exchange, int64_t status, int64_t content_type,
                                                 const uint8_t *bytes, uint64_t length, int64_t *future);
+/* Runtime data path. No body byte becomes a guest value on these four calls.
+ * forward streams the unread request body of a borrowed exchange and resolves
+ * like client_request. The other three write the whole client response: a
+ * failure before the first byte leaves the exchange respondable, and a later
+ * one cuts the client connection. Their future is taken with take_void. */
+int32_t ores_source_http_client_forward(int64_t exchange, int64_t method, int64_t url,
+                                        const OresSourceHttpHeaderPairV1 *headers, uint64_t count, int64_t max_body,
+                                        int64_t *future);
+int32_t ores_source_http_exchange_relay(int64_t exchange, int64_t status, int64_t content_type, int64_t body,
+                                        int64_t max_bytes, int64_t *future);
+int32_t ores_source_http_exchange_relay_response(int64_t exchange, int64_t response, int64_t max_bytes, int64_t *future);
+int32_t ores_source_http_exchange_tunnel(int64_t exchange, int64_t authority, int64_t idle_ms, int64_t *future);
 #ifdef __cplusplus
 }
 static_assert(sizeof(OresSourceHttpHeaderPairV1) == 16, "header pair ABI");

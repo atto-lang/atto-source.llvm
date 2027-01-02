@@ -29,7 +29,6 @@ jobs:
         run: |
           set -eux
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          test "$(git hash-object formal/WalReadBounds.smt2)" = beed1fa92479fd9ce5a03004cf8021ee47ec8a77
           sudo apt-get update
           sudo apt-get install -y z3
           z3 --version

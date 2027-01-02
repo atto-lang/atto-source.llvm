@@ -30,8 +30,7 @@ function run(module) {
 }
 
 const counter = (members, receive) => `define actor Counter as
-  let int total = 0;
-  let bool odd = false;
+  state { let int total = 0; let bool odd = false; }
   ${members}
   receive(ActorMail<int> mail): void { ${receive} return; }
 end
@@ -56,7 +55,7 @@ const cases = {
   'locals, branches and loops inside a guard': [counter('',
     `self.handle_state(critical-write |s| -> {
        let int left = mail.value;
-       while left > 0 do s.total = s.total + 1; s.odd = !s.odd; left = left - 1; if s.total > 6 then break; fi done
+       while left > 0 do s.total = s.total + 1; s.odd = !s.odd; set left <- left - 1; if s.total > 6 then break; fi done
      });
      stdio.println(self.handle_state(critical-read |s| -> s.total));
      stdio.println(self.handle_state(critical-read |s| -> s.odd));`), '5 true 7 true 6 false'],
@@ -66,7 +65,7 @@ const cases = {
 // in the order it was sent, so a child prints after all of the parent's turns
 // that were already waiting.
 const family = (members, receive, main) => `define actor Child as
-  let int seen = 0;
+  state { let int seen = 0; }
   receive(ActorMail<int> mail): void {
     val seen = self.handle_state(critical-write |s| -> { s.seen = s.seen + 1; return s.seen; });
     stdio.println(mail.value * 10 + seen); return;

@@ -2,7 +2,7 @@
 // gives each of them a job. "new" makes one more worker, "late" the first actor
 // of another type, and "end" returns.
 define actor Worker as
-  let int jobs = 0;
+  state { let int jobs = 0; }
   receive(ActorMail<int> mail): void using state.write {
     val int jobs = self.handle_state(critical-write |s| -> { set s.jobs <- s.jobs + 1; return s.jobs; });
     stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));

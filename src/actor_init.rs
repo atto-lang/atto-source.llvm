@@ -2,12 +2,19 @@
 //! expressions stay in token order and go through the normal type checker.
 //! Only the generated spawn helpers and startup dispatcher need a new ABI.
 use atto_compiler::{
-    diag::Diagnostic,
+    diag::{Diagnostic, Pos},
     lexer::{lex, Tok, Token},
     target_syntax::{is_state_intrinsic, state_callback_mode},
 };
 use Tok::*;
 const PREFIX: &str = "attoInternalInit";
+/// Parameters of generated helpers, for the starting values in declared order.
+const SLOT: &str = "attoInternalInitSlot";
+
+/// The function that stands for one `spawn Actor() with { ... }`.
+pub fn is_spawn_helper(name: &str) -> bool {
+    name.strip_prefix(PREFIX).is_some_and(|n| n.starts_with("Site"))
+}
 pub struct Plan {
     pub slots: usize,
     pub order: Vec<Vec<usize>>,
@@ -143,11 +150,12 @@ fn receive_body(c: &mut Cursor, field: &str, out: &mut Vec<Token>) -> R<()> {
         }
         let statement = matches!(t[c.i - 1].tok, LBrace | RBrace | Semi)
             || t[c.i - 1].tok == id("do") || t[c.i - 1].tok == id("fi");
+        let pos = t[c.i].pos;
         let (binder, write) = state_callback(c, field, mail)?;
         if write && !statement {
             return Err(c.err("E_SEALED"));
         }
-        out.extend(state_guard(write, &binder)?);
+        out.extend(state_guard(write, &binder, pos)?);
         if write {
             out.push(t[c.i].clone());
             c.need(LBrace)?;
@@ -178,7 +186,7 @@ fn receive_body(c: &mut Cursor, field: &str, out: &mut Vec<Token>) -> R<()> {
         out.push(t[c.i].clone());
         c.i += 1;
         if write {
-            out.extend(generated(");")?);
+            out.extend(generated(");", pos)?);
             c.need(RParen)?;
             c.need(Semi)?;
         }
@@ -186,13 +194,24 @@ fn receive_body(c: &mut Cursor, field: &str, out: &mut Vec<Token>) -> R<()> {
     Ok(())
 }
 /// The opening of a guard, in the one spelling the typed parser reads.
-pub fn state_guard(write: bool, binder: &str) -> R<Vec<Token>> {
+pub fn state_guard(write: bool, binder: &str, pos: Pos) -> R<Vec<Token>> {
     let mode = if write { "write" } else { "read" };
-    generated(&format!("self.handle_state(critical-{mode} |{binder}| ->"))
+    generated(&format!("self.handle_state(critical-{mode} |{binder}| ->"), pos)
 }
-fn generated(text: &str) -> R<Vec<Token>> {
+/// Tokens that stand for the source at `pos`: diagnostics and debug sites name that line.
+fn generated(text: &str, pos: Pos) -> R<Vec<Token>> {
     let mut t = lex(text)?;
     t.pop();
+    for token in &mut t {
+        // The parser compares columns to see that `critical-read` has no spaces.
+        token.pos = Pos { line: pos.line, col: pos.col + token.pos.col - 1 };
+        // No source can spell '$', and debug sites do not list such names.
+        if let Ident(name) = &mut token.tok {
+            if name.starts_with(SLOT) {
+                name.insert(0, '$');
+            }
+        }
+    }
     Ok(t)
 }
 pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
@@ -237,13 +256,23 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
         slots: keys.len(),
         order: vec![],
     };
+    if c.at(&id("let")) || c.at(&id("val")) {
+        return Err(Diagnostic::new(
+            tokens[c.i].pos,
+            "E_ACTOR_FIELD",
+            "an actor keeps its fields in a state block: state { let int count = 0; }",
+        ));
+    }
     let field_start = c.i;
+    c.word("state")?;
+    c.need(LBrace)?;
     c.word("let")?;
     c.word("int")?;
     let field = c.name()?;
     out.extend_from_slice(&tokens[field_start..c.i]);
-    out.extend(generated("= 0;")?);
+    out.extend(generated("= 0; }", tokens[field_start].pos)?);
     c.need(Semi)?;
+    c.need(RBrace)?;
     for t in [id("on_start"), LParen, RParen, Colon, id("void"), LBrace] {
         if !c.eat(t) {
             return Err(c.err("E_INIT_TAKE"));
@@ -266,6 +295,7 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
             return Err(c.err("E_INIT_TAKE"));
         }
     }
+    let start = tokens[c.i].pos;
     let (binder, write) = state_callback(&mut c, &field, &data)?;
     if !write {
         return Err(c.err("E_READONLY"));
@@ -276,10 +306,10 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
     c.word(&field)?;
     c.need(Assign)?;
     let params = (0..keys.len())
-        .map(|i| format!("int slot{i}"))
+        .map(|i| format!("int {SLOT}{i}"))
         .collect::<Vec<_>>()
         .join(",");
-    let mut helpers = generated(&format!("fnc {}({params}): int {{ return", plan.start()))?;
+    let mut helpers = generated(&format!("fnc {}({params}): int {{ return", plan.start()), start)?;
     // Keep arithmetic in the checked frontend. Only schema projections
     // become parameter names, so the helper cannot capture parent locals.
     while !c.eat(Semi) {
@@ -290,7 +320,7 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
                 .iter()
                 .position(|k| k == &key)
                 .ok_or_else(|| c.err("E_INIT_UNKNOWN"))?;
-            helpers.extend(generated(&format!("slot{slot}"))?);
+            helpers.extend(generated(&format!("{SLOT}{slot}"), start)?);
         } else if matches!(
             tokens[c.i].tok,
             Int(_) | Plus | Minus | Star | LParen | RParen
@@ -301,7 +331,7 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
             return Err(c.err("E_INIT_TYPE"));
         }
     }
-    helpers.extend(generated("; }")?);
+    helpers.extend(generated("; }", start)?);
     for t in [RBrace, RParen, Semi] {
         c.need(t)?;
     }
@@ -347,10 +377,11 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
             && tokens.get(c.i + 3).is_some_and(|t| t.tok == Assign)
             && tokens.get(c.i + 4).is_some_and(|t| t.tok == id("spawn"))
         {
-            out.extend(generated("val")?);
+            out.extend(generated("val", tokens[c.i].pos)?);
             c.i += 2;
             continue;
         }
+        let spawn = tokens[c.i].pos;
         if !c.eat(id("spawn")) {
             out.push(tokens[c.i].clone());
             c.i += 1;
@@ -369,7 +400,7 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
         c.word("init")?;
         c.need(LBrace)?;
         let name = format!("{PREFIX}Site{}", plan.order.len());
-        out.extend(generated(&format!("{name}("))?);
+        out.extend(generated(&format!("{name}("), spawn)?);
         let mut order = vec![];
         while !c.eat(RBrace) {
             let key = c.name()?;
@@ -381,7 +412,7 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
                 return Err(c.err("E_SPAWN_OPTION_DUPLICATE"));
             }
             if !order.is_empty() {
-                out.extend(generated(",")?);
+                out.extend(generated(",", spawn)?);
             }
             order.push(slot);
             c.need(Assign)?;
@@ -411,10 +442,10 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
             return Err(c.err("E_INIT_MISSING"));
         }
         c.need(RBrace)?;
-        out.extend(generated(")")?);
+        out.extend(generated(")", spawn)?);
         helpers.extend(generated(&format!(
             "fnc {name}({params}): ActorRef<{actor}> {{return spawn {actor}();}}"
-        ))?);
+        ), spawn)?);
         plan.order.push(order);
         if helpers.len() > 32768 {
             return Err(c.err("E_INIT_LIMIT"));
@@ -430,4 +461,32 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
     }
     *tokens = out;
     Ok(Some(plan))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE: &str = include_str!("../compiler/actor-init/native.atto");
+    const FIELD: &str = "state { let int total; }";
+
+    #[test]
+    fn startup_state_is_declared_in_a_state_block() {
+        let mut tokens = lex(SOURCE).unwrap();
+        let plan = lower(&mut tokens).unwrap().unwrap();
+        assert_eq!(plan.slots, 2);
+        let block = generated("state { let int total = 0; }", Pos::default()).unwrap();
+        assert!(tokens
+            .windows(block.len())
+            .any(|part| part.iter().zip(&block).all(|(a, b)| a.tok == b.tok)));
+    }
+
+    #[test]
+    fn startup_refuses_a_plain_field() {
+        assert!(SOURCE.contains(FIELD));
+        for plain in ["let int total;", "val int total;"] {
+            let mut tokens = lex(&SOURCE.replace(FIELD, plain)).unwrap();
+            assert_eq!(lower(&mut tokens).err().unwrap().code, "E_ACTOR_FIELD");
+        }
+    }
 }

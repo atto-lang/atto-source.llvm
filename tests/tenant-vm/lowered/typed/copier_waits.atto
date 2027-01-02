@@ -1,0 +1,28 @@
+// The same as copier.atto for its host, but its receive waits for the files with `await`. The file service is kind 1.
+import namespace fs from std.fs;
+define class Copy as
+  pub val String source;
+  pub val String to;
+end
+fnc name_of(fs.FsErrorKind kind): String {
+  do match kind over
+    on not_found -> { return "not_found"; }
+    on permission_denied -> { return "permission_denied"; }
+    on invalid_path -> { return "invalid_path"; }
+    on not_file -> { return "not_file"; }
+    on invalid_utf8 -> { return "invalid_utf8"; }
+    on resource_limit -> { return "resource_limit"; }
+    on _ -> { return "io_error"; }
+  end
+}
+define actor Copier as
+  susp receive(ActorMail<Copy> mail): void {
+    val to = mail.value.to;
+    let String text = "";
+    try { set text <- await fs.read_text(mail.value.source); }
+    catch (fs.FsError e) { set text <- name_of(e.kind); }
+    try { await fs.write_text(to, text); }
+    catch (fs.FsError e) { }
+  }
+end
+pub fnc main(): int { return 0; }

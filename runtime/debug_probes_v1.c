@@ -80,3 +80,20 @@ void __atto_dbg_safepoint(uint32_t pc_site_id) {
         hooks.on_safepoint(pc_site_id, hooks.user_data);
     }
 }
+
+/*
+ * Without an agent the line sites stay dormant: nothing ever sets an armed
+ * byte. atto-llvm --debug-agent=LIBRARY.a defines ATTO_DBG_EXTERNAL_AGENT and
+ * links an agent that provides both functions.
+ */
+#ifndef ATTO_DBG_EXTERNAL_AGENT
+void __atto_dbg_start_v1(const AttoDbgImageV1 *image) { (void)image; }
+
+void __atto_dbg_fire_v1(uint32_t site, const int64_t *values, uint32_t count,
+                        const AttoDbgFrameV1 *frame) {
+    (void)site;
+    (void)values;
+    (void)count;
+    (void)frame;
+}
+#endif

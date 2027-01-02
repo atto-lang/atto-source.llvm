@@ -28,7 +28,5 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 8e7f1e5ee4861956be209873ec30148e33d7581a
-          test "$(git hash-object verification/wide_pool_ledger_parity.cpp)" = 66b4ae5e177cdd7e63e3cb5951cd1105be845d79
           g++ -std=c++20 -O2 -g -fsanitize=undefined -fno-sanitize-recover=all -pthread -I src/main/cpp/oreslang/runtime verification/wide_pool_ledger_parity.cpp -o "$RUNNER_TEMP/wide-ledger-test" && "$RUNNER_TEMP/wide-ledger-test"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

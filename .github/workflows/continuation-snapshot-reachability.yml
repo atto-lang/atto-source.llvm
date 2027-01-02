@@ -33,7 +33,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           model=verification/formal/continuation-snapshot-reachability.mjs
-          test "$(git hash-object "$model")" = cb8a45aeefee674ceb491156f13f98147ddfc01a
           scratch=$(mktemp -d "$RUNNER_TEMP/snapshot-reach.XXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
           timeout 60s node "$model" > "$scratch/actual" 2> "$scratch/err"

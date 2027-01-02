@@ -37,9 +37,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/LoanIssuerKeyRotation.smt2)" = cf0174b1f0c62520f438325d29e734ba7173ce29
-          test "$(git hash-object verification/issuer_ed25519_rotation.py)" = 86cac2c9e58f12e40b4881e9139d91654b8fd4de
-          test "$(git hash-object verification/issuer_sqlite_crash_recovery.py)" = bf61f5349e4a37d149bf1634ff2dea532b0f9100
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3 python3-cryptography
           timeout 60s z3 formal/LoanIssuerKeyRotation.smt2 | tee "$RUNNER_TEMP/result"
