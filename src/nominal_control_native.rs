@@ -73,11 +73,15 @@ pub(super) const HOST_FAILURE: i64 = 0;
 pub(super) const OVERFLOW: i64 = -1;
 pub(super) const ZERO_DIVISOR: i64 = -2;
 pub(super) const SHIFT_COUNT: i64 = -3;
+const OPTION_UNWRAP: i64 = -4;
+const RESULT_UNWRAP: i64 = -5;
 const HOST_MESSAGE: &str = "source callable failed";
-const FAULTS: [(i64, &str); 3] = [
+const FAULTS: [(i64, &str); 5] = [
     (OVERFLOW, "integer overflow"),
     (ZERO_DIVISOR, "division by zero"),
     (SHIFT_COUNT, "shift count out of range"),
+    (OPTION_UNWRAP, "called Option::unwrap() on a None value"),
+    (RESULT_UNWRAP, "called Result::unwrap() on an Err value"),
 ];
 
 /// Why a statement fails, for atto_source_mail_fault_v1 in an object for
@@ -240,11 +244,18 @@ impl<'b> Lower<'_, 'b> {
         let reason = match fault {
             OVERFLOW => Reason::Overflow,
             ZERO_DIVISOR => Reason::ZeroDivisor,
-            _ => Reason::ShiftCount,
+            SHIFT_COUNT => Reason::ShiftCount,
+            _ => Reason::Throw,
         };
         let fault = constant(self.builder, fault);
         let (target, args) = self.edge(self.exception, fault);
         self.check_or(valid, reason, target, &args);
+    }
+    /// A failed `unwrap()` is an ordinary throw.
+    pub(super) fn unwrap_or_throw(&mut self, valid: Value, schema: i64) {
+        let option = schema < crate::nominal_frontend::RESULT_SCHEMAS;
+        let fault = if option { OPTION_UNWRAP } else { RESULT_UNWRAP };
+        self.fault_unless(valid, fault);
     }
     pub(super) fn fault_if(&mut self, invalid: Value, fault: i64) {
         let valid = self.builder.ins().icmp_imm_s(IntCC::Equal, invalid, 0);

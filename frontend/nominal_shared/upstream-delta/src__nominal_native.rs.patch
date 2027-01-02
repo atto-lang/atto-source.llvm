@@ -200,6 +200,11 @@
 -                        self.check(valid, Reason::ZeroDivisor);
 +                        self.fault_unless(rhs, control::ZERO_DIVISOR);
                          // MIN rem -1 is 0, but a native remainder may trap on
+@@ -1474,3 +1509,3 @@
+                 let equals = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, *expected);
+-                guard(self.builder, equals, self.fail);
++                self.unwrap_or_throw(equals, *schema);
+                 let schema = constant(self.builder, *schema);
 @@ -1528,2 +1563,3 @@
                              self.functions[*function].ok_or("E_NOMINAL_DYNAMIC_CALL_TARGET")?;
 +                        self.check_stack();
