@@ -54,6 +54,10 @@ the outputs that are left when it resumes the key.
 such an actor, or one that uses `self.send`: nothing would keep its state or take
 its outputs. An actor without the word can still be a saved actor.
 
+The inbox of a saved actor has no limit. So `mailbox { capacity: ... }` does not
+compile in an actor that only a host can run, and it has no effect for another
+actor when a host runs it.
+
 ## Versions
 
 `atto_saved_move` gives one shard another version. The state of a key is converted

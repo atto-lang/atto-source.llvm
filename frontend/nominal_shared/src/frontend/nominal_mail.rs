@@ -9,6 +9,7 @@ use super::*;
 pub const STATE_ARRAY: u64 = 4;
 
 pub struct MailActorSignature {
+    mailbox_capacity: Option<u32>,
     pub messages: Vec<Ty>,
     pub init_types: Vec<Ty>,
     init_names: Vec<String>,
@@ -555,6 +556,11 @@ impl Declarations {
                 "E_STATE: a durable actor needs a state block: state { let int count = 0; }",
             ));
         }
+        if (actor.durable || actor.outputs) && actor.mailbox_capacity.is_some() {
+            return Err(error(format!(
+                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
+            )));
+        }
         let mut receive = actor.receive;
         let message = receive.params.pop().expect("classified mail parameter");
         if receive.result.name.as_slice() != ["void"] {
@@ -720,6 +726,7 @@ impl Declarations {
             generic: None,
             pipe: None,
             mail: Some(MailActorSignature {
+                mailbox_capacity: actor.mailbox_capacity,
                 messages,
                 init_types,
                 init_names,
@@ -1445,7 +1452,7 @@ impl Checker<'_> {
         let ordinal = self.declarations.mail_index(id);
         Ok(self.cli_value(
             Ty::ActorRef(id),
-            CliOp::MailSpawn(ordinal, selection, self.site),
+            CliOp::MailSpawn(ordinal, selection, self.site, self.declarations.mail(id).unwrap().mailbox_capacity),
             operands,
         ))
     }
@@ -1486,7 +1493,7 @@ impl Checker<'_> {
             ));
         }
         match (name, args) {
-            ("send", [message]) => {
+            ("send" | "try_send" | "try_send_result", [message]) => {
                 if self.in_init {
                     return Err(error("E_STATE: init cannot send"));
                 }
@@ -1526,7 +1533,7 @@ impl Checker<'_> {
             }
             ("get_done", []) => Ok(TypedValue::owned(Ty::DoneFuture, receiver)),
             ("get_ready", []) => Ok(TypedValue::owned(Ty::SpawnFuture(actor), receiver)),
-            ("send" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
+            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
             _ => Err(error(
                 "E_PRIVATE: ActorRef exposes send, get_ready and get_done only",
             )),

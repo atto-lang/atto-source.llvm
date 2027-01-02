@@ -2075,7 +2075,7 @@ mod tests {
             end
             define actor Worker as
               {init}
-              let int count;
+              state {{ let int count; }}
               on_start(): void {{ {take} self.handle_state(critical-write |s| -> {{ s.count = 7; }}); return; }}
               receive(ActorMail<int> mail): void {{ stdio.println(self.handle_state(critical-read |s| -> s.count)); return; }}
             end
