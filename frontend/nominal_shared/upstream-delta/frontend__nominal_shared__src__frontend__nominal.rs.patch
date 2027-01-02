@@ -68,25 +68,80 @@
 +    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
 +    finally: bool,
  }
-@@ -872,2 +877,4 @@
+@@ -649,2 +654,5 @@
+ struct Parser {
++    // Source positions in operator order. Dotted module normalization can
++    // collapse tokens before a parameter, but never joins a call operator.
++    operator_positions: Vec<(usize, usize)>,
+     words: HashSet<String>,
+@@ -716,3 +724,29 @@
+         let modules = modules.iter().map(String::as_str);
+-        let tokens = lex(source)?;
++        let (tokens, starts) = lex_at(source)?;
++        let mut operator_positions = Vec::new();
++        let (mut byte, mut line, mut column) = (0, 1, 1);
++        for (i, start) in starts.into_iter().enumerate() {
++            if signature_operator(&tokens[i], tokens.get(i + 1).map(String::as_str)).is_none() {
++                continue;
++            }
++            // Advance only to a marked token. Count UTF-16 units like the
++            // JVM and .NET lexers, with CRLF treated as a single newline.
++            while byte < start {
++                let width = crate::frontend::line_break_width(source.as_bytes(), byte);
++                if width != 0 {
++                    byte += if source[byte..].starts_with("\r\n") {
++                        2
++                    } else {
++                        width
++                    };
++                    line += 1;
++                    column = 1;
++                } else {
++                    let c = source[byte..].chars().next().unwrap();
++                    byte += c.len_utf8();
++                    column += c.len_utf16();
++                }
++            }
++            operator_positions.push((line, column));
++        }
+         // Only a namespace import asks which of its names the file uses.
+@@ -727,2 +761,3 @@
+         let mut parser = Self {
++            operator_positions,
+             words,
+@@ -736,2 +771,3 @@
+         Self {
++            operator_positions: Vec::new(),
+             words: HashSet::new(),
+@@ -872,2 +908,4 @@
      fn single_ty(&mut self, depth: usize) -> Result<TypeSyntax, String> {
 +        // Named formals, callback types and typed lambda inputs all pass here.
 +        self.reject_signature_operator()?;
          if depth > MAX_DEPTH {
-@@ -947,2 +954,12 @@
+@@ -947,2 +985,22 @@
      }
 +    fn reject_signature_operator(&self) -> Result<(), String> {
 +        let next = self.tokens.get(self.at + 1).map(String::as_str);
 +        if let Some((operator, instead)) = signature_operator(self.peek(), next) {
++            let ordinal = (0..self.at)
++                .filter(|&i| {
++                    signature_operator(&self.tokens[i], Some(&self.tokens[i + 1])).is_some()
++                })
++                .count();
++            let location = self
++                .operator_positions
++                .get(ordinal)
++                .map(|(line, column)| format!(" at {line}:{column}"))
++                .unwrap_or_default();
 +            return Err(error(format!(
-+                "E_SIGNATURE: {operator} belongs at the call, not on a parameter; write {instead}"
++                "E_SIGNATURE: {operator} belongs at the call, not on a parameter; write {instead}{location}"
 +            )));
 +        }
 +        Ok(())
 +    }
 +
      /// The receiver may have its own list, `(mut this)(int n)`, where it can
-@@ -985,10 +1002,3 @@
+@@ -985,10 +1043,3 @@
                  self.at += usize::from(rebind);
 -                // `take! T x`, `take! x: T` and `x: take! T`.
 -                let typed = 2 * usize::from(token(self, 1) == Some(":"));
@@ -98,7 +153,7 @@
 -                }
 +                self.reject_signature_operator()?;
                  let loan = if self.eat("mut") {
-@@ -1909,8 +1919,17 @@
+@@ -1909,8 +1960,17 @@
                  self.cover_guard("while", self.cover_condition(start), start);
 -                if !self.block_do()? {
 -                    self.need("do")?;
@@ -121,24 +176,24 @@
                  self.cover_close();
 -                self.need("done")?;
                  let mut loop_body = vec![Stmt::If(
-@@ -2006,2 +2025,3 @@
+@@ -2006,2 +2066,3 @@
                              suspends: true,
 +                            finally: true,
                          },
-@@ -2104,2 +2124,3 @@
+@@ -2104,2 +2165,3 @@
                  suspends,
 +                finally: false,
              });
-@@ -2126,2 +2147,3 @@
+@@ -2126,2 +2188,3 @@
              suspends,
 +            finally: false,
          })
-@@ -3467,3 +3489,3 @@
+@@ -3467,3 +3530,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3609,8 @@
+@@ -3587,6 +3650,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +/// The schemas of `Result` types start here, those of `Option` types below.
@@ -149,22 +204,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3691,3 @@
+@@ -3667,3 +3732,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +3699,3 @@
+@@ -3675,3 +3740,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3728,3 @@
+@@ -3704,3 +3769,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3734,9 @@
+@@ -3710,9 +3775,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -179,7 +234,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +3820,10 @@
+@@ -3796,10 +3861,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -196,29 +251,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +3833,3 @@
+@@ -3809,3 +3874,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3834,4 +3858,4 @@
+@@ -3834,4 +3899,4 @@
      /// Statements, then the locals that keep the pending exit and its value
 -    /// while the cleanup runs, then the cleanup.
 -    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
 +    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
 +    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
      Return(Option<Value>),
-@@ -3842,3 +3866,3 @@
+@@ -3842,3 +3907,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3848,3 +3872,3 @@
+@@ -3848,3 +3913,3 @@
          }
 -        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
 +        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
          _ => false,
-@@ -3852,17 +3876,17 @@
+@@ -3852,17 +3917,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -250,27 +305,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +3895,3 @@
+@@ -3871,3 +3936,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +3903,3 @@
+@@ -3879,3 +3944,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +3915,3 @@
+@@ -3891,3 +3956,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +3920,3 @@
+@@ -3896,3 +3961,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +3927,35 @@
+@@ -3903,35 +3968,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -335,7 +390,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4159,21 @@
+@@ -4135,21 +4200,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -375,12 +430,12 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4348,3 +4372,3 @@
+@@ -4348,3 +4413,3 @@
              Ty::Option(index) => Some((1 << 20) + index as i64),
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -5606,4 +5630,6 @@
+@@ -5606,4 +5671,6 @@
                  }
 -                if actor.isolated {
 -                    // Never run it on the shared carriers instead.
@@ -389,13 +444,13 @@
 +                // Other non-mail actors cannot promise a dedicated carrier.
 +                if actor.isolated && !(http_graph && actor.is_mail(false)) {
                      return Err(error(format!(
-@@ -6380,3 +6406,4 @@
+@@ -6380,3 +6447,4 @@
          }
 -        if let (Ty::TaskReady(payload), Ty::Future(expected_payload)) = (value.ty, expected)
 +        if let (Ty::TaskReady(payload) | Ty::TaskFuture(payload), Ty::Future(expected_payload)) =
 +            (value.ty, expected)
              && payload == expected_payload
-@@ -6961,5 +6988,5 @@
+@@ -6961,5 +7029,5 @@
          let before = on_exit.clone();
 -        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
 +        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
@@ -403,7 +458,7 @@
 -            cleanup.push(Instruction::Eval(Value::Cli(
 +            code.push(Instruction::Eval(Value::Cli(
                  CliOp::TaskScopeClose,
-@@ -7004,3 +7031,9 @@
+@@ -7004,3 +7072,9 @@
          self.record_exceptional_ownership(scope);
 -        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
 +        result.push(Instruction::Protect(
@@ -414,11 +469,11 @@
 +            cleanup.finally,
 +        ));
          Ok(body_returns || cleanup_ends)
-@@ -7038,2 +7071,3 @@
+@@ -7038,2 +7112,3 @@
              suspends: true,
 +            finally: false,
          };
-@@ -7199,2 +7233,10 @@
+@@ -7199,2 +7274,10 @@
              }) {
 +                if value
 +                    .place
@@ -429,20 +484,20 @@
 +                    ));
 +                }
                  return Err(error(
-@@ -9339,2 +9381,5 @@
+@@ -9339,2 +9422,5 @@
                                  self.uses_text = true;
 +                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
                              }
-@@ -10508,3 +10553,5 @@
+@@ -10508,3 +10594,5 @@
                          if !binding.flavor.rebinds() || binding.ty.owner() {
 -                            return Err(error("set requires a rebindable scalar"));
 +                            return Err(error(
 +                                "E_IMMUTABLE_REBIND: set requires a rebindable scalar or owner",
 +                            ));
                          }
-@@ -10959,7 +11006,18 @@
+@@ -10959,7 +11047,18 @@
                          Some(value) => {
 -                            let value = self.expression_expected(
 -                                scope,
@@ -466,22 +521,22 @@
 +                                )?
 +                            };
                              Some(
-@@ -11289,3 +11347,3 @@
+@@ -11289,3 +11388,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11354,3 @@
+@@ -11296,3 +11395,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11369,3 @@
+@@ -11311,3 +11410,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -11707,2 +11765,73 @@
+@@ -11707,2 +11806,83 @@
      use super::*;
 +
 +    #[test]
@@ -528,6 +583,16 @@
 +    }
 +
 +    #[test]
++    fn signature_locations_follow_real_tokens_across_module_normalization() {
++        let source = "// take! ignored\r\ndefine module foo.bar as\r\nfnc f(/*😀*/take! int x): int { return x; }\nend";
++        let failure = check(source, &[]).unwrap_err();
++        assert!(
++            failure.contains("E_SIGNATURE:") && failure.ends_with(" at 3:13"),
++            "{failure}"
++        );
++    }
++
++    #[test]
 +    fn call_operators_cannot_declare_callable_inputs() {
 +        for operator in [
 +            "borrow!",
@@ -555,7 +620,7 @@
 +        }
 +    }
 
-@@ -12488,2 +12617,86 @@
+@@ -12488,2 +12668,86 @@
          assert!(failure.contains("E_LIFETIME"), "{failure}");
 +    }
 +
