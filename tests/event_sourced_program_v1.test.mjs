@@ -40,8 +40,8 @@ const program = (file, change) => queue = queue.catch(() => {}).then(async () =>
     {env: {ATTO_RUNTIME_OBJECTS: join(dir, 'runtime'), ...process.env, SANITIZE}, maxBuffer: 1 << 26});
   return join(out, 'native-cli');
 });
-const transfers = program('transfers.atto'), answers = program('answers.atto');
-for (const one of [transfers, answers]) one.catch(() => {});
+const transfers = program('transfers.atto'), answers = program('answers.atto'), many = program('many.atto');
+for (const one of [transfers, answers, many]) one.catch(() => {});
 
 /// Runs a program to its end, or kills it `after` milliseconds after it has printed `lines` lines.
 async function start(path, args, kill) {
@@ -72,7 +72,7 @@ function stored(file) {
       balances.set(stream, now);
     }
     return {balances: [...balances.values()].sort((a, b) => a - b), operations: db.prepare('SELECT count(*) AS n FROM operations').get().n,
-      half: db.prepare("SELECT count(*) AS n FROM (SELECT operation FROM operations WHERE operation LIKE 'transfer-%' GROUP BY operation HAVING count(*) <> 2)").get().n};
+      half: db.prepare("SELECT count(*) AS n FROM (SELECT operation, request FROM operations WHERE operation LIKE 'transfer-%' GROUP BY operation, request HAVING count(*) <> 2)").get().n};
   } finally { db.close(); }
 }
 const sum = numbers => numbers.reduce((a, b) => a + b, 0);
@@ -146,6 +146,30 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
       assert.equal((await start(path, ['--journal', db])).code, 0);
       assert.deepEqual(stored(db), {balances: expected.balances, operations: 88, half: 0});
     }
+  });
+
+  test('32 transfers at once, killed at random moments', async () => {
+    const path = await many, db = fresh('.db');
+    const finished = () => start(path, ['--journal', fresh('.db')]);
+    await finished(); // macOS checks a new program at its first start
+    const begin = Date.now();
+    assert.deepEqual(await finished(), {code: 0, lines: ['ended'], errors: ''});
+    const whole = Date.now() - begin;
+    let kills = 0, most = 0;
+    for (let i = 0; i < 20; ++i) {
+      // Later, so that it gets further than the time before.
+      const {code} = await start(path, ['--journal', db], {lines: 0, after: whole * (0.1 + Math.random() * 0.8)});
+      if (code === 'SIGKILL') ++kills;
+      let now;
+      try { now = stored(db); } catch (error) { if (/no such table|unable to open/.test(error.message) || error.errcode === 776) continue; throw error; }
+      assert(now.operations >= most, 'an operation is lost');
+      most = now.operations;
+      assert.equal(now.half, 0, 'one account has the transfer and the other one does not');
+      assert.equal(sum(now.balances) % 100, 0, 'money appeared or disappeared');
+    }
+    assert(kills > 0);
+    assert.deepEqual(await start(path, ['--journal', db]), {code: 0, lines: ['ended'], errors: ''});
+    assert.deepEqual(stored(db), {balances: [...Array(32).fill(30), ...Array(32).fill(70)], operations: 32 * 21, half: 0});
   });
 
   test('two running programs share the actors', async () => {

@@ -27,6 +27,47 @@ FileOutcome perform_file_work(OresSourceRootContextV1 &context, const FileWork &
     return work.write ? atto::runtime::files::write_text(files.broker, 1, 1, work.path, work.text)
                       : atto::runtime::files::read_text(files.broker, 1, 1, work.path, valid_text);
 }
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+// Commands for actors that came while the disk was busy are stored together. Work on files
+// keeps its place in the queue.
+void perform_actor_calls(OresSourceRootContextV1 &context, std::unique_lock<std::mutex> &lock) {
+    constexpr size_t most = 256;
+    auto &files = context.files;
+    std::vector<std::pair<int64_t, std::shared_ptr<FileWork>>> works;
+    for (auto next = files.queue.begin(); next != files.queue.end() && works.size() < most;) {
+        const auto work = files.works.at(*next);
+        if (!work->actors) {
+            ++next;
+            continue;
+        }
+        if (work->abandoned)
+            files.works.erase(*next);
+        else
+            works.emplace_back(*next, work);
+        next = files.queue.erase(next);
+    }
+    lock.unlock();
+    std::vector<std::string> answers;
+    bool failed = false;
+    try {
+        std::vector<std::string_view> requests;
+        for (const auto &[id, work] : works)
+            requests.push_back(work->text);
+        answers = files.journal->calls.call(requests);
+    } catch (const std::bad_alloc &) {
+        failed = true;
+    }
+    lock.lock();
+    for (size_t i = 0; i < works.size(); ++i) {
+        const auto &[id, work] = works[i];
+        work->outcome = failed ? atto::runtime::files::failed("resource_limit") : FileOutcome{std::move(answers[i])};
+        work->done = true;
+        publish_waiter(context, work->waiter);
+        if (work->abandoned)
+            files.works.erase(id);
+    }
+}
+#endif
 void file_worker(OresSourceRootContextV1 &context) {
 #if defined(__APPLE__)
     (void)pthread_setname_np("files");
@@ -39,6 +80,12 @@ void file_worker(OresSourceRootContextV1 &context) {
         files.wake.wait(lock, [&] { return files.closing || !files.queue.empty(); });
         if (files.queue.empty())
             return;
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+        if (files.works.at(files.queue.front())->actors && files.journal) {
+            perform_actor_calls(context, lock);
+            continue;
+        }
+#endif
         const auto id = files.queue.front();
         files.queue.pop_front();
         const auto work = files.works.at(id);

@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -487,6 +488,12 @@ public:
     virtual std::vector<Receipt> append_all(const std::vector<Part>&) { fail("NOT_SUPPORTED"); }
     /// The stored answers to append_all(), or nothing if the operation is new.
     virtual std::optional<std::vector<Receipt>> find_operation_all(const std::vector<Part>&) { fail("NOT_SUPPORTED"); }
+    /// Runs each work, and then makes everything that they stored safe at once. A work that
+    /// fails undoes only what it did itself. It must not throw. After an error, nothing of
+    /// any work is known to be stored or not, as after COMMIT_FAILED.
+    virtual void together(const std::vector<std::function<void()>>& works) {
+        for (const auto& work : works) work();
+    }
     /// Saves the state at the newest version, so that the next owner reads fewer events.
     virtual void save_snapshot(const Bytes& stream, std::int64_t epoch, std::int64_t version, const Bytes& state) = 0;
     /// Effects that are not confirmed, oldest first, after an entry and up to a limit.
@@ -648,6 +655,22 @@ public:
         });
     }
 
+    /// One disk write for all of them.
+    void together(const std::vector<std::function<void()>>& works) override {
+        write([&] {
+            grouped_ = true;
+            try {
+                for (const auto& work : works) work();
+            } catch (...) {
+                grouped_ = false;
+                throw;
+            }
+            grouped_ = false;
+            // After some errors, SQLite itself has undone all of it. Then the commit fails.
+            return 0;
+        });
+    }
+
 private:
     struct Head {
         std::int64_t epoch, head;
@@ -737,6 +760,7 @@ private:
     }
 
     template <class Work> auto transaction(const char* begin, Work work) -> decltype(work()) {
+        if (grouped_) return step(std::move(work));
         run(begin);
         try {
             auto out = work();
@@ -745,6 +769,19 @@ private:
             return out;
         } catch (...) {
             sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+            throw;
+        }
+    }
+    /// The same inside of together().
+    template <class Work> auto step(Work work) -> decltype(work()) {
+        run("SAVEPOINT step");
+        try {
+            auto out = work();
+            run("RELEASE step");
+            return out;
+        } catch (...) {
+            sqlite3_exec(db_, "ROLLBACK TO step", nullptr, nullptr, nullptr);
+            sqlite3_exec(db_, "RELEASE step", nullptr, nullptr, nullptr);
             throw;
         }
     }
@@ -871,6 +908,8 @@ private:
     };
 
     sqlite3* db_ = nullptr;
+    /// Inside of together().
+    bool grouped_ = false;
     std::string tenant_;
 };
 }  // namespace atto::event_sourced_v1

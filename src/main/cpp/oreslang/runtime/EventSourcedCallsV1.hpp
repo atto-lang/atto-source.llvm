@@ -12,9 +12,12 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <set>
 
 namespace atto::event_sourced_v1 {
 /// Opens each actor when its first command comes. Call it from one thread. Every call blocks.
+/// Requests that come together share one disk write, and each of them still succeeds or
+/// fails alone.
 class Calls {
 public:
     /// The programs and the store must live longer than this.
@@ -35,14 +38,37 @@ public:
     /// "committed", "refused", "conflict", "fault", "unavailable" or "unknown", then a
     /// reason or an empty item, and then two items for each refusal: the number of the
     /// command, from 0, and its reason.
-    std::string call(std::string_view request) {
-        std::vector<Name> names;
-        try {
-            return answer(request, names);
-        } catch (const Error& error) {
-            // No actor has a name yet, so the request itself is wrong.
-            return status(names.empty() ? "fault" : "unavailable", error.what());
+    std::string call(std::string_view request) { return std::move(call(std::vector<std::string_view>{request})[0]); }
+
+    /// The answers, in the order of the requests. Requests for the same actor are done in
+    /// their order, and each of them waits for the disk write of the one before.
+    std::vector<std::string> call(const std::vector<std::string_view>& requests) {
+        std::vector<std::string> answers(requests.size());
+        std::vector<Started> waiting;
+        for (std::size_t i = 0; i < requests.size(); ++i) {
+            Started one;
+            one.place = i;
+            try {
+                read(requests[i], one);
+                waiting.push_back(std::move(one));
+            } catch (const Error& error) {
+                answers[i] = status("fault", error.what());
+            }
         }
+        while (!waiting.empty()) {
+            std::vector<Started> group, later;
+            std::set<Name> busy;
+            for (Started& one : waiting) {
+                bool free = group.size() < MOST_TOGETHER;
+                for (const Name& name : one.names) free &= !busy.count(name);
+                // Also if it has to wait, so that no later request overtakes it.
+                busy.insert(one.names.begin(), one.names.end());
+                (free ? group : later).push_back(std::move(one));
+            }
+            store(group, busy, answers);
+            waiting = std::move(later);
+        }
+        return answers;
     }
 
     static void put(std::string& out, std::string_view item) {
@@ -69,6 +95,19 @@ private:
         Name name;
         Bytes encoded;
     };
+    /// A request on its way to the disk.
+    struct Started {
+        std::size_t place = 0;
+        bool one = false;  // "submit"
+        std::string operation;
+        std::vector<Name> names;
+        std::vector<Bytes> commands;
+        std::vector<Machine*> machines;
+        std::optional<Transaction> transaction;
+        std::optional<Job> job;
+        Outcome outcome;
+    };
+    static constexpr std::size_t MOST_TOGETHER = 256;
 
     static std::string status(const char* word, std::string_view reason) {
         std::string out;
@@ -140,10 +179,39 @@ private:
             used_.splice(used_.end(), used_, found->second.used);
             return *found->second.actor;
         }
+        return keep(name, recover(name));
+    }
+    std::unique_ptr<Actor> recover(const Name& name) {
         const Program& program = types_.at({std::get<0>(name), std::get<1>(name)}).program;
-        auto actor = std::make_unique<Actor>(store_, program, std::get<2>(name), probe_);
+        return std::make_unique<Actor>(store_, program, std::get<2>(name), probe_);
+    }
+    Actor& keep(const Name& name, std::unique_ptr<Actor> actor) {
         used_.push_back(name);
         return *open_.emplace(name, Open{std::move(actor), std::prev(used_.end())}).first->second.actor;
+    }
+    /// Opens the actors of a group with one disk write. Those that it cannot open are left
+    /// to open(), which also gives the reason.
+    void open_all(const std::vector<Started>& group) {
+        std::map<Name, std::unique_ptr<Actor>> opened;
+        for (const Started& one : group)
+            for (const Name& name : one.names)
+                if (!open_.count(name)) opened.try_emplace(name);
+        if (opened.size() < 2) return;
+        std::vector<std::function<void()>> works;
+        for (auto& one : opened)
+            works.push_back([this, &one] {
+                try {
+                    one.second = recover(one.first);
+                } catch (const Error&) {
+                }
+            });
+        try {
+            store_.together(works);
+        } catch (const Error&) {
+            return;  // None of them is surely the owner.
+        }
+        for (auto& [name, actor] : opened)
+            if (actor) keep(name, std::move(actor));
     }
     void close(const Name& name) {
         const auto found = open_.find(name);
@@ -154,34 +222,95 @@ private:
         used_.erase(used);  // `name` can be in this list, so it goes last.
     }
 
-    std::string answer(std::string_view request, std::vector<Name>& names) {
+    void read(std::string_view request, Started& out) const {
         const auto parts = items(request);
         if (parts.size() < 2 || (parts[0] != "submit" && parts[0] != "commit")) invalid();
-        const bool one = parts[0] == "submit";
-        if (one && parts.size() != 3) invalid();
-        const std::string operation(parts[1]);
-        std::vector<Command> commands;
-        for (std::size_t i = 2; i < parts.size(); ++i) commands.push_back(command(parts[i]));
+        out.one = parts[0] == "submit";
+        if (out.one && parts.size() != 3) invalid();
+        out.operation = parts[1];
+        for (std::size_t i = 2; i < parts.size(); ++i) {
+            Command one = command(parts[i]);
+            out.names.push_back(std::move(one.name));
+            out.commands.push_back(std::move(one.encoded));
+        }
         // Before opening anything: a transaction with these is refused anyway.
-        if (commands.empty() || commands.size() > MAX_STREAMS) return status("fault", "INVALID_TRANSACTION");
-        while (used_.size() > most_open_) close(Name(used_.front()));
+        if (out.names.empty() || out.names.size() > MAX_STREAMS) fail("INVALID_TRANSACTION");
+    }
 
-        TransactionReply reply;
-        std::vector<Transaction::Command> all;
-        for (Command& command : commands) {
-            names.push_back(command.name);
+    /// Opens the actors and lets them decide. Returns an answer if there is nothing to store.
+    std::optional<std::string> begin(Started& one) {
+        try {
             // The same actor twice is one entry here, and the transaction refuses it.
-            all.push_back({&open(command.name), std::move(command.encoded)});
+            for (const Name& name : one.names) one.machines.push_back(&open(name).machine_);
+        } catch (const Error& error) {
+            return status("unavailable", error.what());
         }
-        if (one) {
-            Reply single = all[0].actor->submit(operation, std::move(all[0].command));
-            reply.status = single.status;
-            reply.detail = single.detail;
-            if (single.status == Status::Refused) reply.refusals = {0};
-            reply.replies.push_back(std::move(single));
+        if (one.one) {
+            auto step = one.machines[0]->begin(one.operation, std::move(one.commands[0]));
+            if (auto* reply = std::get_if<Reply>(&step)) return end(one, alone(std::move(*reply)));
+            one.job = std::move(std::get<Job>(step));
         } else {
-            reply = Transaction::commit(operation, std::move(all));
+            one.transaction.emplace(one.machines);
+            auto step = one.transaction->begin(one.operation, std::move(one.commands));
+            if (auto* reply = std::get_if<TransactionReply>(&step)) return end(one, std::move(*reply));
+            one.job = std::move(std::get<Job>(step));
         }
+        return std::nullopt;
+    }
+
+    /// Different actors, so none of these depends on what another one stores.
+    void store(std::vector<Started>& group, const std::set<Name>& busy, std::vector<std::string>& answers) {
+        try {
+            store_all(group, busy, answers);
+        } catch (...) {
+            // Out of memory. An actor that waits for its answer could do nothing else.
+            for (const Started& one : group) for (const Name& name : one.names) close(name);
+            throw;
+        }
+    }
+    void store_all(std::vector<Started>& group, const std::set<Name>& busy, std::vector<std::string>& answers) {
+        for (auto next = used_.begin(); next != used_.end() && used_.size() > most_open_;) {
+            const Name name = *next++;
+            if (!busy.count(name)) close(name);
+        }
+        open_all(group);
+        std::vector<Started*> jobs;
+        std::vector<std::function<void()>> works;
+        for (Started& one : group) {
+            if (auto answer = begin(one)) {
+                answers[one.place] = std::move(*answer);
+                continue;
+            }
+            jobs.push_back(&one);
+            works.push_back([this, &one] { one.outcome = perform(store_, *one.job); });
+        }
+        bool failed = jobs.size() < 2, unknown = false;  // One job alone needs no group.
+        if (!failed) {
+            if (probe_) for (const Started* one : jobs) probe_("before-append", one->operation);
+            try {
+                store_.together(works);
+            } catch (const Error& error) {
+                failed = true;
+                unknown = std::string_view(error.what()) == "COMMIT_FAILED";
+            }
+            if (probe_ && !failed) for (const Started* one : jobs) probe_("after-commit", one->operation);
+        }
+        for (Started* one : jobs) {
+            // After a failed group, each of them finds out alone what is stored.
+            if (failed) one->outcome = perform(store_, *one->job, probe_, unknown);
+            answers[one->place] = end(*one, one->one ? alone(one->machines[0]->finish(std::move(one->outcome)))
+                                                     : one->transaction->finish(std::move(one->outcome)));
+        }
+    }
+
+    static TransactionReply alone(Reply single) {
+        TransactionReply reply{single.status, {}, single.detail, {}};
+        if (single.status == Status::Refused) reply.refusals = {0};
+        reply.replies.push_back(std::move(single));
+        return reply;
+    }
+
+    std::string end(const Started& one, const TransactionReply& reply) {
         switch (reply.status) {
             case Status::Committed: return status("committed", "");
             case Status::Conflict: return status("conflict", "");
@@ -200,7 +329,7 @@ private:
         }
         // These actors take no more commands. The next call opens them again, and that also
         // settles what is stored.
-        for (const Name& name : names) close(name);
+        for (const Name& name : one.names) close(name);
         return status(reply.status == Status::OutcomeUnknown ? "unknown" : "unavailable", at(reply));
     }
     /// The reason, and which command it is about.

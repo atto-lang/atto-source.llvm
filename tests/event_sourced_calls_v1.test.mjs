@@ -77,13 +77,21 @@ async function start(db = fresh('.db'), most = 1024) {
   const lines = createInterface({input: child.stdout})[Symbol.asyncIterator]();
   const raw = async request => {
     child.stdin.write(Buffer.from(request).toString('hex') + '\n');
+    // The order of the questions is the order of the answers.
     return Buffer.from((await lines.next()).value, 'hex').toString();
   };
   return {
     db, raw,
     submit: (operation, command) => raw(list('submit', operation, command)),
     commit: (operation, ...commands) => raw(list('commit', operation, ...commands)),
-    fail: () => child.stdin.write('fail\n'),
+    fail: (times = 3) => child.stdin.write(`fail ${times}\n`),
+    lose: step => child.stdin.write(`lose ${step}\n`),
+    // All of them in one call.
+    together: async requests => {
+      child.stdin.write(`together ${requests.length}\n`);
+      return Promise.all(requests.map(raw));
+    },
+    commits: async () => { child.stdin.write('commits\n'); return Number((await lines.next()).value); },
     close() { child.stdin.end(); return ended; },
   };
 }
@@ -173,6 +181,71 @@ describe('requests to event-sourced actors', {concurrency: 4, timeout: 120_000},
     assert.equal(await bank.submit('rest', account('ada', ...withdraw(1))), list('refused', '', 0, 'insufficient funds'));
     assert.equal(await bank.submit('back', account('bob', ...withdraw(10))), done);
     assert.equal(await bank.close(), 0);
+  });
+
+  test('requests that come together are answered as if they came one by one', async () => {
+    const keys = ['ada', 'bob', 'cy', 'dee', 'eve', 'flo'];
+    const any = list => list[Math.floor(Math.random() * list.length)];
+    const change = key => account(key, ...any([deposit(1 + Math.floor(Math.random() * 9)), withdraw(1 + Math.floor(Math.random() * 20)), deposit(0)]));
+    const requests = keys.map(key => list('submit', 'open', account(key, ...open(key))));
+    for (let i = 0; i < 300; ++i) {
+      const kind = Math.random();
+      if (kind < 0.1) requests.push(any(requests)); // a repeat
+      else if (kind < 0.15) requests.push(list('submit', `${Math.floor(Math.random() * i)}`, change(any(keys)))); // often a conflict
+      else if (kind < 0.2) requests.push(any(['x', list('commit', `${i}`), list('submit', `${i}`, list('demo.bank', 'No', 'a', '1'))]));
+      else if (kind < 0.5) requests.push(list('submit', `${i}`, change(any(keys))));
+      else requests.push(list('commit', `${i}`, ...Array.from({length: 1 + Math.floor(Math.random() * 3)}, () => change(any(keys)))));
+    }
+    const [single, grouped] = [await start(), await start()];
+    const expected = [], answers = [];
+    for (const request of requests) expected.push(await single.raw(request));
+    for (let at = 0; at < requests.length;) {
+      const size = 1 + Math.floor(Math.random() * 30);
+      answers.push(...await grouped.together(requests.slice(at, at + size)));
+      at += size;
+    }
+    assert.deepEqual(answers, expected);
+    for (const word of ['committed', 'refused', 'conflict', 'fault']) assert(expected.some(answer => answer.startsWith(item(word))), word);
+    assert(await grouped.commits() < await single.commits(), 'they share disk writes');
+    assert.deepEqual([await single.close(), await grouped.close()], [0, 0]);
+    for (const text of ['SELECT * FROM events ORDER BY stream, sequence', 'SELECT stream, operation, request, head, reply FROM operations ORDER BY stream, operation'])
+      assert.deepEqual(sql(grouped.db, text), sql(single.db, text));
+  });
+
+  test('a shared disk write that fails leaves nobody with a wrong answer', async () => {
+    const keys = Array.from({length: 6}, (_, i) => `k${i}`);
+    // The error comes after everything is stored, or SQLite undoes everything in the middle.
+    for (const [fault, unknown] of [[bank => bank.fail(1), 0], [bank => bank.fail(4), 1], [bank => bank.lose(1), 0], [bank => bank.lose(4), 0], [bank => bank.lose(6), 0]]) {
+      const bank = await start();
+      await bank.together(keys.map(key => list('submit', 'open', account(key, ...open(key)))));
+      const requests = keys.map(key => list('submit', 'pay', account(key, ...deposit(10))));
+      fault(bank);
+      const answers = await bank.together(requests);
+      assert.deepEqual(answers, keys.map((_, i) => i < unknown ? list('unknown', 'COMMIT_FAILED') : done));
+      assert.deepEqual(await bank.together(requests), keys.map(() => done));
+      // Nobody has it twice, in the file or in memory.
+      assert.deepEqual(await bank.together(keys.map(key => list('submit', 'more', account(key, ...withdraw(11))))), keys.map(() => list('refused', '', 0, 'insufficient funds')));
+      const before = await bank.commits();
+      assert.deepEqual(await bank.together(keys.map(key => list('submit', 'all', account(key, ...withdraw(10))))), keys.map(() => done));
+      assert.equal(await bank.commits() - before, 1);
+      // Three commands, and the marker that comes before the first one.
+      assert.equal(count(bank.db, 'events'), 4 * keys.length);
+      assert.equal(await bank.close(), 0);
+    }
+  });
+
+  test('actors open together, also when that disk write fails', async () => {
+    const keys = Array.from({length: 6}, (_, i) => `k${i}`);
+    for (const fault of [() => {}, bank => bank.fail(1), bank => bank.lose(1), bank => bank.lose(4)]) {
+      const bank = await start();
+      const before = await bank.commits();
+      fault(bank);
+      assert.deepEqual(await bank.together(keys.map(key => list('submit', 'open', account(key, ...open(key))))), keys.map(() => done));
+      if (fault.length === 0) assert.equal(await bank.commits() - before, 2);
+      assert.deepEqual(await bank.together(keys.map(key => list('submit', 'pay', account(key, ...deposit(1))))), keys.map(() => done));
+      assert.equal(count(bank.db, 'events'), 3 * keys.length);
+      assert.equal(await bank.close(), 0);
+    }
   });
 
   test('another program takes the actors, and they come back', async () => {
