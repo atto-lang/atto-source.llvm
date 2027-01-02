@@ -12,8 +12,12 @@ atto: actor Bank: `switch_ok` cannot happen here: child=live.upgrading.draining.
 atto: before that: slot.spawn init_ok slot.ready mail suspend slot.promote upgrade
 ```
 
-It is for tests. Any other program contains none of it. The check decides nothing: the
-runtime works as before and only says what it does.
+The check is for tests, and any other program contains none of it. It decides nothing.
+
+Whether an actor is there, starts, runs, fails or is over comes from the same table in every
+program (`src/main/cpp/oreslang/runtime/AttoSourceActorLifeV1.inc`). The runtime only tells
+the states apart that it decides by, so all of `live` is one state there. The check also follows
+the turns and changes of code inside it, and the two have to agree.
 
 The runtime is the supervisor of these actors, so:
 

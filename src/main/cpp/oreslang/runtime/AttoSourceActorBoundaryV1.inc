@@ -8,15 +8,11 @@
 // not allow in that state. A copy that only compares, and a saved actor, which
 // its host loads for one message, are left out.
 #if defined(ATTO_SOURCE_ACTOR_BOUNDARY) && ATTO_SOURCE_ACTOR_BOUNDARY
-} // namespace
-#include "AttoSupervisorBoundaryV1.h"
-namespace {
 #define ATTO_BOUNDARY(mail, ...) \
     do { \
         if (!(mail).hidden && !(mail).lane) \
             (mail).boundary.__VA_ARGS__; \
     } while (false)
-constexpr uint8_t boundary_none = 255;
 // What it has seen, for a test to tell which rules it covers: a line for each
 // rule in the file that ATTO_BOUNDARY_RULES names, when the program ends.
 struct BoundaryRules {
@@ -58,18 +54,13 @@ class MailBoundary {
     template <size_t N, class Holds>
     uint8_t step(const std::string &name, const AttoBoundaryRowV1 (&rows)[N], std::atomic<bool> (&seen)[N], const char *const *events,
                  uint8_t &state, uint8_t event, bool child, Holds holds) {
-        for (size_t i = 0; i < N; ++i) {
-            const auto &row = rows[i];
-            if (row.state != state || row.event != event || (row.guard && !holds(row.guard)))
-                continue;
-            if (row.target == ATTO_BOUNDARY_NEVER_V1)
-                break;
-            seen[i].store(true, std::memory_order_relaxed);
-            trail_[events_++ % trail_.size()] = {child, event};
-            state = row.target;
-            return row.emit;
-        }
-        fail(name, events[event]);
+        const auto *const row = boundary_row(rows, state, event, holds);
+        if (!row)
+            fail(name, events[event]);
+        seen[row - rows].store(true, std::memory_order_relaxed);
+        trail_[events_++ % trail_.size()] = {child, event};
+        state = row->target;
+        return row->emit;
     }
     void slot(const std::string &name, uint8_t event, bool again = false) {
         const auto emit = step(name, atto_slot_rows_v1, boundary_rules.slot, atto_slot_event_names_v1, slot_, event, false, [&](uint8_t guard) {
@@ -175,21 +166,18 @@ class MailBoundary {
         std::lock_guard<std::mutex> guard(lock_);
         child(name, starts() ? ATTO_CHILD_EVENT_INIT_FAIL : ATTO_CHILD_EVENT_PANIC);
     }
-    // Everything of the incarnation is gone and the next one starts. If the
-    // program has begun to end meanwhile, the next one never runs.
+    // Everything of the incarnation is gone and the next one starts.
     void restarted(const std::string &name, bool stopping) {
         std::lock_guard<std::mutex> guard(lock_);
         child(name, ATTO_CHILD_EVENT_OWNED_SETTLED, true);
-        if (slot_ == ATTO_SLOT_STATE_STOPPED)
-            return;
         slot(name, ATTO_SLOT_EVENT_BACKOFF_ELAPSED);
         if (stopping)
             child(name, ATTO_CHILD_EVENT_STOP);
     }
     void over(const std::string &name, bool failed) {
         std::lock_guard<std::mutex> guard(lock_);
-        if (child_ == boundary_none || (child_ == ATTO_CHILD_STATE_DONE && slot_ == ATTO_SLOT_STATE_STOPPED))
-            return; // it never ran, or restarted() has seen its end
+        if (child_ == boundary_none)
+            return; // it never ran
         if (failed && child_ != ATTO_CHILD_STATE_FAILING)
             child(name, starts() ? ATTO_CHILD_EVENT_INIT_FAIL : ATTO_CHILD_EVENT_PANIC);
         child(name, ATTO_CHILD_EVENT_OWNED_SETTLED);

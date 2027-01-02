@@ -3640,7 +3640,7 @@ void limit_cleanup(OresSourceRootContextV1 &context, const sigset_t &signals, bo
     }
     for (auto &[id, actor] : context.actors) {
         (void)id;
-        if (actor.mail && actor.mail->forced && !actor.mail->ended)
+        if (actor.mail && actor.mail->life.shut())
             mail_kick_locked(context, actor); // its lane drops the frames
     }
 }
@@ -6323,11 +6323,11 @@ static void mail_sender_event([[maybe_unused]] OresSourceRootContextV1 &context,
 // `values` are the arguments of an actor that was reserved without them.
 static void mail_start(OresSourceRootContextV1 &context, LocalActor &actor, std::vector<ores::source_transfer::FrozenValue> *values) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-    actor.mail->spawned = true;
+    if (actor.mail->life.given_up() || actor.mail->life.ended())
+        return; // the program ends
     --context.mail_unspawned;
+    actor.mail->life.spawn(actor.mail->stopping);
     mail_sender_event(context, MailEventKind::spawn, actor.id);
-    if (actor.mail->ended || actor.mail->forced)
-        return;
     if (values) {
         actor.init_values = std::move(*values);
 #if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
@@ -6373,6 +6373,11 @@ static LocalActor *mail_target(OresSourceRootContextV1 &context, int64_t id) {
     const auto found = context.actors.find(id);
     return found == context.actors.end() || !found->second.mail || found->second.mail->lane ? nullptr : &found->second;
 }
+static bool mail_startable(OresSourceRootContextV1 &context, const LocalActor &actor) {
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    // When the program ends it gives every slot up, also one that is about to start.
+    return context.retiring || (!actor.mail->life.spawned() && !actor.mail->life.given_up());
+}
 // A slot is an actor whose mailbox is open and whose start is still to come.
 extern "C" int32_t ores_source_mail_reserve(uint64_t index, int64_t *out) {
     int64_t caller = 0;
@@ -6395,7 +6400,7 @@ extern "C" int32_t ores_source_mail_start(int64_t id, const int64_t *args, uint6
     auto *actor = context && pending->kind == PendingKind::none ? mail_target(*context, id) : nullptr;
     const auto *descriptor = actor ? mail_caller(*context)->find(actor->mail->type) : nullptr;
     std::vector<ores::source_transfer::FrozenValue> values;
-    if (!descriptor || actor->mail->spawned || actor->mail->dropped ||
+    if (!descriptor || !mail_startable(*context, *actor) ||
         !mail_init_values(*descriptor, args, count, access, values))
         return ORES_SOURCE_OP_DENIED;
     mail_start(*context, *actor, &values);
@@ -6438,7 +6443,7 @@ static bool mail_admit(OresSourceRootContextV1 &context, LocalActor &actor, uint
     const auto most = context.config.actor_mailbox_bytes;
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-        if (mail.ended || mail.dropped)
+        if (mail.life.ended() || mail.life.given_up())
             refused = {ORES_SOURCE_SEND_TERMINATED, "TERMINATED: actor " + mail.name + " has ended"};
         else if (mail.stopping)
             refused = {ORES_SOURCE_SEND_CLOSED, "CLOSED: actor " + mail.name + " is stopping"};
@@ -6587,7 +6592,7 @@ extern "C" int32_t ores_source_mail_report(int64_t report, uint64_t what, int64_
 }
 extern "C" int32_t ores_source_mail_restarted(int64_t *out) {
     auto *mail = current_mail();
-    if (!mail || !out || mail->started)
+    if (!mail || !out || !mail->life.starts())
         return ORES_SOURCE_OP_DENIED;
     *out = mail->restarted;
     return ORES_SOURCE_OP_OK;

@@ -512,7 +512,7 @@ inline int64_t mail_digest(bool text, int64_t number, std::string_view view) {
 enum class MailRole { start, receive, tear_down, migrate, task };
 // What follows when a receive or hook has thrown and the other frames have run
 // their cleanup.
-enum class MailAfter { nothing, restart, fail };
+enum class MailAfter { nothing, restart, fail_start, fail };
 // The tear_down hook of an actor. When the program fails, the actor waits with
 // it until no receive is left anywhere and all newer actors have ended.
 enum class MailDown { no, waits, due, runs, over };
@@ -565,7 +565,7 @@ struct MailSample;
 struct MailLane {
     bool convert = false;       // run the migration block of `move` first
     const char *failed = nullptr; // what failed. Nothing of this turn is kept then
-    std::condition_variable rested; // `spawned` is false again
+    std::condition_variable rested; // `life.spawned()` is false again
     // What `convert` reads, when no loaded version has that state.
     OresSourceMailActorDescriptorV1 before{};
     std::vector<uint64_t> before_kinds;
@@ -574,6 +574,7 @@ constexpr size_t mail_capacity = 512, mail_live_receives = 64, mail_restarts = 3
 constexpr size_t mail_tasks = 128; // of one actor, until they are awaited
 constexpr size_t mail_waits = mail_live_receives + mail_tasks + 8; // its frames, each with one wait
 constexpr uint64_t mail_restart_window_ns = 10000000000ull;
+#include "AttoSourceActorLifeV1.inc"
 #include "AttoSourceActorBoundaryV1.inc"
 struct MailActor {
     size_t capacity = mail_capacity;
@@ -603,11 +604,12 @@ struct MailActor {
     size_t outstanding = 0; // accepted messages whose receive has not settled
     size_t reserved = 0;    // accepted messages of senders that have not committed
     size_t waiting_bytes = 0; // MailMessage::bytes of the inbox and the reserved messages
-    bool spawned = false, dropped = false; // a reserved slot until spawned
+    MailLife life; // a reserved slot until spawned
     LocalActor *parent = nullptr; // whose receive or hook spawned it, until one of them has ended
     std::map<int64_t, LocalActor *, std::greater<>> children; // newest first
     MailDown down = MailDown::no;
-    bool start_counted = false, stopping = false, forced = false, ended = false, kicked = false;
+    bool start_counted = false, kicked = false;
+    bool stopping = false; // takes no more mail. An incarnation that follows is told to stop as well
     // Lane state.
     MailCode code; // what new frames run; follows route between turns
     std::unique_ptr<atto::runtime::ActorMemory> memory; // this incarnation's state and frames
@@ -625,7 +627,7 @@ struct MailActor {
     uint64_t limits = 0;                   // such timers so far
     int64_t exclusive = 0; // the start or tear_down hook runs alone
     int64_t holder = 0;    // waits for output the source did not await
-    bool started = false, restarted = false;
+    bool restarted = false;
     std::unique_ptr<MailLane> lane; // of a saved actor, and then it never changes
     std::shared_ptr<MailSample> sample; // its running receive, if that is to be compared
     bool hidden = false;                // a copy that only compares (AttoSourceActorCompareV1.inc)
@@ -720,18 +722,19 @@ void mail_kick_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
     require(mail.kicked);
 }
 void mail_force_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
-    actor.mail->forced = actor.mail->stopping = true;
+    auto &life = actor.mail->life;
+    if (!life.spawned() && !life.given_up() && !actor.mail->lane)
+        --context.mail_unspawned;
+    life.shut_down();
+    actor.mail->stopping = true;
     ATTO_BOUNDARY(*actor.mail, shut(actor.mail->name));
-    if (!actor.mail->ended)
+    if (!life.ended())
         mail_kick_locked(context, actor);
 }
 // Ends a slot that was never spawned; its queued mail is refused.
 void mail_drop_slot_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
-    if (actor.mail->spawned || actor.mail->dropped)
-        return;
-    --context.mail_unspawned;
-    actor.mail->dropped = true;
-    mail_force_locked(context, actor);
+    if (!actor.mail->life.spawned() && !actor.mail->life.given_up())
+        mail_force_locked(context, actor);
 }
 // The slots a finished or failed frame, or main (0), still holds.
 void mail_drop_slots_locked(OresSourceRootContextV1 &context, int64_t owner) {
@@ -743,6 +746,7 @@ void mail_stop_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
     if (actor.mail->stopping)
         return;
     actor.mail->stopping = true;
+    actor.mail->life.stop();
     ATTO_BOUNDARY(*actor.mail, stop(actor.mail->name));
     mail_kick_locked(context, actor);
 }
@@ -830,7 +834,7 @@ void mail_publish(OresSourceRootContextV1 &context, LocalActor &sender) {
     std::map<const LocalActor *, size_t> lost;
     std::unique_lock<std::mutex> guard(context.mailbox_mutex);
     for (auto &[target, message] : sender.outbox) {
-        if (target->mail->ended) {
+        if (target->mail->life.ended()) {
             wipe(message.payload);
             if (target->termination_failed)
                 ++lost[target];
@@ -851,7 +855,7 @@ void mail_discard(OresSourceRootContextV1 &context, LocalActor &sender) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     for (auto &[target, message] : sender.outbox) {
         ATTO_SCHEDULE_RECORD("X %lld %llu", (long long)target->id, (unsigned long long)message.sequence);
-        if (target->mail->ended) {
+        if (target->mail->life.ended()) {
             wipe(message.payload);
             continue;
         }
@@ -1045,7 +1049,7 @@ void mail_pass_down_locked(OresSourceRootContextV1 &context) {
     LocalActor *next = nullptr;
     for (auto found = context.actors.rbegin(); found != context.actors.rend(); ++found) {
         auto &actor = found->second;
-        if (!actor.mail || !actor.mail->forced || actor.mail->ended)
+        if (!actor.mail || !actor.mail->life.shut())
             continue;
         if (actor.mail->down != MailDown::waits)
             return;
@@ -1085,7 +1089,7 @@ void mail_lane_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool d
 // Has all of the turn ended? No wake can name a frame of it then either.
 bool mail_lane_rests_locked(const MailActor &mail) {
     return mail.after == MailAfter::nothing && mail.frames.empty() && !mail.tickets &&
-           (mail.lane->failed || (!mail.lane->convert && mail.started && mail.inbox.empty()));
+           (mail.lane->failed || (!mail.lane->convert && mail.life.runs() && mail.inbox.empty()));
 }
 void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) {
     auto &mail = *actor.mail;
@@ -1111,12 +1115,14 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     mail.memory.reset();
     mail.trial.reset();
     std::unique_lock<std::mutex> guard(context.mailbox_mutex);
+    const bool ran = mail.life.spawned(), cancelled = mail.life.shut() && !failed;
+    mail.life.over(failed);
     ATTO_BOUNDARY(mail, over(mail.name, failed));
     const auto lost = failed ? mail.inbox.size() : 0;
     mail_stop_children_locked(context, mail);
-    if (!mail.dropped) // a slot that was never spawned did nothing
-        mail_event(context, &actor, mail.code.image.get(), mail.forced && !failed ? MailEventKind::cancel : MailEventKind::stop);
-    mail.ended = mail.stopping = true;
+    if (ran) // a slot that was never spawned did nothing
+        mail_event(context, &actor, mail.code.image.get(), cancelled ? MailEventKind::cancel : MailEventKind::stop);
+    mail.stopping = true;
     mail.route = mail.code = {};
     mail.moving = false;
     mail.kept = 0;
@@ -1136,7 +1142,7 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     if (failed) {
         context.mail_failed = true;
         mark_worker_panic_locked(actor, 0);
-    } else if (mail.forced && actor.under_workers)
+    } else if (cancelled && actor.under_workers)
         actor.terminal_kind = ORES_NATIVE_CONTROL_CANCELLED;
     mail_notify_locked(context, mail);
     mail_settle_locked(context, std::exchange(mail.outstanding, 0) + std::exchange(mail.start_counted, false));
@@ -1147,8 +1153,8 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
 void mail_started(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     mail_commit(context, actor);
-    mail.started = true;
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    mail.life.started();
     actor.init_completed = actor.initialized = true;
     ATTO_BOUNDARY(mail, started(mail.name));
     mail_boundary_route_locked(mail);
@@ -1186,6 +1192,18 @@ bool mail_renew(MailActor &mail) {
     return mail_take(mail.memory, mail.arrays, mail_is_text(mail), state) && mail_open(mail, state);
 }
 void mail_try(MailActor &mail);
+// The next incarnation takes the place of the failed one. If the program has begun to
+// end meanwhile there is none, and the lane ends the actor.
+void mail_again_locked(MailActor &mail) {
+    if (mail.life.restarted(mail.stopping))
+        ATTO_BOUNDARY(mail, restarted(mail.name, mail.stopping));
+}
+// A start hook, a receive or tear_down has failed.
+void mail_fails(OresSourceRootContextV1 &context, MailActor &mail) {
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    mail.life.failed();
+    ATTO_BOUNDARY(mail, failed(mail.name));
+}
 void mail_fall_back(OresSourceRootContextV1 &context, LocalActor &actor);
 // The failed message and every suspended receive that is left of this
 // incarnation are abandoned; `failed` of them have no frame any more. Messages
@@ -1208,7 +1226,6 @@ void mail_restart(OresSourceRootContextV1 &context, LocalActor &actor, size_t fa
     if (renewed)
         mail_report(context, actor, "restarted after a failure");
     mail_try(mail);
-    mail.started = false;
     mail.restarted = true;
     mail_recovered(context, mail);
 #if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
@@ -1217,7 +1234,7 @@ void mail_restart(OresSourceRootContextV1 &context, LocalActor &actor, size_t fa
     mail_event(context, &actor, mail.code.image.get(), MailEventKind::restart);
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-        ATTO_BOUNDARY(mail, restarted(mail.name, mail.stopping));
+        mail_again_locked(mail);
         if (!std::exchange(mail.start_counted, true))
             ++context.mail_outstanding;
         mail.outstanding -= abandoned;
@@ -1236,12 +1253,10 @@ void mail_start_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
     mail_discard(context, actor);
     (void)mail_abandon_all(context, mail);
     mail_recovered(context, mail);
-#if defined(ATTO_SOURCE_ACTOR_BOUNDARY) && ATTO_SOURCE_ACTOR_BOUNDARY
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-        ATTO_BOUNDARY(mail, restarted(mail.name, mail.stopping));
+        mail_again_locked(mail);
     }
-#endif
     mail_fall_back(context, actor);
 }
 void mail_count_failure(MailActor &mail) {
@@ -1400,7 +1415,7 @@ void mail_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
         return;
     }
     if (status != ORES_SOURCE_ROOT_COMPLETED) {
-        ATTO_BOUNDARY(mail, failed(mail.name));
+        mail_fails(context, mail);
         mail_failure_event(context, actor, *ran.get(), fault);
         {
             std::lock_guard<std::mutex> guard(context.mailbox_mutex);
@@ -1527,7 +1542,7 @@ void mail_resume(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
             return;
         }
         mail_abandon_frame(context, mail, id);
-        ATTO_BOUNDARY(mail, failed(mail.name));
+        mail_fails(context, mail);
         if (role == MailRole::receive)
             mail_failed(context, actor);
         else if (role == MailRole::start)
@@ -1555,8 +1570,8 @@ bool mail_adopt_locked(const OresSourceRootContextV1 &context, MailActor &mail) 
         if (mail.restoring || (back && !same && !mail.changes))
             return true;
         if (!same)
-            return mail.started;
-        if (!mail.trial && (mail.started || mail.restarted) && mail_wants_trial(context))
+            return mail.life.runs();
+        if (!mail.trial && (mail.life.runs() || mail.restarted) && mail_wants_trial(context))
             return true;
         mail_try(mail);
         mail.accepted = mail.accepted || (back && !mail.changes); // nothing is left to go back to
@@ -1596,7 +1611,7 @@ void mail_recover(OresSourceRootContextV1 &context, LocalActor &actor, int64_t i
     mail_rollback(context, actor);
     if (receive)
         mail_count_failure(mail);
-    mail.after = receive ? MailAfter::restart : MailAfter::fail;
+    mail.after = receive ? MailAfter::restart : frame.role == MailRole::start ? MailAfter::fail_start : MailAfter::fail;
     if (waits) {
         frame.closing = frame.task->cancelled = true;
         frame.status = ORES_SOURCE_ROOT_FAILED;
@@ -1658,15 +1673,17 @@ void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor, bool force
     const bool over = mail_cleanup_over(context, mail);
     if (!mail.frames.empty() && !over)
         return;
-    if (!forced && mail.after != MailAfter::fail) {
+    if (!forced && mail.after == MailAfter::restart) {
         mail_restart(context, actor, 0);
         return;
     }
-    if (!forced && !mail.started) { // its start hook threw
+    if (!forced && mail.after == MailAfter::fail_start) {
         mail_start_failed(context, actor);
         return;
     }
-    if (!over && !mail.lane && mail.started && mail.after != MailAfter::fail && mail.code.descriptor->tear_down.init) {
+    // Its start hook is over, and tear_down has not failed.
+    const bool started = mail.life.runs() || mail.after == MailAfter::restart;
+    if (!over && !mail.lane && started && mail.code.descriptor->tear_down.init) {
         std::unique_lock<std::mutex> lock(context.mailbox_mutex);
         if (mail.down == MailDown::due) {
             lock.unlock();
@@ -1680,14 +1697,14 @@ void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor, bool force
         if (mail.down == MailDown::waits || mail.down == MailDown::due)
             return;
     }
-    mail_end(context, actor, mail.after == MailAfter::fail);
+    mail_end(context, actor, mail.after == MailAfter::fail || mail.after == MailAfter::fail_start);
 }
 // Ends every lane callback: keep going while there is runnable work, and
 // retire the physical actor once no wake can still name it.
 void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-    if (mail.ended) {
+    if (mail.life.ended()) {
         if (mail.tickets || actor.stopped)
             return;
         actor.stopped = actor.retired = true;
@@ -1702,12 +1719,13 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
         context.finished.notify_all();
         return;
     }
-    if (!mail.spawned && !mail.forced)
+    const bool forced = mail.life.shut();
+    if (!mail.life.spawned() && !forced)
         return;
-    const bool unwinds = mail.forced || mail.after != MailAfter::nothing;
-    if (mail.lane && !mail.forced && (mail.lane->failed || mail_lane_rests_locked(mail))) {
+    const bool unwinds = forced || mail.after != MailAfter::nothing;
+    if (mail.lane && !forced && (mail.lane->failed || mail_lane_rests_locked(mail))) {
         if (mail_lane_rests_locked(mail)) {
-            mail.spawned = false;
+            mail.life.rest();
             mail.lane->rested.notify_all();
         }
         return;
@@ -1715,7 +1733,7 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
     const bool move = !unwinds && mail_adopt_locked(context, mail);
     const auto maximum = mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives;
     const bool idle = !mail.exclusive && !mail.holder;
-    if (unwinds ? mail_can_unwind(context, mail) : move || mail.accepted || (!mail.holder && !mail.held.empty()) || (idle && !mail.started) ||
+    if (unwinds ? mail_can_unwind(context, mail) : move || mail.accepted || (!mail.holder && !mail.held.empty()) || (idle && mail.life.starts()) ||
         mail_gives_way_locked(mail) || (idle && mail_takes_mail(mail) && !mail.inbox.empty() && mail.receives < maximum) ||
         (idle && mail.stopping && !mail.outstanding))
         mail_kick_locked(context, actor);
@@ -1733,9 +1751,9 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
             over = std::move(mail.trial);
             mail.kept = 0;
         }
-        if (mail.ended || (!mail.spawned && !mail.forced))
+        forced = mail.life.shut();
+        if (mail.life.ended() || (!mail.life.spawned() && !forced))
             return;
-        forced = mail.forced;
         unwinds = forced || mail.after != MailAfter::nothing;
         if (mail.lane && !unwinds) {
             if (mail.lane->failed)
@@ -1754,7 +1772,7 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
             dropped = mail_drop_unread_locked(context, mail);
             mail_boundary_route_locked(mail);
         }
-        const bool idle = !unwinds && !move && !give_way && !convert && mail.started && !mail.exclusive && !mail.holder && mail.held.empty();
+        const bool idle = !unwinds && !move && !give_way && !convert && mail.life.runs() && !mail.exclusive && !mail.holder && mail.held.empty();
         if (idle && mail_takes_mail(mail) && !mail.inbox.empty() && mail.receives < (mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives)) {
             message = std::move(mail.inbox.front());
             mail.inbox.pop_front();
@@ -1788,7 +1806,7 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
         const auto [id, outcome] = mail.held.front();
         mail.held.pop_front();
         mail_resume(context, actor, id, outcome);
-    } else if (!mail.started && !mail.exclusive)
+    } else if (mail.life.starts() && !mail.exclusive)
         mail_begin(context, actor, MailRole::start);
     mail_next(context, actor);
 }
@@ -1809,7 +1827,7 @@ void mail_wake(OresSourceRootContextV1 &context, LocalActor &actor, OresNativeWa
     bool unwinds = mail.after != MailAfter::nothing;
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-        unwinds |= mail.forced;
+        unwinds |= mail.life.shut();
     }
     if (unwinds)
         mail_cut(mail);
