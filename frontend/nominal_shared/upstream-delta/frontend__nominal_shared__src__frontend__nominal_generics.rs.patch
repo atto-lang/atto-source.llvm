@@ -19,3 +19,10 @@
 +            }
 +            Ok(())
          }
+@@ -618,3 +624,5 @@
+         Expr::Task(ty, body) => {
+-            visit(Node::Type(ty))?;
++            if let Some(ty) = ty {
++                visit(Node::Type(ty))?;
++            }
+             walk_body(body, visit)

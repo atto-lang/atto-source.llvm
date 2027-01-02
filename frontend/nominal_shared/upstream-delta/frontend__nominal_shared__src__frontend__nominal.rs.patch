@@ -37,28 +37,31 @@
 -pub(crate) use interface::{ActorInterface, ActorKind, ActorType};
 +pub use interface::{ActorInterface, ActorKind, ActorType};
  #[path = "nominal_export.rs"]
-@@ -74,3 +77,3 @@
+@@ -76,3 +79,3 @@
  mod namespace;
 -pub(crate) use namespace::{published_names, shared_names};
 +pub use namespace::{published_names, shared_names};
  #[path = "nominal_pair.rs"]
-@@ -83,4 +86,4 @@
+@@ -85,4 +88,4 @@
  mod targets;
 -pub(crate) use errors::ERROR_HAS_FIELDS;
 -pub(crate) use generic_actor::{
 +pub use errors::ERROR_HAS_FIELDS;
 +pub use generic_actor::{
      ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA,
-@@ -88,5 +91,5 @@
+@@ -90,7 +93,6 @@
  };
--pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA};
+-pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
+-#[allow(unused_imports)] // used by the CLI, not the library build
+-pub(crate) use messages::actor_messages;
 -pub(crate) use migration::{MailDefault, MailField};
 -pub(crate) use stream::StreamStage;
-+pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA};
++pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
++pub use messages::actor_messages;
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
  
-@@ -112,2 +115,14 @@
+@@ -116,2 +118,14 @@
  fn lex_at(source: &str) -> Result<(Vec<String>, Vec<usize>), String> {
 +    lex_spaced(source, &mut Vec::new())
 +}
@@ -73,11 +76,11 @@
 +
 +fn lex_spaced(source: &str, gaps: &mut Vec<Gap>) -> Result<(Vec<String>, Vec<usize>), String> {
      use crate::frontend::{
-@@ -123,2 +138,3 @@
+@@ -127,2 +141,3 @@
      let mut at = 0;
 +    let mut end = 0;
      while at < bytes.len() {
-@@ -146,2 +162,13 @@
+@@ -150,2 +165,13 @@
          }
 +        // Preserve trivia boundaries before spelling normalization discards widths.
 +        gaps.push(if at == end {
@@ -91,39 +94,76 @@
 +            Gap::Comment
 +        });
          let begin = at;
-@@ -222,2 +249,3 @@
+@@ -226,2 +252,3 @@
          starts.push(begin);
 +        end = at;
          if word == "else"
-@@ -226,2 +254,3 @@
+@@ -230,2 +257,3 @@
              at += marker;
 +            end = at;
              tokens.push("else do".into());
-@@ -232,2 +261,3 @@
+@@ -236,2 +264,3 @@
      }
 +    gaps.push(Gap::Line(0));
      tokens.push("<eof>".into());
-@@ -372,2 +402,3 @@
+@@ -376,2 +405,3 @@
  struct RawActor {
 +    mailbox_capacity: Option<u32>,
      name: String,
-@@ -445,3 +476,3 @@
+@@ -421,3 +451,4 @@
+     PipeBuffer(TypeSyntax, Box<Expr>),
+-    Task(TypeSyntax, Vec<Stmt>),
++    /// Without a type, the result comes from where the task is used.
++    Task(Option<TypeSyntax>, Vec<Stmt>),
+     List(Vec<Expr>),
+@@ -449,3 +480,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -519,2 +550,4 @@
+@@ -523,2 +554,4 @@
      suspends: bool,
 +    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
 +    finally: bool,
  }
-@@ -654,2 +687,5 @@
+@@ -533,2 +566,30 @@
+     }
++}
++const TASK_OWNER: &str = "E_TASK_OWNER: a task stays with the function that started it, so it cannot become this Future; await it there";
++fn task_as_future(found: Ty, expected: Ty) -> bool {
++    matches!((found, expected), (Ty::TaskFuture(at), Ty::Future(wanted)) if at == wanted)
++}
++/// Whether a task that starts here is given to a `Future` of its result.
++fn fresh_task_as_future(value: &TypedValue, expected: Ty) -> bool {
++    task_as_future(value.ty, expected)
++        && matches!(
++            value.value,
++            Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..)
++        )
++}
++/// Whether a block returns a value. Tasks and lambdas inside it return their own.
++fn returns_value(body: &[Stmt]) -> bool {
++    body.iter().any(|statement| match statement {
++        Stmt::Return(value) => value.is_some(),
++        Stmt::If(_, yes, no) | Stmt::Try(yes, _, no) => returns_value(yes) || returns_value(no),
++        Stmt::For(_, _, _, body)
++        | Stmt::ForEach(_, _, _, body)
++        | Stmt::Loop(body)
++        | Stmt::Protect(body, _)
++        | Stmt::TaskScope(body) => returns_value(body),
++        Stmt::ActorMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.2)),
++        Stmt::TryWriteMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.2)),
++        Stmt::EnumMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.1)),
++        _ => false,
++    })
+ }
+@@ -658,2 +719,5 @@
  struct Parser {
 +    gaps: Vec<Gap>,
 +    named_line_end: Option<usize>,
 +    has_puns: bool,
      words: HashSet<String>,
-@@ -696,2 +732,46 @@
+@@ -700,2 +764,46 @@
  }
 +// Fill missing scalar slots after Pair keys are known, before the ordinary
 +// type and loan checker. Literal defaults have no user-visible effects.
@@ -170,13 +210,13 @@
 +}
 +
  impl Parser {
-@@ -721,3 +801,4 @@
+@@ -725,3 +833,4 @@
          let modules = modules.iter().map(String::as_str);
 -        let tokens = lex(source)?;
 +        let mut gaps = Vec::new();
 +        let (tokens, _) = lex_spaced(source, &mut gaps)?;
          // Only a namespace import asks which of its names the file uses.
-@@ -731,5 +812,19 @@
+@@ -735,5 +844,19 @@
          };
 +        let tokens = crate::module_names::normalize(tokens, modules).map_err(error)?;
 +        if tokens.len() != gaps.len() {
@@ -197,13 +237,13 @@
 +            tokens,
 +            gaps,
              ..Self::empty()
-@@ -741,2 +836,5 @@
+@@ -745,2 +868,5 @@
          Self {
 +            gaps: Vec::new(),
 +            named_line_end: None,
 +            has_puns: false,
              words: HashSet::new(),
-@@ -957,2 +1055,34 @@
+@@ -961,2 +1087,34 @@
      fn parameters(&mut self, method: bool) -> Result<(Vec<Parameter>, Receiver), String> {
 +        self.parameters_with_defaults(method, None)
 +    }
@@ -238,7 +278,7 @@
 +        mut defaults: Option<&mut Vec<(String, Expr)>>,
 +    ) -> Result<(Vec<Parameter>, Receiver), String> {
          self.need("(")?;
-@@ -1003,3 +1133,23 @@
+@@ -1007,3 +1165,23 @@
                  };
 -                let (ty, name) = self.typed_name()?;
 +                // The marker belongs to the name in both declaration orders.
@@ -263,7 +303,23 @@
 +                    out.push((name.clone(), value));
 +                }
                  params.push(Parameter {
-@@ -1026,27 +1176,3 @@
+@@ -1025,2 +1203,15 @@
+     }
++    /// The capacity of a new channel, after any spelling of its type.
++    fn channel_of(
++        &mut self,
++        channel: TypeSyntax,
++        written: &str,
++        depth: usize,
++    ) -> Result<Expr, String> {
++        let mut args = self.arguments(depth + 1)?;
++        match (args.pop(), args.is_empty()) {
++            (Some(capacity), true) => Ok(Expr::ChannelNew(channel, Box::new(capacity))),
++            _ => Err(error(format!("{written} takes one argument, its capacity"))),
++        }
++    }
+     fn arguments(&mut self, depth: usize) -> Result<Vec<Expr>, String> {
+@@ -1030,27 +1221,3 @@
              loop {
 -                if self
 -                    .tokens
@@ -292,7 +348,7 @@
 -                }
 +                self.push_argument(&mut args, depth)?;
                  if !self.eat(",") {
-@@ -1059,2 +1185,184 @@
+@@ -1063,2 +1230,184 @@
      }
 +
 +    fn push_argument(&mut self, args: &mut Vec<Expr>, depth: usize) -> Result<(), String> {
@@ -477,26 +533,85 @@
 +    }
 +
      fn at_tokens(&self, expected: &[&str]) -> bool {
-@@ -1224,3 +1532,3 @@
+@@ -1228,3 +1577,3 @@
          } else if self.eat("(") {
 -            let first = self.expr(0, depth + 1)?;
 +            let first = self.root_expr(depth + 1, true)?;
              if self.peek() == "," {
-@@ -1802,3 +2110,3 @@
+@@ -1250,7 +1599,25 @@
+             self.need("bounded")?;
+-            let mut args = self.arguments(depth + 1)?;
+-            if args.len() != 1 {
+-                return Err(error("Channel.bounded arity"));
+-            }
+-            Expr::ChannelNew(channel, Box::new(args.pop().unwrap()))
++            self.channel_of(channel, "Channel.bounded", depth)?
++        } else if self.peek() == "Channel"
++            && self
++                .tokens
++                .get(self.at + 1)
++                .is_some_and(|token| token == ".")
++            && self
++                .tokens
++                .get(self.at + 2)
++                .is_some_and(|token| token == "new")
++        {
++            // `Channel.new<T>(n)` is `Channel<T>.bounded(n)`.
++            self.at += 3;
++            self.need("<")
++                .map_err(|_| error("Channel.new needs its element type: Channel.new<T>(n)"))?;
++            let element = self.ty(1)?;
++            self.need(">")?;
++            let channel = TypeSyntax {
++                name: vec!["Channel".into()],
++                args: vec![element],
++                lifetime: None,
++            };
++            self.channel_of(channel, "Channel.new", depth)?
+         } else if self.target_type_name() || self.store_type_name() {
+@@ -1258,5 +1625,9 @@
+         } else if self.eat("task") {
+-            self.need("<")?;
+-            let result = self.ty(0)?;
+-            self.need(">")?;
++            let result = if self.eat("<") {
++                let result = self.ty(0)?;
++                self.need(">")?;
++                Some(result)
++            } else {
++                None
++            };
+             self.need("{")?;
+@@ -1382,6 +1753,10 @@
+             let ty = self.ty(0)?;
+-            let args = self.arguments(depth + 1)?;
+-            let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
+-            self.cover_call(token, written, args.len());
+-            Expr::New(ty, args)
++            if ty.name.as_slice() == ["Channel"] {
++                self.channel_of(ty, "new Channel", depth)?
++            } else {
++                let args = self.arguments(depth + 1)?;
++                let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
++                self.cover_call(token, written, args.len());
++                Expr::New(ty, args)
++            }
+         } else if self.peek() == "-"
+@@ -1806,3 +2181,3 @@
          self.need("=")?;
 -        let value = self.expr(0, 0)?;
 +        let value = self.root_expr(0, false)?;
          Ok(Stmt::Let(name, ty, value, flavor))
-@@ -1876,3 +2184,3 @@
+@@ -1880,3 +2255,3 @@
                  let stmt = self.binding_decl()?;
 -                self.need(";")?;
 +                self.finish_root()?;
                  stmt
-@@ -2011,2 +2319,3 @@
+@@ -2015,2 +2390,3 @@
                              suspends: true,
 +                            finally: true,
                          },
-@@ -2032,6 +2341,7 @@
+@@ -2036,6 +2412,7 @@
                  } else {
 -                    Some(self.expr(0, 0)?)
 +                    Some(self.root_expr(0, false)?)
@@ -506,7 +621,7 @@
 +                if self.named_line_end.take() != Some(self.at)
 +                    && !self.eat(";")
                      && !matches!(value, Some(Expr::Match(..)))
-@@ -2047,5 +2357,5 @@
+@@ -2051,5 +2428,5 @@
              } else {
 -                let expr = self.expr(0, 0)?;
 +                let expr = self.root_expr(0, false)?;
@@ -514,15 +629,15 @@
 -                self.need(";")?;
 +                self.finish_root()?;
                  Stmt::Eval(expr)
-@@ -2109,2 +2419,3 @@
+@@ -2113,2 +2490,3 @@
                  suspends,
 +                finally: false,
              });
-@@ -2131,2 +2442,3 @@
+@@ -2135,2 +2513,3 @@
              suspends,
 +            finally: false,
          })
-@@ -2281,2 +2593,13 @@
+@@ -2285,2 +2664,13 @@
      ) -> Result<RawFunction, String> {
 +        self.function_with_defaults(name, public, method, routine, None)
 +    }
@@ -536,12 +651,12 @@
 +        defaults: Option<&mut Vec<(String, Expr)>>,
 +    ) -> Result<RawFunction, String> {
          let name_at = self.at - 1;
-@@ -2333,3 +2656,3 @@
+@@ -2337,3 +2727,3 @@
          self.named_signature = !lifetimes.is_empty();
 -        let (params, receiver) = self.parameters(method)?;
 +        let (params, receiver) = self.parameters_with_defaults(method, defaults)?;
          let entry = self.cover_entry(&name, params.len(), name_at);
-@@ -2677,4 +3000,39 @@
+@@ -2681,4 +3071,39 @@
          let mut has_state = false;
 +        let mut mailbox_capacity = None;
          let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
@@ -581,15 +696,15 @@
 +                continue;
 +            }
              if self.at_migration() {
-@@ -2781,2 +3139,3 @@
+@@ -2785,2 +3210,3 @@
          Ok(RawActor {
 +            mailbox_capacity,
              name,
-@@ -2899,2 +3258,3 @@
+@@ -2903,2 +3329,3 @@
      fn unit_body(&mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
 +        let mut defaults = HashMap::new();
          let namespace_header = if self.eat("use") {
-@@ -3064,3 +3424,10 @@
+@@ -3068,3 +3495,10 @@
                  };
 -                let mut function = self.function(name, public, false, routine)?;
 +                let mut literals = Vec::new();
@@ -601,7 +716,7 @@
 +                    defaults.insert(function.name.clone(), literals);
 +                }
                  function.suspends = suspends;
-@@ -3167,2 +3534,8 @@
+@@ -3171,2 +3605,8 @@
          };
 +        if self.has_puns {
 +            pair::resolve_puns(&mut unit)?;
@@ -610,12 +725,12 @@
 +            expand_literal_defaults(&mut unit, &defaults)?;
 +        }
          unit.apply(&exports)?;
-@@ -3508,3 +3881,3 @@
+@@ -3512,3 +3952,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3628,6 +4001,8 @@
+@@ -3632,6 +4072,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +/// The schemas of `Result` types start here, those of `Option` types below.
@@ -626,22 +741,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3708,3 +4083,3 @@
+@@ -3712,3 +4154,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3716,3 +4091,3 @@
+@@ -3720,3 +4162,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3745,3 +4120,3 @@
+@@ -3749,3 +4191,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3751,9 +4126,9 @@
+@@ -3755,9 +4197,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -656,7 +771,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3837,10 +4212,10 @@
+@@ -3841,10 +4283,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -673,29 +788,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3850,3 +4225,3 @@
+@@ -3854,3 +4296,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3875,4 +4250,4 @@
+@@ -3879,4 +4321,4 @@
      /// Statements, then the locals that keep the pending exit and its value
 -    /// while the cleanup runs, then the cleanup.
 -    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
 +    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
 +    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
      Return(Option<Value>),
-@@ -3883,3 +4258,3 @@
+@@ -3887,3 +4329,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3889,3 +4264,3 @@
+@@ -3893,3 +4335,3 @@
          }
 -        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
 +        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
          _ => false,
-@@ -3893,17 +4268,17 @@
+@@ -3897,17 +4339,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -727,27 +842,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3912,3 +4287,3 @@
+@@ -3916,3 +4358,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3920,3 +4295,3 @@
+@@ -3924,3 +4366,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3932,3 +4307,3 @@
+@@ -3936,3 +4378,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3937,3 +4312,3 @@
+@@ -3941,3 +4383,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3944,35 +4319,35 @@
+@@ -3948,35 +4390,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -812,7 +927,13 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4176,21 +4551,21 @@
+@@ -4042,2 +4484,5 @@
+                 return Err(error(double::NO_INT));
++            }
++            if task_as_future(self.ty, expected) {
++                return Err(error(TASK_OWNER));
+             }
+@@ -4180,21 +4625,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -852,12 +973,23 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4389,3 +4764,3 @@
+@@ -4393,3 +4838,3 @@
              Ty::Option(index) => Some((1 << 20) + index as i64),
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -6664,15 +7039,27 @@
+@@ -6204,2 +6649,4 @@
+     lender_gone: bool,
++    /// A task that was declared as a `Future`, so it has no task controls.
++    task_as_future: bool,
+     returned_read_loan: bool,
+@@ -6490,2 +6937,5 @@
+         }
++        if task_as_future(value.ty, expected) {
++            return Err(error(TASK_OWNER));
++        }
+         if matches!(value.ty, Ty::Row(_)) {
+@@ -6713,15 +7163,27 @@
                          .position(|formal| formal.name == *label)
 -                        .ok_or_else(|| error(format!("unknown named argument {label}")))?;
 +                        .ok_or_else(|| error(format!(
@@ -890,7 +1022,11 @@
 +        if let Some((_, formal)) = formals.iter().enumerate().find(|(i, _)| !seen.contains(i)) {
 +            return Err(error(format!("E_NAMED_MISSING: missing call argument {}", formal.name)));
          }
-@@ -7016,5 +7403,5 @@
+@@ -6813,2 +7275,3 @@
+                 lender_gone: false,
++                task_as_future: false,
+                 returned_read_loan: false,
+@@ -7065,5 +7528,5 @@
          let before = on_exit.clone();
 -        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
 +        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
@@ -898,7 +1034,7 @@
 -            cleanup.push(Instruction::Eval(Value::Cli(
 +            code.push(Instruction::Eval(Value::Cli(
                  CliOp::TaskScopeClose,
-@@ -7059,3 +7446,9 @@
+@@ -7108,3 +7571,9 @@
          self.record_exceptional_ownership(scope);
 -        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
 +        result.push(Instruction::Protect(
@@ -909,11 +1045,20 @@
 +            cleanup.finally,
 +        ));
          Ok(body_returns || cleanup_ends)
-@@ -7093,2 +7486,3 @@
+@@ -7142,2 +7611,3 @@
              suspends: true,
 +            finally: false,
          };
-@@ -7801,2 +8195,15 @@
+@@ -7437,2 +7907,8 @@
+         }
++        if let (Expr::Task(None, body), Some(Ty::Future(at) | Ty::TaskFuture(at))) =
++            (expr, expected)
++        {
++            let result = self.declarations.future_types.borrow()[at];
++            return self.generic_task(scope, result, body);
++        }
+         if matches!(expr, Expr::Name(name) if name == "None") {
+@@ -7881,2 +8357,15 @@
          let Some(dispatch) = self.declarations.generic_borrows.get(&key) else {
 +            // Exact arity resolution still owns dispatch. A sole visible
 +            // declaration at a different arity can explain a failed binding,
@@ -929,7 +1074,23 @@
 +                }
 +            }
              return Ok(None);
-@@ -8399,11 +8806,11 @@
+@@ -8125,3 +8614,14 @@
+             }
+-            Expr::Task(ty, body) => return self.generic_task(scope, ty, body),
++            Expr::Task(Some(ty), body) => {
++                let result = self.declarations.resolve_type(self.signature.unit, ty)?;
++                return self.generic_task(scope, result, body);
++            }
++            Expr::Task(None, body) => {
++                if returns_value(body) {
++                    return Err(error(
++                        "E_TASK_RETURN_TYPE: write the result type of this task, as in task<int> { … }, or give it to a Future<T>",
++                    ));
++                }
++                return self.generic_task(scope, Ty::Void, body);
++            }
+             Expr::ChannelNew(ty, capacity) => return self.cli_channel_new(scope, ty, capacity),
+@@ -8482,11 +8982,11 @@
                      }
 -                    let values = self.call_arguments(
 -                        scope,
@@ -949,28 +1110,64 @@
 -                    let value = self.row_call(constructor, values, None)?;
 +                    let value = self.row_call(constructor, values, slots)?;
                      return Ok(TypedValue::owned(ty, value));
-@@ -9399,2 +9806,5 @@
+@@ -9482,2 +9982,5 @@
                                  self.uses_text = true;
 +                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
                              }
-@@ -11352,3 +11762,3 @@
+@@ -10513,4 +11016,8 @@
+                     let value = self.expression_expected(scope, expression, annotation)?;
++                    // The name keeps the task, and with it every rule about where
++                    // a task may go. It only loses the controls.
++                    let as_future = annotation.is_some_and(|ty| fresh_task_as_future(&value, ty));
+                     let ty = match (value.ty, annotation) {
+                         (Ty::Row(row), Some(Ty::Class(class))) if row == class => value.ty,
++                        _ if as_future => value.ty,
+                         (found, annotation) => annotation.unwrap_or(found),
+@@ -10594,2 +11101,3 @@
+                     scope.get_mut(name).expect("checked binding").named_loan = root.is_some();
++                    scope.get_mut(name).expect("checked binding").task_as_future = as_future;
+                     if returned_read_loan {
+@@ -11055,8 +11563,18 @@
+                 }
++                // Outside an actor's own turn, a sleep of zero does the same: it ends
++                // the turn and lets the other tasks run.
++                Stmt::Cooperate if self.signature.actor.is_none() => {
++                    if !self.can_suspend() || self.state_guard.is_some() {
++                        return Err(error("rt cooperate requires a function that can suspend"));
++                    }
++                    let sleep =
++                        Expr::Member(Box::new(Expr::Name("process".into())), "sleep_async".into());
++                    let sleep = Expr::Call(Box::new(sleep), vec![Expr::Int(0)]);
++                    let pause = Stmt::Eval(Expr::Prefix("await".into(), Box::new(sleep)));
++                    let (mut code, _) = self.statements(scope, &[pause])?;
++                    result.append(&mut code);
++                }
+                 Stmt::Cooperate => {
+                     self.require_suspendable_cleanup()?;
+-                    if self.signature.actor.is_none()
+-                        || !self.can_suspend()
+-                        || self.state_guard.is_some()
+-                    {
++                    if !self.can_suspend() || self.state_guard.is_some() {
+                         return Err(error("rt cooperate requires a suspendable actor frame"));
+@@ -11443,3 +11961,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11359,3 +11769,3 @@
+@@ -11450,3 +11968,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11374,3 +11784,3 @@
+@@ -11465,3 +11983,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -11906,2 +12316,33 @@
+@@ -11997,2 +12515,33 @@
      #[test]
 +    fn actor_ask_keeps_reply_ownership_and_type_checks() {
 +        let source = r#"
@@ -1004,7 +1201,7 @@
 +
 +    #[test]
      fn actor_requests_cannot_be_abandoned() {
-@@ -12330,2 +12771,56 @@
+@@ -12421,2 +12970,56 @@
              );
 +        }
 +    }
@@ -1061,7 +1258,7 @@
 +        ] {
 +            assert!(check(body).is_err(), "{body}");
          }
-@@ -12553,2 +13048,48 @@
+@@ -12644,2 +13247,48 @@
          assert!(failure.contains("E_LIFETIME"), "{failure}");
 +    }
 +
