@@ -75,7 +75,10 @@ pub(crate) struct Descriptor<'a> {
     pub(crate) resume: Option<FuncId>,
 }
 
-fn emit_state_table(module: &mut IrModule, descriptors: &[Descriptor<'_>]) -> Result<(), String> {
+fn emit_state_table(
+    module: &mut IrModule,
+    descriptors: &[Descriptor<'_>],
+) -> Result<(), String> {
     // AttoSourceHttpStateV1: a pointer and a length for each descriptor.
     const ENTRY: usize = 16;
     let mut bytes = vec![0; descriptors.len() * ENTRY];

@@ -23,7 +23,7 @@ The runtime is the supervisor of these actors, so:
 | `stop` of the slot | the program ends, or the reserved actor is given up. It does not restart |
 | `mail` | a receive begins |
 | `suspend`, `resume` | a receive waits and goes on. Output that the source did not await is part of the turn |
-| `promote`, `upgrade` | the route leads to other code, and the mail that only the present code can read is handled |
+| `promote`, `upgrade` | the route leads to other code, and the mail that only the present code can read is handled, or the time for that is over |
 | `failed` with `budget` | the actor restarts, or goes back to what it was before an upgrade |
 | `failed` with `exhausted` | the program fails |
 

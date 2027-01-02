@@ -1366,6 +1366,11 @@ impl RootLower<'_, '_, '_> {
                 .builder
                 .ins()
                 .store(MemFlagsData::new(), value, self.storage, result_offset);
+            if function.gives_task {
+                let hand_over = self.lower.imports.hand_over.ok_or("E_TASK_RUNTIME")?;
+                let status = call(self.lower.builder, hand_over, &[value]);
+                self.lower.cli_success(status);
+            }
             self.finish_task_scope(scope_offset)?;
             let done = self.lower.builder.create_block();
             self.lower.builder.ins().jump(done, &[]);
