@@ -20,9 +20,9 @@ LLVM IR alone can be emitted with `--emit-llvm`. The compiler also invokes Clang
 
 The actual supported guest subset is: top-level functions with `int`, `bool`, and `void`; top-level calls; immutable/mutable locals; integer literals and checked neg/add/sub/mul; integer/bool comparisons and eager boolean operators; direct conditional expressions and `if` branches, plus `return`. Unsupported strings, floats, classes, actors, asynchronous I/O, heap allocations, exception handling, network operations and generators fail compilation with `E_UNSUPPORTED_NATIVE_*`. **This does not establish a zero-GC guarantee for any future actor runtime or complete language implementation.**
 
-## Pinned frontend provenance
+## Frontend provenance
 
-`frontend/` contains a 16-blob exact Git-object copy of the frontend rooted at `atto-lang/atto-source.rs@860137bcdc50684ab6cb6aa8f89932506b3beec4` (Cargo files and all required `src` modules). The original type-checker Git blob is `18c9b7e3e9696bfdd56fa5130f52a9a71a796c43` and parser is `6231be661be9b7bb40bd9ed69d4cd60ccc5b9609`. This is shared frontend implementation, not an independent second language parser. Runtime/code generation are separate.
+`frontend/` started as a 16-blob copy of the frontend rooted at `atto-lang/atto-source.rs@860137bcdc50684ab6cb6aa8f89932506b3beec4` (Cargo files and all required `src` modules). It has changed since and is no longer compared with that copy. The original type-checker Git blob is `18c9b7e3e9696bfdd56fa5130f52a9a71a796c43` and parser is `6231be661be9b7bb40bd9ed69d4cd60ccc5b9609`. This is shared frontend implementation, not an independent second language parser. Runtime/code generation are separate.
 
 ## Verification
 

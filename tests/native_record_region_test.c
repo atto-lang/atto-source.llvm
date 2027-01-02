@@ -454,7 +454,36 @@ static void guest_stops(void) {
     require(guest_signal(1, 0) == SIGABRT);
 }
 
+/* The limit is inside the stack of the thread that asks, and stays the same. */
+static void* stack_limit_of_thread(void* bytes) {
+    const uint64_t limit = atto_native_stack_limit_v1();
+    const uint64_t here = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+    require(atto_native_stack_limit_v1() == limit);
+#if defined(__APPLE__) || defined(__linux__)
+    require(limit != 0);
+#endif
+    if (limit == 0) return NULL;
+    require(limit < here && here - limit < (uint64_t)*(size_t*)bytes);
+    /* At most a quarter of it is kept back. */
+    require(here - limit > (uint64_t)*(size_t*)bytes / 2);
+    return NULL;
+}
+static void stack_limit_profile(void) {
+    size_t sizes[] = {256 * 1024, 1024 * 1024};
+    for (int i = 0; i < 2; ++i) {
+        pthread_attr_t attributes;
+        pthread_t thread;
+        require(pthread_attr_init(&attributes) == 0);
+        require(pthread_attr_setstacksize(&attributes, sizes[i]) == 0);
+        require(pthread_create(&thread, &attributes, stack_limit_of_thread, &sizes[i]) == 0);
+        require(pthread_join(thread, NULL) == 0);
+        require(pthread_attr_destroy(&attributes) == 0);
+    }
+    const uint64_t limit = atto_native_stack_limit_v1();
+    require(limit < (uint64_t)(uintptr_t)__builtin_frame_address(0));
+}
 int main(void) {
+    stack_limit_profile();
     const int64_t values[] = {13, 29};
     require(ores_record_region_begin() == 0);
     int64_t mutable = ores_record_new_mutable(1, 2, values, 1);

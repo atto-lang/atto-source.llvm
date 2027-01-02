@@ -11,6 +11,6 @@ pub fnc main(): int {
   let mut C c = new C();
   let mut C d = rt take c;
   let int k = 0;
-  if d.x > 0 { k = c.x; }
+  if d.x > 0 { set k <- c.x; }
   return k;
 }

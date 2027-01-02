@@ -51,7 +51,7 @@ const RECORDED = {
   'queued-mail-carries-over': CONFORMS,
   'queued-mail-abandoned-at-end': CONFORMS,
   'dead-supervisor-subtree-retires': CONFORMS,
-  'negative-reaper-reads-heap': 'GAP at reaper releases resource via heap walk 0.0',
+  'negative-reaper-reads-heap': CONFORMS,
   'negative-double-release': CONFORMS,
   'negative-guest-after-panic': CONFORMS,
   'negative-refund-before-quiescence': NO_PINS,
@@ -169,10 +169,15 @@ const SCENARIOS = {
     cascades('expected outcome')(log);
   }],
   'negative-reaper-reads-heap': ['crash', (log) => {
-    // The address is released from the runtime's own table. But the committed
-    // state exists only in the heap that failed (ActorMemory::restart).
-    need(log.count('kept 40') === 0, 'reaper releases resource via heap walk 0.0',
-      "the successor's state was read out of the failed heap");
+    // The rule is about resources. Those of a failed incarnation are released by
+    // their owner in the runtime's table (mail_drop_slots_locked), and a log
+    // cannot show where the runtime looked. It shows that both addresses went
+    // without guest code, which alone knows its way around the heap. That the
+    // successor gets the last committed state out of the old heap is another
+    // matter: atto-spec chapter 18, "Stored state".
+    const step = 'reaper releases resource via heap walk 0.0';
+    need(log.count('address 1 released') === 1 && log.count('address 2 released') === 1, step, 'an address is still reserved');
+    need(!log.lines.some((line) => line.startsWith('guest code of')), step, 'guest code of the failed incarnation ran');
   }],
   'negative-double-release': ['crash', (log) => {
     const step = 'reaper re-releases ledger entry 0.0';

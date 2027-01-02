@@ -1,5 +1,5 @@
 define serial actor Counter as
-    let total: int = 10;
+    state { let total: int = 10; }
     pub on_message(int delta): int {
         self.handle_state(critical-write |s| -> { s.total = s.total + delta; });
         return self.handle_state(critical-read |s| -> s.total);

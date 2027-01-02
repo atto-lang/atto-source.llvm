@@ -262,6 +262,72 @@ static void process_limit() {
     REQUIRE(ActorMemory::total_bytes() == 0 && refused > 0);
     REQUIRE(ActorMemory::set_limits(ActorMemory::limit, 0));
 }
+// A restart can run out of memory when it has some of the fields. Nothing of
+// that half stays charged, and the next restart has all of the limit again.
+static void restart_that_fails_half_way() {
+    constexpr size_t total = 1 << 20, size = 200000;
+    REQUIRE(ActorMemory::set_limits(ActorMemory::limit, total));
+    size_t refused_first = 0, refused_second = 0, worked = 0;
+    // With the smaller charge other actors took what the second text counted.
+    for (const size_t charge : {2 * size, size + 1}) for (size_t room = 0; room <= size; room += 4096) {
+        auto memory = ActorMemory::create(3);
+        REQUIRE(memory && memory->set_text(1, std::string(size, 'a')) && memory->set_text(2, std::string(size, 'b')));
+        memory->commit(is_text);
+        ActorMemory::Saved saved, others;
+        REQUIRE(memory->take(is_text, saved));
+        memory.reset();
+        saved.charge.keep(charge);
+        // Other actors hold all but `room` bytes.
+        const size_t taken = total - ActorMemory::total_bytes() - room;
+        REQUIRE(others.charge.add(taken));
+        memory = ActorMemory::create(saved);
+        if (memory) {
+            ++worked;
+            REQUIRE(memory->text(1) == std::string(size, 'a') && memory->text(2) == std::string(size, 'b'));
+            REQUIRE(ActorMemory::total_bytes() == taken + memory->committed_bytes());
+        } else {
+            // Each text gives its charge back just before it is stored.
+            ++(saved.charge.bytes() ? refused_first : refused_second);
+            REQUIRE(ActorMemory::total_bytes() == taken + saved.charge.bytes());
+        }
+    }
+    REQUIRE(refused_first && refused_second && worked && ActorMemory::total_bytes() == 0);
+    REQUIRE(ActorMemory::set_limits(ActorMemory::limit, 0));
+}
+// What an actor keeps while an upgrade is on trial.
+void copies_of_committed_values() {
+    auto memory = ActorMemory::create(3);
+    REQUIRE(memory && !memory->commit(is_text));
+    memory->set_number(0, 7);
+    REQUIRE(memory->set_text(1, "seven") && memory->commit(is_text) && !memory->commit(is_text));
+    memory->set_number(0, 8);
+    REQUIRE(memory->set_text(1, "eight"));
+    {
+        ActorMemory::Saved saved;
+        REQUIRE(memory->copy(is_text, saved) && saved.bytes() == 5);
+        REQUIRE(memory->number(0) == 8 && memory->text(1) == "eight" && memory->commit(is_text));
+        memory.reset(); // the copy does not need the heap
+        memory = ActorMemory::create(saved);
+        REQUIRE(memory && memory->number(0) == 7 && memory->text(1) == "seven" && memory->text(2).empty());
+    }
+    // Copies count against the limit of the process, and a refused one is given back.
+    const size_t total = 1 << 20;
+    memory.reset();
+    REQUIRE(ActorMemory::set_limits(ActorMemory::limit, total));
+    memory = ActorMemory::create(3);
+    REQUIRE(memory && memory->set_text(1, std::string(total * 2 / 5, 'k')) && memory->commit(is_text) && !ActorMemory::scarce());
+    const auto before = ActorMemory::total_bytes();
+    {
+        ActorMemory::Saved first, second;
+        REQUIRE(memory->copy(is_text, first) && first.charge.bytes() == total * 2 / 5 && ActorMemory::total_bytes() == before + total * 2 / 5);
+        REQUIRE(!memory->copy(is_text, second) && second.charge.bytes() == 0 && ActorMemory::total_bytes() == before + total * 2 / 5);
+        const size_t rest = total - ActorMemory::total_bytes();
+        REQUIRE(first.charge.add(rest - total / 16) && ActorMemory::scarce() && !first.charge.add(total));
+    }
+    REQUIRE(ActorMemory::total_bytes() == before);
+    memory.reset();
+    REQUIRE(ActorMemory::total_bytes() == 0 && ActorMemory::set_limits(ActorMemory::limit, 0));
+}
 int main() {
     kept_text();
     state_lives_in_the_heap();
@@ -273,5 +339,7 @@ int main() {
     refusal_changes_nothing();
     one_actor_limit();
     process_limit();
+    restart_that_fails_half_way();
+    copies_of_committed_values();
     std::printf("ATTO_ACTOR_MEMORY_V1_PASS checks=%d\n", checks.load());
 }

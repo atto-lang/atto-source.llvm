@@ -121,6 +121,8 @@ class ActorMemory {
         return true;
     }
     static size_t total_bytes() { return total_ ? total_->used() : 0; }
+    // Less than an eighth of the process's limit is left.
+    static bool scarce() { return total_ && total_->used() > total_->limit() - total_->limit() / 8; }
 
     // Null when the process is out of memory or address space, or at its limit.
     static std::unique_ptr<ActorMemory> create(size_t fields) {
@@ -170,7 +172,8 @@ class ActorMemory {
     std::string_view kept_text(int64_t kept) const { return view(static_cast<Cell>(kept)); }
     void free_text(int64_t kept) { release_text(static_cast<Cell>(kept)); }
 
-    template <class IsText> void commit(IsText is_text) { settle(committed_, live_, is_text); }
+    // Whether the turn changed any field.
+    template <class IsText> bool commit(IsText is_text) { return settle(committed_, live_, is_text); }
     template <class IsText> void rollback(IsText is_text) { settle(live_, committed_, is_text); }
 
     // What counts against the limit of the process between two heaps.
@@ -195,9 +198,19 @@ class ActorMemory {
             bytes_ = bytes;
         }
         void give(size_t bytes) { keep(bytes_ - (bytes < bytes_ ? bytes : bytes_)); }
+        // False, with nothing added, at the limit.
+        bool add(size_t bytes) {
+            if (!total_)
+                return true;
+            if (!total_->charge(bytes))
+                return false;
+            bytes_ += bytes;
+            return true;
+        }
     };
 
-    // The committed values of an incarnation that failed, while it has no heap.
+    // Committed values outside any heap: of an incarnation that failed, or those
+    // that an actor had before an upgrade.
     class Saved {
         friend class ActorMemory;
         struct Value {
@@ -239,6 +252,27 @@ class ActorMemory {
             release_text(committed_[i]);
             live_[i] = committed_[i] = 0;
             freed(value.bytes);
+        }
+        return true;
+    }
+    // Copies the committed values. False when the process is out of memory or at
+    // its limit, which the copies count against too.
+    template <class IsText> bool copy(IsText is_text, Saved &saved) const {
+        saved.values_.resize(fields_);
+        for (size_t i = 0; i < fields_; ++i) {
+            auto &value = saved.values_[i];
+            if (!is_text(i)) {
+                value.cell = committed_[i];
+                continue;
+            }
+            const auto text = view(committed_[i]);
+            if (text.empty())
+                continue;
+            value.text.reset(new (std::nothrow) char[text.size()]);
+            if (!value.text || !saved.charge.add(text.size()))
+                return false;
+            std::memcpy(value.text.get(), text.data(), text.size());
+            saved.bytes_ += value.bytes = text.size();
         }
         return true;
     }
@@ -295,12 +329,17 @@ class ActorMemory {
     const AttoRegionMemoryV1 *regions() const { return &regions_; }
 
   private:
-    template <class IsText> void settle(Cell *to, const Cell *from, IsText is_text) {
+    template <class IsText> bool settle(Cell *to, const Cell *from, IsText is_text) {
+        bool changed = false;
         for (size_t i = 0; i < fields_; ++i) {
-            if (to[i] != from[i] && is_text(i))
+            if (to[i] == from[i])
+                continue;
+            changed = true;
+            if (is_text(i))
                 release_text(to[i]);
             to[i] = from[i];
         }
+        return changed;
     }
 };
 

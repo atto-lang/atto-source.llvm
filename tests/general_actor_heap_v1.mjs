@@ -47,6 +47,11 @@ const checks = {
     assert.deepEqual(lines(stdout), ['done 300']);
     assert.equal(stderr, '');
   },
+  // Receives with and without tables for arrays, next to each other.
+  tables({ stdout, stderr }) {
+    assert.deepEqual(lines(stdout).sort(), ['kept 200', 'made 101', 'plain 20100', 'point 7', 'split 4', 'taken 3 6']);
+    assert.equal(stderr, '');
+  },
   // State arrays outlive the heap of the actor that spawned theirs, and a full heap.
   arrays({ stdout, stderr }) {
     assert.deepEqual(lines(stdout).sort(), ['child 20000', 'kept 1001', 'kept 2004']);

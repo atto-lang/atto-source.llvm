@@ -44,6 +44,16 @@ ok('keeps-mut',C+'return keep(take! c);',7,'fnc keep(mut C c): int { c.x = 7; le
 ok('take-in-branch',C+'let int k = 0;\nif (c.y == 2) { k = eat(take! c); } else { k = 5; }\nreturn k;',1);
 no('take-in-branch-use',C+'let int k = 0;\nif (c.y == 2) { k = eat(take! c); } else { k = 5; }\nreturn k + c.x;','move');
 no('take-in-loop',C+'let int k = 0;\nfor (let int i = 0; i < 3; i = i + 1) { k = k + eat(take! c); }\nreturn k;','outer owners|moved');
+// a loop may move an outer owner if no iteration can follow (atto-spec decision 2027-01-01)
+ok('take-then-break',C+'let int k = 0;\nwhile k < 5 do k = k + 1; if k > 2 do k = k + eat(take! c) * 10; break; fi done\nreturn k;',13);
+ok('take-then-always-break',C+'let int k = 0;\nwhile k < 5 do k = k + eat(take! c); break; done\nreturn k;',1);
+ok('take-then-break-for',C+'let int k = 0;\nfor (let int i = 0; i < 5; i = i + 1) { if (i == 2) { k = i + eat(take! c) * 10; break; } }\nreturn k;',12);
+ok('take-then-return',C+'let int k = 0;\nwhile k < 5 do k = k + 1; if k > 2 do return k * 10 + eat(take! c); fi done\nreturn look(c);',31);
+ok('take-then-both-breaks',C+'let int k = 0;\nwhile k < 5 do while k < 9 do k = k + eat(take! c); break; done break; done\nreturn k;',1);
+no('take-then-break-use',C+'let int k = 0;\nwhile k < 5 do k = k + 1; if k > 2 do k = k + eat(take! c); break; fi done\nreturn k + look(c);','move');
+no('take-then-break-for-use',C+'let int k = 0;\nfor (let int i = 0; i < 5; i = i + 1) { if (i == 2) { k = eat(take! c); break; } }\nreturn k + look(c);','move');
+no('take-then-continue',C+'let int k = 0;\nwhile k < 5 do k = k + 1; if k > 2 do k = k + eat(take! c); continue; fi done\nreturn k;','.c. was moved');
+no('take-then-inner-break',C+'let int k = 0;\nwhile k < 5 do while k < 9 do k = k + eat(take! c); break; done k = k + 1; done\nreturn k;','.c. was moved');
 ok('take-inner-loop','let int k = 0;\nfor (let int i = 0; i < 3; i = i + 1) { let mut C c = new C(); k = k + eatm(take! c); }\nreturn k;',33);
 no('take-incoming','return 0;','owner|borrow','fnc f(C c): int { return eat(take! c); }\n');
 ok('name-first',C+'return nf(take! c);',1,'fnc nf(rebind c: C): int { return c.x; }\n');
@@ -54,7 +64,7 @@ const Writers = `define class M as
   pub fnc get(): int { return self.x; }
   pub fnc inc(): int { self.x = self.x + 1; return self.x; }
   pub fnc twice(): int { self.inc(); return inc(); }
-  pub fnc thrice(): int { let int k = 0; if self.x > 0 then k = self.twice(); fi return k + self.inc(); }
+  pub fnc thrice(): int { let int k = 0; if self.x > 0 then set k <- self.twice(); fi return k + self.inc(); }
   pub fnc push(int n): int { self.a.add(n); return self.a.get(0) + self.x; }
   pub fnc spelled(mut self): int { self.x = self.x + 5; return self.x; }
   pub fnc calls_spelled(): int { return self.spelled(); }
