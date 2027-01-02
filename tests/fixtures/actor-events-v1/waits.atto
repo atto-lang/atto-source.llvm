@@ -1,0 +1,39 @@
+// Receives, a start hook, a tear_down and main that wait. Two receives of Worker
+// wait at the same time, and the one that began later goes on first.
+define actor Worker receives int as
+  state { let int done = 0; }
+  susp on_start(): void { await process.sleep_async(5); stdio.println("started"); }
+  susp receive(ActorMail<int> mail): void using state.read, state.write {
+    val n = mail.value;
+    if n == 2 do stdio.println("no wait"); return; fi
+    await process.sleep_async(1000 - 950 * n);
+    stdio.println("woke " + to_string(n));
+    self.handle_state(critical-write |s| -> { set s.done <- s.done + 1; });
+    if n == 1 do await process.sleep_async(5); fi
+  }
+  susp tear_down(): void using state.read {
+    await process.sleep_async(5);
+    stdio.println("done " + to_string(self.handle_state(critical-read |s| -> s.done)));
+  }
+end
+// Its second message fails while the first one waits. The cleanup of the first
+// one waits once more, and then the actor restarts.
+define actor Stuck receives int as
+  susp receive(ActorMail<int> mail): void {
+    if mail.value == 1 do throw! new Error("asked"); fi
+    try { await process.sleep_async(600000); stdio.println("late"); }
+    finally { await process.sleep_async(5); stdio.println("cleaned"); }
+  }
+end
+pub susp fnc main(): int {
+  val stuck = spawn Stuck();
+  stuck.send(0);
+  stuck.send(1);
+  val worker = spawn Worker();
+  for (let i = 0; i < 3; set i <- i + 1) { worker.send(i); }
+  stop! worker;
+  await worker.get_done();
+  stop! stuck;
+  await stuck.get_done();
+  return 0;
+}

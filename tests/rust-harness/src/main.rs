@@ -1137,7 +1137,7 @@ fn native_inline_self_arity(compiler: &Path, clang: &Path) -> Result<(), String>
             "typed-read-receiver-unsupported",
             "define class X as foo(self X):void {} end\n\
              pub fnc main():int{return 42;}\n",
-            "explicitly typed read self receiver unsupported",
+            "explicitly typed self receiver unsupported",
         ),
         (
             "duplicate-mutable-self",

@@ -1,12 +1,40 @@
 --- a/src/nominal_http_native.rs
 +++ b/src/nominal_http_native.rs
-@@ -130,3 +130,3 @@
+@@ -67,2 +67,3 @@
+         Listen => ("ores_source_http_listen", 5, true),
++        ListenProxy => ("ores_source_http_listen_proxy", 5, true),
+         ServerPort => ("ores_source_http_server_port", 1, true),
+@@ -107,2 +108,6 @@
+         ClientRequest(_) => ("ores_source_http_client_request", 4, true),
++        ClientForward(_) => ("ores_source_http_client_forward", 6, true),
++        Relay => ("ores_source_http_exchange_relay", 5, true),
++        RelayResponse => ("ores_source_http_exchange_relay_response", 3, true),
++        Tunnel => ("ores_source_http_exchange_tunnel", 3, true),
+         ClientStatus => ("ores_source_http_client_response_status", 1, true),
+@@ -130,3 +135,3 @@
      pub(super) fn declare(
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          used: &BTreeSet<HttpOp>,
-@@ -236,3 +236,3 @@
+@@ -164,2 +169,6 @@
+                     HttpOp::ClientRequest(_)
++                        | HttpOp::ClientForward(_)
++                        | HttpOp::Relay
++                        | HttpOp::RelayResponse
++                        | HttpOp::Tunnel
+                         | HttpOp::ClientConfigurePool(_)
+@@ -236,3 +245,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
+@@ -687,2 +696,9 @@
+         }
++        if let HttpOp::ClientForward(schema) = op {
++            let [exchange, method, url, headers, max_body] = args.as_slice() else {
++                return Err("E_HTTP_CLIENT_FORWARD_ARITY".into());
++            };
++            let (pairs, count) = self.client_header_pairs(*headers, schema)?;
++            args = vec![*exchange, *method, *url, pairs, count, *max_body];
++        }
+         let binding = self
