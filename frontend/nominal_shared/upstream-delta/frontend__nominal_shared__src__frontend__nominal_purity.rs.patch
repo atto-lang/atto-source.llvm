@@ -5,64 +5,24 @@
 +    /// The calls made while critical code holds the state of an actor.
 +    guarded_calls: BTreeSet<usize>,
      dispatched: BTreeSet<usize>,
-@@ -25,2 +27,24 @@
-     mail: Vec<(Option<u32>, Option<u32>)>,
-+    /// What it does with general actors.
-+    mailed: Mailed,
-+}
-+/// What one body calls and starts, and what it does with general actors, as
-+/// indexes of the lists in `Program`.
-+#[derive(Default)]
-+pub(super) struct Mailed {
-+    pub(super) calls: BTreeSet<usize>,
-+    pub(super) tasks: BTreeSet<usize>,
-+    /// The actor, and the position of the message in its mail type.
-+    pub(super) sends: BTreeSet<(usize, usize)>,
-+    pub(super) starts: BTreeSet<usize>,
-+    pub(super) broadcasts: bool,
-+}
-+pub(super) fn mailed(body: &[Instruction]) -> Mailed {
-+    let mut effects = Effects::default();
-+    effects.statements(body);
-+    Mailed {
-+        calls: effects.calls,
-+        tasks: effects.tasks,
-+        ..effects.mailed
-+    }
- }
-@@ -112,3 +136,3 @@
+@@ -134,3 +136,3 @@
                  }
 -                Instruction::Protect(body, _, _, cleanup) => {
 +                Instruction::Protect(body, _, _, cleanup, _) => {
                      self.statements(body);
-@@ -250,8 +274,13 @@
+@@ -272,3 +274,3 @@
                  match op {
 -                    CliOp::MailSpawn(actor, _, site) => {
 +                    CliOp::MailSpawn(actor, _, site, _) => {
                          self.mail.push((self.site, *site));
-                         self.placed.push((self.site, Reach::Spawn(*actor)));
-+                        self.mailed.starts.insert(*actor);
-                     }
--                    CliOp::MailSend(actor, _, _, site) => {
-+                    CliOp::MailReserve(actor) => {
-+                        self.mailed.starts.insert(*actor);
-+                    }
-+                    CliOp::MailSend(actor, message, _, site) => {
-                         self.mail.push((self.site, *site));
-+                        self.mailed.sends.insert((*actor, *message));
-                         self.placed.push((self.site, Reach::Send(*actor)));
-@@ -260,2 +289,3 @@
-                         self.mail.push((self.site, *site));
-+                        self.mailed.broadcasts |= matches!(op, CliOp::MailBroadcast(_));
-                     }
-@@ -329,3 +359,6 @@
+@@ -357,3 +359,6 @@
                  self.mark("ambient actor state access");
 +                let outside = std::mem::take(&mut self.calls);
                  self.block(body, result);
 +                self.guarded_calls.extend(&self.calls);
 +                self.calls.extend(outside);
              }
-@@ -501,2 +534,64 @@
+@@ -529,2 +534,64 @@
  
 +/// Marks every function that starts tasks, or gets one from a call, because its
 +/// scope ends them. An ordinary function has no scope: what it starts belongs to
@@ -127,7 +87,7 @@
 +}
 +
  pub(super) fn check(
-@@ -580,3 +675,3 @@
+@@ -608,3 +675,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;

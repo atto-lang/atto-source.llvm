@@ -605,8 +605,10 @@ int oreslang_source_actor_ready_status_id(OresSourceActorId id) {
 /* Trusted outer-host only. Disable pthread cancellation across the pin so a
  * cancelled external thread cannot strand group.mutex or a retirement pin. */
 int oreslang_source_actor_wait_ready_blocking_id(OresSourceActorId identity) {
+#ifndef __ANDROID__ /* which cannot cancel a thread */
     int old_cancel_state;
     ensure(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_cancel_state) == 0);
+#endif
     group_lock();
     SourceActor* actor = lookup_actor_id_locked(identity);
     int outcome = -1;
@@ -633,7 +635,9 @@ int oreslang_source_actor_wait_ready_blocking_id(OresSourceActorId identity) {
         }
     }
     group_unlock();
+#ifndef __ANDROID__
     ensure(pthread_setcancelstate(old_cancel_state, NULL) == 0);
+#endif
     return outcome;
 }
 
@@ -1854,7 +1858,7 @@ int oreslang_source_actor_try_pop_protocol_receipt_id(
 int oreslang_source_actor_complete_protocol_send_id(OresSourceActorId id, int admitted) {
     /* Only the compiler-generated trusted main calls this blocking boundary. */
     struct timespec deadline;
-    ensure(timespec_get(&deadline, TIME_UTC) == TIME_UTC);
+    ensure(clock_gettime(CLOCK_REALTIME, &deadline) == 0);
     deadline.tv_sec += 15;
     int status = 0;
     group_lock();

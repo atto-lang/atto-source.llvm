@@ -183,12 +183,12 @@
          }
 -        let result = self.declarations.resolve_type(self.signature.unit, ty)?;
          let shape = self.declarations.actor_value_shape(result).ok();
-@@ -819,2 +861,4 @@
+@@ -820,2 +862,4 @@
              loan_control_depth: 0,
 +            task_blocks: 0,
 +            moves_controls: false,
              temporary_loans: HashSet::new(),
-@@ -899,2 +943,3 @@
+@@ -900,2 +944,3 @@
              spawns_tasks,
 +            gives_task: false,
              actor: None,
