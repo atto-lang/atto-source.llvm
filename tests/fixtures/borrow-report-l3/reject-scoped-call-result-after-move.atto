@@ -13,7 +13,7 @@ pub fnc main(): int {
   if k < 5 {
     let mut C c = take! make(2);
     let mut C d = take! c;
-    k = look(rt borrow c) + d.x;
+    set k <- look(rt borrow c) + d.x;
   }
   return k;
 }

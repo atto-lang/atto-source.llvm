@@ -107,23 +107,23 @@
  struct RawActor {
 +    mailbox_capacity: Option<u32>,
      name: String,
-@@ -440,3 +471,3 @@
+@@ -445,3 +476,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -514,2 +545,4 @@
+@@ -519,2 +550,4 @@
      suspends: bool,
 +    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
 +    finally: bool,
  }
-@@ -649,2 +682,5 @@
+@@ -654,2 +687,5 @@
  struct Parser {
 +    gaps: Vec<Gap>,
 +    named_line_end: Option<usize>,
 +    has_puns: bool,
      words: HashSet<String>,
-@@ -691,2 +727,46 @@
+@@ -696,2 +732,46 @@
  }
 +// Fill missing scalar slots after Pair keys are known, before the ordinary
 +// type and loan checker. Literal defaults have no user-visible effects.
@@ -170,13 +170,13 @@
 +}
 +
  impl Parser {
-@@ -716,3 +796,4 @@
+@@ -721,3 +801,4 @@
          let modules = modules.iter().map(String::as_str);
 -        let tokens = lex(source)?;
 +        let mut gaps = Vec::new();
 +        let (tokens, _) = lex_spaced(source, &mut gaps)?;
          // Only a namespace import asks which of its names the file uses.
-@@ -726,5 +807,19 @@
+@@ -731,5 +812,19 @@
          };
 +        let tokens = crate::module_names::normalize(tokens, modules).map_err(error)?;
 +        if tokens.len() != gaps.len() {
@@ -197,13 +197,13 @@
 +            tokens,
 +            gaps,
              ..Self::empty()
-@@ -736,2 +831,5 @@
+@@ -741,2 +836,5 @@
          Self {
 +            gaps: Vec::new(),
 +            named_line_end: None,
 +            has_puns: false,
              words: HashSet::new(),
-@@ -952,2 +1050,34 @@
+@@ -957,2 +1055,34 @@
      fn parameters(&mut self, method: bool) -> Result<(Vec<Parameter>, Receiver), String> {
 +        self.parameters_with_defaults(method, None)
 +    }
@@ -238,7 +238,7 @@
 +        mut defaults: Option<&mut Vec<(String, Expr)>>,
 +    ) -> Result<(Vec<Parameter>, Receiver), String> {
          self.need("(")?;
-@@ -998,3 +1128,23 @@
+@@ -1003,3 +1133,23 @@
                  };
 -                let (ty, name) = self.typed_name()?;
 +                // The marker belongs to the name in both declaration orders.
@@ -263,7 +263,7 @@
 +                    out.push((name.clone(), value));
 +                }
                  params.push(Parameter {
-@@ -1021,27 +1171,3 @@
+@@ -1026,27 +1176,3 @@
              loop {
 -                if self
 -                    .tokens
@@ -292,7 +292,7 @@
 -                }
 +                self.push_argument(&mut args, depth)?;
                  if !self.eat(",") {
-@@ -1054,2 +1180,184 @@
+@@ -1059,2 +1185,184 @@
      }
 +
 +    fn push_argument(&mut self, args: &mut Vec<Expr>, depth: usize) -> Result<(), String> {
@@ -477,26 +477,26 @@
 +    }
 +
      fn at_tokens(&self, expected: &[&str]) -> bool {
-@@ -1219,3 +1527,3 @@
+@@ -1224,3 +1532,3 @@
          } else if self.eat("(") {
 -            let first = self.expr(0, depth + 1)?;
 +            let first = self.root_expr(depth + 1, true)?;
              if self.peek() == "," {
-@@ -1797,3 +2105,3 @@
+@@ -1802,3 +2110,3 @@
          self.need("=")?;
 -        let value = self.expr(0, 0)?;
 +        let value = self.root_expr(0, false)?;
          Ok(Stmt::Let(name, ty, value, flavor))
-@@ -1871,3 +2179,3 @@
+@@ -1876,3 +2184,3 @@
                  let stmt = self.binding_decl()?;
 -                self.need(";")?;
 +                self.finish_root()?;
                  stmt
-@@ -2006,2 +2314,3 @@
+@@ -2011,2 +2319,3 @@
                              suspends: true,
 +                            finally: true,
                          },
-@@ -2027,6 +2336,7 @@
+@@ -2032,6 +2341,7 @@
                  } else {
 -                    Some(self.expr(0, 0)?)
 +                    Some(self.root_expr(0, false)?)
@@ -506,7 +506,7 @@
 +                if self.named_line_end.take() != Some(self.at)
 +                    && !self.eat(";")
                      && !matches!(value, Some(Expr::Match(..)))
-@@ -2042,5 +2352,5 @@
+@@ -2047,5 +2357,5 @@
              } else {
 -                let expr = self.expr(0, 0)?;
 +                let expr = self.root_expr(0, false)?;
@@ -514,15 +514,15 @@
 -                self.need(";")?;
 +                self.finish_root()?;
                  Stmt::Eval(expr)
-@@ -2104,2 +2414,3 @@
+@@ -2109,2 +2419,3 @@
                  suspends,
 +                finally: false,
              });
-@@ -2126,2 +2437,3 @@
+@@ -2131,2 +2442,3 @@
              suspends,
 +            finally: false,
          })
-@@ -2276,2 +2588,13 @@
+@@ -2281,2 +2593,13 @@
      ) -> Result<RawFunction, String> {
 +        self.function_with_defaults(name, public, method, routine, None)
 +    }
@@ -536,13 +536,13 @@
 +        defaults: Option<&mut Vec<(String, Expr)>>,
 +    ) -> Result<RawFunction, String> {
          let name_at = self.at - 1;
-@@ -2328,3 +2651,3 @@
+@@ -2333,3 +2656,3 @@
          self.named_signature = !lifetimes.is_empty();
 -        let (params, receiver) = self.parameters(method)?;
 +        let (params, receiver) = self.parameters_with_defaults(method, defaults)?;
          let entry = self.cover_entry(&name, params.len(), name_at);
-@@ -2658,4 +2981,39 @@
-         let mut migrations = Vec::new();
+@@ -2677,4 +3000,39 @@
+         let mut has_state = false;
 +        let mut mailbox_capacity = None;
          let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
          while !self.eat("end") {
@@ -581,15 +581,15 @@
 +                continue;
 +            }
              if self.at_migration() {
-@@ -2749,2 +3107,3 @@
+@@ -2781,2 +3139,3 @@
          Ok(RawActor {
 +            mailbox_capacity,
              name,
-@@ -2858,2 +3217,3 @@
+@@ -2899,2 +3258,3 @@
      fn unit_body(&mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
 +        let mut defaults = HashMap::new();
          let namespace_header = if self.eat("use") {
-@@ -3023,3 +3383,10 @@
+@@ -3064,3 +3424,10 @@
                  };
 -                let mut function = self.function(name, public, false, routine)?;
 +                let mut literals = Vec::new();
@@ -601,7 +601,7 @@
 +                    defaults.insert(function.name.clone(), literals);
 +                }
                  function.suspends = suspends;
-@@ -3126,2 +3493,8 @@
+@@ -3167,2 +3534,8 @@
          };
 +        if self.has_puns {
 +            pair::resolve_puns(&mut unit)?;
@@ -610,12 +610,12 @@
 +            expand_literal_defaults(&mut unit, &defaults)?;
 +        }
          unit.apply(&exports)?;
-@@ -3467,3 +3840,3 @@
+@@ -3508,3 +3881,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3960,8 @@
+@@ -3628,6 +4001,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +/// The schemas of `Result` types start here, those of `Option` types below.
@@ -626,22 +626,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +4042,3 @@
+@@ -3708,3 +4083,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +4050,3 @@
+@@ -3716,3 +4091,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +4079,3 @@
+@@ -3745,3 +4120,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +4085,9 @@
+@@ -3751,9 +4126,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -656,7 +656,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +4171,10 @@
+@@ -3837,10 +4212,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -673,29 +673,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +4184,3 @@
+@@ -3850,3 +4225,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3834,4 +4209,4 @@
+@@ -3875,4 +4250,4 @@
      /// Statements, then the locals that keep the pending exit and its value
 -    /// while the cleanup runs, then the cleanup.
 -    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
 +    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
 +    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
      Return(Option<Value>),
-@@ -3842,3 +4217,3 @@
+@@ -3883,3 +4258,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3848,3 +4223,3 @@
+@@ -3889,3 +4264,3 @@
          }
 -        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
 +        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
          _ => false,
-@@ -3852,17 +4227,17 @@
+@@ -3893,17 +4268,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -727,27 +727,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +4246,3 @@
+@@ -3912,3 +4287,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +4254,3 @@
+@@ -3920,3 +4295,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +4266,3 @@
+@@ -3932,3 +4307,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +4271,3 @@
+@@ -3937,3 +4312,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +4278,35 @@
+@@ -3944,35 +4319,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -812,7 +812,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4510,21 @@
+@@ -4176,21 +4551,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -852,12 +852,12 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4348,3 +4723,3 @@
+@@ -4389,3 +4764,3 @@
              Ty::Option(index) => Some((1 << 20) + index as i64),
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -6609,15 +6984,27 @@
+@@ -6664,15 +7039,27 @@
                          .position(|formal| formal.name == *label)
 -                        .ok_or_else(|| error(format!("unknown named argument {label}")))?;
 +                        .ok_or_else(|| error(format!(
@@ -890,7 +890,7 @@
 +        if let Some((_, formal)) = formals.iter().enumerate().find(|(i, _)| !seen.contains(i)) {
 +            return Err(error(format!("E_NAMED_MISSING: missing call argument {}", formal.name)));
          }
-@@ -6961,5 +7348,5 @@
+@@ -7016,5 +7403,5 @@
          let before = on_exit.clone();
 -        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
 +        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
@@ -898,7 +898,7 @@
 -            cleanup.push(Instruction::Eval(Value::Cli(
 +            code.push(Instruction::Eval(Value::Cli(
                  CliOp::TaskScopeClose,
-@@ -7004,3 +7391,9 @@
+@@ -7059,3 +7446,9 @@
          self.record_exceptional_ownership(scope);
 -        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
 +        result.push(Instruction::Protect(
@@ -909,11 +909,11 @@
 +            cleanup.finally,
 +        ));
          Ok(body_returns || cleanup_ends)
-@@ -7038,2 +7431,3 @@
+@@ -7093,2 +7486,3 @@
              suspends: true,
 +            finally: false,
          };
-@@ -7746,2 +8140,15 @@
+@@ -7801,2 +8195,15 @@
          let Some(dispatch) = self.declarations.generic_borrows.get(&key) else {
 +            // Exact arity resolution still owns dispatch. A sole visible
 +            // declaration at a different arity can explain a failed binding,
@@ -929,7 +929,7 @@
 +                }
 +            }
              return Ok(None);
-@@ -8342,11 +8749,11 @@
+@@ -8399,11 +8806,11 @@
                      }
 -                    let values = self.call_arguments(
 -                        scope,
@@ -949,28 +949,28 @@
 -                    let value = self.row_call(constructor, values, None)?;
 +                    let value = self.row_call(constructor, values, slots)?;
                      return Ok(TypedValue::owned(ty, value));
-@@ -9339,2 +9746,5 @@
+@@ -9399,2 +9806,5 @@
                                  self.uses_text = true;
 +                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
                              }
-@@ -11289,3 +11699,3 @@
+@@ -11352,3 +11762,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11706,3 @@
+@@ -11359,3 +11769,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11721,3 @@
+@@ -11374,3 +11784,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -11841,2 +12251,33 @@
+@@ -11906,2 +12316,33 @@
      #[test]
 +    fn actor_ask_keeps_reply_ownership_and_type_checks() {
 +        let source = r#"
@@ -1004,7 +1004,7 @@
 +
 +    #[test]
      fn actor_requests_cannot_be_abandoned() {
-@@ -12265,2 +12706,56 @@
+@@ -12330,2 +12771,56 @@
              );
 +        }
 +    }
@@ -1061,7 +1061,7 @@
 +        ] {
 +            assert!(check(body).is_err(), "{body}");
          }
-@@ -12488,2 +12983,48 @@
+@@ -12553,2 +13048,48 @@
          assert!(failure.contains("E_LIFETIME"), "{failure}");
 +    }
 +
