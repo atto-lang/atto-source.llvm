@@ -51,7 +51,7 @@ const cases = {
   'only a send whose answer is ignored uses actor_send': [worker('w.send(1); val r = w.send(2); w.send(3); return show(r);'), [9n],
     '=9 ignored 5:1 5:2 ignored 5:3'],
   'a bool message': [worker('return w.send(true).is_ok() ? 1 : 0;', 'bool'), [0n], '=1 5:1'],
-  'a kept answer may be replaced': [worker('let mut r = w.send(1); r = w.send(2); return show(r) + show(r);'), [-1n, 3n], '=6 5:1 5:2'],
+  'a kept answer may be replaced': [worker('let mut r = w.send(1); set r <- w.send(2); return show(r) + show(r);'), [-1n, 3n], '=6 5:1 5:2'],
   'the error is evaluated once': [worker('match w.send(1) over on Ok(_) -> { return 0; } on Err(e) -> { stdio.println(same(e).message); return 1; } end'), [-3n],
     'once TERMINATED: the actor has ended =1 5:1'],
   'a guard reads the ack': [worker('match w.send(1) over on Ok(a) when a.sequence > 5 -> { return 1; } on Ok(a) -> { return 2; } on _ -> { return 3; } end'), [5n], '=2 5:1'],

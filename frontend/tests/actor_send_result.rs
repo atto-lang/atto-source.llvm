@@ -46,7 +46,7 @@ fn a_result_is_not_an_int_although_it_is_stored_as_one() {
         ("match w.send(1) over on Ok(a) -> { return a; } on _ -> { } end", "E_TYPE"),
         ("match w.send(1) over on Err(e) -> { return e; } on _ -> { } end", "E_TYPE"),
         ("match w.send(1) over on 1 -> { } on _ -> { } end", "E_TYPE"),
-        ("let mut r = w.send(1); r = 1;", "E_TYPE"),
+        ("let mut r = w.send(1); set r <- 1;", "E_TYPE"),
     ] {
         let e = error(&main_with(body));
         assert!(e.contains(code), "{body}: {e}");
