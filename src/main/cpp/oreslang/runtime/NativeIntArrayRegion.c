@@ -25,7 +25,7 @@ struct OresNativeIntArrayRegion {
     uint64_t live_count;
     uint64_t reserved_elements;
     uint64_t slot_limit;
-    uint64_t span; // high-water initialized slot range, independent of the configured limit
+    uint64_t span; // high-water slot range, independent of the configured limit; slots past it are uninitialized
     uint64_t cli_profile;
     /* Monotonic storage-admission diagnostics for the region. They are not
      * guest-visible semantics and never participate in quota accounting:
@@ -118,8 +118,10 @@ void oreslang_int_array_test_set_next_token(uint64_t value) {
 #endif
 
 static void erase_bytes(void* data, size_t count) {
-    volatile unsigned char* bytes = (volatile unsigned char*)data;
-    for (size_t i = 0; i < count; ++i) bytes[i] = 0;
+    if (!count) return;
+    /* The empty asm reads the memory, so the compiler cannot drop the clear. */
+    memset(data, 0, count);
+    __asm__ __volatile__("" : : "r"(data) : "memory");
 }
 
 /* Only backing storage is counted: metadata wiping does not prove old
@@ -366,8 +368,9 @@ OresNativeIntArrayStatus oreslang_int_array_try_region_open_with_limit(
     if (!slot_limit || slot_limit > MAX_ARRAY_SLOTS) return ORES_NATIVE_ARRAY_LIMIT;
     if (test_injected_allocation_failure()) return ORES_NATIVE_ARRAY_NO_MEMORY;
     const size_t bytes = sizeof(OresNativeIntArrayRegion) + (size_t)slot_limit * sizeof(IntArraySlot);
-    OresNativeIntArrayRegion* region = (OresNativeIntArrayRegion*)atto_region_take_zeroed(turn_memory, bytes);
+    OresNativeIntArrayRegion* region = (OresNativeIntArrayRegion*)atto_region_take(turn_memory, bytes);
     if (!region) return ORES_NATIVE_ARRAY_NO_MEMORY;
+    memset(region, 0, sizeof *region);
     region->memory = turn_memory;
     region->slot_limit = slot_limit;
     *out_region = region;
@@ -407,6 +410,7 @@ OresNativeIntArrayStatus oreslang_int_array_try_new(
     if (region->live_count == region->slot_limit) return ORES_NATIVE_ARRAY_LIMIT;
     for (size_t i = 0; i < region->slot_limit && i <= region->span; ++i) {
         IntArraySlot* slot = &region->arrays[i];
+        if (i == region->span) memset(slot, 0, sizeof *slot); /* first use */
         if (slot->token == 0) {
             if (slot->length || slot->capacity || slot->values)
                 fail_closed(); /* Never reuse dirty/partially retired slots. */
@@ -985,7 +989,7 @@ OresNativeIntArrayStatus oreslang_int_array_try_transfer_many(
     uint64_t empty = 0;
     uint64_t new_span = destination_region->span;
     for (size_t i = 0; i < destination_region->slot_limit && empty < total; ++i) {
-        if (!destination_region->arrays[i].token) {
+        if (i >= destination_region->span || !destination_region->arrays[i].token) {
             into[empty++] = &destination_region->arrays[i];
             if (i >= new_span) new_span = i + 1;
         }
@@ -1046,7 +1050,7 @@ void oreslang_int_array_region_close(OresNativeIntArrayRegion* region) {
     validate_region_accounting(region);
     if (region->live_count || region->reserved_elements)
         fail_closed();
-    const size_t bytes = sizeof(*region) + (size_t)region->slot_limit * sizeof(IntArraySlot);
+    const size_t bytes = sizeof(*region) + (size_t)region->span * sizeof(IntArraySlot);
     const AttoRegionMemoryV1 *memory = region->memory;
     if (!memory) erase_bytes(region, bytes);
     atto_region_give(memory, region);
