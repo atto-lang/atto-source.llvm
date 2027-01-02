@@ -5,6 +5,11 @@
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          used: &BTreeSet<HttpOp>,
+@@ -186,3 +186,3 @@
+             Ok(ClientImports {
+-                invocation_storage: import("ores_source_http_actor_invocation_storage", 4)?,
++                invocation_storage: import("ores_source_http_actor_invocation_storage_v2", 5)?,
+                 byte_buffer: import("ores_source_http_actor_byte_buffer", 2)?,
 @@ -245,3 +245,3 @@
          &self,
 -        module: &mut ObjectModule,
