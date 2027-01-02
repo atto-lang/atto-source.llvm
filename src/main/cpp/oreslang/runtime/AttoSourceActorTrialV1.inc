@@ -32,6 +32,8 @@ void mail_keep(OresSourceRootContextV1 &context, LocalActor &actor, std::unique_
 // Before a switch that leaves the state where it is.
 void mail_keep_copy(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
+    if (mail.hidden)
+        return;
     auto trial = std::make_unique<MailTrial>();
     size_t bytes = 0;
     trial->state.arrays = mail.arrays != nullptr;
@@ -79,6 +81,7 @@ void mail_restore(OresSourceRootContextV1 &context, LocalActor &actor, uint64_t 
         mail.adopted = generation;
         mail.cancelling = false;
         mail.kept = 0;
+        ATTO_BOUNDARY(mail, switched(mail.name, true));
         if (mail.generation == generation) {
             failed = mail.may_lose == UINT64_MAX;
             mail.restoring = false;
@@ -101,8 +104,9 @@ void mail_report_unread(const OresSourceRootContextV1 &context, const LocalActor
 }
 // The same case, when the route already leads to a third version: the actor takes
 // that up with its last committed state, and the trial goes on. If the state
-// cannot migrate, the failed code gets one more start, and then the actor goes
-// back. False if there is no such version or no room.
+// cannot migrate, the failed code keeps its messages and its count of failures: it
+// starts once more, and the actor goes back when it fails again. False if there is
+// no such version or no room.
 bool mail_fall_forward(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     const auto chosen = [&] {
@@ -116,19 +120,16 @@ bool mail_fall_forward(OresSourceRootContextV1 &context, LocalActor &actor) {
     }
     if (!mail_renew(mail))
         return false;
-    size_t lost = 0;
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         if (!chosen()) // the operator has changed the route again
             return false;
         mail.accepted = false; // that was for the code that failed
-        lost = mail_drop_unread_locked(context, mail);
         mail.move = std::make_unique<MailMove>();
         mail.move->to = mail.route;
         mail.move->generation = mail.generation;
+        mail.move->forward = true;
     }
-    mail.failures.clear();
-    mail_report_unread(context, actor, lost, "newer");
     mail_report(context, actor, "goes on with the version that was published meanwhile, because its code failed");
     mail_move(context, actor);
     return true;

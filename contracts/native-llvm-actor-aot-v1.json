@@ -97,7 +97,7 @@
   "negative_fixture_blobs": [
     {
       "path": "tests/actors/fail/184-actor-ref-state-access.atto",
-      "blob": "977b3259bcec01b2000f0b0f10efde53f370d533"
+      "blob": "4cd0dcb857963c4e132f139ff3f269701c549274"
     },
     {
       "path": "tests/actors/fail/185-actor-message-mismatch.atto",

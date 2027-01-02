@@ -955,30 +955,30 @@ try {
   const ordersV2 = change(ordersV1, ['enum Order { Old, Now }', 'enum Order { Now, Later }'], ['"v1 ', '"v2 '],
     [`on Old ${order.replace('v1', 'v2')}`, 'on Later -> { stdio.println("wrong " + line); }'], ['Order.Old', 'Order.Now']);
   [binaries.slow, binaries.release, binaries.shop, binaries.orders] = await Promise.all([program('slow', slow(crew, 'v1')), program('release', change(crew, ['"v1 worker', '"v9 worker'])), program('shop', shop), program('orders', ordersV1)]);
-  const jobs = (version, blocks) => change(crew, ['"v1 worker', `"${version} worker`], ['let int jobs = 0;', 'let int done = 0;'], ['s.jobs', 's.done'],
-    ['let int done = 0;', `let int done = 0;\n  ${blocks}`]);
-  const up = 'upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }', down = 'downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }';
+  const jobs = (version, blocks) => change(crew, ['"v1 worker', `"${version} worker`], ['let int jobs = 0;', 'let int ended = 0;'], ['s.jobs', 's.ended'],
+    ['state { let int ended = 0; }', `state { let int ended = 0; }\n  ${blocks}`]);
+  const up = 'upgrade from (int jobs) as |old, s| -> { s.ended = old.jobs; }', down = 'downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.ended; }';
   await Promise.all(Object.entries({
     v2: change(crew, ['"v1 ', '"v2 ']),
     v3: change(crew, ['"v1 ', '"v3 ']),
     state: jobs('v2', `${up}\n  ${down}`),
     oneWay: jobs('v2', up),
     v2onState: change(jobs('v4', ''), ['"v1 late', '"v4 late']),
-    fails: jobs('v2', `upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(old.jobs, old.jobs - old.jobs); }\n  ${down}`),
+    fails: jobs('v2', `upgrade from (int jobs) as |old, s| -> { s.ended = Integer.div_trunc(old.jobs, old.jobs - old.jobs); }\n  ${down}`),
     panics: change(crew, ['stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));', 'if jobs > 0 do panic! new Error("asked to fail"); fi']),
     otherState: change(crew, ['let int jobs = 0;', 'let String jobs = "";'], ['{ set s.jobs <- s.jobs + 1; return s.jobs; }', '{ set s.jobs <- "x"; return 1; }']),
     shopV2: change(shop, ['"v1 ', '"v2 ']),
     shopRenamed: change(shop, ['"v1 ', '"v3 '], ['init(String customer, int number)', 'init(String buyer, int number)'], ['copy!(customer)', 'copy!(buyer)']),
-    shopState: change(shop, ['"v1 ', '"v2 '], ['let int asked = 0;', 'let int total = 0;\n  upgrade from (int asked, String customer) as |old, s| -> { s.total = old.asked; s.customer = old.customer; }\n  downgrade to (int asked, String customer) as |cur, s| -> { s.asked = cur.total; s.customer = cur.customer; }'], ['s.asked + 1', 's.total + 1'], ['set s.asked', 'set s.total'], ['to_string(s.asked)', 'to_string(s.total)']),
+    shopState: change(shop, ['"v1 ', '"v2 '], ['let int asked = 0; let String customer = ""; }', 'let int total = 0; let String customer = ""; }\n  upgrade from (int asked, String customer) as |old, s| -> { s.total = old.asked; s.customer = old.customer; }\n  downgrade to (int asked, String customer) as |cur, s| -> { s.asked = cur.total; s.customer = cur.customer; }'], ['s.asked + 1', 's.total + 1'], ['set s.asked', 'set s.total'], ['to_string(s.asked)', 'to_string(s.total)']),
     shopMail: change(shop, ['"v1 ', '"v2 '], ['receive(ActorMail<int> mail): void using state.write', 'receive(ActorMail<String> mail): void using state.write'])
       .replace(/\b([a-f][12]|cart|other|first|second)\.send\(0\)/g, '$1.send("")'),
     ordersV2,
     slowMail: change(jobs('v2', `${up}\n  ${down}`), ['receive(ActorMail<int> mail): void using state.write', 'receive(ActorMail<String> mail): void using state.write'],
       ['to_string(mail.value) + " job', 'mail.value + " job'], ['worker.send(made)', 'worker.send(to_string(made))']).replace(/\b([a-h])\.send\((\d)\)/g, '$1.send("$2")'),
     slowV2: slow(jobs('v2', `${up}\n  ${down}`), 'v2'),
-    slowV3: slow(change(crew, ['"v1 worker', '"v3 worker'], ['let int jobs = 0;', `let int jobs = 0;
-  upgrade from (int done) as |old, s| -> { s.jobs = old.done; }
-  downgrade to (int done) as |cur, s| -> { s.done = cur.jobs; }`]), 'v3'),
+    slowV3: slow(change(crew, ['"v1 worker', '"v3 worker'], ['state { let int jobs = 0; }', `state { let int jobs = 0; }
+  upgrade from (int ended) as |old, s| -> { s.jobs = old.ended; }
+  downgrade to (int ended) as |cur, s| -> { s.ended = cur.jobs; }`]), 'v3'),
     noLate: change(crew, ['define actor Late', 'define actor Later'], ['spawn Late()', 'spawn Later()']),
   }).map(async ([name, source]) => { images[name] = await image(name, source); }));
   const carriers = option('carriers', '1,2,8').split(','), rounds = Number(option('rounds', '2')), only = option('only', '');

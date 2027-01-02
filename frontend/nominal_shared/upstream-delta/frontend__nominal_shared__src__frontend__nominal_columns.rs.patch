@@ -1,0 +1,17 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_columns.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_columns.rs
+@@ -239,3 +239,3 @@
+         Instruction::Try(body, _, catch) => leaves(body, in_loop) || leaves(catch, in_loop),
+-        Instruction::Protect(body, _, _, cleanup) => {
++        Instruction::Protect(body, _, _, cleanup, _) => {
+             leaves(body, in_loop) || leaves(cleanup, in_loop)
+@@ -392,3 +392,3 @@
+                 }
+-                Instruction::Protect(body, _, _, cleanup) => {
++                Instruction::Protect(body, _, _, cleanup, _) => {
+                     self.inner(0, false, body)?;
+@@ -636,3 +636,3 @@
+                 }
+-                Instruction::Protect(body, kind, value, cleanup) => {
++                Instruction::Protect(body, kind, value, cleanup, _) => {
+                     for local in [kind, value] {
