@@ -1,7 +1,7 @@
 // Many actors of one type. Each "new" makes one more worker and sends it its
 // number; "end" returns. The test builds a second version that says "v2".
 define actor Worker as
-  let int jobs = 0;
+  state { let int jobs = 0; }
   receive(ActorMail<int> mail): void using state.write {
     val int jobs = self.handle_state(critical-write |s| -> { set s.jobs <- s.jobs + 1; return s.jobs; });
     stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));
