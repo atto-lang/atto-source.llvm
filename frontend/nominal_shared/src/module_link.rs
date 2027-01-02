@@ -634,6 +634,26 @@ fn load_bounded(path: &Path, max: u64) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "E_LINK_INVALID_UTF8".into())
 }
 
+/// A source file as it is written, also if it has an event-sourced actor.
+#[allow(dead_code)] // For compilers that also run the actor.
+pub(crate) fn load_source(path: &Path) -> Result<String, String> {
+    load_bounded(path, MAX_NOMINAL_MODULE_BYTES)
+}
+
+/// A source file as the files that import it see it.
+fn load_module(path: &Path, max: u64) -> Result<String, String> {
+    let source = load_bounded(path, max)?;
+    Ok(offered(&source)?.unwrap_or(source))
+}
+
+/// What a file offers instead of its own text, if it has an event-sourced actor.
+fn offered(source: &str) -> Result<Option<String>, String> {
+    if !source.contains("EventSourced") {
+        return Ok(None);
+    }
+    crate::event_sourced_calls::callable(source, &words(source)?)
+}
+
 fn manifest_has_package_name(source: &str) -> bool {
     // Only the minimal explicitly supported package marker format is
     // admissible. Unknown TOML keys/sections must not silently grant roots.
@@ -1411,7 +1431,7 @@ fn namespace_files(
     let entry = package.directory.join(entry);
     package.admit_source(&entry)?;
     require_no_nested_manifest(&package.directory, &entry)?;
-    let source = load_bounded(&entry, module_bytes)?;
+    let source = load_module(&entry, module_bytes)?;
     // The entry's own header is checked first, for the better message.
     published_header(package, &entry, &source, namespace.to_owned())?;
     let (header, _) = declared_names(&source)?;
@@ -1479,7 +1499,7 @@ fn resolve_package_name(
         let target = package.directory.join(source);
         package.admit_source(&target)?;
         require_no_nested_manifest(&package.directory, &target)?;
-        let source = load_bounded(&target, module_bytes)?;
+        let source = load_module(&target, module_bytes)?;
         if declares(&source, kind, declared)? {
             return Ok(Some(target));
         }
@@ -1721,7 +1741,7 @@ fn package_files(package: &PackageRoot, module_bytes: u64) -> Result<Vec<Candida
                 continue;
             }
             // A file that cannot be read or scanned cannot be imported either.
-            let Ok(source) = load_bounded(&path, module_bytes) else {
+            let Ok(source) = load_module(&path, module_bytes) else {
                 continue;
             };
             let Ok((header, _)) = declared_names(&source) else {
@@ -2191,6 +2211,10 @@ impl SourceGraph<'_> {
             self.note_read(&path, source.as_deref().ok());
             let source = source?;
             crate::frontend::reject_source_unicode_controls(&source)?;
+            let source = match offered(&source) {
+                Ok(other) => other.unwrap_or(source),
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            };
             let scope = self.admit_module_names(owner, &path, &source)?;
             let namespace = key
                 .map(|key| published_header(owner, &path, &source, key))

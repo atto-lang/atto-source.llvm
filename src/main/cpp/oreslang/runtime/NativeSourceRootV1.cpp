@@ -26,6 +26,17 @@
 #include "AttoHostFileTextV1.hpp"
 #include "AttoSourceFilesV1.h"
 #endif
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+#include "EventSourcedCallsV1.hpp"
+#include <filesystem>
+#include <random>
+#if defined(ATTO_SOURCE_EVENTLOG) && ATTO_SOURCE_EVENTLOG
+#include "atto_eventlog_storage.hpp"
+#endif
+// The event-sourced actors that the compiler found in the program.
+extern "C" const int64_t atto_event_sourced_program_count_v1;
+extern "C" const atto::event_sourced_v1::Program *const atto_event_sourced_programs_v1[];
+#endif
 #if defined(ATTO_SOURCE_ENV) && ATTO_SOURCE_ENV
 #include "AttoSourceEnvV1.h"
 extern char **environ;
@@ -459,6 +470,8 @@ struct ProcessOptions {
     std::vector<std::string> arguments;
     std::set<std::string> allowed_paths, denied_paths;
     FileGrants files;
+    // The files with the events of event-sourced actors, or the folders that name their computers.
+    std::vector<std::string> journals;
     EnvGrants env;
     std::vector<std::string> network_listen_grants;
     int actor_control = -1; // the operator's end of actor hot upgrade
@@ -581,6 +594,13 @@ ProcessOptions options(int argc, char **argv, std::string folder = working_folde
             (arg == "--allow-write" ? files.allow_write : arg == "--deny-read" ? files.deny_read : files.deny_write) = "*";
             if (arg == "--deny-read")
                 result.denied_paths.insert("/");
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+        } else if (arg == "--journal" && i + 1 < argc) {
+            const auto path = absolute_path(argv[++i], working_folder());
+            if (!path)
+                throw std::runtime_error("--journal needs the path of a file or folder");
+            result.journals.push_back(*path);
+#endif
         } else if (arg.rfind("--allow-env=", 0) == 0) {
             grant_env(result.env.allow, arg.substr(12));
         } else if (arg.rfind("--deny-env=", 0) == 0) {
@@ -914,17 +934,73 @@ struct AttoSourceThreadV1 {
 #if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
 using FileOutcome = atto::runtime::files::Outcome;
 struct FileWork {
-    bool write = false;
+    bool write = false, actors = false;
     std::string path, text;
     FileOutcome outcome;
     bool done = false, abandoned = false; // abandoned: nobody waits for it any more
     OresNativeWakeTicket waiter{};
+    std::optional<std::chrono::steady_clock::time_point> give_up; // set when another program has the actor
 };
-struct Files { // guarded by mailbox_mutex, except for the broker
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+struct Journal {
+    explicit Journal(const std::vector<std::string> &paths)
+        : stores(open(paths)), calls(all(), atto_event_sourced_programs_v1, static_cast<size_t>(atto_event_sourced_program_count_v1)) {
+        // Another program can do the same now, or has ended without letting go.
+        for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(12);;) {
+            try {
+                calls.journals().number();
+                break;
+            } catch (const atto::event_sourced_v1::Error &error) {
+                const std::string_view code = error.what();
+                if ((code != "HELD" && code != "STALE_EPOCH") || std::chrono::steady_clock::now() > give_up)
+                    throw;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    static std::vector<std::unique_ptr<atto::event_sourced_v1::Storage>> open(const std::vector<std::string> &paths) {
+        std::vector<std::unique_ptr<atto::event_sourced_v1::Storage>> out;
+        for (const auto &path : paths) {
+            try {
+                out.push_back(open(path));
+            } catch (const atto::event_sourced_v1::Error &error) {
+                throw std::runtime_error("cannot open the journal " + path + ": " + error.what());
+            }
+        }
+        return out;
+    }
+    std::vector<atto::event_sourced_v1::Storage *> all() const {
+        std::vector<atto::event_sourced_v1::Storage *> out;
+        for (const auto &one : stores)
+            out.push_back(one.get());
+        return out;
+    }
+    // A folder describes a journal on several computers, and a file is one on this computer.
+    // The program does not renew its leases: it can still write after one has ended, until
+    // another program takes the actor. So several programs can share the actors.
+    static std::unique_ptr<atto::event_sourced_v1::Storage> open(const std::string &path) {
+        std::error_code none;
+        if (!std::filesystem::is_directory(path, none))
+            return std::make_unique<atto::event_sourced_v1::Store>(path, "default", true);
+#if defined(ATTO_SOURCE_EVENTLOG) && ATTO_SOURCE_EVENTLOG
+        return std::make_unique<atto::event_sourced_v1::EventlogStorage>(path);
+#else
+        throw atto::event_sourced_v1::Error("it is a folder, and this program was built without ATTO_EVENTLOG, which a journal on several computers needs");
+#endif
+    }
+    std::vector<std::unique_ptr<atto::event_sourced_v1::Storage>> stores;
+    atto::event_sourced_v1::Calls calls;
+};
+#endif
+struct Files { // guarded by mailbox_mutex, except for the broker and the journal
     atto_fs_broker broker{};
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+    std::unique_ptr<Journal> journal;
+#endif
     bool open = false, closing = false;
     std::map<int64_t, std::shared_ptr<FileWork>> works;
     std::deque<int64_t> queue;
+    std::multimap<std::chrono::steady_clock::time_point, int64_t> later; // commands for actors that another program has
     std::condition_variable wake;
     std::thread thread;
 };

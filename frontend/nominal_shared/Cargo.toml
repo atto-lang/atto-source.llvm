@@ -7,5 +7,6 @@ license = "MIT"
 description = "Pinned backend-neutral checked Atto nominal and HTTP source graph"
 
 [dependencies]
+atto-compiler-browser = { path = ".." }
 libc = "=0.2.191"
 toml = { version = "=0.8.23", default-features = false, features = ["parse"] }
