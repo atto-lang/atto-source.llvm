@@ -221,10 +221,6 @@ only frozen and wakes up. Its next command gets `Stale`.
 - A command from Atto code is an enum, `int`, `bool` or `string`, not a record. An actor that
   sends messages needs a C++ host.
 - Each command, or each transaction, from a C++ host is its own disk write.
-- Transactions work with `Actor` and one `Store` or `EventlogStorage`. `Service` and the C
-  interface do not have them yet. Actors in different files or in different groups of
-- Commands from Atto code run one after the other.
-- Each command, or each transaction, is its own disk write.
 - Transactions work with `Actor`, with the C interface, and with one `Store` or
   `EventlogStorage`. `Service` does not have them yet. Actors in different files or in different groups of
   computers cannot change together yet.
