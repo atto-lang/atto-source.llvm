@@ -422,7 +422,8 @@ enum Expr {
     Sleep(i64),
     Spawn(TypeSyntax, Vec<Expr>, Option<i64>, SupervisorSelection),
     PipeBuffer(TypeSyntax, Box<Expr>),
-    Task(TypeSyntax, Vec<Stmt>),
+    /// Without a type, the result comes from where the task is used.
+    Task(Option<TypeSyntax>, Vec<Stmt>),
     List(Vec<Expr>),
     /// One untyped parameter and an expression; also a stage of a stream.
     Lambda(String, bool, Box<Expr>),
@@ -536,6 +537,34 @@ fn leaves_guard(body: &[Stmt]) -> bool {
         Some(Stmt::Protect(body, _) | Stmt::TaskScope(body)) => leaves_guard(body),
         _ => false,
     }
+}
+const TASK_OWNER: &str = "E_TASK_OWNER: a task stays with the function that started it, so it cannot become this Future; await it there";
+fn task_as_future(found: Ty, expected: Ty) -> bool {
+    matches!((found, expected), (Ty::TaskFuture(at), Ty::Future(wanted)) if at == wanted)
+}
+/// Whether a task that starts here is given to a `Future` of its result.
+fn fresh_task_as_future(value: &TypedValue, expected: Ty) -> bool {
+    task_as_future(value.ty, expected)
+        && matches!(
+            value.value,
+            Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..)
+        )
+}
+/// Whether a block returns a value. Tasks and lambdas inside it return their own.
+fn returns_value(body: &[Stmt]) -> bool {
+    body.iter().any(|statement| match statement {
+        Stmt::Return(value) => value.is_some(),
+        Stmt::If(_, yes, no) | Stmt::Try(yes, _, no) => returns_value(yes) || returns_value(no),
+        Stmt::For(_, _, _, body)
+        | Stmt::ForEach(_, _, _, body)
+        | Stmt::Loop(body)
+        | Stmt::Protect(body, _)
+        | Stmt::TaskScope(body) => returns_value(body),
+        Stmt::ActorMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.2)),
+        Stmt::TryWriteMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.2)),
+        Stmt::EnumMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.1)),
+        _ => false,
+    })
 }
 /// Whether a statement can leave the block by failing, which is not a guard exit.
 fn fails(statement: &Stmt) -> bool {
@@ -1028,6 +1057,19 @@ impl Parser {
         self.need(")")?;
         Ok((params, receiver))
     }
+    /// The capacity of a new channel, after any spelling of its type.
+    fn channel_of(
+        &mut self,
+        channel: TypeSyntax,
+        written: &str,
+        depth: usize,
+    ) -> Result<Expr, String> {
+        let mut args = self.arguments(depth + 1)?;
+        match (args.pop(), args.is_empty()) {
+            (Some(capacity), true) => Ok(Expr::ChannelNew(channel, Box::new(capacity))),
+            _ => Err(error(format!("{written} takes one argument, its capacity"))),
+        }
+    }
     fn arguments(&mut self, depth: usize) -> Result<Vec<Expr>, String> {
         self.need("(")?;
         let mut args = Vec::new();
@@ -1253,17 +1295,39 @@ impl Parser {
             let channel = self.ty(0)?;
             self.need(".")?;
             self.need("bounded")?;
-            let mut args = self.arguments(depth + 1)?;
-            if args.len() != 1 {
-                return Err(error("Channel.bounded arity"));
-            }
-            Expr::ChannelNew(channel, Box::new(args.pop().unwrap()))
+            self.channel_of(channel, "Channel.bounded", depth)?
+        } else if self.peek() == "Channel"
+            && self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|token| token == ".")
+            && self
+                .tokens
+                .get(self.at + 2)
+                .is_some_and(|token| token == "new")
+        {
+            // `Channel.new<T>(n)` is `Channel<T>.bounded(n)`.
+            self.at += 3;
+            self.need("<")
+                .map_err(|_| error("Channel.new needs its element type: Channel.new<T>(n)"))?;
+            let element = self.ty(1)?;
+            self.need(">")?;
+            let channel = TypeSyntax {
+                name: vec!["Channel".into()],
+                args: vec![element],
+                lifetime: None,
+            };
+            self.channel_of(channel, "Channel.new", depth)?
         } else if self.target_type_name() || self.store_type_name() {
             Expr::Type(self.ty(0)?)
         } else if self.eat("task") {
-            self.need("<")?;
-            let result = self.ty(0)?;
-            self.need(">")?;
+            let result = if self.eat("<") {
+                let result = self.ty(0)?;
+                self.need(">")?;
+                Some(result)
+            } else {
+                None
+            };
             self.need("{")?;
             let body = self.statements(&["}"], depth + 1)?;
             self.need("}")?;
@@ -1385,10 +1449,14 @@ impl Parser {
         } else if self.eat("new") {
             let token = self.at - 1;
             let ty = self.ty(0)?;
-            let args = self.arguments(depth + 1)?;
-            let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
-            self.cover_call(token, written, args.len());
-            Expr::New(ty, args)
+            if ty.name.as_slice() == ["Channel"] {
+                self.channel_of(ty, "new Channel", depth)?
+            } else {
+                let args = self.arguments(depth + 1)?;
+                let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
+                self.cover_call(token, written, args.len());
+                Expr::New(ty, args)
+            }
         } else if self.peek() == "-"
             && self
                 .tokens
@@ -4087,6 +4155,9 @@ impl TypedValue {
             if (self.ty, expected) == (Ty::Double, Ty::Int) {
                 return Err(error(double::NO_INT));
             }
+            if task_as_future(self.ty, expected) {
+                return Err(error(TASK_OWNER));
+            }
             return Err(error(format!(
                 "type mismatch: expected {expected:?}, found {:?}",
                 self.ty
@@ -6248,6 +6319,8 @@ struct Binding {
     widened: bool,
     /// It borrowed a local that has gone out of scope.
     lender_gone: bool,
+    /// A task that was declared as a `Future`, so it has no task controls.
+    task_as_future: bool,
     returned_read_loan: bool,
 }
 type Scope = HashMap<String, Binding>;
@@ -6488,6 +6561,9 @@ impl<'d> Checker<'d> {
             && value.access == Access::Own
         {
             return Ok(TypedValue::owned(expected, value.value));
+        }
+        if task_as_future(value.ty, expected) {
+            return Err(error(TASK_OWNER));
         }
         if matches!(value.ty, Ty::Row(_)) {
             return Err(error(inverted::ESCAPE));
@@ -6812,6 +6888,7 @@ impl<'d> Checker<'d> {
                 loan_ended: false,
                 widened: false,
                 lender_gone: false,
+                task_as_future: false,
                 returned_read_loan: false,
             },
         );
@@ -7442,6 +7519,12 @@ impl<'d> Checker<'d> {
             && let Some(value) = self.function_value(scope, expr, ty)?
         {
             return Ok(value);
+        }
+        if let (Expr::Task(None, body), Some(Ty::Future(at) | Ty::TaskFuture(at))) =
+            (expr, expected)
+        {
+            let result = self.declarations.future_types.borrow()[at];
+            return self.generic_task(scope, result, body);
         }
         if matches!(expr, Expr::Name(name) if name == "None") {
             let Some(ty @ Ty::Option(_)) = expected else {
@@ -8097,7 +8180,18 @@ impl<'d> Checker<'d> {
             Expr::PipeBuffer(..) => {
                 return Err(error("buffer must be connected into a typed actor pipe"));
             }
-            Expr::Task(ty, body) => return self.generic_task(scope, ty, body),
+            Expr::Task(Some(ty), body) => {
+                let result = self.declarations.resolve_type(self.signature.unit, ty)?;
+                return self.generic_task(scope, result, body);
+            }
+            Expr::Task(None, body) => {
+                if returns_value(body) {
+                    return Err(error(
+                        "E_TASK_RETURN_TYPE: write the result type of this task, as in task<int> { … }, or give it to a Future<T>",
+                    ));
+                }
+                return self.generic_task(scope, Ty::Void, body);
+            }
             Expr::ChannelNew(ty, capacity) => return self.cli_channel_new(scope, ty, capacity),
             Expr::TryChannelWrite(channel, value) => {
                 return self.cli_try_channel_write(scope, channel, value);
@@ -10480,8 +10574,12 @@ impl<'d> Checker<'d> {
                         .map(|ty| self.declarations.resolve_type(self.signature.unit, ty))
                         .transpose()?;
                     let value = self.expression_expected(scope, expression, annotation)?;
+                    // The name keeps the task, and with it every rule about where
+                    // a task may go. It only loses the controls.
+                    let as_future = annotation.is_some_and(|ty| fresh_task_as_future(&value, ty));
                     let ty = match (value.ty, annotation) {
                         (Ty::Row(row), Some(Ty::Class(class))) if row == class => value.ty,
+                        _ if as_future => value.ty,
                         (found, annotation) => annotation.unwrap_or(found),
                     };
                     if ty == Ty::Void {
@@ -10561,6 +10659,7 @@ impl<'d> Checker<'d> {
                     }
                     let index = self.bind(scope, name.clone(), ty, access, *flavor, root)?;
                     scope.get_mut(name).expect("checked binding").named_loan = root.is_some();
+                    scope.get_mut(name).expect("checked binding").task_as_future = as_future;
                     if returned_read_loan {
                         scope
                             .get_mut(name)
@@ -11022,12 +11121,22 @@ impl<'d> Checker<'d> {
                 Stmt::TaskScope(body) => {
                     returned = self.task_scope(scope, body, &mut result)?;
                 }
+                // Outside an actor's own turn, a sleep of zero does the same: it ends
+                // the turn and lets the other tasks run.
+                Stmt::Cooperate if self.signature.actor.is_none() => {
+                    if !self.can_suspend() || self.state_guard.is_some() {
+                        return Err(error("rt cooperate requires a function that can suspend"));
+                    }
+                    let sleep =
+                        Expr::Member(Box::new(Expr::Name("process".into())), "sleep_async".into());
+                    let sleep = Expr::Call(Box::new(sleep), vec![Expr::Int(0)]);
+                    let pause = Stmt::Eval(Expr::Prefix("await".into(), Box::new(sleep)));
+                    let (mut code, _) = self.statements(scope, &[pause])?;
+                    result.append(&mut code);
+                }
                 Stmt::Cooperate => {
                     self.require_suspendable_cleanup()?;
-                    if self.signature.actor.is_none()
-                        || !self.can_suspend()
-                        || self.state_guard.is_some()
-                    {
+                    if !self.can_suspend() || self.state_guard.is_some() {
                         return Err(error("rt cooperate requires a suspendable actor frame"));
                     }
                     self.expire_local_loans(scope)?;
