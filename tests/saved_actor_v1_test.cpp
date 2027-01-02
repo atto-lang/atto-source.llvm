@@ -1,6 +1,7 @@
 // Saved actors: the bytes and the SQLite tables that LLVM shares with Java and .NET.
 // The schemas, states and messages below were written by those two; their tests check
 // the same ones (AttoDurableGeneralActorsGuestTest.java, Ores.Net.DurableGeneralActors).
+#include "oreslang/runtime/AttoSavedActorReportV1.hpp"
 #include "oreslang/runtime/AttoSavedActorStoreV1.hpp"
 
 #include <csignal>
@@ -10,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <fstream>
 #include <iostream>
 #include <sys/wait.h>
 #include <thread>
@@ -372,7 +374,31 @@ void a_killed_owner_leaves_whole_turns(int kills) {
     std::cout << "killed " << killed << " owners\n";
 }
 } // namespace
+void the_report_is_that_of_java_and_net() {
+    Report report;
+    report.actor = "Order";
+    report.shards = 8;
+    report.active = 3;
+    report.stopped = 2;
+    report.waiting_messages = 6;
+    report.waiting_outputs = 1;
+    report.nodes = {{"v2", {7, 1, 5}}, {"v\"1\\", {40, 1, 0}}};
+    report.saves.took = {0, 2, 1, 0, 0, 1, 0, 0};
+    report.saves.nanoseconds = 1'500'000'002;
+    report.saves.failed = 1;
+    report.removal_fails = true;
+    std::ifstream file(std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/') + 1) + "fixtures/saved-actors-v1/report.txt");
+    const std::string expected{std::istreambuf_iterator<char>(file), {}};
+    require(!expected.empty(), "the text of the other backends");
+    same_text(expected, open_metrics(report), "the report");
+    Saves saves;
+    for (const std::uint64_t time : {1'000'000ULL, 1'000'001ULL, 10'000'000'000ULL, 10'000'000'001ULL})
+        saves.add(time, time != 1'000'001);
+    require(saves.took == decltype(saves.took){1, 1, 0, 0, 0, 0, 1, 1} && saves.failed == 1 && saves.nanoseconds == 20'002'000'002, "a bound belongs to its bucket");
+}
+
 int main(int argc, char **argv) {
+    the_report_is_that_of_java_and_net();
     the_bytes_are_those_of_java_and_net();
     a_type_is_known_by_its_definition();
     what_cannot_be_saved_is_refused();

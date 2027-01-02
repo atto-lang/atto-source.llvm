@@ -377,6 +377,14 @@ class Store {
             found.push_back({query.number(0), query.bytes(1)});
         return found;
     }
+    /// What waits for all actors of this type: messages to run, and outputs to deliver.
+    std::pair<std::uint64_t, std::uint64_t> backlog(const ActorType &type) const {
+        const std::string of = " WHERE tenant=?1 AND workflow=?2 AND run=?3 AND ";
+        Statement query(*this, "SELECT (SELECT count(*) FROM durable_inbox" + of + "consumed=0), (SELECT count(*) FROM durable_outbox" + of + "receipt_id IS NULL)");
+        query.add(type.tenant).add(type.domain).add(type.actor);
+        (void)query.step();
+        return {static_cast<std::uint64_t>(query.number(0)), static_cast<std::uint64_t>(query.number(1))};
+    }
     /// Up to `limit` keys after `after`, in order, that were saved with another schema.
     std::vector<std::string> saved_by_others(std::string_view tenant, std::string_view domain, std::string_view actor,
                                              std::string_view schema, std::string_view after, std::int64_t limit) const {
