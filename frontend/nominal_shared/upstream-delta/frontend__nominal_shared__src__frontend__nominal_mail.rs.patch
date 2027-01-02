@@ -127,17 +127,21 @@
 +                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
 +            )));
          }
-@@ -1304,3 +1321,3 @@
+@@ -1007,2 +1024,3 @@
+                 spawns_tasks: false,
++                gives_task: false,
+                 actor: Some(actor),
+@@ -1304,3 +1322,3 @@
      }
 -    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> TypedValue {
 +    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> Result<TypedValue, String> {
          let actor = self.signature.actor.expect("mail actor state");
-@@ -1309,3 +1326,3 @@
+@@ -1309,3 +1327,3 @@
      }
 -    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> TypedValue {
 +    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> Result<TypedValue, String> {
          if let Ty::Data(id) = ty {
-@@ -1316,5 +1333,22 @@
+@@ -1316,5 +1334,22 @@
                  .collect();
 -            return TypedValue::plain(ty, Value::Product(Declarations::enum_schema(id), cells));
 -        }
@@ -163,7 +167,7 @@
 +        }
 +        Ok(self.cli_value(ty, CliOp::MailStateGet(first), vec![]))
      }
-@@ -1424,2 +1458,28 @@
+@@ -1424,2 +1459,28 @@
      }
 +    /// Copies the `Option` at `place` into its cells. `place` is only looked
 +    /// at, so an `Option` inside it keeps its one owner.
@@ -192,7 +196,7 @@
 +        ))
 +    }
      pub(super) fn write_cells(
-@@ -1432,2 +1492,8 @@
+@@ -1432,2 +1493,8 @@
          let set = |at: usize, value| Value::Cli(CliOp::MailStateSet(first + at), vec![value]);
 +        if let Ty::Option(_) = ty {
 +            let local = self.hidden_local(ty)?;
@@ -201,7 +205,7 @@
 +            return Ok(Value::Block(code, Box::new(Value::Int(0))));
 +        }
          if !matches!(ty, Ty::Data(_)) {
-@@ -1724,3 +1790,3 @@
+@@ -1724,3 +1791,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
