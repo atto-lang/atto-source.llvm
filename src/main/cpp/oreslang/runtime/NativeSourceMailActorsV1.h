@@ -13,7 +13,7 @@ extern "C" {
 enum { ORES_SOURCE_MAIL_ACTOR_ABI_V1 = 1 };
 enum { ORES_SOURCE_MAIL_STATE_INT = 1, ORES_SOURCE_MAIL_STATE_BOOL = 2, ORES_SOURCE_MAIL_STATE_TEXT = 3,
        ORES_SOURCE_MAIL_STATE_ARRAY = 4, ORES_SOURCE_MAIL_STATE_TEXT_ARRAY = 5 };
-enum { ORES_SOURCE_SEND_FULL = 1, ORES_SOURCE_SEND_CLOSED = 2, ORES_SOURCE_SEND_TERMINATED = 3 };
+enum { ORES_SOURCE_SEND_FULL = 1, ORES_SOURCE_SEND_CLOSED = 2, ORES_SOURCE_SEND_TERMINATED = 3, ORES_SOURCE_SEND_QUOTA = 4 };
 typedef struct {
     OresSourceTaskPrepareV2 prepare;
     OresSourceTaskInitV1 init;
@@ -39,6 +39,8 @@ typedef struct {
 extern const uint64_t oreslang_source_mail_actor_count_v1;
 extern const OresSourceMailActorDescriptorV1 oreslang_source_mail_actor_table_v1[];
 
+int32_t ores_source_mail_spawn_bounded(uint64_t descriptor, const int64_t *args, uint64_t count,
+                                       const OresSourceValueAccessV2 *access, uint64_t workers, uint64_t capacity, int64_t *out);
 int32_t ores_source_mail_spawn(uint64_t descriptor, const int64_t *args, uint64_t count,
                                const OresSourceValueAccessV2 *access, uint64_t under_workers, int64_t *out_actor);
 /* OK writes the accepted sequence. ERROR reports FULL, CLOSED or TERMINATED;

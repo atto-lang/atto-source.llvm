@@ -44,9 +44,7 @@ function run(module) {
 
 const worker = (main, extra = '') => `define actor Worker as
   init { int seed; int step; }
-  let int count;
-  let bool big;
-  let int mail = 0;
+  state { let int count; let bool big; let int mail = 0; }
   on_start(): void {
     const data = self.take_init();
     self.handle_state(critical-write |s| -> { s.count = data.seed - data.step; s.big = data.seed > 100; });
@@ -83,7 +81,7 @@ const cases = {
        }
      end`), '44 54'],
   'on_start runs without starting values too': [`define actor A as
-      let int n;
+      state { let int n; }
       on_start(): void { self.handle_state(critical-write |s| -> { s.n = 6; }); return; }
       receive(ActorMail<int> mail): void { stdio.println(self.handle_state(critical-read |s| -> s.n) * mail.value); return; }
     end
