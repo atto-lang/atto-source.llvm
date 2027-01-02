@@ -1,7 +1,7 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_actor.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_actor.rs
 @@ -4,52 +4,57 @@
- 
+
 -pub(crate) const MAIL_SCHEMA: i64 = (1 << 25) + 4;
 -pub(crate) const REQUEST_ERROR_SCHEMA: i64 = (1 << 25) + 5;
 -pub(crate) const REPLY_ERROR_SCHEMA: i64 = (1 << 25) + 6;
@@ -102,16 +102,33 @@
  }
 @@ -590,2 +595,5 @@
                      .ok_or_else(|| error("task control requires owned handle"))?;
-+                if scope[&name_of_owner].task_as_future && name != "cancel" {
++                if scope[&name_of_owner].task.projected && name != "cancel" {
 +                    return Err(no_control(name, &name_of_owner));
 +                }
                  if !args.is_empty() {
-@@ -603,3 +611,3 @@
+@@ -596,6 +604,8 @@
+                         let owner = scope.get_mut(&name_of_owner).unwrap();
+-                        if owner.task_result_consumed {
+-                            return Err(error("task result already consumed"));
++                        if owner.task.result_consumed {
++                            return Err(error(
++                                "E_TASK_RESULT_CONSUMED: task result already consumed",
++                            ));
+                         }
+-                        owner.task_result_consumed = true;
++                        owner.task.result_consumed = true;
+                         self.record_exceptional_ownership(scope);
+@@ -603,3 +613,8 @@
                      }
 -                    "cancel_task" => {
 +                    "cancel" | "cancel_task" => {
++                        // A completed join retires the runtime handle. Cancelling
++                        // that terminal task is idempotent. Never send a stale ID.
++                        if scope[&name_of_owner].task.joined {
++                            return Ok(TypedValue::plain(Ty::Void, Value::Int(0)));
++                        }
                          // Cancellation is part of the recursive value runtime,
-@@ -612,2 +620,18 @@
+@@ -612,2 +627,18 @@
              }
 +            // Where the Future comes from is known once every body is checked.
 +            Ty::Future(_) => {
@@ -130,7 +147,7 @@
 +                Ok(self.cli_value(Ty::Void, CliOp::TaskCancel, vec![receiver.value]))
 +            }
              Ty::ActorRef(actor) if self.declarations.is_mail_actor(actor) => {
-@@ -627,5 +651,15 @@
+@@ -627,5 +658,15 @@
                  match name {
 -                    "request" => {
 -                        let [message] = args else {
@@ -149,27 +166,72 @@
 +                                ));
 +                            }
                          };
-@@ -648,2 +682,6 @@
+@@ -648,2 +689,6 @@
                          };
 +                        let mut operands = vec![receiver.value, message];
 +                        if let Some(timeout) = timeout {
 +                            operands.push(self.expression(scope, timeout)?.expect(Ty::Int, false)?);
 +                        }
                          Ok(self.cli_value(
-@@ -659,3 +697,3 @@
+@@ -659,3 +704,3 @@
                              },
 -                            vec![receiver.value, message],
 +                            operands,
                          ))
-@@ -673,3 +711,3 @@
+@@ -673,3 +718,3 @@
              }
 -            Ty::GenericMail(_) | Ty::UnionMail(_) if name == "respond_with" => {
 +            Ty::GenericMail(_) | Ty::UnionMail(_) if matches!(name, "respond_with" | "reply") => {
                  let actor = self
-@@ -716,9 +754,13 @@
+@@ -711,2 +756,44 @@
+             _ => Err(error("unknown actor capability method")),
++        }
++    }
++    /// Task record handles are local to a task's arena. Submit only scalar
++    /// fields through the existing capture ABI and reconstruct the record in
++    /// the child on entry, without re-running constructors or initializers.
++    /// The caller first proves Sendable and consumes the entire source owner.
++    fn capture_record(
++        &mut self,
++        ty: Ty,
++        source: Value,
++        captures: &mut Vec<(usize, Ty)>,
++        arguments: &mut Vec<Value>,
++    ) -> Result<Value, String> {
++        match ty {
++            Ty::Class(class) => {
++                let mut mask = 0;
++                let mut values = vec![];
++                for (index, field) in self.declarations.classes[class].fields.iter().enumerate() {
++                    if field.mutable {
++                        mask |= 1 << index;
++                    }
++                    let read = if field.ty == Ty::Text {
++                        Value::TextField(class, index, Box::new(source.clone()))
++                    } else {
++                        Value::Field(class, index, Box::new(source.clone()))
++                    };
++                    values.push(self.capture_record(field.ty, read, captures, arguments)?);
++                }
++                Ok(Value::New(class, mask, values))
++            }
++            Ty::Int | Ty::Bool | Ty::Double | Ty::Text => {
++                if self.locals >= MAX_LOCALS {
++                    return Err(error("E_TASK_CAPTURE: child local limit"));
++                }
++                let slot = self.locals;
++                self.locals += 1;
++                self.local_types.push(ty);
++                captures.push((slot, ty));
++                arguments.push(source);
++                Ok(Value::Local(slot))
++            }
++            _ => Err(error("E_TASK_CAPTURE: unsupported owned field transfer")),
+         }
+@@ -716,11 +803,13 @@
          scope: &mut Scope,
 -        ty: &TypeSyntax,
-+        result: Ty,
++        requested: Option<Ty>,
          body: &[Stmt],
      ) -> Result<TypedValue, String> {
 -        if !self.can_suspend() || self.state_guard.is_some() {
@@ -182,13 +244,145 @@
              return Err(error("task admission requires suspendable owner scope"));
          }
 -        let result = self.declarations.resolve_type(self.signature.unit, ty)?;
-         let shape = self.declarations.actor_value_shape(result).ok();
-@@ -819,2 +861,4 @@
+-        let shape = self.declarations.actor_value_shape(result).ok();
+-        let layout = self.declarations.actor_value_layout(result)?;
+         let signature = Signature {
+@@ -738,3 +827,3 @@
+             params: vec![],
+-            result,
++            result: requested.unwrap_or(Ty::Void),
+             named_lifetime: None,
+@@ -745,14 +834,15 @@
+             .filter(|(_, binding)| {
+-                !binding.moved
+-                    && (matches!(
+-                        binding.ty,
+-                        Ty::Int
+-                            | Ty::Double
+-                            | Ty::Bool
+-                            | Ty::Text
+-                            | Ty::ActorRef(_)
+-                            | Ty::Channel(_)
+-                    ) || (binding.ty.nio_capability()
+-                        && binding.access == Access::Own
+-                        && binding.loan_root.is_none()))
++                matches!(binding.ty, Ty::Class(_))
++                    || !binding.moved
++                        && (matches!(
++                            binding.ty,
++                            Ty::Int
++                                | Ty::Double
++                                | Ty::Bool
++                                | Ty::Text
++                                | Ty::ActorRef(_)
++                                | Ty::Channel(_)
++                        ) || (binding.ty.nio_capability()
++                            && binding.access == Access::Own
++                            && binding.loan_root.is_none()))
+             })
+@@ -792,3 +882,4 @@
+             capture_limit: Some(self.locals),
+-            external_reads: HashSet::new(),
++            return_type: requested,
++            external_reads: Vec::new(),
+             uses_pop: false,
+@@ -819,2 +910,4 @@
              loan_control_depth: 0,
 +            task_blocks: 0,
 +            moves_controls: false,
              temporary_loans: HashSet::new(),
-@@ -899,2 +943,3 @@
+@@ -831,5 +924,8 @@
+         let (mut instructions, returned) = inner.statements(&mut task_scope, body)?;
++        let result = inner.return_type.unwrap_or(Ty::Void);
++        let shape = self.declarations.actor_value_shape(result).ok();
++        let layout = self.declarations.actor_value_layout(result)?;
+         if !returned {
+             if result != Ty::Void {
+-                return Err(error("task has no return on all paths"));
++                return Err(error("E_TASK_RETURN_TYPE: task has no return on all paths"));
+             }
+@@ -840,9 +936,3 @@
+         }
+-        let mut indexes = std::mem::take(&mut inner.external_reads)
+-            .into_iter()
+-            .collect::<Vec<_>>();
+-        indexes.sort_unstable();
+-        if indexes.len() > 64 {
+-            return Err(error("task capture limit"));
+-        }
++        let indexes = std::mem::take(&mut inner.external_reads);
+         if let Some(audit) = &mut self.audit
+@@ -854,6 +944,33 @@
+         }
+-        let captures = indexes
+-            .iter()
+-            .map(|index| (*index, self.local_types[*index]))
+-            .collect::<Vec<_>>();
++        let mut captures = vec![];
++        let mut arguments = vec![];
++        let mut entry = vec![];
++        for index in indexes {
++            let ty = self.local_types[index];
++            if matches!(ty, Ty::Class(_)) {
++                let (name, owner) = scope
++                    .iter()
++                    .find(|(_, binding)| binding.index == index)
++                    .ok_or_else(|| error("E_TASK_CAPTURE: missing owner"))?;
++                if owner.access != Access::Own || owner.loan_root.is_some() {
++                    return Err(error(
++                        "E_TASK_BORROW_ESCAPE: task requires an independent owner",
++                    ));
++                }
++                self.declarations.actor_value_layout(ty)?;
++                let name = name.clone();
++                let source = self.consume(scope, &name)?;
++                let record =
++                    inner.capture_record(ty, source.value, &mut captures, &mut arguments)?;
++                entry.push(Instruction::Let(index, record));
++            } else {
++                captures.push((index, ty));
++                arguments.push(Value::Local(index));
++            }
++        }
++        // Both native scheduler entry points admit at most sixteen words.
++        if captures.len() > 16 {
++            return Err(error("E_TASK_CAPTURE: task capture limit"));
++        }
++        entry.append(&mut instructions);
+         let mut actor_mask = 0u64;
+@@ -885,5 +1002,3 @@
+             }
+-            if self.capture_limit.is_some_and(|limit| *index < limit) {
+-                self.external_reads.insert(*index);
+-            }
++            self.note_capture(*index);
+         }
+@@ -899,2 +1014,3 @@
              spawns_tasks,
 +            gives_task: false,
              actor: None,
+@@ -904,3 +1020,3 @@
+             local_types: inner.local_types,
+-            body: instructions,
++            body: entry,
+         };
+@@ -934,3 +1050,3 @@
+                     nio_masks,
+-                    indexes.into_iter().map(Value::Local).collect(),
++                    arguments,
+                 )
+@@ -943,12 +1059,6 @@
+                     channel_mask,
+-                    indexes.into_iter().map(Value::Local).collect(),
++                    arguments,
+                 )
+             } else {
+-                Value::TaskSpawn(
+-                    index,
+-                    shape.unwrap(),
+-                    actor_mask,
+-                    text_mask,
+-                    indexes.into_iter().map(Value::Local).collect(),
+-                )
++                Value::TaskSpawn(index, shape.unwrap(), actor_mask, text_mask, arguments)
+             },

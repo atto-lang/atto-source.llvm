@@ -1,0 +1,17 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_arrow.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_arrow.rs
+@@ -191,3 +191,3 @@
+             || self.moved_fields != after.moved_fields
+-            || self.task_result_consumed != after.task_result_consumed
++            || self.task != after.task
+     }
+@@ -203,3 +203,3 @@
+         self.moved_fields.extend(other.moved_fields.iter().copied());
+-        self.task_result_consumed |= other.task_result_consumed;
++        self.task.merge(other.task);
+         self.join_loans(other);
+@@ -334,3 +334,3 @@
+         binding.moved_fields.clear();
+-        binding.task_result_consumed = false;
++        binding.task = TaskRights::default();
+         binding.loan_expired = false;
