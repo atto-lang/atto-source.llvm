@@ -209,7 +209,7 @@ describe('transactions between journals', {concurrency: 4, timeout: 300_000}, ()
       const files = three();
       await (await opened(files, a, b, c)).close();
       // B decides the first one. Then it promises something to A, which decides the second one.
-      const transfers = {first: [account(b, ...withdraw(10)), account(c, ...deposit(10))], second: [account(a, ...withdraw(5)), account(b, ...deposit(5))]};
+      const transfers = {t1: [account(b, ...withdraw(10)), account(c, ...deposit(10))], t2: [account(a, ...withdraw(5)), account(b, ...deposit(5))]};
       for (const [name, transfer] of Object.entries(transfers)) {
         const program = await start(files.join());
         program.stop('after-prepare');
@@ -222,8 +222,8 @@ describe('transactions between journals', {concurrency: 4, timeout: 300_000}, ()
       assert.deepEqual(waiting(files), []);
       assert.deepEqual(balances(files), {[a]: 101, [b]: 101, [c]: 101});
       // All of them are open now. The same IDs still get an answer from the files.
-      for (let i = 0; i < 2; ++i) for (const name of ['second', 'first']) assert.equal(await next.commit(name, ...transfers[name]), done);
-      for (const key of [b, c]) assert.equal(await next.submit('first', account(key, ...deposit(1))), list('conflict', ''));
+      for (let i = 0; i < 2; ++i) for (const name of ['t2', 't1']) assert.equal(await next.commit(name, ...transfers[name]), done);
+      for (const key of [b, c]) assert.equal(await next.submit('t1', account(key, ...deposit(1))), list('conflict', ''));
       assert.deepEqual(balances(files), {[a]: 96, [b]: 96, [c]: 111});
       assert.equal(await next.close(), 0);
     }));

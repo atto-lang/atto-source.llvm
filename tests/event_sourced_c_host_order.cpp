@@ -172,7 +172,7 @@ static void several(const std::string& file) {
         };
         for (int i = 1; i <= 20; ++i) {
             CHECK(commit("t" + std::to_string(i)) == "0 1 -1 ");
-            CHECK(said(actors[i % 8]) == "0 " + std::to_string(i) + " ");
+            CHECK(said(actors[i % 8]) == "0 " + std::to_string(i + 1) + " ");  // The first one stores two events.
             for (auto* actor : actors) CHECK(atto_event_sourced_stopped_v1(actor) == 0);
         }
         CHECK(commit("t1") == "0 1 -1 " && said(actors[0]) == "0 0 ");  // The second time.
@@ -180,7 +180,7 @@ static void several(const std::string& file) {
         CHECK(begin("u") == 1 && atto_event_sourced_transaction_next_v1(all) == 1);
         atto_event_sourced_transaction_work_v1(all);
         atto_event_sourced_transaction_work_v1(all);
-        CHECK(atto_event_sourced_transaction_next_v1(all) == 0 && said(actors[0]) == "0 21 ");
+        CHECK(atto_event_sourced_transaction_next_v1(all) == 0 && said(actors[0]) == "0 22 ");
         // An actor that is used before the reply stops all of them.
         CHECK(begin("v") == 1);
         atto_event_sourced_transaction_work_v1(all);
@@ -190,7 +190,7 @@ static void several(const std::string& file) {
         for (auto* actor : actors) atto_event_sourced_actor_free_v1(actor);
         all = start();
         CHECK(commit("v") == "0 1 -1 ");
-        CHECK(finish(actors[0], atto_event_sourced_submit_v1(actors[0], view("w"), view(deposit))) == "0 23 ");
+        CHECK(finish(actors[0], atto_event_sourced_submit_v1(actors[0], view("w"), view(deposit))) == "0 24 ");
         atto_event_sourced_transaction_free_v1(all);
         for (auto* actor : actors) {
             CHECK(finish(actor, atto_event_sourced_release_v1(actor)) == "0 0 ");
