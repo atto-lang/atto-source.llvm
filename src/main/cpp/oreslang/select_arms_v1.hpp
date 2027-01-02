@@ -697,7 +697,7 @@ class Compiler {
     return c.text.find(' ') == std::string::npos || c.text[0] == 'h' ? c : helper("  return " + c.text + ";\n", c.vars);
   }
   Code branch(const Code& l, const std::string& op, const Code& r, const Code& yes, const Code& no) {
-    return helper("  if " + l.text + " " + op + " " + r.text + " then return " + yes.text + "; fi\n  return " + no.text + ";\n",
+    return helper("  if " + l.text + " " + op + " " + r.text + " do return " + yes.text + "; fi\n  return " + no.text + ";\n",
                   join(join(l.vars, r.vars), join(yes.vars, no.vars)));
   }
   Code choose(const Expr& e, const Taken& taken, Code yes, Code no) {
