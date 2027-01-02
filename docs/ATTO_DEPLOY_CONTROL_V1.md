@@ -365,11 +365,10 @@ a host build, promote the version again.
 `atto-deploy` binary.
 
 `tests/atto_deploy_release_v1.mjs` covers `atto-deploy release`: a new version of a program whose actor types talk to each
-other, in processes under load. It needs a compiler that prints who sends what, which is only Cranelift's so far
-(`--emit emit-hosted-nominal-object-v1`).
+other, in processes under load. `--compiler` names `atto-llvm`, or `attoc-cranelift` with `--emit emit-hosted-nominal-object-v1`.
 
-`tests/general_actor_compare_v1.mjs --deploy PATH` covers `atto-deploy compare`. It needs a compiler that writes
-`atto_source_mail_outside_v1`, which is only Cranelift's so far.
+`tests/general_actor_compare_v1.mjs --deploy PATH` covers `atto-deploy compare`, with the same
+two compilers.
 
 `tests/tenant-vm/deploy_test.cpp` covers tenants.
 
