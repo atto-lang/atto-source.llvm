@@ -133,6 +133,9 @@ impl Pattern {
 /// One checked arm: its test, its bindings, its guard and its body.
 type Lowered<'p, T> = (Value, Vec<(Ty, &'p str, Value)>, Option<&'p Expr>, &'p T);
 
+/// Variants of an enum without fields, which is only a number.
+const MAX_PLAIN_VARIANTS: usize = 256;
+
 impl Parser {
     /// `define enum Name { A, B { x: int } }`, or `define enum Name as A = 1
     /// B: int = 2 end`.
@@ -180,7 +183,13 @@ impl Parser {
                 return Err(error("E_DUPLICATE: duplicate enum variant"));
             }
             variants.push((variant, fields));
-            if variants.len() > MAX_FIELDS {
+            let plain = variants.iter().all(|(_, fields)| fields.is_empty());
+            let limit = if plain {
+                MAX_PLAIN_VARIANTS
+            } else {
+                MAX_FIELDS
+            };
+            if variants.len() > limit {
                 return Err(error("enum variant limit"));
             }
             if !self.eat(",") && braces && self.peek() != close {
@@ -200,7 +209,9 @@ impl Parser {
             variants,
         })
     }
+    /// Its names stay until `names_end`.
     pub(super) fn pattern(&mut self) -> Result<Pattern, String> {
+        let arm = self.at;
         self.need("on")?;
         let literal = match self.peek() {
             "true" | "false" => Some(Literal::Bool(self.peek() == "true")),
@@ -250,6 +261,12 @@ impl Parser {
         } else {
             None
         };
+        let names = match &payload {
+            PatternPayload::None => &[][..],
+            PatternPayload::Single(name) => std::slice::from_ref(name),
+            PatternPayload::Named(names) => names,
+        };
+        self.names_pattern(arm, names.iter().chain(&alias).map(String::as_str));
         let guard = if self.eat("when") || self.eat("if") {
             Some(self.expr(0, 0)?)
         } else {
@@ -268,9 +285,11 @@ impl Parser {
     pub(super) fn enum_arms(&mut self, depth: usize) -> Result<Vec<Arm<Vec<Stmt>>>, String> {
         let mut arms = Vec::new();
         while !self.eat("end") {
+            let names = self.names_begin();
             let pattern = self.pattern()?;
             self.need("{")?;
             let body = self.statements(&["}"], depth + 1)?;
+            self.names_end(names);
             self.need("}")?;
             self.eat(",");
             arms.push((pattern, body));
@@ -299,8 +318,10 @@ impl Parser {
         let mut arms = Vec::new();
         while !self.eat("end") {
             let at = self.at;
+            let names = self.names_begin();
             let pattern = self.pattern()?;
             let value = self.cover_value(at, |parser| parser.expr(0, depth + 1))?;
+            self.names_end(names);
             self.eat(",");
             arms.push((pattern, value));
             if arms.len() > MAX_FIELDS {
@@ -393,7 +414,7 @@ impl Declarations {
         Ok(match key {
             Some(key) => self.enum_names.get(&key).copied(),
             // `module.Color`
-            None => match self.resolve_member(unit, syntax)? {
+            None => match self.resolve_type(unit, syntax)? {
                 Ty::Enum(id) | Ty::Data(id) | Ty::Owning(id) => Some(id),
                 _ => None,
             },
@@ -429,7 +450,7 @@ impl Declarations {
                 } else if let Some(nested) = self.enum_named(*unit, syntax)? {
                     inside[id].insert(nested);
                 } else {
-                    self.enums[id].owning |= self.resolve_member(*unit, syntax)?.owner();
+                    self.enums[id].owning |= self.resolve_type(*unit, syntax)?.owner();
                 }
             }
         }
@@ -516,13 +537,13 @@ impl Declarations {
         }
         Ok(())
     }
-    /// What an enum may own: objects, arrays, `Option` and `Result` values and
-    /// other enums. Handles that have to be closed, joined or awaited are not
+    /// What an enum may own: objects, functions, arrays, `Option` and `Result`
+    /// values and other enums. Handles that have to be closed, joined or awaited are not
     /// among them, because nothing would do so when the enum is dropped.
     pub(super) fn enum_owns(&self, ty: Ty) -> bool {
         match ty {
             Ty::Int | Ty::Double | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_) => true,
-            Ty::Class(_) | Ty::Interface(_) | Ty::Owning(_) => true,
+            Ty::Class(_) | Ty::Interface(_) | Ty::Owning(_) | Ty::Function(_) => true,
             Ty::Array(element) => self.enum_owns(self.array_element(element)),
             Ty::Option(id) => {
                 let inner = self.option_types.borrow()[id];
@@ -557,7 +578,7 @@ impl Declarations {
             let mut used = HashSet::from([0]);
             for (field, syntax) in raw_fields {
                 self.define_enums_in(unit, syntax, depth)?;
-                let ty = self.resolve_member(unit, syntax)?;
+                let ty = self.resolve_type(unit, syntax)?;
                 let kinds = match ty {
                     Ty::Double => vec![Ty::Double],
                     Ty::Int | Ty::Bool | Ty::Enum(_) => vec![Ty::Int],
@@ -571,7 +592,7 @@ impl Declarations {
                     owned if owned.owner() && self.enum_owns(owned) => vec![owned],
                     _ => {
                         return Err(error(
-                            "E_TYPE: enum fields are int, double, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor",
+                            "E_TYPE: enum fields are int, double, bool, String, an enum, an object, an interface, a function, an Array, an Option, a Result or the ActorRef of a general actor",
                         ));
                     }
                 };
@@ -1231,12 +1252,10 @@ impl Checker<'_> {
             Access::Read
         }
     }
-    /// Lets a borrowed function, or a borrowed `Option` or `Result` of plain values, be
-    /// returned. None of them ever changes, so the lender and the caller may share it.
+    /// Lets a borrowed `Option` or `Result` of plain values be returned. It never
+    /// changes, so the lender and the caller may share it.
     pub(super) fn share_copy_sum(&self, value: TypedValue) -> TypedValue {
-        if value.access == Access::Read
-            && (matches!(value.ty, Ty::Function(_)) || self.declarations.copy_sum(value.ty))
-        {
+        if value.access == Access::Read && self.declarations.copy_sum(value.ty) {
             return TypedValue::owned(value.ty, value.value);
         }
         value

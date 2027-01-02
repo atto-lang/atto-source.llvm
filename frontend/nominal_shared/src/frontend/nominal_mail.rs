@@ -127,14 +127,18 @@ impl Parser {
             op @ ("+" | "-" | "*" | "/") if token(self.at + 4) == "=" => Some(op.to_owned()),
             _ => return Ok(None),
         };
+        let head = self.at;
         let binding = self.name()?;
         self.need(".")?;
-        let target = Expr::Member(Box::new(Expr::Name(binding)), self.name()?);
+        let field = self.name()?;
+        let target = Expr::Member(Box::new(Expr::Name(binding)), field.clone());
         if operator.is_some() {
             self.at += 1;
         }
         self.need("=")?;
+        let start = self.at;
         let value = self.expr(0, 0)?;
+        self.names_field(head, &field, start, operator.is_some());
         self.need(";")?;
         let value = match operator {
             Some(op) => Expr::Binary(op, Box::new(target.clone()), Box::new(value)),
@@ -567,7 +571,7 @@ impl Declarations {
         if receive.result.name.as_slice() != ["void"] {
             return Err(error("E_TYPE: actor receive returns void"));
         }
-        let payload = self.resolve_member(unit, &message.ty.args[0])?;
+        let payload = self.resolve_sent(unit, &message.ty.args[0])?;
         let messages = self.union_members(payload);
         if messages.iter().any(|ty| {
             !matches!(
@@ -611,7 +615,7 @@ impl Declarations {
             .0
             .params
             .iter()
-            .map(|param| self.resolve_member(unit, &param.ty))
+            .map(|param| self.resolve_sent(unit, &param.ty))
             .collect::<Result<Vec<_>, _>>()?;
         let init_layouts = layouts(&init_types)?;
         let init_names = first.0.params.iter().map(|param| param.name.clone());
@@ -645,7 +649,7 @@ impl Declarations {
         let (mut fields, mut defaults) = (vec![], vec![]);
         let (mut state_kinds, mut slots, mut literals) = (vec![], vec![], vec![]);
         for field in actor.fields {
-            let ty = self.resolve_member(unit, &field.ty)?;
+            let ty = self.resolve_sent(unit, &field.ty)?;
             if actor.durable && self.holds_actor(ty) {
                 return Err(error(format!(
                     "E_NON_PERSISTABLE_STATE: an ActorRef cannot be stored, because the actor it names may be gone: {}",

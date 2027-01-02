@@ -239,7 +239,7 @@ fn not_followed(kind: Kind, value: &Guest) -> bool {
 fn copies_its_values(op: CliOp) -> bool {
     matches!(
         op,
-        CliOp::Nio(NioOp::Sleep)
+        CliOp::Nio(NioOp::Sleep | NioOp::ReadText | NioOp::WriteText)
             | CliOp::Write(..)
             | CliOp::MailSend(..)
             | CliOp::MailRestarted

@@ -1478,6 +1478,14 @@ impl RootLower<'_, '_, '_> {
             NioOp::Close => (imports.close, imports.close_result, false),
             NioOp::Sleep => (imports.sleep, imports.sleep_result, false),
             NioOp::ThreadJoin(_) => (imports.thread_join, imports.thread_join_result, true),
+            NioOp::ReadText | NioOp::WriteText => {
+                let files = self.lower.imports.files.as_ref().ok_or("E_FILE_RUNTIME")?;
+                if op == NioOp::ReadText {
+                    (files.read_text, files.read_text_result, true)
+                } else {
+                    (files.write_text, files.write_text_result, false)
+                }
+            }
             NioOp::Split => return Err("E_NIO_SPLIT_IS_SYNCHRONOUS".into()),
         };
         let status = call(self.lower.builder, begin, &values);
