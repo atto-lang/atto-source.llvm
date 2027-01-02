@@ -17,11 +17,21 @@ flags=(-O2 -g)
 if [[ "${SANITIZE:-0}" == 1 ]]; then
   flags=(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined)
 fi
+# A program that takes new actor code while it runs has an operator socket, and
+# exports the runtime to the images it loads. Any other program has neither.
+upgrade=() extra=() link=()
+if [[ "${ATTO_ACTOR_UPGRADE:-0}" == 1 ]]; then
+  nm -g "$object" | awk '$2 != "U" && $3 ~ /^_?atto_source_http_state_table_v1$/ {found=1} END {exit !found}' ||
+    { printf 'ATTO_ACTOR_UPGRADE needs a compiler that writes the state of each HTTP actor\n' >&2; exit 2; }
+  upgrade=(-DATTO_SOURCE_ACTOR_UPGRADE=1 "$root/src/main/cpp/oreslang/runtime/NativeHttpActorUpgradeV1.cpp")
+  extra=(AttoActorDeployV1)
+  if [[ "$(uname -s)" != Darwin ]]; then link=(-rdynamic -ldl); fi
+fi
 runtime=()
 for name in NativeActorScheduler ActorOwnedI64Heap NativeOresVM NativeActorFuture \
     SourceActorBootstrap NativeExecutionContextStore NativeContinuationStore \
     NativeAwaitTraceBridge NativeLogicalTrace NativeActorLogicalFramesV1 \
-    NativeStringRegion SourceActorStringIngress NativeRecordRegion NativeIntArrayRegion NativeActorStringState NativeProcessValues NativeStringArrayCodec NativeStringSplit; do
+    NativeStringRegion SourceActorStringIngress NativeRecordRegion NativeIntArrayRegion NativeActorStringState NativeProcessValues NativeStringArrayCodec NativeStringSplit ${extra[@]+"${extra[@]}"}; do
   "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/src/main/cpp" \
     -c "$root/src/main/cpp/oreslang/runtime/$name.c" -o "$output/$name.o"
   runtime+=("$output/$name.o")
@@ -31,8 +41,9 @@ done
   "$root/examples/native-http/server.cpp" \
   "$root/src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp" \
   "$root/src/main/cpp/oreslang/runtime/NativeHttpClientV1.cpp" \
+  "$root/src/main/cpp/oreslang/runtime/NativeHttpProxyV1.cpp" \
   "$root/src/main/cpp/oreslang/runtime/NativeSourceHttpActorOperationsV1.cpp" \
-  "$object" "${runtime[@]}" -o "$output/native-http-server"
+  ${upgrade[@]+"${upgrade[@]}"} "$object" "${runtime[@]}" ${link[@]+"${link[@]}"} -o "$output/native-http-server"
 python3 - "$root" "$output" "$object" "$clang" "$cxx" "${SANITIZE:-0}" <<'PY'
 import hashlib
 import json
