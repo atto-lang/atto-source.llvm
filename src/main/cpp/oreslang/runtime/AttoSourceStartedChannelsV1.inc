@@ -75,6 +75,10 @@ void serve_started_locked(OresSourceRootContextV1 &context) {
 }
 // The scope or the task that started it is over, so nobody can await it any more.
 void orphan_started_locked(OresSourceTaskContextV1 &operation) {
+    if (auto &context = *operation.owner; context.watches.erase(operation.id)) {
+        context.tasks.erase(operation.id);
+        return;
+    }
     operation.owner_task = operation.scope_id = 0;
     operation.result_discarded = true;
 }

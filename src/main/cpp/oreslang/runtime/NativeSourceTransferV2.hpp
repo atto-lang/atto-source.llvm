@@ -19,6 +19,7 @@ struct FrozenValue {
 struct CapabilityAccess {
     const void *context = nullptr;
     bool (*channel)(const void *, int64_t, const OresSourceValueLayoutV2 &, bool importing) = nullptr;
+    bool (*future)(const void *, int64_t, bool importing) = nullptr;
 };
 bool valid_layout(const OresSourceValueLayoutV2 &layout);
 bool same_layout(const OresSourceValueLayoutV2 &left, const OresSourceValueLayoutV2 &right);
