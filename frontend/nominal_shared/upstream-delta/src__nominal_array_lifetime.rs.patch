@@ -1,13 +1,20 @@
 --- a/src/nominal_array_lifetime.rs
 +++ b/src/nominal_array_lifetime.rs
-@@ -331,3 +331,6 @@
+@@ -278,2 +278,4 @@
+                 | CliOp::MailSend(..)
++                | CliOp::MailRequest(..)
++                | CliOp::MailReply(..)
+                 | CliOp::MailReserve(_)
+@@ -331,3 +333,8 @@
              | CliOp::Write(..)
 +            | CliOp::MailSpawn(..)
              | CliOp::MailSend(..)
++            | CliOp::MailRequest(..)
++            | CliOp::MailReply(..)
 +            | CliOp::ActorStop
 +            | CliOp::ActorAwaitDone
              | CliOp::MailRestarted
-@@ -425,3 +428,6 @@
+@@ -425,3 +432,6 @@
          match value {
 -            Guest::New(..) | Guest::ArrayNew(_) | Guest::TextSplit(..) => true,
 +            Guest::New(..)
@@ -15,17 +22,17 @@
 +            | Guest::TextSplit(..)
 +            | Guest::TextCodepoints(_) => true,
              Guest::Local(local) => self.fresh.contains(local),
-@@ -453,3 +459,2 @@
+@@ -453,3 +463,2 @@
              | Guest::TextLength(_)
 -            | Guest::TextCodepoints(_)
              | Guest::TextFromCodepoints(..)
-@@ -511,2 +516,5 @@
+@@ -511,2 +520,5 @@
              }
 +            // An object owns what its fields and elements hold, and what several
 +            // owners share never changes. So nothing else can reach the target.
 +            Guest::Field(_, _, owner) | Guest::ArrayGet(owner, _) => self.store_into(owner, stores),
              _ => stores.anywhere = true,
-@@ -591,3 +599,5 @@
+@@ -591,3 +603,5 @@
              Node::Code(_) => false,
 -            Node::Value(Guest::ArrayNew(_) | Guest::TextSplit(..)) => true,
 +            Node::Value(Guest::ArrayNew(_) | Guest::TextSplit(..) | Guest::TextCodepoints(_)) => {
