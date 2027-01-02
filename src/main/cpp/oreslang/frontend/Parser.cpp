@@ -3305,22 +3305,8 @@ public:
                 if (!module_names_.insert(selected.local_name).second)
                     fail("duplicate imported namespace binding '" + selected.local_name + "'");
                 require("from");
-                std::string builtin;
-                if (token_.kind == Kind::Identifier &&
-                        (token_.text == "core" || token_.text == "alloc" || token_.text == "std") &&
-                        peek_next().text == ".") {
-                    builtin = std::string(token_.text);
-                    advance();
-                    require(".");
-                    builtin += "." + identifier();
-                } else if (token_.kind == Kind::String &&
-                        (token_.text.rfind("core.", 0) == 0 || token_.text.rfind("alloc.", 0) == 0 || token_.text.rfind("std.", 0) == 0)) {
-                    builtin = std::string(token_.text);
-                    advance();
-                }
-                if (!builtin.empty()) {
-                    const auto dot = builtin.find('.');
-                    const std::string unit = builtin.substr(dot + 1);
+                if (std::string builtin = dotted_library_path(); !builtin.empty()) {
+                    const std::string unit = builtin.substr(builtin.find('/') + 1);
                     if (unit != selected.namespace_name || types::protected_core_identity(selected.local_name))
                         fail("compiler-owned namespace must select its registered module name");
                     if (function_import_names_.count(selected.local_name))
@@ -3329,7 +3315,7 @@ public:
                     imported.offset = selected.offset;
                     imported.selected_module = unit;
                     imported.local_name = selected.local_name;
-                    imported.path = "atto." + builtin.substr(0, dot) + "/" + unit;
+                    imported.path = std::move(builtin);
                     require(";");
                     program.imports.push_back(std::move(imported));
                     continue;
@@ -3394,6 +3380,14 @@ public:
                 if (imported.selected_class)
                     fail("E_PACKAGE_SELECTOR_UNSUPPORTED: explicit module export selector required");
                 imported.package_selector = true;
+            }
+            if (!imported.package_selector) {
+                imported.path = dotted_library_path();
+                if (!imported.path.empty()) {
+                    require(";");
+                    program.imports.push_back(std::move(imported));
+                    continue;
+                }
             }
             if (token_.kind != Kind::String) fail("native module import requires a quoted source path");
             imported.path = std::string(token_.text);
@@ -7394,6 +7388,41 @@ private:
         return path.rfind("./", 0) == 0 || path.rfind("../", 0) == 0;
     }
 
+    // A library unit is named with dots: `std.fs`, or "std.fs" in quotes.
+    // Returns its registry path (atto.std/fs), or "" when the selector is not
+    // a dotted library name; a package after `pkg` never reaches this.
+    std::string dotted_library_path() {
+        const auto layer = [](std::string_view name) {
+            return name == "core" || name == "alloc" || name == "std";
+        };
+        std::string name;
+        if (token_.kind == Kind::Identifier && layer(token_.text) && peek_next().text == ".") {
+            name = std::string(token_.text);
+            advance();
+            while (accept(".")) name += "." + identifier();
+        } else if (token_.kind == Kind::String) {
+            const std::string_view text = token_.text;
+            const auto dot = text.find('.');
+            if (dot == std::string_view::npos || !layer(text.substr(0, dot))) return {};
+            // `core.x/y` and other mixed spellings are not library names.
+            for (const char ch : text)
+                if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '.'))
+                    return {};
+            name = std::string(text);
+            advance();
+        } else {
+            return {};
+        }
+        const auto dot = name.find('.');
+        std::string unit = name.substr(dot + 1);
+        std::replace(unit.begin(), unit.end(), '.', '/');
+        std::string path = "atto." + name.substr(0, dot) + "/" + unit;
+        if (reserved_unsafe_stdlib_import(path))
+            fail("native unsafe standard-library import unavailable in guest domains");
+        return path;
+    }
+
     std::string source_path() {
         if (token_.kind != Kind::String) fail("native function import requires a quoted source path");
         const std::string path(token_.text);
@@ -7475,7 +7504,8 @@ private:
         require("from");
         if (!functions_only && token_.kind != Kind::String)
             fail("E_UNSUPPORTED: 'import extension' supports only quoted source file paths");
-        const std::string path = source_path();
+        std::string path = functions_only ? dotted_library_path() : std::string();
+        if (path.empty()) path = source_path();
         require(";");
         for (auto& imported : selected) {
             if (imported.namespace_file) {
@@ -13193,15 +13223,17 @@ private:
                 auto scan=lexer_;auto tok=token_;
                 while(tok.kind!=Kind::End&&tok.text!="{")tok=scan.next();
                 if(tok.kind==Kind::End)fail("E_VERIFY_UNSUPPORTED: loop block required");
+                // `name = value` and `set name <- value` both write; an update that is
+                // not counted here would keep a range that the loop no longer has.
                 unsigned nesting=1;std::unordered_set<std::string> writes;
-                tok=scan.next();
+                tok=scan.next(); bool after_set=false;
                 while(nesting&&tok.kind!=Kind::End){
                     auto next=scan.next();
                     if(tok.text=="{")++nesting;
                     else if(tok.text=="}")--nesting;
-                    else if(tok.kind==Kind::Identifier&&next.text=="="&&mutable_types.count(std::string(tok.text)))
+                    else if(tok.kind==Kind::Identifier&&(next.text=="="||(after_set&&next.text=="<"))&&mutable_types.count(std::string(tok.text)))
                         writes.emplace(tok.text);
-                    tok=next;
+                    after_set=tok.text=="set";tok=next;
                 }
                 if(nesting)fail("E_VERIFY_UNSUPPORTED: unterminated loop");
                 auto header=verified_locals_;
@@ -13317,8 +13349,11 @@ private:
                 stmt.receiver=slot.name;stmt.expression=std::move(value.expression);
                 function.locals.push_back(std::move(slot));body.push_back(std::move(stmt));continue;
             }
-            if(token_.kind==Kind::Identifier&&peek_next().text=="="){
-                const auto key=identifier();require("=");
+            const bool arrow=token_.text=="set"&&peek_next().kind==Kind::Identifier;
+            if(arrow||(token_.kind==Kind::Identifier&&peek_next().text=="=")){
+                if(arrow)require("set");
+                const auto key=identifier();
+                if(arrow)require_binding_arrow();else require("=");
                 const auto found=mutable_types.find(key);
                 if(found==mutable_types.end())fail("E_VERIFY_UNSUPPORTED: assignment requires mutable scalar");
                 auto value=verified_expression(0);require(";");
@@ -19246,7 +19281,8 @@ private:
                     if (permission == assignable.end() || !permission->second)
                         throw std::runtime_error(
                             "E_IMMUTABLE_REBIND: cannot reassign immutable scalar local '" + stmt.receiver + "'");
-                    if (stmt.scalar_update_arrow) {
+                    // A new Option or Result has no earlier owner; it is checked below.
+                    if (stmt.scalar_update_arrow && stmt.expression->kind != Expression::Kind::SumConstruct) {
                         require_intrinsic_binding(stmt.receiver, env, nominals);
                         check_update_rhs(*stmt.expression, env, nominals);
                     }

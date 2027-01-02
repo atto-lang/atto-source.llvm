@@ -6430,6 +6430,7 @@ static void mail_start(OresSourceRootContextV1 &context, LocalActor &actor, std:
         mail_key_code_locked(context, actor);
 #endif
     }
+    ATTO_BOUNDARY(*actor.mail, spawn(actor.mail->name, actor.mail->stopping));
     actor.mail->start_counted = true;
     ++context.mail_outstanding;
     ATTO_SCHEDULE_RECORD("G %lld %lld", (long long)(active_task ? active_task->id : 0), (long long)actor.id);

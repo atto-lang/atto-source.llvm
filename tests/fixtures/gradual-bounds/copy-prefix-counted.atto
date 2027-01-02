@@ -11,7 +11,7 @@ fnc copy_prefix(int count): int {
         if (count > 2) {
             return 99;
         } else {
-            for (let int i = 0; i < count; i = i + 1) {
+            for (let int i = 0; i < count; set i <- i + 1) {
                 destination.set(i, source.get(i));
             }
             return destination.get(0) + destination.get(1);
