@@ -470,7 +470,8 @@ struct ProcessOptions {
     std::vector<std::string> arguments;
     std::set<std::string> allowed_paths, denied_paths;
     FileGrants files;
-    std::string journal; // the file with the events of event-sourced actors, or the folder that names its computers
+    // The files with the events of event-sourced actors, or the folders that name their computers.
+    std::vector<std::string> journals;
     EnvGrants env;
     std::vector<std::string> network_listen_grants;
     int actor_control = -1; // the operator's end of actor hot upgrade
@@ -598,7 +599,7 @@ ProcessOptions options(int argc, char **argv, std::string folder = working_folde
             const auto path = absolute_path(argv[++i], working_folder());
             if (!path)
                 throw std::runtime_error("--journal needs the path of a file or folder");
-            result.journal = *path;
+            result.journals.push_back(*path);
 #endif
         } else if (arg.rfind("--allow-env=", 0) == 0) {
             grant_env(result.env.allow, arg.substr(12));
@@ -941,22 +942,52 @@ struct FileWork {
 };
 #if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
 struct Journal {
-    explicit Journal(const std::string &path)
-        : store(open(path)), calls(*store, atto_event_sourced_programs_v1, static_cast<size_t>(atto_event_sourced_program_count_v1)) {}
+    explicit Journal(const std::vector<std::string> &paths)
+        : stores(open(paths)), calls(all(), atto_event_sourced_programs_v1, static_cast<size_t>(atto_event_sourced_program_count_v1)) {
+        // Another program can do the same now, or has ended without letting go.
+        for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(12);;) {
+            try {
+                calls.journals().number();
+                break;
+            } catch (const atto::event_sourced_v1::Error &error) {
+                const std::string_view code = error.what();
+                if ((code != "HELD" && code != "STALE_EPOCH") || std::chrono::steady_clock::now() > give_up)
+                    throw;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    static std::vector<std::unique_ptr<atto::event_sourced_v1::Storage>> open(const std::vector<std::string> &paths) {
+        std::vector<std::unique_ptr<atto::event_sourced_v1::Storage>> out;
+        for (const auto &path : paths) {
+            try {
+                out.push_back(open(path));
+            } catch (const atto::event_sourced_v1::Error &error) {
+                throw std::runtime_error("cannot open the journal " + path + ": " + error.what());
+            }
+        }
+        return out;
+    }
+    std::vector<atto::event_sourced_v1::Storage *> all() const {
+        std::vector<atto::event_sourced_v1::Storage *> out;
+        for (const auto &one : stores)
+            out.push_back(one.get());
+        return out;
+    }
     // A folder describes a journal on several computers, and a file is one on this computer.
     // The program does not renew its leases: it can still write after one has ended, until
     // another program takes the actor. So several programs can share the actors.
     static std::unique_ptr<atto::event_sourced_v1::Storage> open(const std::string &path) {
         std::error_code none;
         if (!std::filesystem::is_directory(path, none))
-            return std::make_unique<atto::event_sourced_v1::Store>(path, "default");
+            return std::make_unique<atto::event_sourced_v1::Store>(path, "default", true);
 #if defined(ATTO_SOURCE_EVENTLOG) && ATTO_SOURCE_EVENTLOG
         return std::make_unique<atto::event_sourced_v1::EventlogStorage>(path);
 #else
         throw atto::event_sourced_v1::Error("it is a folder, and this program was built without ATTO_EVENTLOG, which a journal on several computers needs");
 #endif
     }
-    std::unique_ptr<atto::event_sourced_v1::Storage> store;
+    std::vector<std::unique_ptr<atto::event_sourced_v1::Storage>> stores;
     atto::event_sourced_v1::Calls calls;
 };
 #endif

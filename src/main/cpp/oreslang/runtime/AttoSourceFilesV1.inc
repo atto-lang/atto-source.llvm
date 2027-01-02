@@ -139,14 +139,14 @@ void file_worker(OresSourceRootContextV1 &context) {
 // granted nothing may be started from a folder it cannot open.
 void open_files(OresSourceRootContextV1 &context) {
 #if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
-    const auto &journal = context.config.journal;
-    if (journal.empty() && atto_event_sourced_program_count_v1)
+    const auto &journals = context.config.journals;
+    if (journals.empty() && atto_event_sourced_program_count_v1)
         throw std::runtime_error("this program has event-sourced actors: start it with --journal PATH, which keeps them");
-    if (!journal.empty()) {
+    if (!journals.empty()) {
         try {
-            context.files.journal = std::make_unique<Journal>(journal);
+            context.files.journal = std::make_unique<Journal>(journals);
         } catch (const atto::event_sourced_v1::Error &error) {
-            throw std::runtime_error("cannot open the journal " + journal + ": " + error.what());
+            throw std::runtime_error(std::string("cannot use the journals: ") + error.what());
         }
     }
 #endif

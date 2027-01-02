@@ -226,6 +226,14 @@ public:
         append.reply = OTHER_REFUSED;
         candidate_ = Candidate();
     }
+    /// Between begin() and finish(): the change is only promised for now, and a promise
+    /// saves no state.
+    void promise(Append& append) {
+        append.snapshot.reset();
+        candidate_.saves = false;
+    }
+    /// It takes no more commands. Open the actor again.
+    bool stopped() const { return !stopped_.empty(); }
 
     Reply finish(Outcome outcome) {
         const std::string& code = outcome.error;
@@ -496,6 +504,7 @@ public:
 
 private:
     friend class Transaction;
+    friend class Journals;
     friend class Calls;
     Storage& store_;
     Probe probe_;

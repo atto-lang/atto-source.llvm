@@ -59,6 +59,11 @@ async function start(path, args, kill) {
   return {code, lines: out.split('\n').slice(0, -1), errors};
 }
 
+function version(file) {
+  const db = new DatabaseSync(file, {readOnly: true});
+  try { return db.prepare('PRAGMA user_version').get().user_version; } finally { db.close(); }
+}
+
 /// The balances, added up from the stored events alone, and the number of operations.
 function stored(file) {
   const db = new DatabaseSync(file, {readOnly: true});
@@ -71,7 +76,7 @@ function stored(file) {
       assert(now >= 0, 'an account was below zero');
       balances.set(stream, now);
     }
-    return {balances: [...balances.values()].sort((a, b) => a - b), operations: db.prepare('SELECT count(*) AS n FROM operations').get().n,
+    return {balances: [...balances.values()].sort((a, b) => a - b), operations: db.prepare("SELECT count(*) AS n FROM operations WHERE operation NOT IN ('place', 'no transaction')").get().n,
       half: db.prepare("SELECT count(*) AS n FROM (SELECT operation, request FROM operations WHERE operation LIKE 'transfer-%' GROUP BY operation, request HAVING count(*) <> 2)").get().n};
   } finally { db.close(); }
 }
@@ -178,6 +183,40 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
     // They take the actors from each other all the time, and neither of them notices.
     for (const one of both) assert.deepEqual(one, {code: 0, lines: expected.lines, errors: ''});
     assert.deepEqual(stored(db), {balances: expected.balances, operations: 88, half: 0});
+  });
+
+  test('the actors can live in several journals, in a fixed order', async () => {
+    const path = await transfers, files = [1, 2, 3].map(() => fresh('.db')), args = files.flatMap(file => ['--journal', file]);
+    for (let kills = 0, seen = 0; seen < expected.lines.length;) {
+      const {code, lines} = await start(path, args, kills < 10 ? {lines: seen + 1, after: Math.random() * 20} : undefined);
+      if (code === 'SIGKILL') ++kills;
+      else assert.equal(code, 0);
+      assert.deepEqual(lines, expected.lines.slice(0, lines.length));
+      seen = Math.max(seen, lines.length);
+    }
+    for (let round = 0; round < 2; ++round) {
+      assert.deepEqual(await start(path, args), {code: 0, lines: expected.lines, errors: ''});
+      const all = files.map(stored).map(one => one.balances);
+      assert(all.filter(one => one.length).length > 1, 'they are not all in one file');
+      assert.deepEqual(all.flat().sort((a, b) => a - b), expected.balances);
+    }
+    for (const wrong of [args.slice(0, 4), args.slice(0, 2), [...args.slice(2), ...args.slice(0, 2)], [...args, '--journal', fresh('.db')]]) {
+      const {code, lines, errors} = await start(path, wrong);
+      assert.deepEqual([code, lines], [1, []]);
+      assert.match(errors, /cannot use the journals: JOURNAL_ORDER: this is not journal 1 of [124]|cannot use the journals: JOURNAL_ORDER: this is not journal 1 of 3/);
+    }
+    assert.deepEqual(await start(path, args), {code: 0, lines: expected.lines, errors: ''});
+    // Older programs know only version 1, so they cannot start an account again that is in another file.
+    for (const file of files) assert.equal(version(file), 16);
+    const one = fresh('.db');
+    assert.equal((await start(path, ['--journal', one])).code, 0);
+    assert.equal(version(one), 1);
+    for (const both of [[one, fresh('.db')], [fresh('.db'), one]]) {
+      const {code, lines, errors} = await start(path, both.flatMap(file => ['--journal', file]));
+      assert.deepEqual([code, lines], [1, []]);
+      assert.match(errors, /a journal with actors cannot become one of several/);
+    }
+    assert.deepEqual(await start(path, ['--journal', one]), {code: 0, lines: expected.lines, errors: ''});
   });
 
   test('a program without its journal does not start', async () => {
