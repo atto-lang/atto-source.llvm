@@ -68,6 +68,8 @@ out/native-cli --journal /etc/bank/journal   # has journal.conf and the certific
 - The source stays the same. A program from this build also still takes a file.
 - After a crash of the program, the next one may have to wait for its actors until their lease
   ends. That is 5 seconds by default.
+- The first transaction of a new group needs all of its nodes. Until then, `commit` can answer
+  `Unavailable` with `JOURNAL_OUTDATED`. After that, a majority is enough.
 - Without a majority of the nodes, the answer is `Unavailable`, or `OutcomeUnknown` if the
   command may be stored. Send it again with the same operation ID.
 - All commands of one transaction, with their events, must fit in 4,096 bytes. Otherwise the
