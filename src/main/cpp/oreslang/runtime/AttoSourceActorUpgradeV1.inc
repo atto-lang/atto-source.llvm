@@ -371,11 +371,13 @@ void mail_expire_drains(OresSourceRootContextV1 &context) {
             mail.drain_deadline = now + context.config.actor_drain_ns;
         if (!mail.move && now >= mail.drain_deadline && mail.drain_cancel && !mail.cancelling) {
             mail.cancelling = true;
+            mail_boundary_route_locked(mail);
             mail.drain_deadline = now + context.config.actor_drain_ns;
             mail_kick_locked(context, actor);
         }
         if (!mail.move && now >= mail.drain_deadline) {
             mail_report(context, actor, "did not finish its receives in time and keeps its old code");
+            ATTO_BOUNDARY(mail, late(mail.name, false));
             mail_refuse_move_locked(context, actor, mail.generation);
             mail_kick_locked(context, actor);
         } else

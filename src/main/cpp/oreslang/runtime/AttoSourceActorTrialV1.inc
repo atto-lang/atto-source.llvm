@@ -83,6 +83,7 @@ void mail_restore(OresSourceRootContextV1 &context, LocalActor &actor, uint64_t 
         if (move && move->late)
             mail_lose_old_locked(context, actor);
         mail.kept = 0;
+        ATTO_BOUNDARY(mail, switched(mail.name, true));
         if (mail.generation == generation) {
             failed = mail.may_lose == UINT64_MAX;
             mail.restoring = false;

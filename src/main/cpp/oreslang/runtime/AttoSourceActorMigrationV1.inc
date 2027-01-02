@@ -185,6 +185,13 @@ bool mail_waits_for_mail_locked(const MailActor &mail) {
                return mail_is_old_locked(mail, message);
            })) != mail.unread;
 }
+// Tells the check whether the actor is to run other code and begins nothing more on
+// its present one. Messages that only this one can read hold that up until the time
+// for the change is over.
+void mail_boundary_route_locked([[maybe_unused]] MailActor &mail) {
+    if (!mail.move) // otherwise it is on its way already
+        ATTO_BOUNDARY(mail, route(mail.name, mail.moving && (!mail.unread || mail.cancelling)));
+}
 // True when the time for a change is over and the lane has something to give up:
 // receives, and messages that neither the route nor the present code can read.
 bool mail_gives_way_locked(const MailActor &mail) {
@@ -238,6 +245,7 @@ void mail_plan_route_locked(OresSourceRootContextV1 &context, MailActor &mail) {
     mail.moving = mail.adopted != mail.generation && (mail.restoring || &mail_source_locked(mail) != mail.route.image.get());
     if (!waiting || (!mail.moving && !mail.unread))
         mail.cancelling = false;
+    mail_boundary_route_locked(mail);
     if (!mail.moving && !mail.unread)
         return;
     if (!waiting)
@@ -284,6 +292,7 @@ void mail_arrive(OresSourceRootContextV1 &context, LocalActor &actor) {
         mail.code = taken->to;
         mail.adopted = taken->generation;
         mail.cancelling = false;
+        ATTO_BOUNDARY(mail, switched(mail.name, true));
         if (forward) {
             mail.unread = std::max<size_t>(mail.unread, 1); // look at every message
             const auto *const now = mail.code.message_type(mail.type);
@@ -317,6 +326,7 @@ void mail_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) 
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     const auto move = std::move(mail.move);
     mail.cancelling = false;
+    ATTO_BOUNDARY(mail, switched(mail.name, false));
     mail_refuse_move_locked(context, actor, move->generation);
 }
 void mail_begin(OresSourceRootContextV1 &context, LocalActor &actor, MailRole role, MailMessage message);
@@ -339,6 +349,7 @@ void mail_move(OresSourceRootContextV1 &context, LocalActor &actor) {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         const auto refused = std::move(mail.move);
         mail.cancelling = false;
+        ATTO_BOUNDARY(mail, switched(mail.name, false));
         return mail_refuse_move_locked(context, actor, refused->generation);
     }
     const auto plan = mail_plan(*mail.code.image.get(), *move.to.image.get(), mail.type);

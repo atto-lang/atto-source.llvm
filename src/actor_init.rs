@@ -237,13 +237,23 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
         slots: keys.len(),
         order: vec![],
     };
+    if c.at(&id("let")) || c.at(&id("val")) {
+        return Err(Diagnostic::new(
+            tokens[c.i].pos,
+            "E_ACTOR_FIELD",
+            "an actor keeps its fields in a state block: state { let int count = 0; }",
+        ));
+    }
     let field_start = c.i;
+    c.word("state")?;
+    c.need(LBrace)?;
     c.word("let")?;
     c.word("int")?;
     let field = c.name()?;
     out.extend_from_slice(&tokens[field_start..c.i]);
-    out.extend(generated("= 0;")?);
+    out.extend(generated("= 0; }")?);
     c.need(Semi)?;
+    c.need(RBrace)?;
     for t in [id("on_start"), LParen, RParen, Colon, id("void"), LBrace] {
         if !c.eat(t) {
             return Err(c.err("E_INIT_TAKE"));
@@ -430,4 +440,32 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
     }
     *tokens = out;
     Ok(Some(plan))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE: &str = include_str!("../compiler/actor-init/native.atto");
+    const FIELD: &str = "state { let int total; }";
+
+    #[test]
+    fn startup_state_is_declared_in_a_state_block() {
+        let mut tokens = lex(SOURCE).unwrap();
+        let plan = lower(&mut tokens).unwrap().unwrap();
+        assert_eq!(plan.slots, 2);
+        let block = generated("state { let int total = 0; }").unwrap();
+        assert!(tokens
+            .windows(block.len())
+            .any(|part| part.iter().zip(&block).all(|(a, b)| a.tok == b.tok)));
+    }
+
+    #[test]
+    fn startup_refuses_a_plain_field() {
+        assert!(SOURCE.contains(FIELD));
+        for plain in ["let int total;", "val int total;"] {
+            let mut tokens = lex(&SOURCE.replace(FIELD, plain)).unwrap();
+            assert_eq!(lower(&mut tokens).err().unwrap().code, "E_ACTOR_FIELD");
+        }
+    }
 }

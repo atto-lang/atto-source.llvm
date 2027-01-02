@@ -109,6 +109,8 @@ const deskCareful = change(desk, field('let int extra = 1;'), ['        stdio.pr
         };
         stdio.println("desk1 waits");`],
   ['    elif text eq "add"', '    elif text eq "longer" do desk.send(Step.Wait { ms: 6000 });\n    elif text eq "add"']);
+// A desk whose busy turn fails at its end, so what it has sent never leaves.
+const deskPanics = change(desk, ['stdio.println("desk1 is done " + to_string(seed));', 'if seed > 0 do panic! new Error("asked to fail"); fi']);
 // Versions of the desk and the till with other messages.
 const steps = /define enum Step \{.*\}\n/.exec(desk)[0];
 const next = change(desk, ['desk1', 'desk2'], ['till1', 'till2']);
@@ -179,6 +181,19 @@ async function lateDesk(app, source, receive) {
   await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
   return { id, desk, after: await app.adopted('Desk', 2) };
 }
+// The till is to change while a turn that has sent it an old message is running and
+// then fails. Nobody gets that message, and nobody reports it.
+async function failingSale(app, images) {
+  const id = await app.load(images.tillField), { id: till } = await app.actor('Till');
+  app.send('busy sale'); await app.line('desk1 is busy');
+  await app.done(`publish ${till} ${id} 1`, 'ok generation=2');
+  const after = await app.adopted('Till', 2);
+  await app.until('the desk does not fail', () => app.errors.includes('actor Desk restarted after a failure'));
+  await app.finish();
+  assert(!app.errors.includes('messages lost='), app.errors);
+  assert(!app.lines.some((line) => line.startsWith('till')), 'the message was delivered');
+  return after;
+}
 const fleets = new Set(['a type is rolled out by share', 'a rollout migrates state', 'a rollout reports failed migrations',
   'a healthy canary goes to everyone', 'an unhealthy canary is taken back', 'a canary needs evidence in time', 'a failed migration ends a canary',
   'the operator overrules a canary']);
@@ -186,6 +201,7 @@ const stores = new Set(['state moves by a block and back', 'a failed block keeps
   'a drain that takes too long is given up', 'a restart keeps migrated state', 'migrations under load']);
 const carefuls = new Set(['a program ends while receives are cancelled', 'a late receive is cancelled', 'a cleanup that takes too long keeps the old code', 'cancelled receives under load']);
 const carefulDesks = new Set(['a cleanup that takes too long loses no old mail', 'a migration that fails after a cancel loses no old mail', 'late old mail is given up when the state has moved']);
+const failingDesks = new Set(['old mail of a turn that fails holds nobody up', 'late old mail of a turn that fails is not lost mail']);
 const desks = new Set(['late old mail of a running turn is handled or reported', 'late old mail is given up', 'queued variants keep their meaning', 'a changed variant ends on the old code', 'a changed nested type ends on the old code',
   'old mail that takes too long keeps the old code', 'a rollback takes the way of an upgrade', 'other messages under load', 'sends of a running turn under load', 'a send of a running turn counts as old mail']);
 const cancel = (ms) => ['--actor-drain-policy', 'cancel', '--actor-drain-ms', String(ms)];
@@ -198,6 +214,7 @@ const launch = {
   'late old mail is given up': cancel(200),
   'late old mail is given up when the state has moved': cancel(200),
   'late old mail of a running turn is handled or reported': cancel(60),
+  'late old mail of a turn that fails is not lost mail': cancel(60),
   'a cleanup that takes too long loses no old mail': cancel(200),
   'a migration that fails after a cancel loses no old mail': cancel(200),
   'two actors wait for each other and give way': cancel(1000),
@@ -946,6 +963,15 @@ const scenarios = {
     await app.finish();
     assert.equal(app.errors, late('Desk', 1, 0) + 'actor Desk could not migrate its state and keeps its old code\n');
   },
+  async 'old mail of a turn that fails holds nobody up'(app, images) {
+    const after = await failingSale(app, images);
+    assert.deepEqual([after.image, after.failed], [2, undefined]);
+  },
+  async 'late old mail of a turn that fails is not lost mail'(app, images) {
+    const after = await failingSale(app, images);
+    // How long the turn takes decides whether the till changes.
+    assert.equal(app.errors.includes('did not finish its receives in time'), after.image === 1, app.errors);
+  },
   // The till has accepted the message, and waits for it also when the time is over.
   // How long the turn takes decides whether the till changes.
   async 'late old mail of a running turn is handled or reported'(app, images) {
@@ -1167,6 +1193,7 @@ try {
   const binary = await program('v1', v1); // also compiles the runtime that the others share
   const [carefulBinary, ownBinary] = await Promise.all([program('careful', careful), program('own', ownPool(careful))]);
   const carefulDeskBinary = await program('careful-desk', deskCareful);
+  const deskPanicsBinary = await program('desk-panics', deskPanics);
   const [fleetBinary, storeBinary, shelfBinary, deskBinary, threadBinary, meshBinary, pairBinary] = await Promise.all([program('fleet', fleet), program('store', storeV1), program('shelf', shelf), program('desk', desk), program('threads', threads), program('mesh', mesh), program('pair', pair)]);
   const images = {};
   await Promise.all(Object.entries({
@@ -1194,7 +1221,7 @@ try {
   const total = cases.length, failures = [];
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let next; (next = cases.shift());) {
-      const [name, count] = next, app = new Running(name.endsWith('a pool of its own') ? ownBinary : carefuls.has(name) ? carefulBinary : carefulDesks.has(name) ? carefulDeskBinary : fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : desks.has(name) ? deskBinary : threadRuns.has(name) ? threadBinary : meshRuns.has(name) ? meshBinary : pairRuns.has(name) ? pairBinary : binary,
+      const [name, count] = next, app = new Running(name.endsWith('a pool of its own') ? ownBinary : carefuls.has(name) ? carefulBinary : carefulDesks.has(name) ? carefulDeskBinary : failingDesks.has(name) ? deskPanicsBinary : fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : desks.has(name) ? deskBinary : threadRuns.has(name) ? threadBinary : meshRuns.has(name) ? meshBinary : pairRuns.has(name) ? pairBinary : binary,
         count, launch[name]);
       try {
         await app.line('ready');
