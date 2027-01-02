@@ -1462,7 +1462,8 @@ void retire_scope_channels_locked(OresSourceRootContextV1 &context, int64_t owne
     notify_local_waits(context);
     reap_retired_channels_locked(context);
 }
-Failure channel_closed_failure() { return io_failure(EPIPE, "channel closed"); }
+// The same words as the other backends. The code stays for programs that read it.
+Failure channel_closed_failure() { return {EPIPE, "channel is closed"}; }
 bool complete_channel(OresSourceRootContextV1 &context, Pending &pending) {
     auto &channel = context.channels.at(pending.future);
     if (pending.kind == PendingKind::channel_write) {
