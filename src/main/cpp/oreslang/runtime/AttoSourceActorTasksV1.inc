@@ -314,6 +314,8 @@ void mail_returned(OresSourceRootContextV1 &context, LocalActor &actor, int64_t 
     frame.status = status;
     if (frame.role != MailRole::task)
         mail_commit(context, actor);
+    if (frame.role == MailRole::receive)
+        ATTO_BOUNDARY(mail, suspend(mail.name));
     mail_cancel_tasks(context, mail, id);
 }
 void mail_task_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, int64_t status) {

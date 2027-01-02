@@ -26,8 +26,8 @@ check() {
     echo "CANONICAL_GIT_TREE_BLOB_MISMATCH" >&2; exit 65;
   }
 }
-check "$pattern" "1363e61ae08a1f960157345c33010cc0ebfc7068"
-check "$guest" "3923f6c2f7d72c652cec0b76c6bef3b04c37ee09"
+check "$pattern" "6f854b3b7b83a29412ed30cde41055a15a1cc85e"
+check "$guest" "df0fd40e4dc353eba789ef04319d7d6ddc8441c0"
 [[ "$(head -n 1 "$pattern")" == "use namespace core;" ]] || exit 65
 [[ "$(head -n 1 "$guest")" == "use namespace guest;" ]] || exit 65
 dir="$(mktemp -d)"
@@ -38,8 +38,8 @@ trap 'rm -rf -- "$dir"' EXIT
   tail -n +2 "$guest"
 } > "$dir/atto-nats-match.atto"
 echo "NAMESPACE_NORMALIZATION=ONLY_EXACT_FIRST_LINE_REMOVED_PER_FILE"
-echo "NATIVE_ATTO_APP_PATTERN_BLOB=1363e61ae08a1f960157345c33010cc0ebfc7068"
-echo "NATIVE_ATTO_APP_GUEST_BLOB=3923f6c2f7d72c652cec0b76c6bef3b04c37ee09"
+echo "NATIVE_ATTO_APP_PATTERN_BLOB=6f854b3b7b83a29412ed30cde41055a15a1cc85e"
+echo "NATIVE_ATTO_APP_GUEST_BLOB=df0fd40e4dc353eba789ef04319d7d6ddc8441c0"
 "$compiler" --target=host "$dir/atto-nats-match.atto" > "$dir/matcher.ll" 2>"$dir/compiler.stderr" || {
   echo "NATIVE_ATTO_NATS_MATCHER_COMPILER_REJECTED" >&2
   head -n 20 "$dir/compiler.stderr" >&2
