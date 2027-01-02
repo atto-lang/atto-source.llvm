@@ -1,4 +1,5 @@
-// order: actor Client restarted after a failure | 42 | main goes on
+// says: actor Client restarted after a failure
+// order: 42 | main goes on
 // never: late
 // A turn fails while others of the actor wait for answers. Those turns are dropped,
 // their answers go nowhere, and the restarted actor asks again.
