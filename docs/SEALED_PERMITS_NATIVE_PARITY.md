@@ -31,7 +31,7 @@ end
   drops and actor isolation; sealing does not imply shareability.
 - Actor class hierarchies and `non_sealed` remain outside the first milestone.
 
-`tests/native_sealed_permits_fail_closed.py` and its CTest registration
+`sealed_permits` in `tests/rust-harness/src/admission.rs` and its CTest registration
 reject all representative sealed/final/permits source forms with nonzero status
 and **no emitted LLVM IR**, until both grammar and semantic analysis exist.
 
