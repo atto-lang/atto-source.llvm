@@ -1,6 +1,7 @@
 // Atto programs that send commands to their own event-sourced actors, on a real journal.
 //   ATTO_LLVM=path/to/atto-llvm node --test tests/event_sourced_program_v1.test.mjs
-// orescranelift works too, with ATTO_ACTOR_OUTPUT=.o.
+// orescranelift works too, with ATTO_ACTOR_OUTPUT=.o. For any other compiler, ATTO_PROGRAM is a
+// command that makes one program: ATTO_PROGRAM SOURCE.atto OUTPUT.
 import {after, describe, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
@@ -29,8 +30,9 @@ function sources(change = {}) {
 }
 const original = file => readFileSync(join(root, 'tests/fixtures/event-sourced-program-v1', file), 'utf8');
 // The compiler from atto-source.cranelift writes an object to its standard output.
-const objects = process.env.ATTO_ACTOR_OUTPUT === '.o';
+const objects = process.env.ATTO_ACTOR_OUTPUT === '.o', whole = process.env.ATTO_PROGRAM;
 async function emit(folder, file, out) {
+  if (whole) return run(whole, [join(folder, file), out], {maxBuffer: 1 << 26});
   if (!objects) return run(compiler, ['--emit-nominal-llvm-v1', join(folder, file), '-o', out]);
   const {stdout} = await run(compiler, ['emit-hosted-nominal-object-v1', join(folder, file)], {encoding: 'buffer', maxBuffer: 1 << 26});
   writeFileSync(out, stdout);
@@ -41,6 +43,10 @@ const refusal = (change, file = 'answers.atto') => emit(sources(change), file, f
 let queue = Promise.resolve();
 const program = (file, change) => queue = queue.catch(() => {}).then(async () => {
   const [ir, object, out] = [fresh('.ll'), fresh('.o'), fresh('.out')];
+  if (whole) {
+    await emit(sources(change), file, out);
+    return out;
+  }
   await emit(sources(change), file, objects ? object : ir);
   if (!objects) await run('clang', ['-c', '-O1', '-Wno-override-module', ir, '-o', object]);
   await run('bash', [join(root, 'scripts/build-native-source-cli.sh'), object, out],
@@ -67,13 +73,13 @@ async function start(path, args, kill) {
 }
 
 function version(file) {
-  const db = new DatabaseSync(file, {readOnly: true});
+  const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
   try { return db.prepare('PRAGMA user_version').get().user_version; } finally { db.close(); }
 }
 
 /// The balances, added up from the stored events alone, and the number of operations.
 function stored(file) {
-  const db = new DatabaseSync(file, {readOnly: true});
+  const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
   try {
     db.exec('BEGIN');
     const balances = new Map();
@@ -232,7 +238,7 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
   test('a transfer that a killed program left open ends while another program runs', async () => {
     const path = await transfers, idle = await waits, files = [1, 2, 3].map(() => fresh('.db')), args = files.flatMap(file => ['--journal', file]);
     const open = () => files.flatMap(file => {
-      const db = new DatabaseSync(file, {readOnly: true});
+      const db = new DatabaseSync(file, {readOnly: true, timeout: 5000});
       try { return db.prepare('SELECT operation FROM prepared').all(); } finally { db.close(); }
     });
     await start(path, args, {lines: 8, after: 0});
