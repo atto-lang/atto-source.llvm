@@ -7,7 +7,7 @@ pub fnc main(): int {
   while (iteration < 128) {
     const worker = spawn Worker();
     stop! unrelated_actor;
-    iteration = iteration + 1;
+    set iteration <- iteration + 1;
   }
   return iteration;
 }

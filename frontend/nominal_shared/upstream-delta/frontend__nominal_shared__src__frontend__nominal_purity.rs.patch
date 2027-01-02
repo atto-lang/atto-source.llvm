@@ -10,7 +10,7 @@
 -                    CliOp::MailSpawn(actor, _, site) => {
 +                    CliOp::MailSpawn(actor, _, site, _) => {
                          self.mail.push((self.site, *site));
-@@ -579,3 +579,3 @@
+@@ -580,3 +580,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;
