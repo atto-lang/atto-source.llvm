@@ -1,0 +1,9 @@
+// expect-reject
+// expect-error-llvm: but method 'len' must not change the object
+import module collection from core.collection;
+define class Shelf implements collection.Sized as
+  let mut int used = 0;
+  pub len(): int { self.used = self.used + 1; return self.used; }
+  pub is_empty(): bool { return self.used == 0; }
+end
+pub fnc main(): int { return 42; }

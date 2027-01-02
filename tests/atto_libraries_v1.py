@@ -20,7 +20,8 @@ import tempfile
 
 from atto_library_case_guard import validate_corpus, validate_case, rejection_valid
 
-RUNTIME = ["NativeRecordRegion.c", "NativeStringRegion.c", "NativeIntArrayRegion.c"]
+RUNTIME = ["NativeRecordRegion.c", "NativeStringRegion.c", "NativeIntArrayRegion.c",
+           "NativeOwnedNominalSum.c"]
 
 
 def headers(path):

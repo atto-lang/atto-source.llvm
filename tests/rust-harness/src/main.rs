@@ -1,6 +1,9 @@
 mod admission;
+mod cases;
 mod checked_i64;
 mod compiler_guests;
+mod loan_model;
+mod ownership_guests;
 #[cfg(unix)]
 mod host_checks;
 mod atto_source_fuzz;
@@ -65,6 +68,19 @@ where
 {
     Command::new(program)
         .args(args)
+        .output()
+        .map_err(|e| format!("failed to run {}: {e}", program.display()))
+}
+
+const SANITIZE: [&str; 3] = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"];
+
+/// Runs a program that may have been built with `SANITIZE`, which then has to
+/// stop at the first error. The sanitizer of macOS cannot look for leaks.
+fn run_guest(program: &Path) -> Result<Output, String> {
+    let leaks = u8::from(cfg!(target_os = "linux"));
+    Command::new(program)
+        .env("ASAN_OPTIONS", format!("detect_leaks={leaks}:halt_on_error=1:abort_on_error=1"))
+        .env("UBSAN_OPTIONS", "halt_on_error=1:abort_on_error=1:print_stacktrace=1")
         .output()
         .map_err(|e| format!("failed to run {}: {e}", program.display()))
 }
@@ -1479,12 +1495,65 @@ fn real_main() -> Result<(), String> {
                 _ => compiler_guests::module_contract(&compiler, &clang, &folder),
             }
         }
+        Some("loan-model") => loan_model::check(),
+        Some("case-table") => {
+            let usage = "usage: case-table <table> <compiler> <clang>";
+            let table = args.get(2).ok_or(usage)?;
+            compiler_guests::case_table(table, &path_arg(&args, 3, usage)?, &path_arg(&args, 4, usage)?)
+        }
+        Some("host-permissions") => {
+            let usage = "usage: host-permissions <compiler> <clang>";
+            compiler_guests::host_permissions(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        Some("call-depth") => {
+            let usage = "usage: call-depth <compiler> <clang>";
+            compiler_guests::call_depth(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        Some("declared-types") => {
+            let usage = "usage: declared-types <compiler> <clang> <fixture>";
+            let fixture = path_arg(&args, 4, usage)?;
+            compiler_guests::declared_types(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?, &fixture)
+        }
+        Some("resumed-loop") => {
+            let usage = "usage: resumed-loop <compiler> <clang> <clang++> <root>";
+            let (clangxx, root) = (path_arg(&args, 4, usage)?, path_arg(&args, 5, usage)?);
+            compiler_guests::resumed_loop(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?, &clangxx, &root)
+        }
+        Some(name @ ("owned-drops" | "single-cleanup" | "shared-identity" | "owned-sums")) => {
+            let usage = format!("usage: {name} <compiler> <clang> <root> [--sanitize]");
+            let (compiler, clang) = (path_arg(&args, 2, &usage)?, path_arg(&args, 3, &usage)?);
+            let root = path_arg(&args, 4, &usage)?;
+            let sanitize = match args.get(5).map(String::as_str) {
+                None => false,
+                Some("--sanitize") => true,
+                Some(_) => return Err(usage),
+            };
+            let check = match name {
+                "owned-drops" => ownership_guests::owned_drops,
+                "single-cleanup" => ownership_guests::single_cleanup,
+                "shared-identity" => ownership_guests::shared_identity,
+                _ => ownership_guests::owned_sums,
+            };
+            check(&compiler, &clang, &root, sanitize)
+        }
+        #[cfg(unix)]
+        Some("assert-ir") => {
+            let usage = "usage: assert-ir <generator> <clang++> <root> <0|2> <typed|opaque>";
+            let (Some(optimization), Some(pointers)) = (args.get(5), args.get(6)) else { return Err(usage.into()) };
+            let root = path_arg(&args, 4, usage)?;
+            let (driver, clangxx) = (path_arg(&args, 2, usage)?, path_arg(&args, 3, usage)?);
+            host_checks::assert_ir(&driver, &clangxx, &root, optimization, pointers)
+        }
         Some("admission") => {
             let usage = "usage: admission <check> <compiler> [<fixture, cases or fixtures>]";
             let check = args.get(2).ok_or(usage)?.as_str();
             #[cfg(unix)]
             if check == "sealed-permits-selftest" {
                 return admission::sealed_permits_selftest();
+            }
+            #[cfg(unix)]
+            if check == "tuple-types-selftest" {
+                return admission::tuple_types_selftest();
             }
             let compiler = path_arg(&args, 3, usage)?;
             let input = || path_arg(&args, 4, usage);
@@ -1505,6 +1574,16 @@ fn real_main() -> Result<(), String> {
                 "tuple-pipe" => admission::tuple_pipe(&compiler),
                 "otp-imports" => admission::otp_imports(&compiler, &input()?),
                 "template-comments" => admission::template_comments(&compiler),
+                "tuple-types" => admission::tuple_types(&compiler, ""),
+                "tuple-types-with-main" => admission::tuple_types(&compiler, "fnc main(): int { return 1; }\n"),
+                "ownership" => admission::ownership(&compiler),
+                "abstract-methods" => admission::abstract_methods(&compiler),
+                "class-fields" => admission::class_fields(&compiler),
+                "composition" => admission::composition(&compiler),
+                "return-arrows" => admission::return_arrows(&compiler),
+                "critical-suspends" => admission::critical_suspends(&compiler),
+                "refinements" => admission::refinements(&compiler),
+                "callback-context" => admission::callback_context(&compiler, &input()?),
                 _ => Err(format!("unknown check {check:?}; {usage}")),
             }
         }
@@ -1516,7 +1595,7 @@ fn real_main() -> Result<(), String> {
             aot_driver(&driver, &compiler, &clang)
         }
         _ => Err(
-            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity|removed-rt-fail|value-elif|owned-factory-take|package-cycles|coverage-census|sql-metadata|admission|guarded-drops|field-borrows|pipe-directions|procedural-dispatch|module-contract|scalar-carrier|int-array-abi|runtime-libc-names|http-client> ..."
+            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity|removed-rt-fail|value-elif|owned-factory-take|package-cycles|coverage-census|sql-metadata|admission|guarded-drops|field-borrows|pipe-directions|procedural-dispatch|module-contract|scalar-carrier|int-array-abi|runtime-libc-names|http-client|loan-model|case-table|host-permissions|call-depth|declared-types|resumed-loop|owned-drops|single-cleanup|shared-identity|owned-sums|assert-ir> ..."
                 .to_string(),
         ),
     }

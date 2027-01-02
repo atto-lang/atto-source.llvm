@@ -1,0 +1,44 @@
+// expect-exit: 42
+// atto.alloc/map predicates over two maps of different capacity.
+import module map from "atto.alloc/map";
+
+pub fnc main(): int {
+  let mut left = map.new_map(4);
+  let mut right = map.new_map(7);
+  let mut part = map.new_map(3);
+  let mut empty = map.new_map(1);
+  if !left.same_keys(borrow! right) || left.has_overlap(borrow! right) ||
+     !left.overlapping_values_equal(borrow! right); do return 1; fi
+
+  left.try_insert(-1, 0);
+  right.try_insert(9, 0);
+  if left.has_overlap(borrow! right) || left.overlapping_values_equal(borrow! right); do return 2; fi
+  right.try_insert(-1, 0);
+  left.try_insert(3, 20);
+  if left.same_keys(borrow! right) || !left.has_overlap(borrow! right) ||
+     !left.overlapping_values_equal(borrow! right) ||
+     !right.overlapping_values_equal(borrow! left); do return 3; fi
+
+  // Same keys with one different value.
+  right.try_insert(-1, 1);
+  right.try_insert(3, 20);
+  right.remove(9);
+  if !left.same_keys(borrow! right) || left.overlapping_values_equal(borrow! right) ||
+     left.conflict_free(borrow! right) || left.contains_entries(borrow! right); do return 4; fi
+  right.try_insert(-1, 0);
+  if !left.overlapping_values_equal(borrow! right) || !left.contains_entries(borrow! right) ||
+     !right.contains_entry(-1, 0) || right.contains_entry(9, 0); do return 5; fi
+
+  if !left.contains_keys(borrow! empty) || !left.contains_entries(borrow! empty) ||
+     empty.contains_keys(borrow! left) || !left.conflict_free(borrow! empty); do return 6; fi
+  part.try_insert(-1, 99);
+  if !left.contains_keys(borrow! part) || left.contains_entries(borrow! part) ||
+     left.conflict_free(borrow! part) || part.contains_keys(borrow! left); do return 7; fi
+  part.remove(-1);
+  part.try_insert(0, 0);
+  if left.contains_keys(borrow! part) || !left.conflict_free(borrow! part); do return 8; fi
+  part.remove(0);
+  part.try_insert(3, 20);
+  if !left.contains_entries(borrow! part) || left.len() neq 2 || part.len() neq 1; do return 9; fi
+  return 42;
+}

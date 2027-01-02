@@ -3286,7 +3286,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             if (cls.fields[i].scalar_type == ScalarType::String) record_facts.text_fields.emplace(record_schemas.at(name), i);
         }
     for (const auto& type : source.sum_types) {
-        if (!type.value_class.empty()) record_facts.handle_fields.emplace(record_schemas.at(type.name), 1);
+        if (!type.value_class.empty() || !type.value_sum.empty()) record_facts.handle_fields.emplace(record_schemas.at(type.name), 1);
         if (type.value_type == ScalarType::String) record_facts.text_fields.emplace(record_schemas.at(type.name), 1);
         if (type.error_type == ScalarType::String || type.trap_error)
             record_facts.text_fields.emplace(record_schemas.at(type.name), 2);

@@ -1,7 +1,24 @@
-# LLVM IntMap keyed comparison candidate
+# LLVM IntMap keyed comparison
 
-`stdlib/alloc/map.atto` comes from the shared library (`atto-common-source`), so change it there. It replaced LLVM's own map, which the compiler refused because it used the reserved `%`. The older copy in `stdlib/policy/alloc/map.atto` is gone; git history has it. LLVM's nominal compiler runs the shared map. This C++ compiler still refuses it: `native generic Result<T,E> requires source tagged-value lowering`. This is a draft; the actual compiler must demonstrate admission, ownership and native guest execution before merging. It is not generic Map support. Comparisons visit live entries only and do not allocate. The same proposed API and independent actual guest fixture as Java #2058 are used. `eq` / `neq` are scalar value comparisons. No automatic host allocation, new runtime ABI, or cross-actor transfer is claimed. Native compiler and guest NOT_EXECUTED until exact-tree receipts. Test via production oreslang-llvmc, emitted IR, explicit provider link, exit 42, providerless negative with no artifact. No source-only or model pass is a guest pass.
+`stdlib/alloc/map.atto` comes from the shared library (`atto-common-source`), so change it there. It is an integer map, not generic Map support, and it needs an explicit allocator provider. Comparisons visit live entries only and do not allocate.
 
-## Native admission diagnostic
+## Native status
 
-The canonical shared fixture is retained unchanged at `map-keyed.atto`. The native parser requires a type-first mutable owned class binding with explicit take of factory results; `map-keyed-native-owner.atto` changes only the four binding spellings, retaining every behavioral check and no host substitutions. The canonical fixture was rejected at byte 252 (the inferred mutable local declaration) after a successful compiler build. Neither variant certifies guest execution until real IR links and exits 42. Native-owner variant is a diagnostic, not a change to canonical syntax or permission to silently accept a borrow.
+LLVM's nominal compiler runs the shared map. This C++ compiler compiles and runs it too. These guests link the record, string and array runtimes and exit 42 at `-O0` and `-O2`:
+
+- `tests/atto_libraries/llvm_alloc_map.atto`: every value returned by `try_insert`, `get` and `remove`, plus capacity and slot reuse. It runs in `tests/atto_libraries_v1.py`.
+- `tests/atto_libraries/llvm_alloc_map_keyed.atto`: the two-map predicates. It runs in the same script.
+- `tests/fixtures/alloc-collections-v1/map.atto` and `map-keyed.atto`, and the two `map-keyed-native-*` variants, which spell out the owner type as `map.IntMap`.
+
+`try_insert` returns `Result<Option<int>, String>`: `Ok(None)` for a new key, `Ok(Some(previous))` for a replaced value, and `Err("CapacityExceeded")` when the map is full.
+
+`IntMap` implements `collection.Bounded` and `collection.Clearable`. The compiler checks this and calls the class directly; see `stdlib/README.md` for which interfaces it accepts.
+
+## Nested Option and Result
+
+The C++ compiler supports one nested level with a scalar inner payload, such as `Result<Option<int>, String>` or `Option<Option<int>>`. Queries, `unwrap` and `expect` work on the outer value. These stay rejected:
+
+- a second nested level, a class inside the inner value, and `Result<_, Error>` at either level;
+- `unwrap_or` and `match` payload bindings on the outer value;
+- nested values in a program with actors;
+- the `name: Option<Option<T>>` spelling of a local, which has its own diagnostic. Write the type first.

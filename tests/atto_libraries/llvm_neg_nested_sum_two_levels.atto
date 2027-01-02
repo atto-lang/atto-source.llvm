@@ -1,0 +1,4 @@
+// expect-reject
+// expect-error-llvm: native sum class/compound payload requires ownership and lifetime lowering
+fnc deep(): Result<Option<Option<int>>, String> { return Ok(None); }
+pub fnc main(): int { return 42; }

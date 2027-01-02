@@ -2,7 +2,11 @@
 //!
 //! Every program is compiled in a directory of its own. Whatever the outcome,
 //! the compiler must leave the source alone and create no other file there.
-use crate::{require, stderr, stdout, TempDir};
+use crate::{
+    cases::{self, Refused},
+    compiler_guests::with_entry,
+    require, stderr, stdout, TempDir,
+};
 use std::{
     cell::Cell,
     fs,
@@ -460,12 +464,16 @@ pub fn sealed_permits(compiler: &Path) -> Result<(), String> {
 }
 
 /// Checks the checker: fake compilers that do one thing wrong must not pass.
+/// Each runs `first`, and then refuses its program with `message`.
 #[cfg(unix)]
-pub fn sealed_permits_selftest() -> Result<(), String> {
+fn fake_compilers(first: &str, message: &str, check: impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let temp = TempDir::new("atto-fake-compilers-").map_err(|e| e.to_string())?;
-    let say = "echo 'native sealed/final/permits hierarchy unsupported; \
-               native class inheritance/virtual slots unsupported' >&2";
+    // One program that reads what to do from a file: macOS delays each new program.
+    let (fake, script_file) = (temp.path.join("compiler"), temp.path.join("script"));
+    fs::write(&fake, format!("#!/bin/sh\n. '{}'\n", script_file.display())).map_err(|e| e.to_string())?;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    let say = format!("echo '{message}' >&2");
     for (name, script, complaint) in [
         ("correct", format!("{say}; exit 1"), None),
         ("leaves a file", format!("echo ir > leak.ll; {say}; exit 1"), Some("left files behind: [")),
@@ -476,10 +484,8 @@ pub fn sealed_permits_selftest() -> Result<(), String> {
         ("exits with 0", format!("{say}; exit 0"), Some("must be refused")),
         ("is killed", format!("{say}; kill -9 $$"), Some("must be refused")),
     ] {
-        let fake = temp.path.join(name);
-        fs::write(&fake, format!("#!/bin/sh\n{script}\n")).map_err(|e| e.to_string())?;
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-        let outcome = sealed_permits(&fake);
+        fs::write(&script_file, format!("{first}\n{script}\n")).map_err(|e| e.to_string())?;
+        let outcome = check(&fake);
         let right = match (&outcome, complaint) {
             (Ok(()), None) => true,
             (Err(message), Some(text)) => message.contains(text),
@@ -488,6 +494,49 @@ pub fn sealed_permits_selftest() -> Result<(), String> {
         require(right, format!("a compiler that {name}: {outcome:?}"))?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+pub fn sealed_permits_selftest() -> Result<(), String> {
+    fake_compilers(
+        "",
+        "native sealed/final/permits hierarchy unsupported; native class inheritance/virtual slots unsupported",
+        sealed_permits,
+    )
+}
+
+const TUPLE_PARAMETER: &str =
+    "native positional tuple parameter requires verified readonly-slot and optional-tail lowering";
+const TUPLE_WIDTH: &str = "native structural positional tuple requires verified readonly-width and nonescape lowering";
+const TUPLE_RETURN: &str = "native positional tuple return requires verified tuple ABI lowering";
+
+/// Tuples as parameters and results are refused, each with its own diagnostic.
+pub fn tuple_types(compiler: &Path, entry: &str) -> Result<(), String> {
+    let gate = Gate::new(compiler)?;
+    gate.accepts("control", &[], CONTROL, &[GUEST_MAIN])?;
+    for (signature, diagnostic) in [
+        ("take(tuple (int, int, string?) value): int", TUPLE_PARAMETER),
+        ("take((int, int, string?) value): int", TUPLE_PARAMETER),
+        ("take(structural (int, int, string?) value): int", TUPLE_WIDTH),
+        ("take(): tuple (int, int)", TUPLE_RETURN),
+    ] {
+        gate.refuses(signature, &[], &format!("fnc {signature} {{ return 1; }}\n{entry}"), 1, &[diagnostic])?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub fn tuple_types_selftest() -> Result<(), String> {
+    // A fake compiler has to get the control right, or nothing else is checked.
+    let control = format!("grep -q 'return 42' \"$1\" && {{ echo '{GUEST_MAIN}'; exit 0; }}");
+    let messages = format!("{TUPLE_PARAMETER}; {TUPLE_WIDTH}; {TUPLE_RETURN}");
+    let check = |fake: &Path| tuple_types(fake, "");
+    fake_compilers(&control, &messages, check)?;
+    let refuses_all = fake_compilers("", &messages, check);
+    require(
+        refuses_all.as_ref().is_err_and(|message| message.contains("control: must compile")),
+        format!("a compiler that refuses everything: {refuses_all:?}"),
+    )
 }
 
 /// `Result` and `Option` are not lowered, and cannot be redefined either.
@@ -610,4 +659,123 @@ mod tests {
             assert!(string_object(text).is_err(), "{text}");
         }
     }
+}
+
+/// A plain program compiles, and every program of the table is refused.
+fn refuses_table(compiler: &Path, table: &[Refused], entry: &str) -> Result<(), String> {
+    let gate = Gate::new(compiler)?;
+    gate.accepts("control", &[], CONTROL, &[GUEST_MAIN])?;
+    for (name, source, diagnostic) in table {
+        gate.refuses(name, &[], &with_entry(source, entry), 1, &[diagnostic])?;
+    }
+    Ok(())
+}
+
+/// Ownership errors, and async, channel and select forms that are not lowered.
+pub fn ownership(compiler: &Path) -> Result<(), String> {
+    refuses_table(compiler, cases::OWNERSHIP, "")
+}
+
+pub fn abstract_methods(compiler: &Path) -> Result<(), String> {
+    refuses_table(compiler, cases::ABSTRACT, cases::RETURNS_0)
+}
+
+pub fn class_fields(compiler: &Path) -> Result<(), String> {
+    refuses_table(compiler, cases::BAD_FIELDS, cases::RETURNS_0)?;
+    let gate = Gate::new(compiler)?;
+    for (name, source) in cases::FIELDS {
+        gate.accepts(name, &[], source, &[])?;
+    }
+    Ok(())
+}
+
+/// Composing `Option`, `Result`, `Future` and `Observable` is not lowered.
+pub fn composition(compiler: &Path) -> Result<(), String> {
+    let gate = Gate::new(compiler)?;
+    gate.accepts("control", &[], CONTROL, &[GUEST_MAIN])?;
+    for (name, source) in cases::COMPOSITION {
+        gate.refuses(name, &[], source, 1, &["oreslang-llvmc:"])?;
+    }
+    Ok(())
+}
+
+/// A result type follows `:` or `->`, and nothing else.
+pub fn return_arrows(compiler: &Path) -> Result<(), String> {
+    let gate = Gate::new(compiler)?;
+    for source in [
+        "pub fnc main(): int { return 42; }",
+        "pub fnc main() -> int { return 42; }",
+        "pub fnc main(): void { return; }",
+        "pub fnc main() -> void { return; }",
+        "pub fnc main() -> int { return add(40, 2); }\nfnc add(int a, int b) -> int { return a + b; }",
+    ] {
+        gate.accepts(source, &[], source, &[])?;
+    }
+    for (source, diagnostic) in [
+        ("pub fnc main() - > int { return 42; }", "expected '->'"),
+        ("pub fnc main() => int { return 42; }", "expected '->'"),
+        ("pub fnc main() -> Unknown { return 42; }", "OS entrypoint requires int or void"),
+        (
+            "define class Counter as val int count -> 1; end",
+            "final class field requires declaration-site initializer",
+        ),
+    ] {
+        gate.refuses(source, &[], source, 1, &[diagnostic])?;
+    }
+    Ok(())
+}
+
+/// `critical` and `suspends` before a function are refused, and ignored in a comment.
+pub fn critical_suspends(compiler: &Path) -> Result<(), String> {
+    let gate = Gate::new(compiler)?;
+    gate.accepts("in a comment", &[], "pub fnc main(): int { return 42; } // critical suspends\n", &[GUEST_MAIN])?;
+    for (words, diagnostic) in [
+        ("critical suspends", "E_CRITICAL_SUSPENDS_DECL"),
+        ("suspends critical", "E_CRITICAL_SUSPENDS_DECL"),
+        ("pub critical suspends", "E_CRITICAL_SUSPENDS_DECL"),
+        ("critical", "E_CRITICAL_UNLOWERED"),
+        ("pub critical", "E_CRITICAL_UNLOWERED"),
+        ("suspends", "native suspends declaration requires suspension-aware borrow checking"),
+    ] {
+        gate.refuses(words, &[], &format!("{words} fnc main(): int {{ return 42; }}\n"), 1, &[diagnostic])?;
+    }
+    Ok(())
+}
+
+/// Types with `min` and `max` can be described, but not used for values yet.
+pub fn refinements(compiler: &Path) -> Result<(), String> {
+    let gate = Gate::new(compiler)?;
+    gate.accepts("control", &[], CONTROL, &[GUEST_MAIN])?;
+    const CODE: &str = "declare type Code = int with min 0 and max 5;\n";
+    let described = gate.on_source(&["--constraint-descriptors"], CODE)?;
+    let line = stdout(&described);
+    let fields: Vec<_> = line.trim().split('\t').collect();
+    require(
+        described.status.success()
+            && described.stderr.is_empty()
+            && fields.len() == 7
+            && fields.starts_with(&["descriptor", "ores.type-constraint.v1", "Code", "i64", "true"]),
+        format!("the description of a type: {described:?}"),
+    )?;
+    for (source, diagnostic) in [
+        (&*format!("{CODE}fnc read(Code code): int {{ return code; }}\n"), "CONSTRAINT_VALIDATION_BRIDGE_REQUIRED"),
+        ("@Range(min=0,max=5)\ndeclare type Percentage = int;\n", "expected "),
+        ("declare type NonEmpty = string with min 1;\n", "CONSTRAINT_REPRESENTATION_UNSUPPORTED"),
+        ("declare type NonBlank = string where it.length > 0;\n", "expected ';'"),
+        ("define newtype Username(string);\n", "expected 'module', 'class'"),
+        ("declare type Code = int with value gte 0;\n", "CONSTRAINT_PREDICATE_UNSUPPORTED"),
+        ("declare type Proof = Valid<int, UserSchema>;\n", "expected ';'"),
+    ] {
+        gate.refuses(source, &[], source, 1, &[diagnostic])?;
+    }
+    Ok(())
+}
+
+/// The shared callback example has the old `=>` before its result type, so the
+/// parser stops there. Registering a callback is not lowered either.
+pub fn callback_context(compiler: &Path, fixture: &Path) -> Result<(), String> {
+    let gate = Gate::new(compiler)?;
+    gate.accepts("control", &[], CONTROL, &[GUEST_MAIN])?;
+    let source = fs::read_to_string(fixture).map_err(|e| format!("{}: {e}", fixture.display()))?;
+    gate.refuses("the callback example", &[], &source, 1, &["expected '->'"])
 }

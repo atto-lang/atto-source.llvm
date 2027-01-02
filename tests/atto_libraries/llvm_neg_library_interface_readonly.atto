@@ -1,0 +1,8 @@
+// expect-reject
+// expect-error-llvm: but method 'clear' needs 'mut self'
+import module collection from core.collection;
+define class Shelf implements collection.Clearable as
+  let mut int used = 0;
+  pub clear(): void { return; }
+end
+pub fnc main(): int { return 42; }

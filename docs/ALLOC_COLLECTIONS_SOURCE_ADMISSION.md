@@ -24,6 +24,9 @@ and `new_map`, `capacity`, `get`, `get_or`,
 
 ## Admission and unsupported boundaries
 
+`map` now compiles and runs natively; see `docs/KEYED_INT_MAP_CANDIDATE.md`. The
+rest of this section still applies to `bitset` and `linked_list`.
+
 The compiler-owned LLVM source registry now **registers** these three
 `.atto` modules, and the exact-byte Rust generator pins their Git blob IDs.
 The generated C++17 includes and registry probe test unit identity, canonical

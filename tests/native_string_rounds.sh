@@ -161,6 +161,54 @@ pub fnc main(): int {
     return 0;
 }
 EOF
+# Text in a value inside another value: dropped, taken out, or kept with it.
+passes nested-text "588890
+v99999
+none99997" <<'EOF' & pids+=($!)
+fnc find(int i): Result<Option<string>, string> {
+    if (i < 0) { return Err("e" + i.to_string()); }
+    if (Integer.rem(i, 3) == 1) { return Ok(None); }
+    return Ok(Some("v" + i.to_string()));
+}
+pub fnc main(): int {
+    let int total = 0;
+    let string last = "";
+    let string none = "";
+    for (let int i = 0; i < 100000; set i <- i + 1) {
+        val Option<string> found = find(i).unwrap();
+        val string junk = "j" + i.to_string();
+        set total <- total + junk.length;
+        if (found.is_none()) { set none <- "none" + i.to_string(); } else { set last <- found.unwrap(); }
+    }
+    stdio.println(total);
+    stdio.println(last);
+    stdio.println(none);
+    return 0;
+}
+EOF
+passes nested-text-kept "v19 v2999 v20 v2998 junk2999" <<'EOF' & pids+=($!)
+fnc find(int i): Result<Option<string>, string> { return Ok(Some("v" + i.to_string())); }
+pub fnc main(): int {
+    let Option<string> first = None;
+    let Option<string> last = None;
+    let Result<Option<string>, string> outer = Ok(None);
+    let Result<Option<string>, string> late = Ok(None);
+    let string junk = "";
+    for (let int i = 0; i < 3000; set i <- i + 1) {
+        val Result<Option<string>, string> r = find(i);
+        if (i == 19) { set first <- r.unwrap(); }
+        set last <- r.unwrap();
+        set junk <- "junk" + i.to_string();
+    }
+    for (let int i = 0; i < 2999; set i <- i + 1) {
+        if (i == 20) { set outer <- find(i); }
+        set late <- find(i);
+        val string more = "more" + i.to_string();
+    }
+    stdio.println(first.unwrap(), " ", last.unwrap(), " ", outer.unwrap().unwrap(), " ", late.unwrap().unwrap(), " ", junk);
+    return 0;
+}
+EOF
 # An object and an array that are older than the loop keep what it puts there.
 passes older "b999
 afterb999
