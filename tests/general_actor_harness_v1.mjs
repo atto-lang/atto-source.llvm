@@ -71,6 +71,7 @@ export class Running {
     split(this.child.stdout, this.lines);
     split(this.child.stdio[3], this.answers);
     this.child.stdio[3].on('error', () => {});
+    this.child.stdin.on('error', () => {}); // a write to a program that was killed would hide why
     this.child.stderr.setEncoding('utf8').on('data', (text) => { this.errors += text; });
     this.exit = new Promise((done) => this.child.on('close', (code, signal) => { this.closed = true; this.wake(); done(code ?? signal); }));
   }
