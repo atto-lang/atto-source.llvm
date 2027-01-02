@@ -1,6 +1,7 @@
 //! `--emit-debug-nominal-object-v1`: the ordinary program, except that each
-//! spawn, send, failure, caught failure and wait of a general actor tells the runtime which statement it is
-//! (docs/ACTOR_EVENTS_V1.md), and the atto-coverage v1 map of those statements.
+//! spawn, send, failure, caught failure and wait of a general actor or of `main`
+//! tells the runtime which statement it is (docs/ACTOR_EVENTS_V1.md), and the
+//! atto-coverage v1 map of those statements.
 //! The map names the object and not its IR, because that is what the build
 //! receipt of a linked program names.
 use super::{emit, emit_with, Counters, SiteRow};
@@ -175,7 +176,7 @@ pub(crate) fn capabilities() -> String {
   "backend": "atto-source.llvm",
   "compiler_version": "{}",
   "contract": "atto.tool-hooks.v1",
-  "scope": "atto-llvm, nominal programs; index and coverage belong to oreslang-llvmc, which has its own manifest; an object for debugging (--emit-debug-nominal-object-v1) names the statement of each spawn and send, the statement and reason of each failure of an actor, where such a failure is caught, and where an actor or main waits, in the actor events that the native runtime records on request, and atto-debugger adds the identity of the build; it takes one source without imports, and refuses what nominal coverage refuses; receives, restarts and ends name the actor but no site, and the waits of a task are not recorded; no profiler or tracer probes are emitted",
+  "scope": "atto-llvm, nominal programs; index and coverage belong to oreslang-llvmc, which has its own manifest; an object for debugging (--emit-debug-nominal-object-v1) names the statement of each spawn and send, the statement and reason of each failure of an actor or of main, where such a failure is caught, and where an actor or main waits, in the actor events that the native runtime records on request, and atto-debugger adds the identity of the build; it takes one source without imports, and refuses what nominal coverage refuses; receives, restarts and ends name the actor but no site, and the waits of a task are not recorded; no profiler or tracer probes are emitted",
   "flags": {{"debugger": "--emit-debug-nominal-object-v1 SOURCE.atto UNIT MAP.json -o OUTPUT.o"}},
   "tools": {{
     "index": {{"modes": [], "level": "L0"}},
