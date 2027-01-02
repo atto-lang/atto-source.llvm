@@ -4,12 +4,15 @@
  * AttoDeployControlV1; hosts use atto_deploy_control_use_store_v1.
  *
  *   <cohort>.record   which image the cohort was promoted to (written atomically)
+ *   <cohort>+<sha256>.record   an image that the cohort tries, or tried and still needs. Only for
+ *                     members whose state outlives the process
  *   <sha256>.image    a copy of each image that is staged, current or recorded
  *   +image, +record   being written; ignored and overwritten after a crash
  *                     (cohort names cannot contain "+")
  *
  * One process at a time holds the directory. Functions return 1 on success.
  */
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -32,6 +35,11 @@ int atto_deploy_store_open_v1(const char* directory);
 int atto_deploy_store_read_v1(int dir, const char* cohort, AttoDeployRecordV1* out);
 int atto_deploy_store_write_v1(int dir, const char* cohort, const AttoDeployRecordV1* record);
 int atto_deploy_store_remove_v1(int dir, const char* cohort);
+/* The name to read, write and remove the record of an image that a cohort tries. */
+#define ATTO_DEPLOY_STORE_NAME 160
+void atto_deploy_store_tried_v1(char out[ATTO_DEPLOY_STORE_NAME], const char* cohort, const uint8_t sha[32]);
+/* The images that this cohort has such records of, at most `most`. Returns how many. */
+size_t atto_deploy_store_list_tried_v1(int dir, const char* cohort, uint8_t (*out)[32], size_t most);
 /* Copy `path` to `+image`, then keep it under its digest or discard it. The
  * caller verifies the digest in between. Copy returns 0 if `path` is not a
  * usable file and -1 if the store cannot be written. */
