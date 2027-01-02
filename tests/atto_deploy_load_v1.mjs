@@ -2,10 +2,10 @@
 // How long HTTP requests take while atto-deploy changes the actors that answer them.
 //
 //   node tests/atto_deploy_load_v1.mjs --deploy PATH --compiler PATH [--emit MODE]
-//        [--rate 2000] [--cycles 40] [--actors 16]
+//        [--rate 2000] [--cycles 40] [--actors 16] [--carriers 4]
 //
-// A server answers requests at a fixed rate. Every cycle deploys the other of two versions
-// with the same state: stage, half of the actors, all of them, promote. Each step has 250 ms.
+// A server answers requests at a fixed rate. Every cycle deploys another new version with the
+// same state: stage, half of the actors, all of them, promote. Each step has 250 ms or more.
 // `inspect` changes nothing, so its row shows what it costs to start a command beside the
 // server. The script fails if a request fails, an actor loses a count or an old version answers
 // after the switch.
@@ -74,14 +74,18 @@ function load({ port, rate, connections }) {
 
 async function measure() {
   const { change, image, option, root, server, work } = await import('./general_actor_harness_v1.mjs');
-  const [rate, cycles, actors] = [['rate', 2000], ['cycles', 40], ['actors', 16]].map(([name, value]) => Number(option(name, value)));
+  const [rate, cycles, actors, carriers] = [['rate', 2000], ['cycles', 40], ['actors', 16], ['carriers', 4]].map(([name, value]) => Number(option(name, value)));
   const client = resolve(option('deploy'));
   const v1 = change(readFileSync(join(root, 'tests/fixtures/http_actor_upgrade_v1.atto'), 'utf8'), ['.pooled(1)', `.pooled(${actors})`]);
-  const [binary, ...images] = await Promise.all([server('server', v1), image('v1', v1), image('v2', change(v1, ['"v1 ', '"v2 ']))]);
+  assert(cycles < 63, 'a server takes at most 62 images'); // and keeps them all
+  const binary = await server('server', v1), images = [], names = Array.from({ length: cycles }, (_, at) => `v${at + 2}`);
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let name; (name = names.shift());) images[name.slice(1) - 2] = await image(name, change(v1, ['"v1 ', `"${name} `]));
+  }));
 
   const directory = mkdtempSync('/tmp/atto-load.'), socket = join(directory, 'ctl');
   chmodSync(directory, 0o700);
-  const child = spawn(binary, [`--actor-control-socket=${socket}`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = spawn(binary, ['0', '256', String(carriers), `--actor-control-socket=${socket}`], { stdio: ['ignore', 'pipe', 'inherit'] });
   const ended = new Promise((done) => child.on('close', (code, signal) => done(code ?? signal)));
   const port = await new Promise((done, failed) => {
     child.stdout.setEncoding('utf8').once('data', (text) => done(Number(text.trim())));
@@ -96,30 +100,31 @@ async function measure() {
       (error, stdout, stderr) => error ? failed(new Error(`${verb} ${args.join(' ')}\n${stdout}${stderr}`)) : done(stdout)));
     const name = verb === 'traffic' ? `traffic ${args.at(-1)}%` : verb;
     steps.push({ name, began, took: now() - began });
-    await sleep(STEP - (now() - began));
+    await sleep(Math.max(50, STEP - (now() - began)));
     return output;
   };
 
   const generator = new Worker(new URL(import.meta.url), { workerData: { port, rate, connections: 32 } });
   const answers = new Promise((done, failed) => generator.on('message', done).on('error', failed));
   await sleep(2000); // warm up
-  const cohort = ['--cohort', 'Counter'], one = [], two = [], switches = [];
+  const cohort = ['--cohort', 'Counter'], switches = [];
+  let one, two;
   const first = now();
   assert.match(await deploy('inspect'), new RegExp(`\nmembers\t${actors}\n`));
   for (let cycle = 0; cycle < cycles; ++cycle) {
-    const next = images[(cycle + 1) % 2];
+    const next = images[cycle];
     await sleep(STEP);
-    one.push(memory());
+    one ??= memory();
     assert.match(await deploy('inspect'), /\ncandidate\tnone\n/);
     const began = now();
     await deploy('stage', ...cohort, '--image', next.path, '--sha256', next.sha256);
-    two.push(memory());
+    two ??= memory();
     await deploy('traffic', ...cohort, '--percent', '50');
     await deploy('traffic', ...cohort, '--percent', '100');
-    switches.push({ version: cycle % 2 ? 'v1' : 'v2', began, done: now() });
+    switches.push({ version: `v${cycle + 2} `, began, done: now() });
     await deploy('promote', ...cohort);
   }
-  const last = now();
+  const last = now(), memoryAtEnd = memory();
   generator.postMessage('stop');
   const results = await answers;
   child.kill('SIGTERM');
@@ -128,7 +133,7 @@ async function measure() {
   rmSync(work, { recursive: true });
 
   // No request failed, and each actor counted every one of its own exactly once.
-  const bad = results.filter(([, , status, body]) => status !== '200' || !/^v[12] kept \d+$/.test(body));
+  const bad = results.filter(([, , status, body]) => status !== '200' || !/^v\d+ kept \d+$/.test(body));
   assert.deepEqual(bad.slice(0, 5), [], `${bad.length} requests failed`);
   const counts = new Map();
   for (const [, , , body] of results) { const n = Number(body.split(' ')[2]); counts.set(n, (counts.get(n) ?? 0) + 1); }
@@ -147,21 +152,21 @@ async function measure() {
   const rows = new Map();
   let next = 0;
   for (const { name, began, took } of steps.slice(1)) {
-    assert(took < WINDOW, `${name} took ${took} ms, longer than what is measured`);
+    const until = began + Math.max(WINDOW, took + 20);
     while (results[next]?.[0] < began) ++next;
     const waits = [];
-    for (let i = next; results[i]?.[0] < began + WINDOW; ++i) waits.push(results[i][1] - results[i][0]);
+    for (let i = next; results[i]?.[0] < until; ++i) waits.push(results[i][1] - results[i][0]);
     const row = rows.get(name) ?? { waits: [], slowest: [], took: [] };
     rows.set(name, { waits: row.waits.concat(waits), slowest: [...row.slowest, Math.max(...waits)], took: [...row.took, took] });
   }
   const measured = results.filter(([sent]) => sent >= first && sent < last).length;
-  console.log(`${platform()} ${cpus()[0].model}, ${cpus().length} processors; ${actors} actors, ${cycles} deployments, ${Math.round(measured / (last - first) * 1000)} requests per second, ${results.length} in all, none failed`);
+  console.log(`${platform()} ${cpus()[0].model}, ${cpus().length} processors; ${actors} actors, ${carriers} carriers, ${cycles} deployments, ${Math.round(measured / (last - first) * 1000)} requests per second, ${results.length} in all, none failed`);
   console.log('milliseconds   requests   median      99%    99.9%  slowest  slowest of a middling step  command');
   for (const [name, { waits, slowest, took }] of rows) {
     sorted(waits);
     console.log(name.padEnd(13), String(waits.length).padStart(9), ms(at(waits, 0.5)), ms(at(waits, 0.99)), ms(at(waits, 0.999)), ms(waits.at(-1)), ms(median(slowest)).padStart(27), ms(median(took)));
   }
-  console.log(`memory: ${median(one).toFixed(1)} MiB with one version, ${median(two).toFixed(1)} MiB with two; ${one[0].toFixed(1)} MiB at first, ${one.at(-1).toFixed(1)} MiB at last`);
+  console.log(`memory: ${one.toFixed(1)} MiB before the first deployment, ${two.toFixed(1)} MiB with the first new version beside the old one, ${memoryAtEnd.toFixed(1)} MiB after ${cycles} versions, which all stay loaded`);
 }
 
 if (isMainThread) await measure();
