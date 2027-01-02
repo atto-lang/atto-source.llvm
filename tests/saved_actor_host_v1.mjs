@@ -120,6 +120,7 @@ try {
     mkdirSync(directory);
     const { stdout } = await run(binary, [directory, carriers, ...list], { timeout: 300000 });
     assert.match(stdout, /^PASS saved actor host: \d+ checks$/m);
+    assert.match(stdout, /^the task cleaned up$/m);
     process.stdout.write(`carriers=${carriers} ${stdout}`);
   }));
   // Kill a program that tells and runs messages, and start it again on its file.
