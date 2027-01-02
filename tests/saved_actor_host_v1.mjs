@@ -49,6 +49,35 @@ const versions = {
   ShelfV1: shelf,
   ShelfMore: change(shelf, ['new InvertedArray<Row>();\n', 'new InvertedArray<Row>();\n    let int extra = 1;\n']),
   NotesV1: notes,
+  // Its arrays have other names, and others are there from the start or gone.
+  NotesMoved: change(notes, ['s.words', 's.texts'], ['s.items', 's.list'], [/  state \{[^}]*\}\n/.exec(notes)[0], `  state {
+    let InvertedArray<Item> list = new InvertedArray<Item>();
+    let Array<int> ids = new Array<int>();
+    let Array<double> sums = new Array<double>();
+    let double total = -0.0;
+    let Array<String> texts = new Array<String>();
+    let Mark mark = Mark.None;
+  }
+  upgrade from (double total, Mark mark, Array<String> words, Array<double> sums, InvertedArray<Item> items, int extra) as |old, s| -> {
+    s.texts = take! old.words;
+    s.list = take! old.items;
+    drop! old.extra;
+  }
+  upgrade from (double total, Mark mark, Array<String> words, Array<double> sums, InvertedArray<Item> items) as |old, s| -> {
+    s.texts = take! old.words;
+    s.list = take! old.items;
+  }
+  downgrade to (double total, Mark mark, Array<String> words, Array<double> sums, InvertedArray<Item> items, int extra) as |cur, s| -> {
+    s.words = take! cur.texts;
+    s.items = take! cur.list;
+    s.extra = 2;
+    drop! cur.ids;
+  }
+`]),
+  // These compile, and no table takes them yet.
+  Boxed: change(ledger, ['define actor Ledger', 'define class Box as\n  pub let String name;\n  pub constructor(String name) { self.name = name; }\nend\ndefine durable actor Ledger'],
+    ['let bool odd = false;', 'let bool odd = false;\n    let Box box = new Box("a");']),
+  Maybe: change(ledger, ['define actor Ledger', 'define durable actor Ledger'], ['let bool odd = false;', 'let bool odd = false;\n    let Option<int> maybe = None;']),
   NotesMore: change(notes, ['new InvertedArray<Item>();\n', 'new InvertedArray<Item>();\n    let int extra = 1;\n']),
 };
 // Three processes send and run messages on one file. They are killed, or stand still until

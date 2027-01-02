@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { change, image, option, program, root, Running, sanitize, work } from './general_actor_harness_v1.mjs';
+import { change, image, option, program, root, Running, sanitize, shelfMoved, work } from './general_actor_harness_v1.mjs';
 
 const programs = join(root, 'tests/fixtures/general-actor-upgrade-v1');
 const v1 = readFileSync(join(programs, 'v1.atto'), 'utf8');
@@ -53,10 +53,9 @@ const refused = {
   'state-nested-variant': change(v1, ['{ Cents { scale: int }, Whole }', '{ Cents { scale: int }, Whole, Tenths }']),
   'no-counter': change(v1, ['define actor Counter', 'define actor Meter'], ['spawn Counter', 'spawn Meter']),
 };
-// The same for arrays: an element, a column or the order of them is different.
+// The same for arrays: an element, a column or the order of the columns is different.
 const shelves = {
   'shelf-element': change(shelf, ['Array<bool>', 'Array<int>'], ['s.flags.add(n == 1)', 's.flags.add(n)']),
-  'shelf-array-order': change(shelf, ['    let Array<int> log = new Array<int>();\n    let Array<bool> flags = new Array<bool>();\n', '    let Array<bool> flags = new Array<bool>();\n    let Array<int> log = new Array<int>();\n']),
   // An array of text is another type, also when it is the last field.
   'shelf-text-element': change(shelf, ['let Array<String> names = new Array<String>()', 'let Array<int> names = new Array<int>()'],
     ['s.names.add("name " + to_string(s.flags.size))', 's.names.add(s.flags.size)'], ['s.names.set(0, "lost")', 's.names.set(0, 9)'],
@@ -65,8 +64,12 @@ const shelves = {
   'shelf-column-order': change(shelf, ['  pub let int n;\n  pub let int hits;\n', '  pub let int hits;\n  pub let int n;\n']),
   'shelf-enum-order': change(shelf, ['{ Red, Blue }', '{ Blue, Red }']),
   'shelf-class-name': change(shelf, ['Item', 'Thing']),
-  // Without an array this needs no block.
-  'shelf-more-fields': change(shelf, ['  state {\n', '  state {\n    let int extra = 0;\n']),
+};
+// Arrays in other places of the state, and beside new fields. This needs no block.
+const shelfFields = {
+  shelfOrder: change(shelf, ['    let Array<int> log = new Array<int>();\n    let Array<bool> flags = new Array<bool>();\n', '    let Array<bool> flags = new Array<bool>();\n    let Array<int> log = new Array<int>();\n']),
+  shelfMore: change(shelf, ['v1', 'v4'], ['  state {\n', '  state {\n    let Array<String> notes = new Array<String>();\n    let int extra = 7;\n'],
+    ['s.log.add(n);', 's.log.add(n);\n          s.notes.add("note");'], ['s.log.size * 10', '(s.extra * 10 + s.notes.size) * 100 + s.log.size * 10']),
 };
 // Every label message doubles the title: 21 of them make it 14 MiB.
 const storeGrows = change(storeV1, ['set s.title <- text;', 'set s.title <- s.title + text + s.title;'],
@@ -233,7 +236,7 @@ const launch = {
 const threadRuns = new Set(['a thread that nobody waits for keeps its code', 'the tasks of a receive keep its code']);
 const meshRuns = new Set(['an enum in the state holds an ActorRef']);
 const pairRuns = new Set(['two actors wait for each other and give way', 'two actors wait for each other and one keeps its code']);
-const shelfRuns = new Set(['arrays stay with the actor', 'a suspended receive replaces an array']);
+const shelfRuns = new Set(['arrays stay with the actor', 'arrays move to other fields', 'a failed block keeps the arrays', 'a suspended receive replaces an array']);
 // Workers run on several carriers, so the last one may answer before the others.
 async function hire(app, count) {
   for (let i = 0; i < count; ++i) app.send('new');
@@ -542,6 +545,48 @@ const scenarios = {
     await app.adopted('Shelf', 3);
     await app.done(`unload ${id}`, 'ok');
     app.send('add'); await app.line('v1 10179 55');
+    await app.finish();
+  },
+  // The third add finds two items, as it would without an upgrade.
+  async 'arrays move to other fields'(app, images) {
+    app.send('add'); await app.line('v1 1 11');
+    app.send('add'); await app.line('v1 10004 22');
+    const moved = await app.load(images.shelfMoved), order = await app.load(images.shelfOrder), more = await app.load(images.shelfMore);
+    const { id: actor } = await app.actor('Shelf');
+    const publish = async (image, from) => {
+      await app.done(`publish ${actor} ${image} ${from}`, `ok generation=${from + 1}`);
+      await app.adopted('Shelf', from + 1);
+    };
+    await publish(moved, 1);
+    app.send('add'); await app.line('v3 10010 33');
+    app.send('fail'); await app.line('on_start v3');
+    app.send('add'); await app.line('v3 10020 44');
+    await app.done(`rollback ${actor} 2`, 'ok generation=3');
+    await app.adopted('Shelf', 3);
+    app.send('add'); await app.line('v1 10035 55');
+    await publish(order, 3);
+    app.send('add'); await app.line('v1 10056 66');
+    await publish(1, 4);
+    app.send('fail'); await app.line('on_start v1');
+    app.send('add'); await app.line('v1 10084 77');
+    await publish(more, 5);
+    app.send('add'); await app.line('v4 10120 7188');
+    await app.done(`publish ${actor} ${order} 6`, 'error 2 INCOMPATIBLE'); // extra and notes would be lost
+    await app.done(`unload ${moved}`, 'ok');
+    app.send('add'); await app.line('v4 10165 7299');
+    await app.finish();
+  },
+  // The block has moved all arrays when it fails.
+  async 'a failed block keeps the arrays'(app, images) {
+    app.send('add'); await app.line('v1 1 11');
+    app.send('add'); await app.line('v1 10004 22');
+    const id = await app.load(images.shelfFails), { id: actor } = await app.actor('Shelf');
+    await app.done(`publish ${actor} ${id} 1`, 'ok generation=2');
+    app.send('add'); await app.line('v1 10010 33');
+    assert.equal((await app.actor('Shelf')).failed, 2);
+    await app.done(`unload ${id}`, 'ok');
+    app.send('fail'); await app.line('on_start v1');
+    app.send('add'); await app.line('v1 10020 44');
     await app.finish();
   },
   // The old code filled this store; the new code goes on with it.
@@ -1207,7 +1252,7 @@ try {
   const [fleetBinary, storeBinary, shelfBinary, deskBinary, threadBinary, meshBinary, pairBinary] = await Promise.all([program('fleet', fleet), program('store', storeV1), program('shelf', shelf), program('desk', desk), program('threads', threads), program('mesh', mesh), program('pair', pair)]);
   const images = {};
   await Promise.all(Object.entries({
-    v2, ...refused, ...mailVersions, ...deskStates, ...adapted, ...shelves, ...meshVersions, store1: storeV1, store2: storeV2, store2Own: ownPool(storeV2), storeGrows, storeTwice,
+    v2, ...refused, ...mailVersions, ...deskStates, ...adapted, ...shelves, ...shelfFields, shelfMoved: shelfMoved(shelf), shelfFails: change(shelfMoved(shelf), ['    s.titles = take! old.names;\n', '    s.titles = take! old.names;\n    s.extra = Integer.div_trunc(1, 1 - 1);\n']), ...meshVersions, store1: storeV1, store2: storeV2, store2Own: ownPool(storeV2), storeGrows, storeTwice,
     fleetBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = old.jobs; }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.ended; }'),
     fleetOneWay: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = old.jobs; }'),
     fleetFails: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = Integer.div_trunc(1, old.jobs - 1); }'),

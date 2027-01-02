@@ -160,7 +160,12 @@
 +                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
 +            )));
          }
-@@ -665,8 +707,2 @@
+@@ -648,3 +690,3 @@
+             .collect();
+-        let replaced = migration::start_may_assign(&hooks, &actor.members);
++        let (replaced, named) = migration::start_may_assign(&hooks, &actor.members);
+         let (mut fields, mut defaults) = (vec![], vec![]);
+@@ -665,9 +707,4 @@
              let mut kinds = self.state_array_kinds(ty)?;
 -            if actor.durable && kinds.contains(&STATE_TEXT_ARRAY) {
 -                return Err(error(format!(
@@ -168,22 +173,36 @@
 -                    field.name
 -                )));
 -            }
-             if kinds.is_empty() {
-@@ -1007,2 +1043,3 @@
+-            if kinds.is_empty() {
++            let array = !kinds.is_empty();
++            if !array {
+                 kinds = self.state_kinds(ty)?;
+@@ -679,3 +716,9 @@
+                 .filter(|_| !replaced.contains(&field.name));
+-            literals.push(kept.and_then(migration::literal));
++            literals.push(if array {
++                // No elements, unless a start hook may add some.
++                kept.filter(|value| migration::no_elements(value) && !named.contains(&field.name))
++                    .map(|_| MailDefault::Empty)
++            } else {
++                kept.and_then(migration::literal)
++            });
+             if self.target_message(ty).is_some() && (field.mutable || field.init.is_some()) {
+@@ -1007,2 +1050,3 @@
                  spawns_tasks: false,
 +                gives_task: false,
                  actor: Some(actor),
-@@ -1304,3 +1341,3 @@
+@@ -1304,3 +1348,3 @@
      }
 -    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> TypedValue {
 +    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> Result<TypedValue, String> {
          let actor = self.signature.actor.expect("mail actor state");
-@@ -1309,3 +1346,3 @@
+@@ -1309,3 +1353,3 @@
      }
 -    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> TypedValue {
 +    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> Result<TypedValue, String> {
          if let Ty::Data(id) = ty {
-@@ -1316,9 +1353,50 @@
+@@ -1316,9 +1360,50 @@
                  .collect();
 -            return TypedValue::plain(ty, Value::Product(Declarations::enum_schema(id), cells));
 -        }
@@ -241,7 +260,7 @@
 +    /// local.
 +    pub(super) fn mail_state_owner(
          &mut self,
-@@ -1329,10 +1407,3 @@
+@@ -1329,10 +1414,3 @@
          let write = self.state_guard.as_ref().is_some_and(|(_, write)| *write);
 -        let local = match self.state_arrays.get(&index) {
 -            Some((local, _)) => *local,
@@ -253,7 +272,7 @@
 -        };
 +        let local = self.state_local(index, ty, mutable && write)?;
          let root = MAX_LOCALS + index;
-@@ -1348,14 +1419,25 @@
+@@ -1348,14 +1426,25 @@
      }
 -    /// Names the actor's own arrays. A loan that may write also makes the
 -    /// runtime keep what a failed turn returns to.
@@ -290,12 +309,12 @@
 +            } else {
 +                let first = mail.state_array(cell);
                  let count = self.declarations.state_arrays(ty).expect("state array");
-@@ -1365,3 +1447,3 @@
+@@ -1365,3 +1454,3 @@
                  });
 -                let value = match ty {
 +                match ty {
                      Ty::Class(store) => {
-@@ -1370,6 +1452,33 @@
+@@ -1370,6 +1459,33 @@
                      _ => arrays.next().expect("one array"),
 -                };
 -                Instruction::Let(local, value)
@@ -333,7 +352,7 @@
 +        let code = Instruction::Protect(body, ended, left, after, false);
 +        Ok((vec![code], output))
      }
-@@ -1421,4 +1530,108 @@
+@@ -1421,4 +1537,108 @@
          }
 +        if matches!(ty, Ty::Class(_)) && self.state_guard.is_some() {
 +            let local = self.state_local(index, ty, true)?;
@@ -442,7 +461,7 @@
 +            none.collect(),
 +        ))
      }
-@@ -1432,2 +1645,14 @@
+@@ -1432,2 +1652,14 @@
          let set = |at: usize, value| Value::Cli(CliOp::MailStateSet(first + at), vec![value]);
 +        if let Ty::Class(class) = ty {
 +            let local = self.hidden_local(ty)?;
@@ -457,7 +476,7 @@
 +            return Ok(Value::Block(code, Box::new(Value::Int(0))));
 +        }
          if !matches!(ty, Ty::Data(_)) {
-@@ -1724,3 +1949,3 @@
+@@ -1724,3 +1956,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

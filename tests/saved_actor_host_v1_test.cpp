@@ -936,6 +936,12 @@ void text_and_doubles() {
     need(h.tell("x", "4", "d") == ATTO_SAVED_OK && h.tell("full", "3", "b") == ATTO_SAVED_OK && h.run().empty(), "the next version");
     same(all(outputs(h, "x")), all({"0.4 0.2,牛乳,,nan,,c,,d, 0.1 NaN 0.2 0.30000000000000004 0.4 牛乳!????1.0- d!4.0-"}), "carried");
     same(all(outputs(h, "full")), all({"0.2 0.1,a,,b, 0.1 0.2 a!??1.0- b!2.0-"}), "without the message that was too large");
+    // A block gives the arrays other names, and another one gives them back.
+    h.sent.clear();
+    need(h.move_all(h.load("NotesMoved"), 1) == ATTO_SAVED_OK && h.tell("x", "5", "e") == ATTO_SAVED_OK && h.run().empty(), "a version with a block");
+    need(h.move_all(1, 2) == ATTO_SAVED_OK && h.tell("x", "6", "f") == ATTO_SAVED_OK && h.run().empty(), "and back");
+    same(all(outputs(h, "x")), all({"0.5 0.25,牛乳,,nan,,c,,d,,e, 0.1 NaN 0.2 0.30000000000000004 0.4 0.5 牛乳!?????1.0+ e!5.0-",
+                                    "0.6 0.3,牛乳,,nan,,c,,d,,e,,f, 0.1 NaN 0.2 0.30000000000000004 0.4 0.5 0.6 牛乳!??????1.0- f!6.0-"}), "moved by a block");
 }
 void what_is_refused() {
     Host h(new_file(), 64);
@@ -951,6 +957,10 @@ void what_is_refused() {
     need(atto_saved_move(h.table, 0, 9, &epoch) == ATTO_SAVED_ERROR && reason("no version 9"), "an unknown version");
     Host other(h.file, 4, "", "Nobody", false);
     need(other.open("") == ATTO_SAVED_ERROR && reason("no actor Nobody"), "an unknown actor");
+    for (const auto *version : {"Boxed", "Maybe"}) {
+        Host holds(new_file(), 4, version, "Ledger", false);
+        need(holds.open(version) == ATTO_SAVED_ERROR && reason("cannot be saved"), version);
+    }
     // The digits of this address are those of tests in Java and .NET.
     AttoSavedTableV1 *counters = nullptr;
     const AttoSavedTableOptionsV1 options{h.file.c_str(), "tenant", "shards", "Counter", h.load("Counter"), 64, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0};
