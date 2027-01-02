@@ -336,8 +336,32 @@ class MailArrays {
             found[i] = oreslang_int_array_get(live_.region(), live_.tokens()[at], i);
         return found;
     }
-    // Fills an array that is empty and that no turn has seen.
-    bool load(size_t at, const std::vector<int64_t> &elements) {
+    std::vector<std::string> texts(size_t at) const {
+        const auto &view = *atto_int_array_view(live_.region(), live_.tokens()[at]);
+        std::vector<std::string> found;
+        found.reserve(view.length);
+        for (size_t i = 0; i < view.length; ++i)
+            found.emplace_back(texts_.view(view.values[i]));
+        return found;
+    }
+    // Fills an array that is empty and that no turn has seen. An array of text takes `texts`.
+    bool load(size_t at, const std::vector<int64_t> &elements, const std::vector<std::string> &texts) {
+        if (text_[at]) {
+            // Elements without text first, as for the next incarnation. Then each text.
+            Copy empty;
+            if (!empty.open(1, nullptr) || oreslang_int_array_try_reserve(empty.region(), empty.tokens()[0], texts.size()) != ORES_NATIVE_ARRAY_OK)
+                return false;
+            for (size_t i = 0; i < texts.size(); ++i)
+                if (oreslang_int_array_try_add(empty.region(), empty.tokens()[0], 0) != ORES_NATIVE_ARRAY_OK)
+                    return false;
+            if (oreslang_int_array_try_copy_from(empty.region(), empty.tokens()[0], live_.region(), live_.tokens()[at]) != ORES_NATIVE_ARRAY_OK)
+                return false;
+            const auto &view = *atto_int_array_view(live_.region(), live_.tokens()[at]);
+            for (size_t i = 0; i < texts.size(); ++i)
+                if (!texts_.take(texts[i], view.values[i]))
+                    return false;
+            return true;
+        }
         if (oreslang_int_array_try_reserve(live_.region(), live_.tokens()[at], elements.size()) != ORES_NATIVE_ARRAY_OK)
             return false;
         return std::all_of(elements.begin(), elements.end(), [&](int64_t element) {

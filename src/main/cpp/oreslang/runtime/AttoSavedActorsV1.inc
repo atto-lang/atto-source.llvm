@@ -46,7 +46,8 @@ std::vector<uint64_t> saved_kinds(const std::vector<saved::Field> &fields) {
     for (const auto &field : fields) {
         for (const bool text : field.type->text_cells)
             kinds.push_back(text ? ORES_SOURCE_MAIL_STATE_TEXT : ORES_SOURCE_MAIL_STATE_INT);
-        kinds.insert(kinds.end(), field.type->columns.size(), ORES_SOURCE_MAIL_STATE_ARRAY);
+        for (const auto &column : field.type->columns)
+            kinds.push_back(column.type->kind == saved::Type::Kind::text ? ORES_SOURCE_MAIL_STATE_TEXT_ARRAY : ORES_SOURCE_MAIL_STATE_ARRAY);
     }
     return kinds;
 }
@@ -121,7 +122,7 @@ void saved_fill(SavedTurn &turn, const std::vector<saved::Field> &fields, const 
             ++at;
         }
         for (const auto &column : values[i].columns) {
-            fits = fits && turn.arrays->load(array++, column);
+            fits = fits && turn.arrays->load(array++, column.numbers, column.texts);
             ++at;
         }
     }
@@ -142,7 +143,10 @@ std::vector<saved::Value> saved_values(const MailActor &mail, const std::vector<
             ++at;
         }
         for (size_t column = 0; column < fields[i].type->columns.size(); ++column, ++at)
-            values[i].columns.push_back(mail.arrays->elements(array++));
+            if (fields[i].type->columns[column].type->kind == saved::Type::Kind::text)
+                values[i].columns.emplace_back(mail.arrays->texts(array++));
+            else
+                values[i].columns.emplace_back(mail.arrays->elements(array++));
     }
     return values;
 }
