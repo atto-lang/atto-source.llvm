@@ -126,6 +126,14 @@ AttoSavedStatusV1 atto_saved_finish(AttoSavedTableV1 *table, uint32_t shard, int
 AttoSavedStatusV1 atto_saved_dispatch(AttoSavedTableV1 *table, uint32_t shard, const char **key);
 /* STOPPED, with the reason, or OK. */
 AttoSavedStatusV1 atto_saved_key(AttoSavedTableV1 *table, const char *key);
+/* Names the stopped keys one by one, in order: STOPPED with the next key after `after` and its
+ * reason in atto_saved_error, or OK with null if there are no more. Null begins. `key` is
+ * valid until this thread's next call. */
+AttoSavedStatusV1 atto_saved_next_stopped(AttoSavedTableV1 *table, const char *after, const char **key);
+/* How the table is doing, as text that Prometheus and others read: keys that stopped, messages
+ * and outputs that wait, and the time of the saves. See "Watching it" in docs/SAVED_ACTORS_V1.md.
+ * It counts in the file, so ask every few seconds. `text` is valid until this thread's next call. */
+AttoSavedStatusV1 atto_saved_metrics(AttoSavedTableV1 *table, const char **text);
 /* Continue a key from its saved state, also after a restart of the process.
  * `discard` drops the oldest message of a key that is stopped. */
 AttoSavedStatusV1 atto_saved_resume(AttoSavedTableV1 *table, const char *key, int discard);

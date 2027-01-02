@@ -114,6 +114,8 @@ try {
   await Promise.all(compiled);
   process.env.ATTO_SAVED_ACTOR_HOST = host;
   const binary = await program('ledger', ledger);
+  await assert.rejects(program('spawned', change(versions.Durable, ['pub fnc main(): int { return 0; }', 'pub susp fnc main(): int { val one = await spawn Ledger(); return 0; }'])),
+    /E_PERSISTENCE_IO: spawn has no storage for the durable actor Ledger/);
   const list = Object.entries(made).map(([name, { path, sha256 }]) => `${name}=${path}:${sha256}`);
   await Promise.all(option('carriers', '1,4').split(',').map(async (carriers) => {
     const directory = join(work, `carriers-${carriers}`);

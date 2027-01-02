@@ -465,6 +465,34 @@ struct Endpoint {
         return false;
     }
 };
+uint64_t measured(Host &h, const std::string &name) {
+    const char *text = nullptr;
+    need(atto_saved_metrics(h.table, &text) == ATTO_SAVED_OK, "metrics");
+    const auto found = ("\n" + std::string(text)).find("\natto_durable_" + name + "{actor=\"Ledger\"");
+    need(found != std::string::npos, name);
+    return std::stoull(std::string(text).substr(std::string(text).find("} ", found) + 2));
+}
+void the_report_shows_what_waits() {
+    const auto file = new_file();
+    Host h(file, 4, "Durable");
+    const char *key = "";
+    need(atto_saved_next_stopped(h.table, nullptr, &key) == ATTO_SAVED_OK && !key, "none has stopped");
+    need(h.tell("a", "1", "one") == ATTO_SAVED_OK && h.tell("b", "1", "panic") == ATTO_SAVED_OK && h.tell("b", "2", "two") == ATTO_SAVED_OK && h.run() == std::set<std::string>{"b"}, "b stops");
+    h.sink = [](const auto &, const auto &) { return 1; };
+    need(h.tell("c", "1", "one") == ATTO_SAVED_OK && h.run() == std::set<std::string>{"c"}, "c stops");
+    need(measured(h, "shards") == 4 && measured(h, "keys_active") == 1 && measured(h, "keys_stopped") == 2, "keys");
+    need(measured(h, "messages_waiting") == 2 && measured(h, "outputs_waiting") == 3 && measured(h, "removal_failing") == 0, "what waits");
+    need(measured(h, "messages_run_total") + measured(h, "key_stops_total") == 0, "the program itself is version 1, which no shard runs");
+    // 4 accepted, 2 run, and the 3 outputs of a delivered
+    need(measured(h, "save_seconds_count") == 9 && measured(h, "saves_failed_total") == 0, "saves");
+    need(atto_saved_next_stopped(h.table, nullptr, &key) == ATTO_SAVED_STOPPED && std::string(key) == "b" && reason("the receive failed"), "the first");
+    const std::string b = key;
+    need(atto_saved_next_stopped(h.table, b.c_str(), &key) == ATTO_SAVED_STOPPED && std::string(key) == "c" && reason("not delivered: 1/0"), "the next");
+    need(atto_saved_next_stopped(h.table, "c", &key) == ATTO_SAVED_OK && !key, "no more");
+    h.sink = [](const auto &, const auto &) { return 0; };
+    need(atto_saved_resume(h.table, "b", 1) == ATTO_SAVED_OK && atto_saved_resume(h.table, "c", 0) == ATTO_SAVED_OK && h.run().empty(), "both go on");
+    need(measured(h, "keys_stopped") + measured(h, "messages_waiting") + measured(h, "outputs_waiting") == 0, "nothing waits");
+}
 void old_receipts_are_removed() {
     const auto file = new_file();
     const auto count = [&](const char *table) {
@@ -919,6 +947,7 @@ int main(int argc, char **argv) {
     a_state_type_that_is_not_loaded();
     outputs_of_another_program_arrive();
     outputs_go_to_the_sink();
+    the_report_shows_what_waits();
     old_receipts_are_removed();
     processes_share_the_shards();
     deploys_change_the_version();

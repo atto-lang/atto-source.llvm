@@ -183,6 +183,26 @@ atto_deploy_control_started_v1(control);
 - `--key-argument` and `--drain-policy` are refused, as both are for actors that
   live in memory.
 
+## Watching it
+
+`atto_saved_metrics` gives numbers about a table as text that Prometheus and others read: keys in
+memory and keys that stopped, messages and outputs that wait, what each version ran, stopped and
+converted, and the time of the saves. The host serves it from its own HTTP server, as
+`application/openmetrics-text; version=1.0.0; charset=utf-8`. It counts in the file, so ask every
+few seconds and not for every message. `atto_saved_next_stopped` names the stopped keys with
+their reasons. Those are not in the text, as they can be private.
+
+| Watch | It means |
+|---|---|
+| `atto_durable_keys_stopped` above 0 | Keys wait for `atto_saved_resume` |
+| `atto_durable_messages_waiting` keeps growing | Messages arrive faster than they run, or their keys stopped, or no process has the shard |
+| `atto_durable_outputs_waiting` above 0 for long | The sink fails |
+| `atto_durable_save_seconds` gets slower | The drive is the limit |
+| `atto_durable_removal_failing` is 1 | The file keeps growing |
+
+The names are the same on Java and .NET. The label `node` is the number of the version here. What
+waits is counted for all processes that share the file, so do not add up these two numbers.
+
 ## Limits
 
 - Keys have ASCII characters only. Java and .NET accept other characters in

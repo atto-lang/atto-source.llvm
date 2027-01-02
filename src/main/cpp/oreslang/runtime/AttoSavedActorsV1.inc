@@ -5,6 +5,7 @@
 // host fills it with a key's state and one message, waits until everything that
 // the message started has ended, and takes the new state. In between, only the
 // actor's own scheduler lane touches it.
+#include "AttoSavedActorReportV1.hpp"
 #include "AttoSavedActorStoreV1.hpp"
 #include "AttoSavedActorsV1.h"
 
@@ -262,6 +263,7 @@ struct AttoSavedHostV1 {
 struct AttoSavedTableV1 {
     struct Evidence {
         uint64_t saved = 0, failed = 0; // messages, and the times that a key stopped or could not start
+        uint64_t stopped = 0, converted = 0; // for the report: each time that a key stopped, and keys
     };
 
   private:
@@ -358,6 +360,8 @@ struct AttoSavedTableV1 {
         std::optional<int64_t> after;
         int64_t last = 0;
     } forgetting_;
+    bool removal_fails_ = false;
+    saved::Saves saves_; // of messages, turns and deliveries
     struct Sharing { // with other processes. Times are from a clock that is never set
         std::string process;
         uint64_t lease_ns = 0;
@@ -394,15 +398,20 @@ struct AttoSavedTableV1 {
     Hold hold(Shard &shard) { return {std::unique_lock<std::mutex>(*shard.saving), std::unique_lock<std::mutex>(mutex_)}; }
     /// Without the table's lock, so that other shards can save in the same transaction. `run` may run
     /// on another thread, and uses only the store and what nobody changes while the shard saves.
-    void save(Hold &hold, const std::function<void()> &run) {
+    void save(Hold &hold, const std::function<void()> &run, bool counts = true) {
         hold.table.unlock();
+        const auto began = now_ns();
         try {
             store_.save(run);
         } catch (...) {
             hold.table.lock();
+            if (counts)
+                saves_.add(now_ns() - began, false);
             throw;
         }
         hold.table.lock();
+        if (counts)
+            saves_.add(now_ns() - began, true);
     }
     /// This process may run messages of the shard.
     bool here(const Shard &shard) const {
@@ -683,8 +692,10 @@ struct AttoSavedTableV1 {
             }
             forgetting_.after = store_.forget(tenant_, domain_, actor_, *forgetting_.after, forgetting_.last, at_once);
             removing.commit();
-        } catch (const saved::Error &) { // what a message does to the file tells the host
+            removal_fails_ = false;
+        } catch (const saved::Error &) { // no reason to refuse the message
             forgetting_.after.reset();
+            removal_fails_ = true;
         }
     }
     AttoSavedStatusV1 stop(Shard &shard, const std::string &key, const std::string &reason, bool unread = false) {
@@ -693,6 +704,7 @@ struct AttoSavedTableV1 {
             return ATTO_SAVED_NOT_OWNER;
         shard.stopped[key] = {reason, shard.code->image->id, unread};
         evidence_[shard.code->image->id].failed += !unread;
+        ++evidence_[shard.code->image->id].stopped;
         saved_error = reason;
         return ATTO_SAVED_STOPPED;
     }
@@ -777,7 +789,7 @@ struct AttoSavedTableV1 {
             if (share_ && !(shard.taken && store_.holds(type(), share_->process, {number(shard), *shard.taken})))
                 throw saved::Error("another process has shard " + std::to_string(number(shard)));
             taken = store_.activate(at(key));
-        });
+        }, false);
         auto &active = shard.active[key]; // at once, so that it gets the messages that the sink sends
         active.epoch = taken.epoch;
         active.saved = std::move(taken.saved);
@@ -806,7 +818,8 @@ struct AttoSavedTableV1 {
                 store_.save_turn(at(key), active.waiting.front().id, next, active.saved.schema, outputs);
             else
                 store_.convert(at(key), next, active.saved.schema);
-        });
+        }, with_message);
+        evidence_[code.image->id].converted += next.schema != active.saved.schema;
         active.saved = std::move(next);
         if (with_message) {
             active.waiting.pop_front();
@@ -1035,6 +1048,36 @@ struct AttoSavedTableV1 {
             return ATTO_SAVED_OK;
         saved_error = found->second.reason;
         return ATTO_SAVED_STOPPED;
+    }
+    /// The first stopped key after this one.
+    std::optional<std::string> next_stopped(const std::string &after) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::pair<const std::string, Stop> *first = nullptr;
+        for (const auto &shard : shards_)
+            if (const auto found = shard.stopped.upper_bound(after); found != shard.stopped.end() && (!first || found->first < first->first))
+                first = &*found;
+        if (!first)
+            return std::nullopt;
+        saved_error = first->second.reason;
+        return first->first;
+    }
+    saved::Report report() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        saved::Report report;
+        report.actor = actor_;
+        for (const auto &shard : shards_) {
+            report.shards += !share_ || shard.taken;
+            report.active += shard.active.size();
+            report.stopped += shard.stopped.size();
+        }
+        std::tie(report.waiting_messages, report.waiting_outputs) = store_.backlog(type());
+        for (const auto &[version, code] : versions_) {
+            const auto &did = evidence_[version];
+            report.nodes[std::to_string(version)] = {did.saved, did.stopped, did.converted};
+        }
+        report.saves = saves_;
+        report.removal_fails = removal_fails_;
+        return report;
     }
     AttoSavedStatusV1 resume(const std::string &key, bool discard) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1453,6 +1496,22 @@ AttoSavedStatusV1 atto_saved_key(AttoSavedTableV1 *table, const char *key) {
     return saved_call([&] {
         saved_require(table && key);
         return table->status(key);
+    });
+}
+AttoSavedStatusV1 atto_saved_next_stopped(AttoSavedTableV1 *table, const char *after, const char **key) {
+    return saved_call([&] {
+        saved_require(table && key);
+        const auto next = table->next_stopped(after ? after : "");
+        *key = next ? (saved_name = *next).c_str() : nullptr;
+        return next ? ATTO_SAVED_STOPPED : ATTO_SAVED_OK;
+    });
+}
+AttoSavedStatusV1 atto_saved_metrics(AttoSavedTableV1 *table, const char **text) {
+    return saved_call([&] {
+        saved_require(table && text);
+        saved_name = saved::open_metrics(table->report());
+        *text = saved_name.c_str();
+        return ATTO_SAVED_OK;
     });
 }
 AttoSavedStatusV1 atto_saved_resume(AttoSavedTableV1 *table, const char *key, int discard) {
