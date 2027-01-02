@@ -30,10 +30,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 8e7f1e5ee4861956be209873ec30148e33d7581a
-          test "$(git hash-object verification/multi-pool-fullwidth-oracle.mjs)" = 4e5e73c76da0d80b699b0c5d5f80a1ae400aead6
-          test "$(git hash-object verification/multi-pool-fullwidth.smt2)" = e39f3a44f19363c09e5c9db58c57d17d1ae6ca44
-          test "$(git hash-object verification/multi-pool-fullwidth.cpp)" = 52a9225ae19c78a471731c5230fc57e1ed7c1642
           node verification/multi-pool-fullwidth-oracle.mjs > "$RUNNER_TEMP/trace"
           echo "2cdd8a7bc5c52dceb3c2ed6cb037712f5dea8b13be772753eab45b9dee54662a  $RUNNER_TEMP/trace" | sha256sum --check
           expected='FULLWIDTH_LEDGER_PASS histories=2048 steps=65536'

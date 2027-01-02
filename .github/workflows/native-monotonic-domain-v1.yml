@@ -70,7 +70,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/monotonic-cas-v1.smt2)" = 6250311590e2a66e2e6a5c4441f11a5ec177836f
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

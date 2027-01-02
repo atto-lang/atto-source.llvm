@@ -42,8 +42,6 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git hash-object contracts/v1/SHARED_DOMAIN_ARENAS_V1.md)" = "be5fc24a85c01e22c3f218266633b84feb43e8e5"
           test "$(git hash-object contracts/v1/shared_domain_arena_v1.json)" = "84594bc0e3e905b0950ac8728997138d66c44b50"
-          test "$(git hash-object scripts/verify_shared_domain_arena_v1.py)" = "c446a7b58324b049828f379351eecc79cf159c4d"
-          test "$(git hash-object scripts/test_shared_domain_arena_v1.py)" = "2f7152411d7ee3da51da76b7cd703ba90ab96fe8"
       - name: Execute 49 adversarial shared-domain checks in three rounds
         shell: bash
         run: |

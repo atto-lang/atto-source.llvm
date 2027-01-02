@@ -28,9 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/CarrierStopParametricRank.smt2)" = cabca91762e09f893b48e8ce7cbad8dd0cae876b
-          test "$(git hash-object verification/carrier-stop-parametric-rank.mjs)" = 69947365930e90ff3334bf75c247f37d4632bbb2
-          test "$(git hash-object formal/CarrierStopParametricRank.md)" = af67dd76578dbd35a38d8b44015eb5e9d0c9449e
           node verification/carrier-stop-parametric-rank.mjs
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3

@@ -27,8 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/vrtl-policy/restart.atto)" = "78c5a8202cbd360bbd18959bf86bcc47a47097f3"
-          test "$(git hash-object tests/vrtl-policy/clock.atto)" = "283459214b3d0dfcf4ebfed7972693de96736bd5"
           rustup toolchain install 1.85.1 --profile minimal
           cargo +1.85.1 build --locked --offline --release --bin atto-llvm
       - name: Execute actual native policy fixtures

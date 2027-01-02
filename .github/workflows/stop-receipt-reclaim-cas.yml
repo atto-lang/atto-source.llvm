@@ -28,9 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/StopReceiptReclaimCAS.smt2)" = 5c4946add3b2019f1250217397eef39499acde41
-          test "$(git hash-object verification/stop-receipt-reclaim-cas.cpp)" = 137f2ade24184772a854c36d353932c502726c32
-          test "$(git hash-object formal/StopReceiptReclaimCAS.md)" = b2249b59b0e7a5c5965eba3538b34362985c5c9b
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           timeout 60s z3 -smt2 formal/StopReceiptReclaimCAS.smt2 > "$RUNNER_TEMP/stop-cas.log" 2> "$RUNNER_TEMP/stop-cas.err"

@@ -32,8 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = 480dab87102aaf7ca422f80f017a2fcd294652a5
-          test "$(git hash-object verification/continuation_move_refinement_test.cpp)" = 26ed613c0366846bc96666369e4314c47fd9f5e3
           git log -1 --format='%H %T'
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT

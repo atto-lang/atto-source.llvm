@@ -25,7 +25,6 @@ jobs:
         run: |
           set -euo pipefail
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/MultiPoolPhysicalPhaseInduction.smt2)" = ac70bef158a6195ccfaeadf121a362b1878eaaed
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

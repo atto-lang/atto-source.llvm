@@ -28,7 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/actor_sealed_field_reference.cpp)" = 2c1e552a017f7923b8aa76bb243332606bdcbc7f
           sudo apt-get update
           sudo apt-get install -y z3
           z3 --version

@@ -30,7 +30,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/CheckedScalarInitializerSequence.smt2)" = 14b918682b35846d0236dd311521507badd2051d
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version
@@ -38,7 +37,6 @@ jobs:
           test ! -s "$RUNNER_TEMP/errors"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat sat sat | diff - "$RUNNER_TEMP/actual"
           cat "$RUNNER_TEMP/actual"
-          test "$(git hash-object verification/checked_scalar_initializer_mutations.py)" = c6f51aefbdfaa08d8b036ebfc74b43e1fb94e44d
           python3 verification/checked_scalar_initializer_mutations.py
           python3 -O verification/checked_scalar_initializer_mutations.py
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

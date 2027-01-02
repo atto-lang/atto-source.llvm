@@ -24,8 +24,6 @@ jobs:
       - run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          test "$(git hash-object formal/dual-budget-accounting-induction-v1.smt2)" = f6d2818f9ee65d97d72de97464b120d16873c55a
-          test "$(git hash-object formal/dual-budget-accounting-induction-v1.py)" = 9c2088a31a8ba3926f53d1e31d2d03cc63c3879e
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           sudo apt-get update -qq

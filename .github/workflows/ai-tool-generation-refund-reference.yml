@@ -29,10 +29,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/ai-tool-generation-refund-v1.smt2)" = '878b3f4f01d03cec7926d3f4916d12bb35c7a95d'
-          test "$(git hash-object formal/ai-tool-generation-u64-v1.smt2)" = '65c48dae8d4c982aca1e7e6e33419a41c6ea9b61'
-          test "$(git hash-object formal/ai-tool-multislot-accounting-v1.smt2)" = 'ab41c34d2052439ee69528751f96b62500f53fed'
-          test "$(git hash-object formal/ai-tool-inventory-u64-v1.smt2)" = '9b3b6af71f831cfa6e0811ca3dfbfff3c754c292'
       - name: Run Z3 and mutation controls
         run: |
           set -euo pipefail

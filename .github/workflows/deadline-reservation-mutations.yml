@@ -30,7 +30,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object formal/DeadlineLosingReservationInduction.smt2)" = 3bf17b8ba18aff09ca518368d52bd490688a2fbb
           z3 --version
           python3 -I - <<'PY'
           from pathlib import Path

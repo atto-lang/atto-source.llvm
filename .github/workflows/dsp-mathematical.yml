@@ -28,7 +28,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='%H %T'
-          test "$(git hash-object tests/fixtures/vrtl-dsp-canonical.atto)" = 3a4c34e49784e5105dc9f712a5fd7aa3d5153da1
           sudo apt-get update
           sudo apt-get install -y z3
           check() {

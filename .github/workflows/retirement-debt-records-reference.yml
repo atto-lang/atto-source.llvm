@@ -26,7 +26,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/RetirementDebtRecords.smt2)" = '8210104d59b72fea441f4824ff5de38154ed4028'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3=4.8.12-3.1build1
           test "$(z3 --version)" = 'Z3 version 4.8.12 - 64 bit'

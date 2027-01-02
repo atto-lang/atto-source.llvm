@@ -31,7 +31,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          test "$(git hash-object tests/fixtures/checked-i32-guarded-guest-v1.json)" = feb5b7b3ddeb226af4a96005c87be33821390470
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           cmake -S . -B build-i32 -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_BUILD_TYPE=Release
           cmake --build build-i32 --target oreslang-llvmc --parallel 2

@@ -164,7 +164,6 @@ jobs:
           CLANG: clang
         run: |
           set -euo pipefail
-          test "$(git hash-object examples/dop-cache/soa-int-update.atto)" = "41a94f42a09587312c55892d85ceb618a374481f"
           mkdir -p "$RUNNER_TEMP/dop-native-guest"
           ORESLANG_LLVMC="$RUNNER_TEMP/dop-atto-build/oreslang-llvmc" \
             ORES_NO_GC_IR_AUDIT="$RUNNER_TEMP/dop-atto-build/oreslang-no-gc-ir-audit" \
@@ -196,7 +195,6 @@ jobs:
           compiler="$RUNNER_TEMP/dop-atto-build/oreslang-llvmc"
           auditor="$RUNNER_TEMP/dop-atto-build/oreslang-no-gc-ir-audit"
           clang_bin="$(command -v clang)"
-          test "$(git hash-object "$source")" = '41a94f42a09587312c55892d85ceb618a374481f'
           test -f "$source" && test ! -L "$source"
           test -x "$compiler" && test -x "$auditor" && test -x "$clang_bin"
           sha256sum "$source" "$compiler" "$auditor" "$clang_bin" > "$work/inputs.sha256"

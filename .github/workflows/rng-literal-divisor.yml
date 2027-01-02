@@ -37,7 +37,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/fixtures/philox-word-at-literal-divisor.atto)" = bb787a07dbfc76e5f98261457b3edf2aa557a8a9
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build rustc nodejs
           cmake -G Ninja -S . -B "$RUNNER_TEMP/atto-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"

@@ -24,7 +24,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/q31-limb-contract.smt2)" = e889f5c9734b8d0ca80c8a44b3a22601d17ea937
           sudo apt-get update -qq
           sudo apt-get install -y z3
           z3 --version

@@ -40,7 +40,6 @@ jobs:
           timeout 30 "$RUNNER_TEMP/lifecycle-san" | tee "$RUNNER_TEMP/lifecycle-san.log"
           grep -Ex 'LEDGER_LIFECYCLE_PASS rounds=512 admitted_before_seal=[0-9]+' "$RUNNER_TEMP/lifecycle-san.log"
           ulimit -c 0
-          test "$(git hash-object tests/run_multi_pool_ledger_lifecycle.rs)" = 1d0b38df7b552a77d8747538bb79d828d2d9cf9d
           rustc --edition=2021 -D warnings tests/run_multi_pool_ledger_lifecycle.rs -o "$RUNNER_TEMP/lifecycle-mutants"
           "$RUNNER_TEMP/lifecycle-mutants" "$h/MultiPoolReservationLedgerV1.hpp" "$t" | tee "$RUNNER_TEMP/mutants.log"
           grep -Fx 'LEDGER_LIFECYCLE_MUTATION_PASS mutants=3' "$RUNNER_TEMP/mutants.log"

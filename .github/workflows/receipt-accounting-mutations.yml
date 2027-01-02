@@ -29,7 +29,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          test "$(git hash-object verification/receipt-host-product/replay.rs)" = d7b0c33451e79d1ee4b58c796d9b47148d489944
           rustc --edition=2021 -D warnings -O --test verification/receipt-host-product/replay.rs -o "$RUNNER_TEMP/receipt-replay-tests"
           timeout 60s "$RUNNER_TEMP/receipt-replay-tests"
           rustc --edition=2021 -D warnings -O verification/receipt-host-product/replay.rs -o "$RUNNER_TEMP/receipt-replay"

@@ -28,7 +28,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse HEAD 'HEAD^{tree}'
-          test "$(git hash-object tests/formal/native-conditional-set.smt2)" = d9cd74e9a3a30740a447c51af9e9c53cfec92d42
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

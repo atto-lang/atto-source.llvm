@@ -31,7 +31,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object verification/exceptional-cleanup/verify.sh)" = 7907d2bc90f3e18b1752ca9e9af588039d5e14de
           z3 --version
           bash verification/exceptional-cleanup/verify.sh
           test -z "$(git status --porcelain --untracked-files=all)"

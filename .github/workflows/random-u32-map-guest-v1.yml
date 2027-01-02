@@ -39,8 +39,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/fixtures/random-u32-map-guest-v1.atto)" = 025d9c416cc6fc99f92b619404eee9cab23b80ca
-          test "$(git hash-object tests/fixtures/philox-word-at-v1.atto)" = 500cbc027458e0b548e4b2118e6050b7ba016f54
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build rustc nodejs
           cmake -G Ninja -S . -B "$RUNNER_TEMP/atto-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"

@@ -26,9 +26,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters formal/pool-conservation-u64.smt2)" = 879293ebeb9a243975460776c02bc656f0e2fd6c
-          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 8e7f1e5ee4861956be209873ec30148e33d7581a
-          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp)" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

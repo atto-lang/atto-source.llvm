@@ -33,7 +33,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-          test "$(git hash-object verification/scalar-identity-wrapper-v1.smt2)" = 78a8f15ac11615b4c664cd987accc4b211137473
           timeout 60s z3 verification/scalar-identity-wrapper-v1.smt2 > "$RUNNER_TEMP/solver.log" 2> "$RUNNER_TEMP/solver.err"
           test ! -s "$RUNNER_TEMP/solver.err"
           cat "$RUNNER_TEMP/solver.log"

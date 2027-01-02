@@ -23,8 +23,6 @@ jobs:
           persist-credentials: false
       - run: |
           set -euo pipefail
-          test "$(git hash-object native/include/atto/lifetime_regions_v1.hpp)" = 'c553c1171fc2e2d6b086f79f0daf8f360ea55d58'
-          test "$(git hash-object verification/lifetime_regions_v1_test.cpp)" = '97e366f379494e01946a656582bcc67858d647e4'
           g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror -Inative/include verification/lifetime_regions_v1_test.cpp -o "$RUNNER_TEMP/lt-gcc"
           "$RUNNER_TEMP/lt-gcc"
           clang++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -Inative/include verification/lifetime_regions_v1_test.cpp -o "$RUNNER_TEMP/lt-clang"

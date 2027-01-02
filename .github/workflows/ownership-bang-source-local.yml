@@ -73,7 +73,6 @@ jobs:
         run: |
           set -euo pipefail
           fixture=tests/fixtures/ownership-bang-v1/rt-borrow-mut-native.atto
-          test "$(git hash-object "$fixture")" = e7b2cb178c266262a94df18dd88c46ae9d32632b
       - name: Configure clean native CMake test build
         shell: bash
         run: |

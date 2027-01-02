@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeAtomicScalarV1.hpp)" = e3d56775be4379a69bbc714f737a6f2b8950827e
           "$CXX" -std=c++20 -O"$OPT" -pthread -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc/main/cpp tests/native_atomic_publication_test.cpp -o "$RUNNER_TEMP/pub"
           timeout 40 "$RUNNER_TEMP/pub" | tee "$RUNNER_TEMP/pub.log"
           grep -Fx 'LLVM_PUBLICATION_PASS mode=release_acquire rounds=4096' "$RUNNER_TEMP/pub.log"

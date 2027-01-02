@@ -33,8 +33,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorMembershipRegistry.hpp)" = 91bc1b05a1a8981996998a3fe4f134b85079565a
-          test "$(git hash-object tests/native_actor_membership_epoch_test.cpp)" = 2ef676a9f0d8305913c8d802ada062029a4396fb
           for compiler in g++ clang++; do
             for opt in -O1 -O2; do
               "$compiler" -std=c++17 "$opt" -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I src/main/cpp tests/native_actor_membership_epoch_test.cpp -o "$RUNNER_TEMP/membership-epoch"

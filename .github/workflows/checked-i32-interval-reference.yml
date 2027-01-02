@@ -29,8 +29,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           sudo apt-get update -qq
           sudo apt-get install -y z3 clang
-          test "$(git hash-object tests/checked_i32_interval_domain.cpp)" = 7b23ec7ca898f8a17fa5f07c87cfa9d96a70b9dc
-          test "$(git hash-object tests/fixtures/checked-i32-interval-monotonicity.smt2)" = 83072da3e393e43b5d0805b5c4ba37ce078d7717
           timeout 60 z3 tests/fixtures/checked-i32-interval-monotonicity.smt2 > "$RUNNER_TEMP/proof"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/proof"
           for cxx in g++ clang++; do

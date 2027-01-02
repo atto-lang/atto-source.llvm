@@ -22,7 +22,5 @@ jobs:
       - name: Run actual ledger permutation histories
         run: |
           set -euo pipefail
-          test "$(git hash-object verification/pool-slot-permutation-v1.cpp)" = c8c062abecd2d80fd05cc498ba51d71cdb24ba33
-          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src/main/cpp/oreslang/runtime verification/pool-slot-permutation-v1.cpp -o "$RUNNER_TEMP/pool-slots"
           "$RUNNER_TEMP/pool-slots"

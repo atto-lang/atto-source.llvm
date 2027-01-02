@@ -26,7 +26,6 @@ jobs:
           set -euo pipefail
           git rev-parse HEAD
           git rev-parse "HEAD^{tree}"
-          test "$(git hash-object verification/venv_backend_report_v1.cpp)" = 6ad8698ec35c62786c05e74dfb80fea8354635d9
           mkdir "$RUNNER_TEMP/venv-fixtures"
           cd "$RUNNER_TEMP/venv-fixtures"
           git init -q

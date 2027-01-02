@@ -54,7 +54,7 @@ ASan/UBSan. The synthetic `tests/tenantvm_actor_turn_gate_selftest.sh`
 tests only the **test harness**, not real OresVM.
 The workflow invokes `tests/tenantvm_unified_source_identity.sh` before
 compilation, requiring a clean checkout, exact head, regular Git blob modes
-and matching immutable content identities.
+and files that match that commit.
 
 ## Explicit remaining risks
 

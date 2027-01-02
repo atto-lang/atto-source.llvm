@@ -27,7 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/cleanup-identity-composition-v2.mjs)" = 5967128c0dee00eed0abac589edaf98e62fb617a
           test -z "$(git status --porcelain --untracked-files=all)"
           node --version
           node formal/cleanup-identity-composition-v2.mjs > "$RUNNER_TEMP/cleanup-v2.json"

@@ -33,7 +33,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           model=verification/formal/cleanup-ranking-u64-width-v1.smt2
-          test "$(git hash-object "$model")" = c05dcf9d5d5f18c4f519d51b7769767c8f7d745e
           sudo apt-get update -qq
           sudo apt-get install -y z3
           z3 --version

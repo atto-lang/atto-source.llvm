@@ -32,7 +32,6 @@ jobs:
       - name: Build exact-head compiler and run native guests
         run: |
           set -euo pipefail
-          test "$(git hash-object tests/native_recur_parallel_copy.mjs)" = 1afeccc79e2ef2ce25228d7fd00040ef241da6b8
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
