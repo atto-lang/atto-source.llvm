@@ -6579,9 +6579,9 @@ struct Checker<'a> {
     state_taken: HashSet<usize>,
     /// Inside the `init` of a general actor.
     in_init: bool,
-    /// Array fields the current state loan reads: their local, and whether
-    /// the loan may write them.
-    state_arrays: BTreeMap<usize, (usize, bool)>,
+    /// Array and object fields the current state loan reads: their local, and
+    /// whether the loan may write them.
+    state_owners: BTreeMap<usize, (usize, bool)>,
     state_guard: Option<(String, bool)>,
     /// Old state that a migration block has read into locals.
     migration_source: Option<migration::OldState>,
@@ -6711,7 +6711,7 @@ impl<'d> Checker<'d> {
             reply_protocol: None,
             state_taken: HashSet::new(),
             in_init: false,
-            state_arrays: BTreeMap::new(),
+            state_owners: BTreeMap::new(),
             state_guard: None,
             migration_source: None,
             actor_member_stack: Vec::new(),
@@ -8223,9 +8223,10 @@ impl<'d> Checker<'d> {
             }
             Self::merge_moves(scope, &guard_scope);
             let ty = output.ty;
-            let mut instructions = self.bind_state_arrays();
+            let (mut instructions, after) = self.bind_state_owners()?;
+            let (body, output) = self.close_state_loan(body, after, ty, output.value)?;
             instructions.extend(body);
-            let value = Value::StateGuard(instructions, Box::new(output.value));
+            let value = Value::StateGuard(instructions, Box::new(output));
             Ok(if ty.owner() {
                 TypedValue::owned(ty, value)
             } else {
@@ -8942,6 +8943,12 @@ impl<'d> Checker<'d> {
             }
             Expr::Prefix(op, operand) => match op.as_str() {
                 "copy!!" => {
+                    if self.mail_actor().is_some() && self.state_guard.is_some() {
+                        let inner = self.expression(scope, operand)?;
+                        return self
+                            .copied_state(inner, true)?
+                            .ok_or_else(|| error("copy!! copies an object of the actor's state"));
+                    }
                     let Expr::Member(receiver, name) = operand.as_ref() else {
                         return Err(error("copy!! in native state requires a String field loan"));
                     };
@@ -9141,6 +9148,9 @@ impl<'d> Checker<'d> {
                 "copy!" => {
                     let inner = self.expression(scope, operand)?;
                     if inner.ty.owner() {
+                        if let Some(copy) = self.copied_state(inner, false)? {
+                            return Ok(copy);
+                        }
                         return Err(error("object copy requires typed copy lowering"));
                     }
                     inner
