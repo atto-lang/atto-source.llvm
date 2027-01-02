@@ -59,6 +59,19 @@ typedef struct AttoDeployDrainReportV1 {
     uint64_t messages_lost;      /* the same: accepted, but only the code before could read them */
 } AttoDeployDrainReportV1;
 
+/* What came of running a new version on copies of live messages. Each comparison
+ * counts once, under the first of these that holds. */
+typedef struct AttoDeployComparisonV1 {
+    uint64_t wanted;   /* how many receives to compare; over when all counts but left_out add up to it */
+    uint64_t same;     /* the same state and messages, or both failed */
+    uint64_t state;    /* the same messages, another state */
+    uint64_t messages; /* other messages */
+    uint64_t failed;   /* only the new version failed */
+    uint64_t repaired; /* only the running version failed */
+    uint64_t left_out; /* chosen, but it could not be compared, such as one that waits */
+    const char* field; /* the field that differed first, or empty. Valid until the next call */
+} AttoDeployComparisonV1;
+
 /* Actors of another runtime. An entry means what the cohort function of the same
  * name means, and a runtime that cannot do something returns its error there.
  * An image pointer is the target's own handle: the endpoint only passes it on
@@ -91,6 +104,13 @@ typedef struct AttoDeployTargetV1 {
     /* The digest that the compiler gave the code of this actor type in the stable
      * version, or in the candidate. NULL: not known. The entry itself may be NULL. */
     const uint8_t* (*code)(void* target, int candidate);
+    /* The latest comparison of this candidate (ATTO_DEPLOY_OP_COMPARE). 0: there is
+     * none. NULL: the members cannot do that. */
+    int (*comparison)(void* target, AttoDeployComparisonV1* out);
+    /* For members whose state outlives the process, else NULL. An earlier process
+     * ended while it tried this image, and may have saved state that only this image
+     * can take back. The members run none of it. `retire` is BUSY while they need it. */
+    AttoDeployStatusV1 (*take_back)(void* target, AttoActorImageV1* image);
 } AttoDeployTargetV1;
 
 /* Like add_cohort_v1. An actor type may also contain dots here. The target must
@@ -162,6 +182,11 @@ AttoDeployStatusV1 atto_deploy_control_restore_v1(
 AttoDeployStatusV1 atto_deploy_control_restore_target_v1(
     AttoDeployControlV1* control, const char* name, const char* actor_type,
     const AttoDeployTargetV1* operations, void* target, AttoActorImageV1** out);
+
+/* After add_target_v1, for a target with `take_back`: load what an earlier process
+ * tried and did not finish. OK if there was none. Any other status: one of them
+ * cannot be used, and its record stays for a later start. */
+AttoDeployStatusV1 atto_deploy_control_take_back_v1(AttoDeployControlV1* control, const char* name);
 
 /* The process is healthy: restored images may be started again next time. */
 AttoDeployStatusV1 atto_deploy_control_started_v1(AttoDeployControlV1* control);

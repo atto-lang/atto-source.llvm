@@ -38,9 +38,9 @@ for (const [salt, key, expected] of [[0n, 1n, 2465], [0n, 0x1efan, 7935], [2n **
 const refused = {
   'renamed-field': change(v1, ['int total = 0', 'int sum = 0'], ['s.total', 's.sum']),
   // An upgrade does not run on_start, which gives this field its value.
-  'new-field-from-hook': change(v1, ['let int total = 0;', 'let int total = 0;\n  let int extra = 0;'],
+  'new-field-from-hook': change(v1, ['let int total = 0;', 'let int total = 0; let int extra = 0;'],
     ['on_start(): void {', 'on_start(): void using state.write { self.handle_state(critical-write |s| -> { set s.extra <- 5; });']),
-  'lost-field': change(v1, ['  let String label = "none";\n', ''], ['set s.label <- text;', ''], ['self.handle_state(critical-read |s| -> s.label)', '"none"']),
+  'lost-field': change(v1, ['let String label = "none"; ', ''], ['set s.label <- text;', ''], ['self.handle_state(critical-read |s| -> s.label)', '"none"']),
   'other-type': change(v1, ['let String label = "none";', 'let bool label = false;'], ['set s.label <- text;', 'set s.label <- true;'],
     ['val label = self.handle_state(critical-read |s| -> s.label);', 'val named = self.handle_state(critical-read |s| -> s.label);\n    val label = named ? "yes" : "no";']),
   'init-argument': change(v1, ['init(ActorRef<Log> log)', 'init(ActorRef<Log> log, int first)'], ['spawn Counter(log)', 'spawn Counter(log, 1)']),
@@ -57,6 +57,10 @@ const refused = {
 const shelves = {
   'shelf-element': change(shelf, ['Array<bool>', 'Array<int>'], ['s.flags.add(n == 1)', 's.flags.add(n)']),
   'shelf-array-order': change(shelf, ['    let Array<int> log = new Array<int>();\n    let Array<bool> flags = new Array<bool>();\n', '    let Array<bool> flags = new Array<bool>();\n    let Array<int> log = new Array<int>();\n']),
+  // An array of text is another type, also when it is the last field.
+  'shelf-text-element': change(shelf, ['let Array<String> names = new Array<String>()', 'let Array<int> names = new Array<int>()'],
+    ['s.names.add("name " + to_string(s.flags.size))', 's.names.add(s.flags.size)'], ['s.names.set(0, "lost")', 's.names.set(0, 9)'],
+    ['if s.names[i] neq "name " + to_string(i + 1)', 'if s.names[i] neq i + 1']),
   'shelf-column-name': change(shelf, ['pub let int hits;', 'pub let int count;'], ['self.hits', 'self.count'], ['item.hits', 'item.count']),
   'shelf-column-order': change(shelf, ['  pub let int n;\n  pub let int hits;\n', '  pub let int hits;\n  pub let int n;\n']),
   'shelf-enum-order': change(shelf, ['{ Red, Blue }', '{ Blue, Red }']),
@@ -94,12 +98,23 @@ const ownPool = (source) => change(source, ['define actor Store', 'define isolat
 const adapted = {
   'mutable-field': change(v1, ['val ActorRef<Log> log;', 'let ActorRef<Log> log;'], ['"v1 "', '"v3 "']),
   'more-fields': change(v1,
-    ['let int total = 0;\n  let String label = "none";', 'let String motto = "hé";\n  let String label = "none";\n  let int spare = -3;\n  let bool open = true;\n  let int total = 0;'],
+    ['let int total = 0; let String label = "none";', 'let String motto = "hé"; let String label = "none"; let int spare = -3; let bool open = true; let int total = 0;'],
     ['"v1 " + label', '"v3 " + self.handle_state(critical-read |s| -> s.motto) + to_string(self.handle_state(critical-read |s| -> s.spare)) + (open ? "+" : "-") + label'],
     ['val label = self', 'val open = self.handle_state(critical-read |s| -> s.open);\n    val label = self']),
 };
-const jobs = ['let int jobs = 0;', 'let int done = 0;'];
-const migrating = (blocks) => change(fleet, ['"v1 worker', '"v2 worker'], jobs, ['s.jobs', 's.done'], ['let int done = 0;', `let int done = 0;\n  ${blocks}`]);
+const jobs = ['let int jobs = 0;', 'let int ended = 0;'];
+const migrating = (blocks) => change(fleet, ['"v1 worker', '"v2 worker'], jobs, ['s.jobs', 's.ended'], ['state { let int ended = 0; }', `state { let int ended = 0; }\n  ${blocks}`]);
+// A desk whose slow receive has a cleanup. It waits if the receive was to take very long.
+const field = (fields, more = '') => ['  state { val ActorRef<Till> till; }\n', `  state { val ActorRef<Till> till; ${fields} }\n${more}`];
+const deskCareful = change(desk, field('let int extra = 1;'), ['        stdio.println("desk1 waits");', `        susp defer {
+          stdio.println("desk1 closing");
+          if ms > 5000 do await process.sleep_async(700); fi
+          stdio.println("desk1 closed");
+        };
+        stdio.println("desk1 waits");`],
+  ['    elif text eq "add"', '    elif text eq "longer" do desk.send(Step.Wait { ms: 6000 });\n    elif text eq "add"']);
+// A desk whose busy turn fails at its end, so what it has sent never leaves.
+const deskPanics = change(desk, ['stdio.println("desk1 is done " + to_string(seed));', 'if seed > 0 do panic! new Error("asked to fail"); fi']);
 // Versions of the desk and the till with other messages.
 const steps = /define enum Step \{.*\}\n/.exec(desk)[0];
 const next = change(desk, ['desk1', 'desk2'], ['till1', 'till2']);
@@ -121,11 +136,18 @@ const mailVersions = {
   tillClass: change(next, ['Entry', 'Record']),
 };
 
+// The desk without Old, and with the state of the careful desk, one more field, or a migration that fails.
+const deskStates = {
+  deskExtra: change(mailVersions.deskVariants, field('let int extra = 1;')),
+  deskMore: change(mailVersions.deskVariants, field('let int extra = 1; let int more = 2;')),
+  deskFails: change(mailVersions.deskVariants, field('let int other = 1;', '  upgrade from (ActorRef<Till> till, int extra) as |old, s| -> { s.till = old.till; s.other = Integer.div_trunc(1, old.extra - 1); }\n')),
+};
+
 // An enum that holds an ActorRef: the same one, another one, and one that names another actor.
 const meshVersions = {
   mesh2: change(mesh, ['hub1', 'hub2'], ['log1', 'log2']),
   meshRoute: change(mesh, ['hub1', 'hub3'], ['define enum Order', 'define enum Route { Nowhere, Direct { urgent: bool, to: ActorRef<Log>, name: String } }\ndefine enum Order'],
-    ['  let Link link = Link.Nobody;', `  let Route route = Route.Nowhere;
+    ['  state { let Link link = Link.Nobody; }', `  state { let Route route = Route.Nowhere; }
   upgrade from (Link link) as |old, s| -> {
     s.route = match old.link over on Link.Nobody -> Route.Nowhere, on Link.Peer { to, name } -> Route.Direct { urgent: false, to: to, name: name } end;
   }
@@ -152,13 +174,40 @@ async function canary(app, phase = 'running') {
 const workerImages = async (app) => (await app.ask('actors')).filter((line) => line.split(' ')[2] === 'Worker').map((line) => Number(/image=(\d+)/.exec(line)[1]));
 
 // These scenarios run the fleet program; the others run v1.
+const late = (type, receives, messages) => `actor ${type} changes its code late: receives cancelled=${receives} messages lost=${messages}\n`;
+const deskLines = (app) => app.lines.filter((line) => line.startsWith('desk'));
+// A desk with a suspended receive, two messages that only it can read, and one
+// that the image can read as well, when its time is over.
+async function lateDesk(app, source, receive) {
+  const id = await app.load(source), { id: desk } = await app.actor('Desk');
+  app.send(receive); await app.line('desk1 waits');
+  for (const line of ['gone', 'add', 'gone too']) app.send(line);
+  while ((await app.actor('Desk')).queued < 3) await new Promise((next) => setTimeout(next, 5));
+  await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
+  return { id, desk, after: await app.adopted('Desk', 2) };
+}
+// The till is to change while a turn that has sent it an old message is running and
+// then fails. Nobody gets that message, and nobody reports it.
+async function failingSale(app, images) {
+  const id = await app.load(images.tillField), { id: till } = await app.actor('Till');
+  app.send('busy sale'); await app.line('desk1 is busy');
+  await app.done(`publish ${till} ${id} 1`, 'ok generation=2');
+  const after = await app.adopted('Till', 2);
+  await app.until('the desk does not fail', () => app.errors.includes('actor Desk restarted after a failure'));
+  await app.finish();
+  assert(!app.errors.includes('messages lost='), app.errors);
+  assert(!app.lines.some((line) => line.startsWith('till')), 'the message was delivered');
+  return after;
+}
 const fleets = new Set(['a type is rolled out by share', 'a rollout migrates state', 'a rollout reports failed migrations',
   'a healthy canary goes to everyone', 'an unhealthy canary is taken back', 'a canary needs evidence in time', 'a failed migration ends a canary',
   'the operator overrules a canary']);
 const stores = new Set(['state moves by a block and back', 'a failed block keeps code and state', 'a block that fills the heap keeps code and state', 'an upgrade past the limit of the process keeps code and state', 'a migration waits for suspended receives',
   'a drain that takes too long is given up', 'a restart keeps migrated state', 'migrations under load']);
 const carefuls = new Set(['a program ends while receives are cancelled', 'a late receive is cancelled', 'a cleanup that takes too long keeps the old code', 'cancelled receives under load']);
-const desks = new Set(['late old mail is given up', 'queued variants keep their meaning', 'a changed variant ends on the old code', 'a changed nested type ends on the old code',
+const carefulDesks = new Set(['a cleanup that takes too long loses no old mail', 'a migration that fails after a cancel loses no old mail', 'late old mail is given up when the state has moved']);
+const failingDesks = new Set(['old mail of a turn that fails holds nobody up', 'late old mail of a turn that fails is not lost mail']);
+const desks = new Set(['late old mail of a running turn is handled or reported', 'late old mail is given up', 'queued variants keep their meaning', 'a changed variant ends on the old code', 'a changed nested type ends on the old code',
   'old mail that takes too long keeps the old code', 'a rollback takes the way of an upgrade', 'other messages under load', 'sends of a running turn under load', 'a send of a running turn counts as old mail']);
 const cancel = (ms) => ['--actor-drain-policy', 'cancel', '--actor-drain-ms', String(ms)];
 const launch = {
@@ -168,6 +217,11 @@ const launch = {
   'cancelled receives under load': cancel(15),
   'cancelled receives under load, in a pool of its own': cancel(15),
   'late old mail is given up': cancel(200),
+  'late old mail is given up when the state has moved': cancel(200),
+  'late old mail of a running turn is handled or reported': cancel(60),
+  'late old mail of a turn that fails is not lost mail': cancel(60),
+  'a cleanup that takes too long loses no old mail': cancel(200),
+  'a migration that fails after a cancel loses no old mail': cancel(200),
   'two actors wait for each other and give way': cancel(1000),
   'two actors wait for each other and one keeps its code': ['--actor-drain-ms', '1000'],
   'a drain that takes too long is given up': ['--actor-drain-ms', '200'],
@@ -860,7 +914,8 @@ const scenarios = {
   },
   async 'old mail that takes too long keeps the old code'(app, images) {
     const id = await app.load(images.deskVariants), { id: desk } = await app.actor('Desk');
-    for (const line of ['long', 'gone', 'add']) app.send(line);
+    app.send('long'); await app.line('desk1 waits');
+    for (const line of ['gone', 'add']) app.send(line);
     while ((await app.actor('Desk')).queued < 2) await new Promise((next) => setTimeout(next, 5));
     await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
     const kept = await app.adopted('Desk', 2);
@@ -876,7 +931,8 @@ const scenarios = {
   },
   async 'late old mail is given up'(app, images) {
     const id = await app.load(images.deskVariants), { id: desk } = await app.actor('Desk');
-    for (const line of ['long', 'gone', 'add', 'gone too']) app.send(line);
+    app.send('long'); await app.line('desk1 waits');
+    for (const line of ['gone', 'add', 'gone too']) app.send(line);
     while ((await app.actor('Desk')).queued < 3) await new Promise((next) => setTimeout(next, 5));
     await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
     const after = await app.adopted('Desk', 2);
@@ -884,11 +940,63 @@ const scenarios = {
     await app.line('desk2 add 7!');
     assert.deepEqual(app.lines.filter((line) => line.startsWith('desk')), ['desk1 waits', 'desk2 add 7!']);
     await app.finish();
-    assert.equal(app.errors, 'actor Desk changes its code late: receives cancelled=1 messages lost=2\n');
+    assert.equal(app.errors, late('Desk', 1, 0) + late('Desk', 0, 2));
+  },
+  async 'late old mail is given up when the state has moved'(app, images) {
+    const { id, after } = await lateDesk(app, images.deskMore, 'long');
+    assert.deepEqual([after.image, after.failed], [id, undefined]);
+    await app.line('desk2 add 7!');
+    assert.deepEqual(deskLines(app), ['desk1 waits', 'desk1 closing', 'desk1 closed', 'desk2 add 7!']);
+    await app.finish();
+    assert.equal(app.errors, late('Desk', 1, 0) + late('Desk', 0, 2));
+  },
+  // An actor that stays on the code that can read a message keeps the message.
+  async 'a cleanup that takes too long loses no old mail'(app, images) {
+    const { desk, after } = await lateDesk(app, images.deskExtra, 'longer');
+    assert.deepEqual([after.image, after.failed], [1, 2]);
+    await app.line('desk1 old gone too');
+    assert.deepEqual(deskLines(app), ['desk1 waits', 'desk1 closing', 'desk1 closed', 'desk1 old gone', 'desk1 add 7!', 'desk1 old gone too']);
+    await app.done(`publish ${desk} ${await app.load(images.deskMore)} 2`, 'ok generation=3');
+    assert.equal((await app.adopted('Desk', 3)).failed, undefined);
+    app.send('add'); await app.line('desk2 add 7!');
+    await app.finish();
+    assert.equal(app.errors, late('Desk', 1, 0) + 'actor Desk did not finish its receives in time and keeps its old code\n');
+  },
+  async 'a migration that fails after a cancel loses no old mail'(app, images) {
+    const { after } = await lateDesk(app, images.deskFails, 'long');
+    assert.deepEqual([after.image, after.failed], [1, 2]);
+    await app.line('desk1 old gone too');
+    assert.deepEqual(deskLines(app), ['desk1 waits', 'desk1 closing', 'desk1 closed', 'desk1 old gone', 'desk1 add 7!', 'desk1 old gone too']);
+    await app.finish();
+    assert.equal(app.errors, late('Desk', 1, 0) + 'actor Desk could not migrate its state and keeps its old code\n');
+  },
+  async 'old mail of a turn that fails holds nobody up'(app, images) {
+    const after = await failingSale(app, images);
+    assert.deepEqual([after.image, after.failed], [2, undefined]);
+  },
+  async 'late old mail of a turn that fails is not lost mail'(app, images) {
+    const after = await failingSale(app, images);
+    // How long the turn takes decides whether the till changes.
+    assert.equal(app.errors.includes('did not finish its receives in time'), after.image === 1, app.errors);
+  },
+  // The till has accepted the message, and waits for it also when the time is over.
+  // How long the turn takes decides whether the till changes.
+  async 'late old mail of a running turn is handled or reported'(app, images) {
+    const id = await app.load(images.tillField), { id: till } = await app.actor('Till');
+    app.send('busy sale'); await app.line('desk1 is busy');
+    await app.done(`publish ${till} ${id} 1`, 'ok generation=2');
+    const after = await app.adopted('Till', 2);
+    if (after.image === id) assert(app.lines.some((line) => line.startsWith('desk1 is done')), 'the till did not wait for the turn');
+    await app.until('the turn does not end', () => app.lines.some((line) => line.startsWith('desk1 is done')));
+    if (after.image === 1) await app.line('till1 busy 5/2');
+    await app.finish();
+    assert.equal(app.errors, after.image === id ? late('Till', 0, 1) : 'actor Till did not finish its receives in time and keeps its old code\n');
+    assert.equal(app.lines.filter((line) => line.startsWith('till')).length, after.image === id ? 0 : 1);
   },
   async 'a rollback takes the way of an upgrade'(app, images) {
     const id = await app.load(images.deskVariants), { id: desk } = await app.actor('Desk');
-    for (const line of ['wait', 'gone', 'add']) app.send(line);
+    app.send('wait'); await app.line('desk1 waits');
+    for (const line of ['gone', 'add']) app.send(line);
     while ((await app.actor('Desk')).queued < 2) await new Promise((next) => setTimeout(next, 5));
     await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
     // Taken back before the old mail ended: the actor never left its code.
@@ -897,7 +1005,9 @@ const scenarios = {
     app.send('more'); await app.line('desk1 old more');
     await app.done(`publish ${desk} ${id} 3`, 'ok generation=4');
     await app.adopted('Desk', 4);
-    for (const line of ['wait', 'add', 'quiet']) app.send(line);
+    // The new code has to have begun: a message that still waits goes to the old one.
+    app.send('wait'); await app.line('desk2 waits');
+    for (const line of ['add', 'quiet']) app.send(line);
     while ((await app.actor('Desk')).queued < 2) await new Promise((next) => setTimeout(next, 5));
     await app.done(`rollback ${desk} 4`, 'ok generation=5');
     await app.line('desk1 quiet');
@@ -1092,21 +1202,23 @@ const scenarios = {
 try {
   const binary = await program('v1', v1); // also compiles the runtime that the others share
   const [carefulBinary, ownBinary] = await Promise.all([program('careful', careful), program('own', ownPool(careful))]);
+  const carefulDeskBinary = await program('careful-desk', deskCareful);
+  const deskPanicsBinary = await program('desk-panics', deskPanics);
   const [fleetBinary, storeBinary, shelfBinary, deskBinary, threadBinary, meshBinary, pairBinary] = await Promise.all([program('fleet', fleet), program('store', storeV1), program('shelf', shelf), program('desk', desk), program('threads', threads), program('mesh', mesh), program('pair', pair)]);
   const images = {};
   await Promise.all(Object.entries({
-    v2, ...refused, ...mailVersions, ...adapted, ...shelves, ...meshVersions, store1: storeV1, store2: storeV2, store2Own: ownPool(storeV2), storeGrows, storeTwice,
-    fleetBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'),
-    fleetOneWay: migrating('upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }'),
-    fleetFails: migrating('upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(1, old.jobs - 1); }'),
+    v2, ...refused, ...mailVersions, ...deskStates, ...adapted, ...shelves, ...meshVersions, store1: storeV1, store2: storeV2, store2Own: ownPool(storeV2), storeGrows, storeTwice,
+    fleetBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = old.jobs; }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.ended; }'),
+    fleetOneWay: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = old.jobs; }'),
+    fleetFails: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = Integer.div_trunc(1, old.jobs - 1); }'),
     threads2: change(threads, ['v1', 'v2']),
     pair2: change(pair, ['front1', 'front2'], ['back1', 'back2']),
     shelf2: change(shelf, ['v1', 'v2'], ['item.hit(1);', 'item.hit(10);']),
-    fleetFailsBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(1, old.jobs - 1); }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'),
+    fleetFailsBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.ended = Integer.div_trunc(1, old.jobs - 1); }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.ended; }'),
     fleetPanics: change(fleet, ['stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));',
       'stdio.println("v2 worker " + to_string(mail.value) + " job " + to_string(jobs));\n    if jobs > 0 do panic! new Error("asked to fail"); fi']),
     fleet2: change(fleet, ['"v1 worker', '"v2 worker']),
-    fleetState: change(fleet, ['let int jobs = 0;', 'let int jobs = 0;\n  let bool busy = false;']),
+    fleetState: change(fleet, ['let int jobs = 0;', 'let int jobs = 0; let bool busy = false;']),
   }).map(async ([name, source]) => { images[name] = await image(name, source); }));
   const text = join(work, 'text.image');
   writeFileSync(text, 'not a shared object');
@@ -1119,7 +1231,7 @@ try {
   const total = cases.length, failures = [];
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let next; (next = cases.shift());) {
-      const [name, count] = next, app = new Running(name.endsWith('a pool of its own') ? ownBinary : carefuls.has(name) ? carefulBinary : fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : desks.has(name) ? deskBinary : threadRuns.has(name) ? threadBinary : meshRuns.has(name) ? meshBinary : pairRuns.has(name) ? pairBinary : binary,
+      const [name, count] = next, app = new Running(name.endsWith('a pool of its own') ? ownBinary : carefuls.has(name) ? carefulBinary : carefulDesks.has(name) ? carefulDeskBinary : failingDesks.has(name) ? deskPanicsBinary : fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : desks.has(name) ? deskBinary : threadRuns.has(name) ? threadBinary : meshRuns.has(name) ? meshBinary : pairRuns.has(name) ? pairBinary : binary,
         count, launch[name]);
       try {
         await app.line('ready');

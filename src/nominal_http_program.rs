@@ -123,14 +123,7 @@ impl RootLayout {
         }
         // Only what this frame can call needs room in it. Otherwise every actor
         // would hold slots for main, and a change there would change them all.
-        let mut called = Vec::new();
-        collect_code(&function.body, &mut BTreeMap::new(), &mut called);
-        let mut reached = BTreeSet::new();
-        while let Some(index) = called.pop() {
-            if reached.insert(index) {
-                called.extend(&graph.edges[index]);
-            }
-        }
+        let reached = graph.reached(function);
         inline.retain(|index| reached.contains(index));
         // A round may end after a suspension, so its marks are in the frame. Those
         // of a function that calls itself are saved with its other slots.
@@ -1373,6 +1366,11 @@ impl RootLower<'_, '_, '_> {
                 .builder
                 .ins()
                 .store(MemFlagsData::new(), value, self.storage, result_offset);
+            if function.gives_task {
+                let hand_over = self.lower.imports.hand_over.ok_or("E_TASK_RUNTIME")?;
+                let status = call(self.lower.builder, hand_over, &[value]);
+                self.lower.cli_success(status);
+            }
             self.finish_task_scope(scope_offset)?;
             let done = self.lower.builder.create_block();
             self.lower.builder.ins().jump(done, &[]);
@@ -1478,6 +1476,14 @@ impl RootLower<'_, '_, '_> {
             NioOp::Close => (imports.close, imports.close_result, false),
             NioOp::Sleep => (imports.sleep, imports.sleep_result, false),
             NioOp::ThreadJoin(_) => (imports.thread_join, imports.thread_join_result, true),
+            NioOp::ReadText | NioOp::WriteText => {
+                let files = self.lower.imports.files.as_ref().ok_or("E_FILE_RUNTIME")?;
+                if op == NioOp::ReadText {
+                    (files.read_text, files.read_text_result, true)
+                } else {
+                    (files.write_text, files.write_text_result, false)
+                }
+            }
             NioOp::Split => return Err("E_NIO_SPLIT_IS_SYNCHRONOUS".into()),
         };
         let status = call(self.lower.builder, begin, &values);
@@ -2219,8 +2225,8 @@ impl RootLower<'_, '_, '_> {
                         return Ok(true);
                     }
                 }
-                Instruction::Protect(body, kind, value, cleanup) => {
-                    if self.lower_protect(body, *kind, *value, cleanup)? {
+                Instruction::Protect(body, kind, value, cleanup, finally) => {
+                    if self.lower_protect(body, *kind, *value, cleanup, *finally)? {
                         return Ok(true);
                     }
                 }
@@ -2240,7 +2246,7 @@ impl<'a, 'b: 'a> Control<'a, 'b> for RootLower<'a, 'b, '_> {
         &mut self.lower
     }
     fn panics_skip_cleanup(&mut self) -> Value {
-        // The call depth says how this entry began. A scope that refuses a
+        // Only the runtime knows how this entry began. A scope that refuses a
         // task stops its body in the middle of one.
         let (in_actor, _) = cleanup_state(
             self.lower.builder,
@@ -2417,9 +2423,9 @@ fn root_storage(
     builder.ins().load(I64, MemFlagsData::new(), out, 0)
 }
 /// Asks the runtime what a frame with cleanup needs to know on every entry:
-/// the call depth marked for an actor, and whether this entry only delivers a
-/// cancellation. Asking also tells the runtime that cancelling the frame has
-/// cleanup to run.
+/// whether it is code of an actor, as the mark in a call depth, and whether this
+/// entry only delivers a cancellation. Asking also tells the runtime that
+/// cancelling the frame has cleanup to run.
 fn cleanup_state(
     b: &mut FunctionBuilder<'_>,
     refs: &Imports<FuncRef>,
@@ -2432,10 +2438,10 @@ fn cleanup_state(
     let state = call(b, cli.cleanup_state, &[context]);
     let state = b.ins().uextend(I64, state);
     let in_actor = b.ins().band_imm_s(state, 1);
-    let depth = b
+    let in_actor = b
         .ins()
         .ishl_imm_s(in_actor, control::IN_ACTOR.trailing_zeros() as i64);
-    (depth, Some(b.ins().band_imm_s(state, 2)))
+    (in_actor, Some(b.ins().band_imm_s(state, 2)))
 }
 
 fn emit_root(
@@ -2495,7 +2501,9 @@ fn emit_root(
     let array_context = layout
         .array_offset
         .map(|offset| builder.ins().iadd_imm_s(storage, i64::from(offset)));
-    let (depth, cancelled) = cleanup_state(&mut builder, &refs, program, context);
+    let (in_actor, cancelled) = cleanup_state(&mut builder, &refs, program, context);
+    let depth = control::entry_depth(&mut builder, &refs, 0);
+    let depth = builder.ins().bor(depth, in_actor);
     builder.ins().jump(dispatch, &[]);
     builder.switch_to_block(start);
     let initialized = builder
@@ -2726,7 +2734,7 @@ fn emit_serve_lane(
     } else {
         None
     };
-    let depth = constant(&mut builder, 0);
+    let depth = control::entry_depth(&mut builder, &refs, 0);
     builder.ins().jump(dispatch, &[]);
     builder.switch_to_block(start);
     let initialized = builder
@@ -3108,7 +3116,7 @@ fn live_before(
                 live.extend(live_before(body, &live, break_exit));
                 local_reads(array, &mut live);
             }
-            Instruction::Protect(body, kind, value, cleanup) => {
+            Instruction::Protect(body, kind, value, cleanup, _) => {
                 // Every exit of the body runs the cleanup.
                 live.extend(break_exit.iter().copied());
                 let mut cleanup = live_before(cleanup, &live, break_exit);
@@ -3734,9 +3742,11 @@ impl ActorLower<'_, '_, '_> {
                         return Ok(true);
                     }
                 }
-                Instruction::Protect(body, kind, value, cleanup) if self.invocation.is_some() => {
+                Instruction::Protect(body, kind, value, cleanup, finally)
+                    if self.invocation.is_some() =>
+                {
                     self.initialized.extend([*kind, *value]);
-                    if self.lower_protect(body, *kind, *value, cleanup)? {
+                    if self.lower_protect(body, *kind, *value, cleanup, *finally)? {
                         return Ok(true);
                     }
                 }
@@ -4110,7 +4120,7 @@ fn emit_actor<'a>(
     } else {
         None
     };
-    let depth = constant(&mut builder, control::IN_ACTOR);
+    let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
     builder.ins().jump(dispatch, &[]);
     builder.switch_to_block(start);
     if let (true, Some(context)) = (invocation.is_some(), array_context) {
@@ -4259,7 +4269,7 @@ fn emit_actor<'a>(
         let locals = (0..init_function.map_or(0, |function| function.locals))
             .map(|_| builder.declare_var(I64))
             .collect();
-        let depth = constant(&mut builder, control::IN_ACTOR);
+        let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
         let mut lower = Lower {
             builder: &mut builder,
             imports: refs,
@@ -4417,6 +4427,20 @@ fn emit_actor<'a>(
     Ok(crate::http_actor_native::Descriptor {
         name: &actor.name,
         heap_slots: actor.fields.len() as u64,
+        state: actor
+            .fields
+            .iter()
+            .map(|field| {
+                let ty = match field.ty {
+                    Ty::Int => "int",
+                    Ty::Double => "double",
+                    Ty::Bool => "bool",
+                    Ty::Text => "String",
+                    _ => "?",
+                };
+                format!("{}:{ty};", field.name)
+            })
+            .collect(),
         isolated: actor.isolated,
         unary: actor.unary,
         serial: actor.serial,
@@ -4576,7 +4600,7 @@ fn http_statement_ops(code: &[Instruction], ops: &mut BTreeSet<HttpOp>) {
                 http_statement_ops(body, ops);
             }
             Instruction::Loop(body, _) => http_statement_ops(body, ops),
-            Instruction::Protect(body, _, _, cleanup) => {
+            Instruction::Protect(body, _, _, cleanup, _) => {
                 http_statement_ops(body, ops);
                 http_statement_ops(cleanup, ops);
             }
@@ -4650,8 +4674,17 @@ fn emit_task(
     let task = &program.tasks[index];
     let function = &task.function;
     let (init, resume, retire) = *graph.tasks.get(&index).ok_or("E_TASK_CALLBACK")?;
-    let (layout, inline_offsets, rounds) =
+    let (mut layout, inline_offsets, rounds) =
         RootLayout::for_function(function, imports.arrays.is_some(), program, graph)?;
+    // The tables are most of a frame, and the runtime clears it for every message.
+    let mut array_limit = ROOT_ARRAY_LIMIT;
+    if layout.array_offset.is_some()
+        && mail::state_arrays(program, index) == 0
+        && !array_lifetime::can_hold_arrays(program, &graph.reached(function), function)
+    {
+        array_limit = 0;
+        layout.bytes -= i64::from(ARRAY_CONTEXT_BYTES - ARRAY_HEADER_BYTES);
+    }
     if let Some(prepare) = graph.task_v2_prepare.get(&index).copied() {
         let mut ctx = module.make_context();
         ctx.func.signature = module
@@ -4682,7 +4715,7 @@ fn emit_task(
         );
         let offset = layout.array_offset.ok_or("E_TASK_V2_ARRAY_OWNER")?;
         let array = b.ins().iadd_imm_s(storage, i64::from(offset));
-        init_array_context(&mut b, array);
+        init_array_context_for(&mut b, array, array_limit);
         let arrays = mail::state_arrays(program, index);
         if arrays != 0 {
             mail::attach_state_arrays(&mut b, &runtime, array, arrays, fail)?;
@@ -4747,7 +4780,9 @@ fn emit_task(
     let array_context = layout
         .array_offset
         .map(|offset| b.ins().iadd_imm_s(storage, i64::from(offset)));
-    let (depth, cancelled) = cleanup_state(&mut b, &refs, program, context);
+    let (in_actor, cancelled) = cleanup_state(&mut b, &refs, program, context);
+    let depth = control::entry_depth(&mut b, &refs, 0);
+    let depth = b.ins().bor(depth, in_actor);
     b.ins().jump(dispatch, &[]);
     b.switch_to_block(start);
     let initialized = b
@@ -4758,7 +4793,7 @@ fn emit_task(
     b.ins()
         .store(MemFlagsData::new(), one, storage, layout.initialized);
     if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
-        init_array_context(&mut b, arrays);
+        init_array_context_for(&mut b, arrays, array_limit);
     }
     let mut lower = Lower {
         builder: &mut b,
@@ -5023,7 +5058,7 @@ pub(super) fn emit_pipe_receive(
         storage,
         i64::from(layout.array_offset.ok_or("E_PIPE_ARRAY_CONTEXT")?),
     );
-    let depth = constant(&mut b, control::IN_ACTOR);
+    let depth = control::entry_depth(&mut b, &refs, control::IN_ACTOR);
     b.ins().jump(dispatch, &[]);
     b.switch_to_block(start);
     let mut lower = Lower {
@@ -5230,6 +5265,86 @@ mod tests {
                     > 1000
             );
         }
+    }
+
+    #[test]
+    fn proxy_data_path_operations_lower_and_keep_their_ownership_rules() {
+        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
+        let imports = [LinkedUnit {
+            kind: LinkedImportKind::Module,
+            exported_name: "http".into(),
+            local_name: "client".into(),
+            expected_namespace: None,
+            compiler_owned: true,
+            source: "define pub module http as end".into(),
+            imports: vec![],
+            source_identity: None,
+            scope: None,
+            importer_scope: None,
+            package: None,
+            importer_package: None,
+        }];
+        let source = r#"
+            define actor Proxy as
+              susp receive(ActorMail<String> mail):void {
+                val request=http.claim(mail.value);
+                if request.method eq "CONNECT" do await request.tunnel(request.target,1000); return; fi
+                val opened=trap! await client.forward(borrow! request,request.method,"http://127.0.0.1:18081/",Array.of(Tuple.of("Via","1.1 atto")),65536);
+                if opened.is_err() do await request.respond(502,"text/plain","unavailable"); return; fi
+                val response=(take! opened).unwrap();
+                if request.target eq "/body" do
+                  val body=response.take_body();
+                  await request.relay(200,"text/plain",take! body,65536);
+                  await response.close();
+                  return;
+                fi
+                await request.relay_response(take! response,65536);
+              }
+            end
+            pub susp fnc main():void {
+              val server=http.listen_proxy("127.0.0.1",18080,16,65536,1000);
+              return;
+            }
+        "#;
+        let program = nominal_frontend::parse(source, &imports).expect("checked data path");
+        let object = super::super::emit(&program).expect("native data path");
+        for symbol in [
+            "ores_source_http_listen_proxy",
+            "ores_source_http_client_forward",
+            "ores_source_http_exchange_relay",
+            "ores_source_http_exchange_relay_response",
+            "ores_source_http_exchange_tunnel",
+            "@atto_source_http_state_table_v1 = ",
+        ] {
+            assert!(object.contains(symbol), "{symbol}");
+        }
+        for (from, to) in [
+            // The runtime consumes the body and the response.
+            ("take! body,", "body,"),
+            ("take! response,", "response,"),
+            ("take! response,", "borrow! response,"),
+            (
+                "take! response,65536);",
+                "take! response,65536); await response.close();",
+            ),
+            // The exchange is lent, so the guest can still respond.
+            ("borrow! request,", "take! request,"),
+            ("borrow! request,", "request,"),
+            ("request.method,\"http", "1,\"http"),
+            ("request.target,1000", "request.target"),
+            ("http.listen_proxy(\"127.0.0.1\",", "http.listen_proxy("),
+        ] {
+            let wrong = source.replace(from, to);
+            assert_ne!(wrong, source, "{from}");
+            assert!(nominal_frontend::parse(&wrong, &imports).is_err(), "{to}");
+        }
+        // Only an actor that owns the exchange may hand its socket over.
+        let root = source.replace(
+            "return;\n            }\n        ",
+            "val request=await server.accept(); await request.tunnel(\"127.0.0.1:1\",1); return;\n            }\n        ",
+        );
+        assert_ne!(root, source);
+        assert!(nominal_frontend::parse(&root, &imports).is_err());
     }
 
     fn actor_source(effects: &str, state: &str, receive: &str) -> String {

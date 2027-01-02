@@ -171,7 +171,11 @@ impl Lower<'_> {
                 return Err("E_SOURCE_LIMIT: float operations".into());
             }
             self.budget = 128;
-            if self.word("if") {
+            let prefix = self.word("do");
+            if prefix || self.word("if") {
+                if prefix {
+                    self.require(Tok::Ident("if".into()))?;
+                }
                 let a = self.expr(0, 0)?;
                 let cmp = if self.word("neq") || self.eat(Tok::NotEq) {
                     "une"
@@ -181,12 +185,19 @@ impl Lower<'_> {
                     return Err("E_LAYOUT_SYNTAX: expected float equality".into());
                 };
                 let b = self.expr(0, 0)?;
-                for word in ["then", "return"] {
-                    self.require(Tok::Ident(word.into()))?;
+                let braced = !prefix && self.eat(Tok::LBrace);
+                // Bare 'then' remains available for migration.
+                if prefix || (!braced && !self.word("do")) {
+                    self.require(Tok::Ident("then".into()))?;
                 }
+                self.require(Tok::Ident("return".into()))?;
                 let rc = self.integer()?;
                 self.require(Tok::Semi)?;
-                self.require(Tok::Ident("fi".into()))?;
+                if braced {
+                    self.require(Tok::RBrace)?;
+                } else {
+                    self.require(Tok::Ident("fi".into()))?;
+                }
                 let cond = self.value(format!("fcmp {cmp} double {a}, {b}"));
                 writeln!(self.ir,"  br i1 {cond}, label %stop{step}, label %next{step}\nstop{step}:\n  ret i64 {rc}\nnext{step}:").unwrap();
             } else {
@@ -276,6 +287,20 @@ mod tests {
     fn fp64_storage() {
         let s="pub fnc main(): int { val Array<float> w = [0.5, 2.0]; w[0] = w[0] * w.get(1); if w[0] neq 1.0 then return 7; fi return 42; }";
         let ir = compile_ir(s).unwrap();
+        for canonical in [
+            s.replace(" then ", " do "),
+            s.replace("if w", "do if w"),
+            s.replace(" then ", " { ").replace(" fi ", " } "),
+        ] {
+            assert_eq!(compile_ir(&canonical).unwrap(), ir);
+        }
+        for malformed in [
+            s.replace("if w", "do if w").replace(" then ", " do "),
+            s.replace(" then ", " { "),
+            s.replace(" then ", " { ").replace(" fi ", " } fi "),
+        ] {
+            assert!(compile_ir(&malformed).is_err());
+        }
         for op in [
             "alloca [2 x double]",
             "load double",
