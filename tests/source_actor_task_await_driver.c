@@ -362,13 +362,20 @@ static void test_host_socket_actor(void) {
     assert(!close(sockets[0]) && !close(sockets[1]));
 
     atomic_store(&wait_context, "TCP scalar post-await continuation");
+    // Timed has spent its two lifetime frame credits. Admit a fresh actor
+    // before retiring the replay witness, keeping the VM live throughout.
+    OresSourceActorId replay_peer = peer;
+    peer = oreslang_source_actor_spawn_planned_task_id(
+        timed_plan.init, timed_plan.body, timed_plan.resume, 1, timed_plan.steps, timed_plan.count);
+    assert(peer);
+    stop_and_observe(replay_peer);
     tcp_pair(sockets);
     reader = oreslang_actor_TcpTransform_spawn_host_read(sockets[0]);
     assert(reader && oreslang_source_actor_try_send_id(reader, 1));
     while (!oreslang_source_actor_test_io_arms(reader)) poll();
     assert(outstanding_actor_pins(reader) == 1);
-    assert(oreslang_source_actor_try_send_id(peer, 3));
-    await_result(peer, 3, 42);
+    assert(oreslang_source_actor_try_send_id(peer, 1));
+    await_result(peer, 1, 42);
     assert(!receipt(reader).processed_callbacks);
     assert(write(sockets[1], ")", 1) == 1);
     await_result(reader, 1, 42);
