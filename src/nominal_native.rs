@@ -1481,7 +1481,7 @@ impl Lower<'_, '_> {
                 let sum = self.expression(sum)?;
                 let tag = self.sum_tag(*schema, sum);
                 let equals = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, *expected);
-                guard(self.builder, equals, self.fail);
+                self.unwrap_or_throw(equals, *schema);
                 let schema = constant(self.builder, *schema);
                 let field = constant(self.builder, 1);
                 call(self.builder, self.imports.get, &[sum, schema, field])
