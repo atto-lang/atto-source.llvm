@@ -29,6 +29,28 @@ export const change = (text, ...pairs) => {
   }
   return text;
 };
+// The shelf with its arrays in other fields, and with the way back.
+export const shelfMoved = (source) => change(source, ['v1', 'v3'], ['s.items', 's.goods'], ['s.names', 's.titles'], ['s.log', 's.history'], [/  state \{[^}]*\}\n/.exec(source)[0], `  state {
+    let InvertedArray<Item> goods = new InvertedArray<Item>();
+    let Array<String> titles = new Array<String>();
+    let int extra = 5;
+    let Array<bool> flags = new Array<bool>();
+    let Array<String> notes = new Array<String>();
+    let Array<int> history = new Array<int>();
+  }
+  upgrade from (Array<int> log, Array<bool> flags, InvertedArray<Item> items, Array<String> names) as |old, s| -> {
+    s.history = take! old.log;
+    s.goods = take! old.items;
+    s.titles = take! old.names;
+  }
+  downgrade to (Array<int> log, Array<bool> flags, InvertedArray<Item> items, Array<String> names) as |cur, s| -> {
+    s.log = take! cur.history;
+    s.items = take! cur.goods;
+    s.names = take! cur.titles;
+    drop! cur.extra;
+    drop! cur.notes;
+  }
+`]);
 // `edit` may change the LLVM IR of a program or image before it is compiled.
 async function compile(name, source, { compiler, emit }, edit) {
   const guest = join(work, `${name}.atto`), object = join(work, `${name}.o`);

@@ -87,6 +87,13 @@
 -                crate::linked_native::count_hit(self.builder, base, counter);
 +                counted::count_hit(self.builder, base, counter);
              }
+@@ -2419,4 +2418,4 @@
+                 Instruction::Panic(error) => {
+-                    self.expression(error)?;
+-                    self.panic();
++                    let value = self.expression(error)?;
++                    self.panic_with(error, value);
+                     return Ok(true);
 @@ -2710,3 +2709,3 @@
  fn emit_function(
 -    module: &mut ObjectModule,

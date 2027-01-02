@@ -30,6 +30,10 @@ int32_t ores_source_cli_channel_depth_v2(int64_t channel, int64_t* out);
 int32_t ores_source_cli_channel_try_read_v2(int64_t channel, const OresSourceValueAccessV2* access,
     int64_t* ready, int64_t* out, OresSourceErrorV1* error);
 int32_t ores_source_cli_channel_close_v2(int64_t channel);
+/* Gives a channel that carries one value to the task `future`, which captured it
+ * and takes the value with try_read. The channel goes away once the value is
+ * read, or with the task if that never happens, and not only with the caller. */
+int32_t atto_source_channel_hand_over_v1(int64_t channel, int64_t future);
 /* Add checked ordinary failure receipts without changing the existing ABI. */
 int32_t ores_source_cli_channel_write_checked_result_v2(OresSourceErrorV1* error);
 int32_t ores_source_cli_channel_read_checked_result_v2(const OresSourceValueAccessV2* access,

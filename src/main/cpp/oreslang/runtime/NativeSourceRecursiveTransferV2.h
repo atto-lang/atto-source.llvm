@@ -83,6 +83,9 @@ int32_t ores_source_cli_actor_spawn_under_workers_v2(uint64_t descriptor, const 
                                       const OresSourceValueAccessV2* access, int64_t* out_future);
 int32_t ores_source_cli_actor_await_spawn_v2(int64_t future, int64_t pc);
 int32_t ores_source_cli_actor_spawn_result_v2(int64_t* actor, OresSourceErrorV1* error);
+/* Like actor_done_result, but a general actor that failed for good throws the
+ * cause of its last failure. */
+int32_t ores_source_cli_actor_done_result_v2(OresSourceErrorV1* error);
 int32_t ores_source_cli_actor_ask_v2(int64_t actor, uint64_t protocol, int64_t payload, int64_t ms,
                                      const OresSourceValueAccessV2 *access, int64_t *out_future);
 int32_t ores_source_cli_actor_request_v2(int64_t actor, uint64_t protocol, int64_t payload,
@@ -137,6 +140,8 @@ int32_t ores_source_cli_cleanup_state(void *frame);
 int32_t ores_source_cli_cleanup_running(int64_t begins);
 /* A panic ended a cleanup. `error` is an Error record, or zero or less. */
 int32_t ores_source_cli_cleanup_failed(int64_t error);
+/* `panic! error;`, before the frame fails. An actor keeps the cause. */
+int32_t ores_source_cli_panicked(int64_t error);
 int32_t ores_source_cli_task_result_v2(const OresSourceValueAccessV2* access, int64_t* out, OresSourceErrorV1* error);
 #ifdef __cplusplus
 }
