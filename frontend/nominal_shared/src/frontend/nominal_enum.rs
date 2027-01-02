@@ -728,6 +728,22 @@ impl Declarations {
         })
     }
     /// Every field of every variant, for a rule that the cells do not show.
+    /// `Colour.Red` and so on, in the order of the tags.
+    pub(super) fn enum_texts(&self, ty: Ty) -> Vec<String> {
+        let Ty::Enum(id) = ty else {
+            unreachable!("an enum without fields")
+        };
+        let name = self.declared(ty).map(|(_, name)| name);
+        let name = name.unwrap_or_else(|| {
+            let own = ["TargetsError", "DeliveryStatus"].into_iter();
+            let mut own = own.filter(|name| self.target_enum(name) == Some(ty));
+            own.next().unwrap_or("enum").into()
+        });
+        let variants = self.enums[id].variants.iter();
+        variants
+            .map(|variant| format!("{name}.{}", variant.name))
+            .collect()
+    }
     pub(super) fn enum_fields(&self, id: usize) -> impl Iterator<Item = Ty> + '_ {
         let fields = self.enums[id]
             .variants

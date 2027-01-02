@@ -91,6 +91,8 @@ mod namespace;
 #[allow(unused_imports)]
 pub use names::{CONSTANTS, Flow, FunctionValue, Place, Range, Use, WRITES};
 pub use namespace::{published_names, shared_names};
+#[path = "nominal_display.rs"]
+mod display;
 #[path = "nominal_future.rs"]
 mod future;
 #[path = "nominal_members.rs"]
@@ -10438,16 +10440,17 @@ impl<'d> Checker<'d> {
                         return Err(error("stdio output arity"));
                     };
                     self.builtin_as_written(callee);
-                    let value = self.expression(scope, arg)?;
-                    if !matches!(value.ty, Ty::Int | Ty::Double | Ty::Bool | Ty::Text) {
-                        return Err(error("unsupported stdio output value"));
-                    }
+                    let value = self.displayed(scope, arg)?;
                     self.uses_stdout = true;
                     self.uses_text = true;
-                    self.uses_double_text |= value.ty == Ty::Double;
+                    // A number needs no text of its own on the way out.
+                    let (ty, value) = match value {
+                        Value::ToText(ty @ (Ty::Int | Ty::Double | Ty::Bool), value) => (ty, value),
+                        value => (Ty::Text, Box::new(value)),
+                    };
                     return Ok(TypedValue::plain(
                         Ty::Void,
-                        Value::Print(value.ty, false, name != "print", Box::new(value.value)),
+                        Value::Print(ty, false, name != "print", value),
                     ));
                 }
                 if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "String")
@@ -13260,6 +13263,7 @@ fn checked_units(
         .map(|(at, checked)| checked.unwrap_or_else(|| declarations.functions[at].never_called()))
         .collect();
     uses_dispatch |= declarations.link_lambdas(lambdas, &mut functions);
+    display::resolve(&declarations, &mut functions, &mut tasks)?;
     held::settle_layouts(&declarations, &mut functions, &mut tasks)?;
     let kept = held::resolve(&mut functions, &mut tasks)?;
     uses_cli |= kept.awaits;
