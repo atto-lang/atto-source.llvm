@@ -48,8 +48,8 @@ define actor Shelf as
     val int total = self.handle_state(critical-read |s| -> {
       let int sum = 0;
       for (const item of s.items) {
-        sum = sum + item.n * item.hits;
-        if (item.colour == Colour.Blue) { sum = sum + 10000; }
+        set sum <- sum + item.n * item.hits;
+        if (item.colour == Colour.Blue) { set sum <- sum + 10000; }
       }
       return sum;
     });

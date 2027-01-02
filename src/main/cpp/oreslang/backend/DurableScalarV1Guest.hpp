@@ -22,7 +22,7 @@ inline std::string emit_durable_scalar_v1_ir(std::string_view source) {
         auto start=i++;
         if(alpha(c)){while(i<source.size()&&(alpha(source[i])||digit(source[i])))++i;}
         else if(digit(c)){while(i<source.size()&&digit(source[i]))++i;}
-        else if(std::string_view("{};=-").find(c)==std::string_view::npos)deny();
+        else if(std::string_view("{}:;=-").find(c)==std::string_view::npos)deny();
         if(ts.size()>=4096)deny();
         ts.push_back(oreslang::frontend::canonical_primitive(source.substr(start,i-start)));
     }
@@ -43,7 +43,7 @@ inline std::string emit_durable_scalar_v1_ir(std::string_view source) {
     while(peek()!="}"){
         if(fields.size()>=256)deny();
         if(peek()=="val")next();else take("let");
-        auto type=next();auto n=name();if(!seen.insert(n).second)deny();sized(n);take("=");
+        auto type=next();auto n=name();if(!seen.insert(n).second)deny();sized(n);take(peek()==":"?":":"=");
         if(type=="int"){
             bool negative=peek()=="-";if(negative)next();auto lit=next();
             if(lit.empty()||lit.size()>19||!digit(lit.front())||(lit.size()>1&&lit.front()=='0'))deny();

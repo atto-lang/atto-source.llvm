@@ -24,7 +24,7 @@ end
 pub fnc main(): int {
   let int step = 2;
   val left = spawn Worker() with { init { step = step; seed = 40; } };
-  step = 9;
+  set step <- 9;
   val right = spawn Worker() with { init { seed = 40; step = step; } };
   left.send(1);
   right.send(1);
@@ -114,7 +114,7 @@ fn other_mistakes_are_refused() {
         (assign, "", "E_UNINITIALIZED"),
         (assign, "if data.step != 2 then self.handle_state(critical-write |s| -> { s.count = 1; }); fi", "E_UNINITIALIZED"),
         (assign, "self.handle_state(critical-write |s| -> { if data.step > 2 then s.count = 1; fi });", "E_UNINITIALIZED"),
-        (assign, "self.handle_state(critical-write |s| -> { let int i = 0; while i < data.step do s.count = i; i = i + 1; done });", "E_UNINITIALIZED"),
+        (assign, "self.handle_state(critical-write |s| -> { let int i = 0; while i < data.step do s.count = i; set i <- i + 1; done });", "E_UNINITIALIZED"),
         (assign, "if data.step > 2 then return; fi self.handle_state(critical-write |s| -> { s.count = 1; });", "E_UNINITIALIZED"),
         (assign, "self.handle_state(critical-write |s| -> { s.count = s.count + 1; });", "E_UNINITIALIZED"),
         ("let int count;", "let int count = 0;", "E_UNSUPPORTED"),
@@ -147,7 +147,7 @@ fn accepted_forms() {
         "if data.step > 2 then self.handle_state(critical-write |s| -> { s.count = 1; }); else self.handle_state(critical-write |s| -> { s.count = 2; }); fi",
         "self.handle_state(critical-write |s| -> { if data.step > 2 then s.count = 1; else s.count = 2; fi });",
         "val n = data.seed * 2; self.handle_state(critical-write |s| -> { s.count = n; s.count = s.count + data.step; });",
-        "let int n = 0; while n < data.step do n = n + 1; done self.handle_state(critical-write |s| -> { s.count = n; });",
+        "let int n = 0; while n < data.step do set n <- n + 1; done self.handle_state(critical-write |s| -> { s.count = n; });",
     ] {
         check_source(&changed(assign, to)).unwrap_or_else(|e| panic!("{to}: {e:?}"));
     }
