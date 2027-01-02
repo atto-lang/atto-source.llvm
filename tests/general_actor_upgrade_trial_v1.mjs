@@ -443,6 +443,50 @@ const scenarios = {
     assert(!app.errors.includes('restarted'), app.errors);
   },
 };
+// Lists of texts in the state.
+const notes = fixture('notes-v1');
+sources.notes2 = change(notes, ['v1', 'v2']);
+// What the notes print after n adds, of which `version` made the last.
+const grown = (n, version) => `${version} last ${n}|${Array.from({ length: n }, (_, i) => `turn ${i + 1},,`).join('')}${n} ${n * 300} ` +
+  `row 0 of 1 in v1${Array.from({ length: n }, (_, i) => `+${i + 1}`).join('')} / row 299 of ${n} in ${version}`;
+async function twoNotes(app) { for (const n of [1, 2]) { app.send('add'); await app.line(grown(n, 'v1')); } }
+async function movedNotes(app, images) {
+  await twoNotes(app);
+  const id = await app.load(images.notes2), { id: notes } = await app.actor('Notes');
+  await app.done(`publish ${notes} ${id} 1`, 'ok generation=2');
+  await app.adopted('Notes', 2);
+  return notes;
+}
+const notesScenarios = {
+  async 'a restart keeps lists of texts'(app) {
+    await twoNotes(app);
+    for (let i = 2; i < 5; ++i) {
+      app.send('fail'); app.send('show');
+      await app.until('the notes have changed', () => app.lines.filter((line) => line === grown(2, 'v1')).length === i);
+    }
+    app.send('add'); await app.line(grown(3, 'v1'));
+    await app.finish();
+    assert.equal(count(app.errors, 'restarted after a failure'), 3);
+  },
+  async 'lists of texts are kept too'(app, images) {
+    const notes = await movedNotes(app, images);
+    app.send('add'); await app.line(grown(3, 'v2'));
+    app.send('fail'); await errors(app, 'actor Notes restarted after a failure');
+    await app.done(`restore ${notes} 2 1`, 'ok generation=3');
+    await app.adopted('Notes', 3);
+    app.send('add'); await app.line(grown(3, 'v1'));
+    await app.finish();
+  },
+  async 'failing code goes back by itself to lists of texts'(app, images) {
+    await movedNotes(app, images);
+    for (let i = 0; i < 4; ++i) app.send('fail');
+    await errors(app, back);
+    app.send('add'); await app.line(grown(3, 'v1'));
+    await app.finish();
+  },
+};
+Object.assign(scenarios, notesScenarios);
+
 const launch = {
   'late mail that the kept code cannot read is lost with the way back': ['--actor-drain-policy', 'cancel', '--actor-drain-ms', '200'],
   'a trial ends after enough receives': ['--actor-trial-ms', '0', '--actor-trial-receives', '3'],
@@ -452,11 +496,13 @@ const launch = {
   'arrays that are too large are not kept': ['--actor-heaps-total-bytes', String(14 << 16)],
 };
 const programs = { 'arrays are kept too': 'shelf', 'a write to one element is a change': 'shelf', 'arrays that are too large are not kept': 'shelf', 'migrated arrays are kept too': 'shelf', 'mail that only failed code reads is lost aloud': 'desk', 'late mail that the kept code cannot read is lost with the way back': 'desk' };
+for (const name in notesScenarios) programs[name] = 'notes';
 
 try {
   const store = await program('store', store1); // also compiles the runtime that the others share
   const [shelfProgram, deskProgram] = await Promise.all([program('shelf', shelf), program('desk', desk)]);
   const binaries = { store, shelf: shelfProgram, desk: deskProgram }, images = {};
+  binaries.notes = await program('notes', notes);
   await Promise.all(Object.entries(sources).map(async ([name, source]) => { images[name] = await image(name, source); }));
   const carriers = option('carriers', '1,2,8').split(','), rounds = Number(option('rounds', '2')), only = option('only', '');
   const names = Object.keys(scenarios).filter((name) => name.includes(only));
