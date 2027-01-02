@@ -517,5 +517,10 @@ describe('event-sourced actors', {concurrency: 4}, () => {
       open(db, file => file.exec(sql));
       assert.equal((await start(bank_source, db)).first, 'failed NOT_A_JOURNAL', sql);
     }
+    // The actor may live in another one of them.
+    const db = fresh('.db');
+    copyFileSync(good, db);
+    open(db, file => file.exec('PRAGMA user_version=16'));
+    assert.equal((await start(bank_source, db)).first, 'failed ONE_OF_SEVERAL_JOURNALS');
   });
 });

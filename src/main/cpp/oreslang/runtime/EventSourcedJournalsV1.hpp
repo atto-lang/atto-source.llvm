@@ -50,6 +50,8 @@ public:
     /// that changes nothing, and after that a majority is enough. With one journal, a program
     /// also starts without it, because commands for one actor need no transaction.
     void number() const {
+        if (all_.size() > 1)
+            for (Storage* one : all_) one->one_of_several();
         for (std::size_t i = 0; i < all_.size(); ++i) {
             Storage& store = *all_[i];
             const Bytes stream = Stream{store.tenant(), "atto.journals", "Place", "place"}.id();

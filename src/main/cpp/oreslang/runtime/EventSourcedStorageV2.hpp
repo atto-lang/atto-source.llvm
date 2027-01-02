@@ -537,6 +537,10 @@ public:
     virtual void confirm(const Bytes& stream, std::int64_t epoch, const std::string& operation, std::int64_t position) = 0;
     /// Says that the owners here are still there. Only needed if take() can give HELD.
     virtual void renew() {}
+    /// The actors are spread over several journals, and this is one of them. Programs that know
+    /// of only one must not open it any more, or they would start an actor again that lives
+    /// elsewhere. Throws JOURNAL_ORDER if it already has actors.
+    virtual void one_of_several() {}
     /// Lets the next owner take the stream at once.
     virtual void release(const Bytes&, std::int64_t) {}
 };
@@ -545,7 +549,8 @@ public:
 /// can use the same file. Its rules are in docs/CONTRACT.md there.
 class Store : public Storage {
 public:
-    Store(const std::string& file, std::string tenant) : tenant_(std::move(tenant)) {
+    /// Without `several`, this refuses a file that is one of several journals.
+    Store(const std::string& file, std::string tenant, bool several = false) : tenant_(std::move(tenant)) {
         Stream::checked(tenant_);
         if (file.empty() || file[0] != '/' || file.find('\0') != file.npos) fail("INVALID_PATH");
         if (sqlite3_open_v2(file.c_str(), &db_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
@@ -563,6 +568,8 @@ public:
                 if (format == 0 && tables == 0) {
                     for (const char* sql : SCHEMA) run(sql);
                     run("PRAGMA user_version=1");
+                } else if (format == SEVERAL && tables != 0) {
+                    if (!several) fail("ONE_OF_SEVERAL_JOURNALS");
                 } else if (format != 1 || tables == 0) fail("NOT_A_JOURNAL");
                 for (const char* sql : LATER) run(sql);  // Older files do not have these.
                 return 0;
@@ -575,6 +582,15 @@ public:
     ~Store() override { sqlite3_close(db_); }
 
     const std::string& tenant() const override { return tenant_; }
+
+    void one_of_several() override {
+        write([&] {
+            if (number("PRAGMA user_version") == SEVERAL) return 0;
+            if (number("SELECT count(*) FROM streams") != 0) fail("JOURNAL_ORDER: a journal with actors cannot become one of several");
+            run(("PRAGMA user_version=" + std::to_string(SEVERAL)).c_str());
+            return 0;
+        });
+    }
 
     /// Never gives HELD. Earlier owners can also not read after this.
     Taken take(const Bytes& stream) override {
@@ -1062,6 +1078,8 @@ private:
         return digest("atto-journal-snapshot-v1", event, version, epoch, schema, state);
     }
 
+    /// The user_version of a file that is one of several. atto-eventlog.rs uses 1 to 3.
+    static constexpr std::int64_t SEVERAL = 16;
     static constexpr const char* LATER[] = {
         "CREATE TABLE IF NOT EXISTS snapshots( stream BLOB PRIMARY KEY REFERENCES streams(id), sequence INTEGER NOT NULL, epoch INTEGER NOT NULL, schema INTEGER NOT NULL, state BLOB NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID",
         "CREATE TABLE IF NOT EXISTS prepared( stream BLOB PRIMARY KEY REFERENCES streams(id), operation TEXT NOT NULL, request BLOB NOT NULL, expected INTEGER NOT NULL, home BLOB NOT NULL, change BLOB NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID",

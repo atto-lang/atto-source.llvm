@@ -43,7 +43,7 @@ int main(int count, char** args) {
     std::vector<Storage*> journals;
     std::istringstream files(args[1]);
     for (std::string file; std::getline(files, file, ',');) {
-        stores.push_back(std::make_unique<Store>(file, "default"));
+        stores.push_back(std::make_unique<Store>(file, "default", true));
         journals.push_back(stores.back().get());
     }
     std::string stop;

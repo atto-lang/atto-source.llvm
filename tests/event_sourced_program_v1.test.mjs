@@ -59,6 +59,11 @@ async function start(path, args, kill) {
   return {code, lines: out.split('\n').slice(0, -1), errors};
 }
 
+function version(file) {
+  const db = new DatabaseSync(file, {readOnly: true});
+  try { return db.prepare('PRAGMA user_version').get().user_version; } finally { db.close(); }
+}
+
 /// The balances, added up from the stored events alone, and the number of operations.
 function stored(file) {
   const db = new DatabaseSync(file, {readOnly: true});
@@ -201,6 +206,17 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
       assert.match(errors, /cannot use the journals: JOURNAL_ORDER: this is not journal 1 of [124]|cannot use the journals: JOURNAL_ORDER: this is not journal 1 of 3/);
     }
     assert.deepEqual(await start(path, args), {code: 0, lines: expected.lines, errors: ''});
+    // Older programs know only version 1, so they cannot start an account again that is in another file.
+    for (const file of files) assert.equal(version(file), 16);
+    const one = fresh('.db');
+    assert.equal((await start(path, ['--journal', one])).code, 0);
+    assert.equal(version(one), 1);
+    for (const both of [[one, fresh('.db')], [fresh('.db'), one]]) {
+      const {code, lines, errors} = await start(path, both.flatMap(file => ['--journal', file]));
+      assert.deepEqual([code, lines], [1, []]);
+      assert.match(errors, /a journal with actors cannot become one of several/);
+    }
+    assert.deepEqual(await start(path, ['--journal', one]), {code: 0, lines: expected.lines, errors: ''});
   });
 
   test('a program without its journal does not start', async () => {

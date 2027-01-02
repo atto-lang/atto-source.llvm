@@ -956,7 +956,7 @@ struct Journal {
     static std::unique_ptr<atto::event_sourced_v1::Storage> open(const std::string &path) {
         std::error_code none;
         if (!std::filesystem::is_directory(path, none))
-            return std::make_unique<atto::event_sourced_v1::Store>(path, "default");
+            return std::make_unique<atto::event_sourced_v1::Store>(path, "default", true);
 #if defined(ATTO_SOURCE_EVENTLOG) && ATTO_SOURCE_EVENTLOG
         return std::make_unique<atto::event_sourced_v1::EventlogStorage>(path);
 #else

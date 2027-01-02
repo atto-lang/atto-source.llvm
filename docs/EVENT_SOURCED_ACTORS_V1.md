@@ -89,7 +89,11 @@ out/native-cli --journal bank-1.db --journal bank-2.db --journal bank-3.db
   them change, or none does.
 - **Always give the same journals in the same order.** The name of an actor decides where it
   lives. Each journal stores its own number, so a program does not start with another order.
-  You cannot add a journal later yet.
+  You cannot add a journal later yet, and a journal that already has actors cannot become one
+  of several.
+- **Older programs must not open one of several journals.** They would start an account again
+  that lives in another one. They refuse such a file, because its `user_version` is 16. A group
+  of computers cannot tell, so first update every program that uses it.
 - One of the actors decides for all. If the program stops in the middle, the others wait, and
   the next command for one of them finishes the transaction there.
 - For a moment, one actor has changed and another one has not.
