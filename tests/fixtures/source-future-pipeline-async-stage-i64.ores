@@ -1,9 +1,9 @@
-async fnc source(): int {
-    return 20;
+fnc source(): Future<int> {
+    return task { return 20; };
 }
 
-async fnc plus_one_async(int value): int {
-    return value + 1;
+fnc plus_one_async(int value): Future<int> {
+    return task { return value + 1; };
 }
 
 fnc twice(int value): int {

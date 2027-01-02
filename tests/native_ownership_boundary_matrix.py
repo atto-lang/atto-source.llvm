@@ -28,7 +28,7 @@ cases = {
         "fnc read(int x): int requires no_alloc { return x; }",
         "native requires clause awaits verified"),
     "await": ("pub fnc main(): int { return await next; }", "native async/channel/select boundary unsupported"),
-    "async fnc": ("pub async fnc main(): int { return 42; }", "native async Future<int> v1 callable must be private"),
+    "async fnc": ("pub async fnc main(): int { return 42; }", "E_UNSUPPORTED: closed root requires a typed TaskFuture or Future binding"),
     "actor fnc": ("actor fnc main(): int { return 42; }", "native actor/async declaration"),
     "select": ("pub fnc main(): int { select { default: { return 1; } } return 42; }", "native async/channel/select boundary unsupported"),
     "nb select": ("pub fnc main(): int { nb select { default: { return 1; } } return 42; }", "native async/channel/select boundary unsupported"),

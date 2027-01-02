@@ -413,6 +413,39 @@ private:
         return result;
     }
 
+    // `async` on a function is another spelling of `susp`. Iterators, lambdas
+    // and `async routine` roots have their own syntax and keep the word.
+    bool before_callable_header() {
+        const std::size_t resume = at_;
+        skip_trivia();
+        const auto rest = source_.substr(at_);
+        // `async fnc gen*` makes an async iterator, as `async gen*` does.
+        // `async fnc gen()` is an ordinary function with that name.
+        bool generator = false;
+        if (rest.substr(0, 3) == "fnc" && !identifier_part_at(rest, 3)) {
+            at_ += 3;
+            skip_trivia();
+            for (const std::string_view word : {"generator", "gen"}) {
+                if (source_.substr(at_, word.size()) != word ||
+                        identifier_part_at(source_, at_ + word.size()))
+                    continue;
+                at_ += word.size();
+                skip_trivia();
+                const auto next = source_.substr(at_, 1);
+                generator = next != "(" && next != "<";
+                break;
+            }
+        }
+        at_ = resume;
+        if (generator) return false;
+        if (rest.substr(0, 3) == "\xE2\xA7\x96" || rest.substr(0, 3) == "\xE2\x88\x82") return true;
+        for (const std::string_view word : {"fnc", "mtd", "critical", "async", "susp", "suspends"})
+            if (rest.substr(0, word.size()) == word &&
+                    (rest.size() == word.size() || !identifier_part_at(rest, word.size())))
+                return true;
+        return false;
+    }
+
     Token scan() {
         skip_trivia();
         if (at_ == source_.size()) return {Kind::End, {}, at_};
@@ -517,7 +550,7 @@ private:
                 ++at_;
                 return {Kind::Identifier, first, start};
             }
-            if (first == "susp")
+            if (first == "susp" || (first == "async" && before_callable_header()))
                 return {Kind::Identifier, "suspends", start};
             // Channel<int> has a distinct result/EOF/cancellation/ownership
             // representation. Reject the exact nominal type before any
@@ -8327,6 +8360,26 @@ private:
         methods_.push_back(std::move(body));
     }
 
+    // `fnc f(): Future<int> { return task { return value; }; }`. The body runs as
+    // one scheduled task, and the function hands its caller the Future.
+    bool parse_future_i64_producer(Function& value) {
+        Lexer look = lexer_;
+        if (look.next().text != "<" || look.next().text != "int" || look.next().text != ">")
+            return false;
+        advance(); require("<"); require("int"); require(">");
+        require("{"); require_return_marker();
+        if (token_.text != "task")
+            fail("native function returning Future<int> must be one `return task { return value; };`");
+        advance();
+        if (accept("<")) { require("int"); require(">"); }
+        require("{"); require_return_marker();
+        value.result = expression();
+        require(";"); require("}"); require(";"); require("}");
+        value.return_type = ScalarType::I64;
+        value.async_source_i64 = true;
+        return true;
+    }
+
     Function function(std::string owner = {}, bool visible = false, bool static_member = false) {
         struct Restore { std::string& target; std::string prior; ~Restore() { target = std::move(prior); } } restore{method_scope_, method_scope_};
         method_scope_ = static_member ? std::string{} : owner;
@@ -8376,7 +8429,6 @@ private:
             fail("async extern FFI is unsupported until a real scheduler-owned foreign continuation exists");
         if (value.foreign_import && value.exported)
             fail("foreign FFI declaration must remain private");
-        value.async_source_i64 = source_async;
         if (token_.text == "structural")
             fail("native structural callable requires verified shape constraints and ABI lowering");
         if (token_.text == "pure") {
@@ -8396,13 +8448,18 @@ private:
         }
         if (token_.text == "suspends" || token_.text == "susp" || token_.text == "suspend") {
             Lexer lookahead = lexer_;
-            if (lookahead.next().text == "critical")
+            const auto next = lookahead.next().text;
+            if (next == "suspends")
+                fail("E_CALLABLE_MODIFIERS: async, susp and suspends are one modifier; write it once");
+            if (next == "critical")
                 fail("E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend");
         }
         if (token_.text == "suspends" || token_.text == "susp") {
             // Closed root only: lower directly to the existing checked
             // one-producer/one-observer scheduler ABI, never actor or FFI.
-            if (!owner.empty() || source_async || value.foreign_import || !value.exported)
+            Lexer root = lexer_;
+            if (!owner.empty() || value.foreign_import || !value.exported ||
+                    (root.next().text == "fnc" && root.next().text != "main"))
                 fail("native suspends declaration requires suspension-aware borrow checking and LLVM continuation lowering");
             advance();
             require("fnc"); require("main"); value.name = "main";
@@ -8478,8 +8535,9 @@ private:
         if (source_async) {
             if (token_.text == "gen" || token_.text == "generator")
                 fail("native async gen* requires scheduler-owned async iterator continuation lowering");
-            if (!accept("fnc"))
-                fail("native first async Future<int> producer requires async fnc");
+            if (accept("fnc"))
+                fail("native generator v1 requires iterator-frame, ownership and LLVM continuation lowering");
+            fail("native async routine requires scheduler-owned continuation lowering");
         } else if (owner.empty()) {
             if (!accept("fnc") && !accept("routine") && !scalar_return_prefix_ahead())
                 fail("expected fnc, routine or a scalar return-first callable");
@@ -8496,8 +8554,8 @@ private:
         const bool constructing = constructing_;
         constructing_ = false;
         if (prefix_result) {
-            if (source_async || value.foreign_import)
-                fail("native async/foreign return prefix requires separate ABI qualification");
+            if (value.foreign_import)
+                fail("native foreign return prefix requires separate ABI qualification");
             consume_scalar_return_prefix(value);
         }
         if (constructing) {
@@ -8730,6 +8788,9 @@ private:
         if (!prefix_result && (token_.text == "tuple" || token_.text == "structural") &&
                 (peek_next().text == "(" || peek_next().text == "tuple"))
             fail("native positional tuple return requires verified tuple ABI lowering");
+        if (!prefix_result && owner.empty() && !value.foreign_import && token_.text == "Future" &&
+                parse_future_i64_producer(value))
+            return value;
         bool scalar_result = false;
         if (!prefix_result) {
         value.returns_void = accept("void");
@@ -17112,7 +17173,7 @@ private:
                 const auto& signature = found->second.at(expr.arguments.size());
                 if (signature.async_source_i64)
                     throw std::runtime_error(
-                        "async source call requires checked Future<int> pipeline lowering at byte " +
+                        "Future<int> source call requires checked Future<int> pipeline lowering at byte " +
                         std::to_string(expr.offset));
                 const auto& formals = signature.parameters;
                 if (expr.type_arguments_present && signature.generics.empty())
@@ -17649,7 +17710,7 @@ private:
                 const auto& signature = family->second.at(expr.arguments.size());
                 if (signature.async_source_i64)
                     throw std::runtime_error(
-                        "async source call requires checked Future<int> pipeline lowering at byte " +
+                        "Future<int> source call requires checked Future<int> pipeline lowering at byte " +
                         std::to_string(expr.offset));
                 std::vector<bool> bound(signature.parameters.size(), false);
                 std::size_t positional = 0;
@@ -18566,13 +18627,13 @@ private:
                         fn.scalar_while || fn.caught_throw_value ||
                         !fn.result)
                     throw std::runtime_error(
-                        "native async Future<int> v1 callable must be private, "
+                        "native Future<int> v1 callable must be private, "
                         "capture-free, pure, and have zero args or one value int arg");
                 const std::string* async_parameter =
                     unary_stage ? &fn.parameters.front().name : nullptr;
                 if (!native_async_i64_tree(*fn.result, async_parameter))
                     throw std::runtime_error(
-                        "native async Future<int> v1 body may reference only "
+                        "native Future<int> v1 body may reference only "
                         "its exact value-int parameter");
             }
             if (!fn.future_pipelines.empty()) {
@@ -19955,13 +20016,13 @@ void resolve_future_pipeline_contracts(Program& program) {
                 producer.scalar_while || producer.caught_throw_value ||
                 !producer.result)
             throw std::runtime_error(
-                "native async Future<int> v1 callable must be capture-free, "
+                "native Future<int> v1 callable must be capture-free, "
                 "pure and have zero args or one value int arg");
         const std::string* async_parameter =
             unary_stage ? &producer.parameters.front().name : nullptr;
         if (!native_async_i64_tree(*producer.result, async_parameter))
             throw std::runtime_error(
-                "native async Future<int> v1 body may reference only "
+                "native Future<int> v1 body may reference only "
                 "its exact value-int parameter");
     }
 
@@ -19973,7 +20034,7 @@ void resolve_future_pipeline_contracts(Program& program) {
             Function& producer = exact(pipeline.producer_function, 0);
             if (!producer.async_source_i64)
                 throw std::runtime_error(
-                    "Future<int> pipeline root must be an exact async fnc producer");
+                    "Future<int> pipeline root must be a fnc that returns Future<int>");
 
             pipeline.plans.clear();
             pipeline.plans.reserve(pipeline.stages.size());
@@ -20026,13 +20087,13 @@ void resolve_future_pipeline_contracts(Program& program) {
                     : types::pipeline_internal_ownership();
                 plan.root_stage = i == 0;
                 if (stage.async_source_i64) {
-                    // An async stage returns Future<int>. The value-pipeline
+                    // This stage returns Future<int>. The value-pipeline
                     // operator is not an explicit flatten operation, so its
                     // result type must remain Future<Future<int>>. This scalar
                     // v1 pipeline has no nested-Future representation yet;
                     // reject rather than fusing away the wrapper.
                     throw std::runtime_error(
-                        "async Future pipeline stage returns Future<int>; implicit |> Future flattening is forbidden; explicit flatten/flat_map lowering is required");
+                        "Future pipeline stage returns Future<int>; implicit |> Future flattening is forbidden; explicit flatten/flat_map lowering is required");
                 }
                 types::validate_executable_future_pipeline_plan(plan);
                 prior = plan.cumulative_effects;

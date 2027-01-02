@@ -5470,7 +5470,7 @@ if(BUILD_TESTING)
         --diagnostic "native value switch subject must be a replay-safe scalar expression")
     oreslang_contract_test(native_dispatch_async_arm_not_yet_lowered
         dispatch-async-arm-unsupported.ores
-        --diagnostic "native async Future<int> v1 callable must be private, capture-free, pure")
+        --diagnostic "E_UNSUPPORTED: closed root requires a typed TaskFuture or Future binding")
     oreslang_contract_test(native_nb_match_rejected
         dispatch-invalid-nb-match.ores
         --diagnostic "native nb match/switch is invalid: nb applies to channel/select operations, not dispatch arms")
@@ -5643,7 +5643,7 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_exit_reject_unsupported_explicit_exit exit-unsupported-process-exit.ores
         --diagnostic "oreslang-llvmc:")
     oreslang_contract_test(native_exit_reject_unsupported_async_root exit-unsupported-async-main.ores
-        --diagnostic "native first async Future<int> producer requires async fnc")
+        --diagnostic "native async routine requires scheduler-owned continuation lowering")
     oreslang_contract_test(native_exit_void_main_ir exit-void-main.ores
         --ir "define i32 @main()")
     if(ORE_CLANG)

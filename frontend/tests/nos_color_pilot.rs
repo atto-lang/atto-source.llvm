@@ -23,8 +23,8 @@ fn scalar_negative_aliases_emit_identical_guest_and_execute() {
 
 #[test]
 fn all_conflicting_and_duplicate_negative_color_pairs_reject() {
-    for a in ["nos", "nosusp", "susp", "suspends", "⧖", "∂"] {
-        for b in ["nos", "nosusp", "susp", "suspends", "⧖", "∂"] {
+    for a in ["nos", "nosusp", "susp", "suspends", "async", "⧖", "∂"] {
+        for b in ["nos", "nosusp", "susp", "suspends", "async", "⧖", "∂"] {
             if !matches!(a,"nos"|"nosusp") && !matches!(b,"nos"|"nosusp") { continue; }
             let source=format!("pub {a} {b} fnc main(): int {{ return 42; }}");
             assert_eq!(compile(&source).unwrap_err().code,"E_DUPLICATE_EFFECT","{source}");

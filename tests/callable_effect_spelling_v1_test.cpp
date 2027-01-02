@@ -25,7 +25,7 @@ int main() {
         for (const auto* row : {&a,&b,&mixed}) { check(normalize(*row)==mask); ++checks; }
         for (const auto e : b) { auto invalid=a; invalid.push_back(e); reject(invalid); ++duplicates; }
     }
-    for (const auto token : {"susp","suspends","⧖","∂"}) {
+    for (const auto token : {"susp","suspends","async","⧖","∂"}) {
         check(normalize(std::array{Spelling{Form::Prefix,token}})==8);
         reject({{Form::Prefix,token},{Form::Trailing,"susp"}});
     }

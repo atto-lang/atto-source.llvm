@@ -180,7 +180,7 @@ class Compiler {
 
   std::string program() {
     eat("pub");
-    if (!eat("susp")) need("suspends");
+    if (!eat("susp") && !eat("async")) need("suspends");
     for (const auto* w : {"fnc", "main", "(", ")", ":"}) need(w);
     if (!(eat("int") || eat("i64") || eat("int64"))) fail("TYPE", "main returns int");
     need("{");

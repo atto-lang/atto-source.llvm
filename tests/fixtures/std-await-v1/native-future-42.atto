@@ -1,7 +1,7 @@
 // Checked native Future<int> production pipeline; std.await is a unary
 // terminal adapter and uses precisely the same await ownership slot.
-async fnc source(): int {
-    return 20;
+fnc source(): Future<int> {
+    return task { return 20; };
 }
 fnc plus_one(int value): int {
     return value + 1;

@@ -217,7 +217,7 @@ public:
         }tokens.emplace_back("<eof>");
     }
     std::string parse() {
-        need("pub");if(!eat("suspends"))need("susp");need("fnc");need("main");need("(");need(")");need(":");need("int");need("using");need("io");need(",");need("suspend");need("{");
+        need("pub");if(!eat("suspends")&&!eat("async"))need("susp");need("fnc");need("main");need("(");need(")");need(":");need("int");need("using");need("io");need(",");need("suspend");need("{");
         unsigned count=0;while(!eat("return")){if(++count>128)bad("statement budget");statement();}
         bool matched=eat("match");auto r=matched?checked_match():result();if(matched)eat(";");else need(";");need("}");need("<eof>");return ir?body+"  ret i64 "+r+"\n":body+"return "+r+";\n";
     }

@@ -14,9 +14,9 @@ import subprocess
 import tempfile
 
 EXPECTED_FIXTURE_BLOB = "83f7db76fd6437d7d4994210e78034b93a5bff26"
-# The shared fixture uses the older `=>` result arrow, so main's parser stops
-# at the signature. Callback registration itself is still not lowered.
-EXPECTED_DIAGNOSTIC = "expected '->'"
+# The parser stops at the first suspending function. Callback registration
+# itself is still not lowered.
+EXPECTED_DIAGNOSTIC = "native suspends declaration requires suspension-aware"
 
 
 def git_blob_id(path: Path) -> str:
