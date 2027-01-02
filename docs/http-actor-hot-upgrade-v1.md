@@ -57,16 +57,33 @@ ATTO_ACTOR_UPGRADE=1 scripts/build-native-source-http.sh v1.o out
 scripts/build-actor-image.sh v2.o v2.image
 ```
 
-The parent process passes one end of a local stream socket with
-`--actor-control-fd N`. Holding the other end is the authority.
-`examples/native-http/upgrade_host.cpp` is a small parent that offers it as a
-Unix socket:
+Everything stays in one process. The workers are actors in it, and the server
+opens its own control socket for
+[`atto-deploy`](https://github.com/atto-lang/atto-deploy.rs), as the Java, Graal
+and .NET servers do:
 
 ```sh
-upgrade-host up.sock out/native-http-server 0 256 4 --allow-net-listen=127.0.0.1:8080
-upgrade-host --send up.sock "load $(shasum -a 256 v2.image | cut -d' ' -f1) $PWD/v2.image" \
-    "rollout 1 2 10000 0 0 ReverseWorker" "progress ReverseWorker"
+out/native-http-server 0 256 4 --allow-net-listen=127.0.0.1:8080 \
+    --actor-control-socket=/run/user/1000/proxy/ctl
+at="--socket /run/user/1000/proxy/ctl --cohort ReverseWorker"
+atto-deploy stage $at --image "$PWD/v2.image" --sha256 "$(shasum -a 256 v2.image | cut -d' ' -f1)"
+atto-deploy traffic $at --percent 100
+atto-deploy promote $at
 ```
+
+The path is absolute and unused, in a directory that only this user can enter.
+`--actor-control-service=NAME` picks a path in the same way as for general actors.
+Each actor type is one cohort with its own name. `draining` counts the workers
+that still finish requests on their old code. The protocol is that of
+[ATTO_DEPLOY_CONTROL_V1](ATTO_DEPLOY_CONTROL_V1.md), with these limits for now:
+
+- A canary is refused, because an HTTP actor counts no failures. Use `traffic`.
+- No signed images and no `--actor-store`, so a restart is back on the built version.
+- An image stays loaded until the process ends, but staging it again does not load it twice.
+
+A parent process can instead pass one end of a local stream socket with
+`--actor-control-fd N`. Holding the other end is the authority. Only one of the
+three options can be used. Its requests are:
 
 | Request | Answer |
 | --- | --- |
