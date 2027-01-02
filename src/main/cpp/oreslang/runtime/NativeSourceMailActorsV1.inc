@@ -467,6 +467,8 @@ struct MailImage {
     const AttoSourceMailArgumentsV1 *arguments = nullptr; // missing from an object of an older compiler
     const AttoSourceMailCodeV1 *code = nullptr;           // the same
     const AttoSourceMailOutsideV1 *outside = nullptr;     // the same
+    std::vector<OresSourceGenericActorDescriptorV1> request_actors; // empty for the program, whose context has them
+    std::vector<OresSourceGenericActorDescriptorV2> request_actors_v2; // the same
     std::vector<size_t> types; // the process-wide number of each descriptor's actor name
     std::vector<const OresSourceMailActorDescriptorV1 *> by_type;
     std::vector<const MailType *> messages_by_type; // empty in a program that takes no upgrades
@@ -996,7 +998,7 @@ bool mail_captures(MailActor &mail, OresSourceTaskContextV1 &task, MailRole role
     return true;
 }
 // The frame's regions are attached and active_task names it.
-void mail_drop_frame(OresSourceRootContextV1 &context, OresSourceTaskContextV1 &task) {
+void mail_drop_frame(OresSourceRootContextV1 &context, OresSourceTaskContextV1 &task, bool failed = true) {
     if (task.retire && task.guest_prepared)
         task.retire(&task);
     if (task.scratch) {
@@ -1008,6 +1010,11 @@ void mail_drop_frame(OresSourceRootContextV1 &context, OresSourceTaskContextV1 &
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         if (context.mail_unspawned)
             mail_drop_slots_locked(context, task.id);
+        if (task.pending.kind == PendingKind::actor_request)
+            abandon_task_pending_locked(context, task);
+        abandon_task_requests_locked(context, task.id);
+        if (failed)
+            stop_request_actors_locked(context, task);
         discard_threads_locked(context, task.id);
     }
     if (task.pending.kind == PendingKind::write) {
@@ -1447,7 +1454,7 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
                 mail_keep_result(task, status, value);
             else
                 ATTO_SCHEDULE_RECORD("E %lld %d", (long long)id, status == ORES_SOURCE_ROOT_COMPLETED ? 1 : task.cancelled ? 2 : 0);
-            mail_drop_frame(context, task);
+            mail_drop_frame(context, task, status != ORES_SOURCE_ROOT_COMPLETED);
         }
     }
     active_task = nullptr;
