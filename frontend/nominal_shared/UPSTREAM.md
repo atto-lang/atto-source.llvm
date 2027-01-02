@@ -63,6 +63,9 @@ standard library tracked in `vendor/atto-stdlib/lock.json`.
 | `src/quoted_source.rs` | `b98689d7cf5e4a7c55c3cb65b7fe98642640bbbe` |
 | `src/functional_pipelines_core.rs` | `425cd83ff75e3ece140d428dbc2ce6ee72f87e99` |
 | `src/module_link.rs` | `822aa813aef31157010eaecbfbe76c440e677c2f` |
+| `src/index_nominal_v1.rs` | `8d0fdcd028477ebdb0a3e439f8327b16233cec15` |
+| `src/index_declarations_v1.rs` | `3e2ec646105d5ac36a1cf256e0948b5ae2c82856` |
+| `src/sha256.rs` | `4d47880390f0664ce99071d4db1e6d75fb6e3c0c` |
 | `src/module_names.rs` | `bfae35029d024bc7a7e5b5afe81d72019230fdb0` |
 | `src/shared_unit_table.rs` | `25bf6c5b5f7f5b6033b5c151d30f584175700bf9` |
 | `src/import_statement.rs` | `224fdd0d3d86b6dab355c3fad0c3f5200e6912e9` |
