@@ -1,5 +1,5 @@
 //! Checks of host C and C++ code that no Atto program reaches.
-use crate::{require, run, stderr, TempDir};
+use crate::{require, run, run_guest, stderr, TempDir, SANITIZE};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -267,5 +267,43 @@ pub fn http_client(test: &Path) -> Result<(), String> {
         }
     });
     let ran = run(test, [port.to_string()])?;
+    require(ran.status.success(), format!("{ran:?}"))
+}
+
+/// The IR that `driver` generates for Assert passes the test of the C++ version.
+pub fn assert_ir(driver: &Path, clangxx: &Path, root: &Path, optimization: &str, pointers: &str) -> Result<(), String> {
+    let temp = TempDir::new("atto-assert-ir-").map_err(|e| e.to_string())?;
+    let generated = run(driver, std::iter::empty::<&str>())?;
+    require(generated.status.success(), format!("the generator failed: {}", stderr(&generated)))?;
+    let ir = crate::stdout(&generated);
+    for (function, typed) in [
+        ("oreslang_assert_equal_scalar_v0", "%oreslang.assert.scalar.v0*"),
+        ("oreslang_assert_trap_bool_v0", "%oreslang.assert.bool_result.v0*"),
+    ] {
+        let first = match pointers {
+            "typed" => typed,
+            "opaque" => "ptr ",
+            _ => return Err(format!("pointers are typed or opaque, not {pointers:?}")),
+        };
+        let signature = format!("define void @{function}({first}");
+        require(ir.contains(&signature), format!("the IR lacks {signature:?}"))?;
+    }
+    let (module, program) = (temp.path.join("assert.ll"), temp.path.join("assert"));
+    fs::write(&module, ir).map_err(|e| e.to_string())?;
+    let linked = Command::new(clangxx)
+        .args(["-std=c++17", &format!("-O{optimization}")])
+        .args(SANITIZE)
+        .arg("-I")
+        .arg(root.join("src/main/cpp"))
+        .args(["-x", "ir"])
+        .arg(module)
+        .args(["-x", "c++"])
+        .arg(root.join("tests/native_assert_scalar_ir_runtime_test.cpp"))
+        .arg("-o")
+        .arg(&program)
+        .output()
+        .map_err(|e| format!("{}: {e}", clangxx.display()))?;
+    require(linked.status.success(), format!("clang: {}", stderr(&linked)))?;
+    let ran = run_guest(&program)?;
     require(ran.status.success(), format!("{ran:?}"))
 }
