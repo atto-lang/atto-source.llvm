@@ -320,17 +320,33 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -11905,3 +11910,3 @@
+@@ -4679,3 +4684,9 @@
+                 ty,
+-                Ty::Int | Ty::Double | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_)
++                Ty::Int
++                    | Ty::Double
++                    | Ty::Bool
++                    | Ty::Text
++                    | Ty::Enum(_)
++                    | Ty::Data(_)
++                    | Ty::ActorRef(_)
+             ) || self.copy_sum(ty)
+@@ -8625,3 +8636,3 @@
+                 }
+-                if let Some(value) = self.old_state(receiver, name) {
++                if let Some(value) = self.old_state(receiver, name)? {
+                     return Ok(value);
+@@ -11905,3 +11916,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11912,3 +11917,3 @@
+@@ -11912,3 +11923,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11927,3 +11932,3 @@
+@@ -11927,3 +11938,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(

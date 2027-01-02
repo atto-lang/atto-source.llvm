@@ -4682,7 +4682,13 @@ impl Declarations {
         let copy = |ty: Ty| {
             matches!(
                 ty,
-                Ty::Int | Ty::Double | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_)
+                Ty::Int
+                    | Ty::Double
+                    | Ty::Bool
+                    | Ty::Text
+                    | Ty::Enum(_)
+                    | Ty::Data(_)
+                    | Ty::ActorRef(_)
             ) || self.copy_sum(ty)
         };
         match ty {
@@ -8628,7 +8634,7 @@ impl<'d> Checker<'d> {
                 if let Some(value) = self.pipe_mail_member(scope, receiver, name, false)? {
                     return Ok(value);
                 }
-                if let Some(value) = self.old_state(receiver, name) {
+                if let Some(value) = self.old_state(receiver, name)? {
                     return Ok(value);
                 }
                 if let Some(value) = self.mail_member(scope, receiver, name, false)? {
