@@ -175,27 +175,25 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
   test('two running programs share the actors', async () => {
     const db = fresh('.db'), path = await transfers;
     const both = await Promise.all([start(path, ['--journal', db]), start(path, ['--journal', db])]);
-    for (const {code, lines} of both) {
-      assert.equal(code, 0);
-      assert.equal(lines.length, 48);
-    }
-    const again = await start(path, ['--journal', db]);
-    assert.deepEqual(again.lines, lines_that_agree(again.lines, both));
-    const {balances, half} = stored(db);
-    assert.deepEqual([sum(balances), half], [400, 0]);
+    // They take the actors from each other all the time, and neither of them notices.
+    for (const one of both) assert.deepEqual(one, {code: 0, lines: expected.lines, errors: ''});
+    assert.deepEqual(stored(db), {balances: expected.balances, operations: 88, half: 0});
   });
 
   test('a program without its journal does not start', async () => {
     const path = await answers;
     const none = await start(path, []);
     assert.deepEqual([none.code, none.lines], [1, []]);
-    assert.match(none.errors, /start it with --journal FILE/);
+    assert.match(none.errors, /start it with --journal PATH/);
     const other = fresh('.txt');
     writeFileSync(other, 'This is a letter and not a journal. '.repeat(100));
     const wrong = await start(path, ['--journal', other]);
     assert.deepEqual([wrong.code, wrong.lines], [1, []]);
     assert.match(wrong.errors, /cannot open the journal/);
     assert.equal(readFileSync(other, 'utf8').length, 3600);
+    const nodes = await start(path, ['--journal', dir]);
+    assert.deepEqual([nodes.code, nodes.lines], [1, []]);
+    assert.match(nodes.errors, /it is a folder, and this program was built without ATTO_EVENTLOG/);
   });
 
   test('what the compiler refuses', async () => {
@@ -220,9 +218,3 @@ pub fnc main(): int { return 0; }`};
     assert.match(await refusal(again, 'main.atto'), /E_DUPLICATE_NAME: BankAccount is declared in two files of one namespace/);
   });
 });
-
-/// Two programs at once can see "unavailable" when the other one takes an actor. Every
-/// other answer is stored, so it is the one that everybody gets.
-function lines_that_agree(lines, both) {
-  return lines.map((line, i) => both.map(one => one.lines[i]).find(other => !/ unavailable /.test(other)) ?? line);
-}

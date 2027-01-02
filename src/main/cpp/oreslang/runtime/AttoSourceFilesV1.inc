@@ -20,7 +20,7 @@ FileOutcome perform_file_work(OresSourceRootContextV1 &context, const FileWork &
 #if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
     if (work.actors)
         return files.journal ? FileOutcome{files.journal->calls.call(work.text)}
-                             : atto::runtime::files::failed("start the program with --journal FILE, which keeps its actors");
+                             : atto::runtime::files::failed("start the program with --journal PATH, which keeps its actors");
 #endif
     if (!files.open)
         return atto::runtime::files::failed("permission_denied");
@@ -30,6 +30,15 @@ FileOutcome perform_file_work(OresSourceRootContextV1 &context, const FileWork &
 #if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
 // Commands for actors that came while the disk was busy are stored together. Work on files
 // keeps its place in the queue.
+//
+// If another program has an actor, the command is tried again for a while. That is longer
+// than a lease, so it also ends the wait for a program that was killed.
+constexpr auto actor_patience = std::chrono::seconds(12);
+std::chrono::milliseconds actor_pause() {
+    // Two programs that want the same actors must not try in step.
+    static thread_local std::minstd_rand random(std::random_device{}());
+    return std::chrono::milliseconds(std::uniform_int_distribution<int>(5, 60)(random));
+}
 void perform_actor_calls(OresSourceRootContextV1 &context, std::unique_lock<std::mutex> &lock) {
     constexpr size_t most = 256;
     auto &files = context.files;
@@ -60,6 +69,15 @@ void perform_actor_calls(OresSourceRootContextV1 &context, std::unique_lock<std:
     lock.lock();
     for (size_t i = 0; i < works.size(); ++i) {
         const auto &[id, work] = works[i];
+        if (!failed && !work->abandoned && atto::event_sourced_v1::Calls::again(answers[i])) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!work->give_up)
+                work->give_up = now + actor_patience;
+            if (now < *work->give_up) {
+                files.later.emplace(now + actor_pause(), id);
+                continue;
+            }
+        }
         work->outcome = failed ? atto::runtime::files::failed("resource_limit") : FileOutcome{std::move(answers[i])};
         work->done = true;
         publish_waiter(context, work->waiter);
@@ -77,9 +95,20 @@ void file_worker(OresSourceRootContextV1 &context) {
     auto &files = context.files;
     std::unique_lock<std::mutex> lock(context.mailbox_mutex);
     for (;;) {
-        files.wake.wait(lock, [&] { return files.closing || !files.queue.empty(); });
-        if (files.queue.empty())
-            return;
+        const auto ready = [&] { return files.closing || !files.queue.empty(); };
+        if (files.later.empty())
+            files.wake.wait(lock, ready);
+        else
+            files.wake.wait_until(lock, files.later.begin()->first, ready);
+        for (const auto now = std::chrono::steady_clock::now(); !files.later.empty() && files.later.begin()->first <= now;) {
+            files.queue.push_back(files.later.begin()->second);
+            files.later.erase(files.later.begin());
+        }
+        if (files.queue.empty()) {
+            if (files.closing)
+                return;
+            continue;
+        }
 #if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
         if (files.works.at(files.queue.front())->actors && files.journal) {
             perform_actor_calls(context, lock);
@@ -112,7 +141,7 @@ void open_files(OresSourceRootContextV1 &context) {
 #if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
     const auto &journal = context.config.journal;
     if (journal.empty() && atto_event_sourced_program_count_v1)
-        throw std::runtime_error("this program has event-sourced actors: start it with --journal FILE, which keeps them");
+        throw std::runtime_error("this program has event-sourced actors: start it with --journal PATH, which keeps them");
     if (!journal.empty()) {
         try {
             context.files.journal = std::make_unique<Journal>(journal);
