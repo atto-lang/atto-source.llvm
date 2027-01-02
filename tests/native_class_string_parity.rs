@@ -331,6 +331,13 @@ fn main() {
         ("imported-canonical-sum-identity", r#"import module sums from './sums.ores';pub routine main():int{val Option<String> item=sums.choose(true);val Result<bool,String> result=sums.checked(false);if item.unwrap()=="module"&&result.is_err() do return 0; fi return 1;}"#, ""),
         ("actual-routing-option-capture", include_str!("fixtures/native-class-string/routing-option-capture.ores"), ""),
         ("console-unwrapped-option-scalar", r#"pub routine main():int{val Option<int> item=Some(42);stdio.print(item.unwrap());return 0;}"#, "42"),
+        ("unwrap-in-value-condition", r#"fnc pick(bool some):Option<int>{if some do return Some(42);fi return None;}pub fnc main():int{return pick(true).unwrap()==42?0:1;}"#, ""),
+        ("unwrap-in-selected-arm", r#"fnc pick(bool some):Option<int>{if some do return Some(42);fi return None;}pub fnc main():int{val Option<int> item=pick(true);val int value=item.is_some()?item.unwrap():7;return value==42?0:1;}"#, ""),
+        ("unwrap-in-unselected-arm-never-runs", r#"fnc pick(bool some):Option<int>{if some do return Some(42);fi return None;}pub fnc main():int{val Option<int> item=pick(false);val int first=item.is_some()?item.unwrap():42;val int second=item.is_none()?42:item.unwrap();return first==42&&second==42?0:1;}"#, ""),
+        ("unwrap-in-braced-arms", r#"fnc pick(bool some):Option<int>{if some do return Some(42);fi return None;}fnc read(bool some):int{val Option<int> item=pick(some);return item.is_some()?{^ item.unwrap();}:{return 7;};}pub fnc main():int{return read(true)==42&&read(false)==7?0:1;}"#, ""),
+        ("unwrap-in-if-then-else", r#"fnc pick(bool some):Option<int>{if some do return Some(42);fi return None;}fnc read(bool some):int{val Option<int> item=pick(some);return if item.is_some() then item.unwrap() else 7 fi;}pub fnc main():int{return read(true)==42&&read(false)==7?0:1;}"#, ""),
+        ("unwrap-in-pure-helper-arm", r#"fnc pick(bool some):Option<int>{if some do return Some(42);fi return None;}fnc read(borrow Option<int> item):int{return item.unwrap();}pub fnc main():int{val Option<int> item=pick(true);val int value=true?read(rt borrow item):7;return value==42?0:1;}"#, ""),
+        ("unwrap-result-in-selected-arm", r#"fnc check(bool ok):Result<int,bool>{return ok?Ok(42):Err(false);}fnc read(bool ok):int{val Result<int,bool> item=check(ok);return item.is_ok()?item.unwrap():7;}pub fnc main():int{return read(true)==42&&read(false)==7?0:1;}"#, ""),
         ("sum-zero-false-empty-distinguish-absence", r#"pub routine main():int{val Option<int> zero=Some(0);val Option<bool> no=Some(false);val Option<String> empty=Some("");val Option<int> absent=None;val Result<bool,bool> ok=Ok(false);val Result<bool,bool> err=Err(false);if zero.is_some()&&zero.unwrap()==0&&no.is_some()&&!no.unwrap()&&empty.is_some()&&empty.unwrap()==""&&absent.is_none()&&ok.is_ok()&&!ok.unwrap()&&err.is_err() do return 0; fi return 1;}"#, ""),
         ("sum-typed-parameters-and-returns", r#"fnc relay(Option<int> item):Option<int>{return item;}fnc observe(borrow Option<int> item):int{return item.unwrap_or(7);}fnc result(bool ok):Result<String,int>{return ok?Ok("yes"):Err(0);}pub routine main():int{val Option<int> item=Some(42);val Option<int> copy=relay(item);val Result<String,int> good=result(true);val Result<String,int> bad=result(false);if observe(rt borrow copy)==42&&item.unwrap()==42&&good.unwrap()=="yes"&&bad.unwrap_or("no")=="no" do return 0; fi return 1;}"#, ""),
         ("sum-fallback-is-eager", r#"fnc fallback():int{stdio.print("fallback;");return 17;}pub routine main():int{val Option<int> yes=Some(42);val Option<int> no=None;val Result<int,String> good=Ok(29);val Result<int,String> bad=Err("missing");val int yes_value=yes.unwrap_or(fallback());val int no_value=no.unwrap_or(fallback());val int good_value=good.unwrap_or(fallback());val int bad_value=bad.unwrap_or(fallback());return yes_value==42&&no_value==17&&good_value==29&&bad_value==17?0:1;}"#, "fallback;fallback;fallback;fallback;"),
@@ -840,6 +847,8 @@ fn main() {
     let panics = [
         ("sum-none-unwrap-controlled-abort", "pub routine main():int{val Option<int> item=None;return item.unwrap();}", ""),
         ("sum-err-unwrap-controlled-abort", "pub routine main():int{val Result<int,String> item=Err(\"missing\");return item.unwrap();}", ""),
+        ("unwrap-none-in-selected-arm-controlled-abort", "pub routine main():int{val Option<int> item=None;return item.is_none()?item.unwrap():0;}", ""),
+        ("unwrap-none-in-value-condition-controlled-abort", "pub routine main():int{val Option<int> item=None;return item.unwrap()==1?0:0;}", ""),
     ];
     for (case_index, (name, source, expected)) in positives.iter().chain(native_only.iter()).chain(panics.iter()).enumerate() {
         let expects_panic = case_index >= positives.len() + native_only.len();
@@ -1219,6 +1228,8 @@ fn main() {
         // branches. Keep the historical effectful inline source as a no-IR
         // check; the imperative fallback guest verifies all four effects.
         ("sum-fallback-inline-conditional-effect-unimplemented", r#"fnc fallback():int{stdio.print("fallback;");return 17;}pub routine main():int{val Option<int> yes=Some(42);val Option<int> no=None;val Result<int,String> good=Ok(29);val Result<int,String> bad=Err("missing");return yes.unwrap_or(fallback())==42&&no.unwrap_or(fallback())==17&&good.unwrap_or(fallback())==29&&bad.unwrap_or(fallback())==17?0:1;}"#.to_owned(), foo.to_owned()),
+        ("unwrap-does-not-hide-receiver-effect", r#"fnc noisy():Option<int>{stdio.print("x");return Some(42);}pub fnc main():int{return true?42:noisy().unwrap();}"#.to_owned(), foo.to_owned()),
+        ("expect-panics-in-value-conditional", r#"pub fnc main():int{val Option<int> item=Some(42);return true?42:item.expect("missing");}"#.to_owned(), foo.to_owned()),
         ("lazy-conditional-stdio-unimplemented", r#"fnc fail():string{stdio.print("WRONG");return "wrong";}
           pub fnc main():int{val string x=true ? "yes" : fail();stdio.print(x);return 0;}"#.to_owned(), foo.to_owned()),
         ("conditional-effectful-arm-unimplemented", "pub fnc main(): int { let int n = 0; const int v = true ? { set n <- n + 1; return 42; } : { set n <- n + 10; return 7; }; return v + n; }".to_owned(), foo.to_owned()),
@@ -1436,6 +1447,7 @@ fn main() {
             "iteration-read-loan-mutation" => Some("cannot mutate through shared class borrow"),
             "mutable-record-array-implicit-owner-alias" => Some("class is non-Copy"),
             "sum-fallback-inline-conditional-effect-unimplemented" |
+            "unwrap-does-not-hide-receiver-effect" | "expect-panics-in-value-conditional" |
             "lazy-conditional-stdio-unimplemented" |
             "mutating-aggregate-factory-value-conditional-rejected" => Some("E_IF_EFFECT"),
             "owning-return-duplicate-array" => Some("live unique array"),

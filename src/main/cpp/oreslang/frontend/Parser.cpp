@@ -17411,10 +17411,12 @@ private:
                     reject();
                     break;
                 case Kind::SumAccess:
-                    // Tag queries and unwrap_or only read an initialized
-                    // Option/Result; the panicking accessors stay rejected.
+                    // These only read an initialized Option/Result. unwrap can
+                    // fail, like an array read or a division, but purity does
+                    // not promise success, and an unselected arm never runs.
+                    // expect stays rejected: its failure is an explicit panic.
                     if (e.name == "is_ok" || e.name == "is_err" || e.name == "is_some" ||
-                        e.name == "is_none" || e.name == "unwrap_or") continue;
+                        e.name == "is_none" || e.name == "unwrap_or" || e.name == "unwrap") continue;
                     reject();
                     break;
                 case Kind::Call: break;
