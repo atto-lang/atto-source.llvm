@@ -152,7 +152,7 @@ fn programs_without_actors_are_refused_and_nothing_is_written() {
 fn a_program_that_catches_failures_says_so() {
     let call = b"atto_source_mail_caught_v1";
     for (name, body, catches) in [
-        ("try", "try { return a; } catch (e) { return 1; }", true),
+        ("try", "try { return more(a + 1); } catch (e) { return 1; }", true),
         ("trap", "val r = trap! more(a + 1); return 1;", true),
         ("finally", "try { return a; } finally { }", false),
         ("defer", "defer { }; return a;", false),
