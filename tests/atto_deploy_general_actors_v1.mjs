@@ -946,7 +946,7 @@ const restarts = {
     await begins(ours, 'v2', digest('v2')); // a start without keys keeps the signature
     // Someone who can write to the store still cannot bring in an image.
     const record = join(store, 'Worker.record'), signed = readFileSync(record, 'utf8');
-    assert.match(signed, /\nsignature\t[0-9a-f]{128}\nend\n$/);
+    assert.match(signed, /\nsignature\t[0-9a-f]{128}\noperation\t\d+:\d+\tpromote\t\d+\nend\n$/);
     writeFileSync(join(store, `${v3.sha256}.image`), readFileSync(v3.path));
     for (const text of [signed.replace(digest('v2'), digest('v3')), signed.replace(digest('v2'), digest('v3')).replace(/signature.*\n/, '')]) {
       writeFileSync(record, text);

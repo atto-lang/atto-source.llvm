@@ -61,6 +61,9 @@ typedef struct {
     int saved_damaged;
     uint64_t starts;
     int unsaved;   /* `stable` was promoted here and is not recorded yet */
+    AttoDeployPromotedByV1 by;   /* what promoted `stable`, or the recorded image */
+    int by_earlier;   /* an earlier process did, so the target has no receipt of it */
+    AttoDeployPromotedByV1 canary_by;   /* the running canary */
     StageRecord stages[ATTO_DEPLOY_RECEIPT_CAPACITY];
     ReasonRecord reasons[ATTO_DEPLOY_RECEIPT_CAPACITY];
     /* The automatic canary started here, and its latest report. */
@@ -437,6 +440,8 @@ AttoDeployStatusV1 atto_deploy_control_add_target_v1(
     if (got == 1 && strcmp(record.base, c->base) == 0 && allowed(c, name, record.sha, record.signature)) {
         e->saved = named(record.sha, record.signature);
         e->starts = record.starts;
+        e->by = record.by;
+        e->by_earlier = record.by.sequence != 0;
     }
     for (Loaded** at = &c->loaded; *at; at = &(*at)->next) {
         Loaded* node = *at;
@@ -464,6 +469,13 @@ AttoDeployStatusV1 atto_deploy_control_set_health_v1(
 
 static void save_promoted(AttoDeployControlV1* c);
 
+static void promoted(Cohort* e, AttoDeployPromotedByV1 by) {
+    e->stable = e->candidate;
+    e->unsaved = 1;
+    e->by = by;
+    e->by_earlier = 0;
+}
+
 /* One controller step for each canary started here. Returns how many still run. */
 static int run_canaries(AttoDeployControlV1* c) {
     int running = 0;
@@ -478,7 +490,7 @@ static int run_canaries(AttoDeployControlV1* c) {
         }
         if (e->canary.phase == ATTO_CANARY_RUNNING || e->canary.phase == ATTO_CANARY_ROLLING_BACK) { running++; continue; }
         e->canary_runs = 0;
-        if (current && e->canary.phase == ATTO_CANARY_PROMOTED) { e->stable = e->candidate; e->unsaved = 1; }
+        if (current && e->canary.phase == ATTO_CANARY_PROMOTED) promoted(e, e->canary_by);
         if (current && e->canary.phase != ATTO_CANARY_HALTED) e->candidate = (ImageName){0};
         save_promoted(c);
         sweep(c);
@@ -572,6 +584,7 @@ static int save(AttoDeployControlV1* c, Cohort* e, const ImageName* image) {
     memcpy(record.type, e->type, sizeof e->type);
     memcpy(record.sha, image->sha, 32);
     memcpy(record.signature, image->signature, sizeof record.signature);
+    record.by = e->by;
     if (!atto_deploy_store_write_v1(c->store, e->name, &record)) return 0;
     e->saved = *image;
     e->saved_damaged = 0;
@@ -804,20 +817,37 @@ static void put_receipt(Reply* r, Cohort* e, AttoDeployStatusV1 st, const AttoDe
     if (got->kind == ATTO_DEPLOY_OP_RESTORE) put(r, "restored\t%zu\ncarried\t%zu\n", got->routing.restored, got->routing.carried);
 }
 
-/* `staged` and `image` are those of a STAGE request. */
-static void remember(Cohort* e, const AttoDeployOperationReceiptV1* got, uint64_t before, const ImageName* image, const AttoDeployRequestV1* staged) {
+static AttoDeployPromotedByV1 by_of(const AttoDeployOperationReceiptV1* got, const AttoDeployRequestV1* q, const char* kind) {
+    AttoDeployPromotedByV1 by = {.namespace_id = got->operation.namespace_id, .sequence = got->operation.sequence,
+                                 .expected_epoch = q->expected_epoch};
+    snprintf(by.kind, sizeof by.kind, "%s", kind);
+    return by;
+}
+
+/* The one receipt that outlives its process: that of the promotion in the record.
+ * It is written together with the image, so it is there exactly if the promotion is. */
+static void recall(Reply* r, const Cohort* e, int same) {
+    if (!same) { head(r, ATTO_DEPLOY_OPERATION_CONFLICT); put(r, "ran\t0\n"); return; }
+    head(r, ATTO_DEPLOY_OK);
+    put(r, "ran\t1\nreplayed\t1\nkind\t%s\noperation\t%" PRIu64 ":%" PRIu64 "\nresult\t%s\nbefore_restart\t1\n",
+        e->by.kind, e->by.namespace_id, e->by.sequence, status_name(ATTO_DEPLOY_OK));
+    put_image(r, "stable", &e->stable, epoch_of(e) == e->epoch);
+    put_after_restart(e, r);
+}
+
+/* `image` is that of a STAGE request. */
+static void remember(Cohort* e, const AttoDeployOperationReceiptV1* got, uint64_t before, const ImageName* image, const AttoDeployRequestV1* q) {
     if (!got->operation.sequence || got->replayed || before != e->epoch) return;
     e->epoch = got->routing.routing_epoch;
     e->bps = got->routing.candidate_bps;
     if (got->status != ATTO_DEPLOY_OK) return;
     if (got->kind == ATTO_DEPLOY_OP_STAGE) {
         e->candidate = *image;
-        e->key_argument = staged->key_argument;
-        e->drain_policy = staged->drain_policy;
+        e->key_argument = q->key_argument;
+        e->drain_policy = q->drain_policy;
         e->canary = (AttoCanaryReportV1){.phase = ATTO_CANARY_IDLE};
     } else if (got->kind == ATTO_DEPLOY_OP_PROMOTE) {
-        e->stable = e->candidate;
-        e->unsaved = 1;
+        promoted(e, by_of(got, q, "promote"));
         e->candidate = (ImageName){0};
     } else if (got->kind == ATTO_DEPLOY_OP_ABORT) {
         e->candidate = (ImageName){0};
@@ -922,6 +952,7 @@ static AttoDeployStatusV1 canary(Cohort* e, AttoDeployOperationIdV1 id, AttoDepl
             e->canary_steps = q->policy.step_count;
             e->canary_held = q->policy.held;
             e->canary = (AttoCanaryReportV1){.phase = ATTO_CANARY_RUNNING};
+            e->canary_by = by_of(got, q, "canary-start");
         }
     }
     remember(e, got, before, NULL, NULL);
@@ -970,6 +1001,18 @@ static int answer(AttoDeployControlV1* c, char* line, Reply* r) {
         }
         AttoDeployOperationReceiptV1 got = {0};
         const int has_id = n >= 5 && parse_u64(f[3], &id.namespace_id) && parse_u64(f[4], &id.sequence) && id.sequence;
+        if (has_id && e->by_earlier && id.namespace_id == e->by.namespace_id && id.sequence == e->by.sequence) {
+            uint64_t epoch = 0;
+            const int lookup = n == 5 && strcmp(verb, "receipt") == 0;
+            /* The record does not hold the policy of a canary, so a resent one cannot be compared. */
+            if (!lookup && strcmp(verb, "canary-start") == 0 && strcmp(e->by.kind, verb) == 0) {
+                head(r, ATTO_DEPLOY_OUTCOME_UNKNOWN);
+                put(r, "ran\t0\nerror\tthis canary ran before a restart; look its receipt up\n");
+                return 0;
+            }
+            recall(r, e, lookup || (n == 6 && strcmp(verb, e->by.kind) == 0 && parse_u64(f[5], &epoch) && epoch == e->by.expected_epoch));
+            return 0;
+        }
         if (has_id && n == 5 && strcmp(verb, "receipt") == 0) {
             const AttoDeployStatusV1 st = e->ops->status(e->target, id, &got);
             put_receipt(r, e, st, &got);
@@ -1021,7 +1064,7 @@ static int answer(AttoDeployControlV1* c, char* line, Reply* r) {
             if (q.kind) {
                 const uint64_t before = epoch_of(e);
                 const AttoDeployStatusV1 st = e->ops->submit(e->target, id, &q, &got);
-                remember(e, &got, before, NULL, NULL);
+                remember(e, &got, before, NULL, &q);
                 put_receipt(r, e, st, &got);
                 if (q.kind == ATTO_DEPLOY_OP_PROMOTE && got.operation.sequence) {
                     save_promoted(c);

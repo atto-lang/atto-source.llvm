@@ -169,7 +169,8 @@ atto_deploy_control_started_v1(control);   /* once the service is healthy */
 - **What is kept.** Staging copies the image into the store, so the original file
   can go away. Promoting writes a small record that names the copy by SHA-256.
   A version that was staged or had traffic but was never promoted is not kept.
-  Neither are actor state and operation receipts.
+  Neither is actor state, and of the operation receipts only
+  [that of the promotion](#lost-replies).
 - **Saved actors** keep their state, so for them staging also records the version
   that is being tried, as `COHORT+SHA256.record`, until it has left or its
   promotion is recorded. The next process takes back what it saved. See
@@ -330,8 +331,23 @@ changed the routing itself, because the endpoint did not see that change.
 A controller asks for an ID, sends the change under it, and on doubt sends the
 identical request again. The change runs at most once, and a resent `stage` does
 not load the file again. If no reply ever arrives, look the ID up with `receipt`.
-Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
-32 most recent IDs of each cohort are kept.
+The 32 most recent IDs of each cohort are kept, in memory.
+
+One receipt survives a restart: that of the `promote` or `canary-start` that
+made the stored version current. Its ID is in the same record as the version and
+is written with it, so a process that dies just after a promote can still say
+after its restart whether the promote counted. `receipt` then answers with
+`before_restart 1` and without the numbers of actors moved. A `promote` sent
+again gets the same answer and runs nothing, and any other request under its ID
+is an `OPERATION_CONFLICT`. A canary sent again gets `OUTCOME_UNKNOWN`, because
+its steps are not stored; look its ID up instead.
+
+All other old IDs return `OUTCOME_UNKNOWN` after a restart. Staged versions and
+shares of traffic are gone with the process, so `inspect` shows all there is.
+The next promotion replaces the kept receipt. A host built before this existed
+takes a record with an operation for a damaged one: restoring returns
+`INVALID_ARTIFACT` and the stored version does not run. After going back to such
+a host build, promote the version again.
 
 ## Limits
 
@@ -342,7 +358,7 @@ Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
   atto-source.llvm or atto-source.cranelift. [Tenants](#tenants) from any host of `libtenantvm`.
 - If the host runs its own canary through the cohort API, `inspect` does not show
   it and changes return `BUSY`.
-- Receipts and actor state do not survive a restart.
+- Actor state does not survive a restart, and of the receipts only the last promotion's.
 - The store has been tested against killed processes, not power loss.
 - A client that stalls keeps others waiting for up to 2 seconds. `poll` itself
   waits that long only for a client that does not read its reply.
@@ -355,11 +371,10 @@ Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
 `atto-deploy` binary.
 
 `tests/atto_deploy_release_v1.mjs` covers `atto-deploy release`: a new version of a program whose actor types talk to each
-other, in processes under load. It needs a compiler that prints who sends what, which is only Cranelift's so far
-(`--emit emit-hosted-nominal-object-v1`).
+other, in processes under load. `--compiler` names `atto-llvm`, or `attoc-cranelift` with `--emit emit-hosted-nominal-object-v1`.
 
-`tests/general_actor_compare_v1.mjs --deploy PATH` covers `atto-deploy compare`. It needs a compiler that writes
-`atto_source_mail_outside_v1`, which is only Cranelift's so far.
+`tests/general_actor_compare_v1.mjs --deploy PATH` covers `atto-deploy compare`, with the same
+two compilers.
 
 `tests/tenant-vm/deploy_test.cpp` covers tenants.
 
