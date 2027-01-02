@@ -180,6 +180,8 @@ class SavedDeploy {
         }
         if (request.kind == ATTO_DEPLOY_OP_COMPARE)
             return refuse(ATTO_DEPLOY_INVALID_ARGUMENT, "the versions of saved actors cannot be compared");
+        if (request.kind == ATTO_DEPLOY_OP_RESTORE)
+            return refuse(ATTO_DEPLOY_INVALID_ARGUMENT, "saved actors keep no state from before an upgrade");
         if (canary)
             return refuse(ATTO_DEPLOY_BUSY, "a canary is running");
         switch (request.kind) {
