@@ -4,6 +4,7 @@
 mod nominal_guest;
 use nominal_guest::{compile, run};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Files that this compiler cannot compile yet.
 const UNSUPPORTED: [&str; 1] = [
@@ -147,9 +148,27 @@ fn unknown_files_and_names_are_refused() {
     );
 }
 
+/// Checks a program without making native code, which cannot get web pages yet.
+fn checks(source: &str) {
+    let file = std::env::temp_dir().join(format!(
+        "atto-check-{}-{:p}.atto",
+        std::process::id(),
+        source.as_ptr()
+    ));
+    std::fs::write(&file, source).expect("write the program");
+    let checked = Command::new(env!("CARGO_BIN_EXE_atto-llvm"))
+        .arg("--check-nominal-source-v1")
+        .arg(&file)
+        .output()
+        .expect("run the compiler");
+    std::fs::remove_file(&file).expect("remove the program");
+    let why = String::from_utf8_lossy(&checked.stderr);
+    assert!(checked.status.success(), "{why}\n{source}");
+}
+
 #[test]
-fn programs_that_get_web_pages_compile() {
-    accepts(include_str!("../../tests/fixtures/http-get-v1/page.atto"));
+fn programs_that_get_web_pages_are_accepted() {
+    checks(include_str!("../../tests/fixtures/http-get-v1/page.atto"));
 }
 
 #[test]
@@ -167,10 +186,10 @@ fn only_the_library_calls_the_web_client_of_the_host() {
 /// The proxy client of HTTP actors is in the same module and keeps its own rules.
 #[test]
 fn the_proxy_client_keeps_its_rules() {
-    accepts(
+    checks(
         "import namespace http from std.http;\npub susp fnc main(): int {\n  val pool = http.configure_pool(\"http://127.0.0.1:1\", 1, 1, 1, 1, 1);\n  return 42;\n}\n",
     );
-    accepts(include_str!("../../tests/fixtures/http-get-v1/proxy.atto"));
+    checks(include_str!("../../tests/fixtures/http-get-v1/proxy.atto"));
     refuses(
         "import namespace http from std.http;\npub susp fnc main(): int {\n  val answer = http.request();\n  return 42;\n}\n",
         "HTTP client request requires an admitted suspendable HTTP actor",
@@ -190,7 +209,7 @@ fn native_programs_cannot_get_web_pages_yet() {
 /// The servers of HTTP actors have a response type of the same name, which needs no import.
 #[test]
 fn programs_name_the_response_of_the_library_through_the_module() {
-    accepts(
+    checks(
         "import namespace http from std.http;\nsusp fnc page(): http.HttpResponse { return await http.get(\"https://example.com/\"); }\npub susp fnc main(): int {\n  val response = await page();\n  return response.status;\n}\n",
     );
     refuses(
