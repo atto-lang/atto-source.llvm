@@ -227,6 +227,14 @@
       "upstream": "src/module_link.rs",
       "blob": "18c45b737f0a12c1166465637c7e21509b6250c7"
     },
+    "frontend/nominal_shared/src/index_nominal_v1.rs": {
+      "upstream": "src/index_nominal_v1.rs",
+      "blob": "8d0fdcd028477ebdb0a3e439f8327b16233cec15"
+    },
+    "frontend/nominal_shared/src/sha256.rs": {
+      "upstream": "src/sha256.rs",
+      "blob": "4d47880390f0664ce99071d4db1e6d75fb6e3c0c"
+    },
     "frontend/nominal_shared/src/module_names.rs": {
       "upstream": "src/module_names.rs",
       "blob": "bfae35029d024bc7a7e5b5afe81d72019230fdb0"
