@@ -33,9 +33,9 @@ pub(super) struct LambdaSyntax {
 /// awaited at once, and they go to one suspending function: the code of the only
 /// value, or a function that picks the code by the schema of the record.
 pub(super) struct FunctionType {
-    suspends: bool,
+    pub(super) suspends: bool,
     params: Vec<Ty>,
-    result: Ty,
+    pub(super) result: Ty,
     targets: Targets,
 }
 /// The class or environment, and the function, behind each possible receiver.
@@ -65,6 +65,8 @@ struct Capture {
 /// The compiled body of one function value. Its first parameter is the record.
 pub(super) struct Lambda {
     ty: usize,
+    /// The types of the captured values, in the order of the record.
+    captures: Vec<Ty>,
     function: Function,
 }
 
@@ -488,6 +490,11 @@ impl Declarations {
                 .0
                 .borrow_mut()
                 .push((ENVIRONMENT + index, functions.len()));
+            self.records.borrow_mut().push(Record {
+                of: Ty::Function(lambda.ty),
+                class: ENVIRONMENT + index,
+                fields: lambda.captures,
+            });
             functions.push(lambda.function);
         }
         let mut choose = false;
@@ -895,7 +902,11 @@ impl Checker<'_> {
         };
         self.tasks.extend(inner.tasks);
         self.lambdas.extend(inner.lambdas);
-        self.lambdas.push(Lambda { ty, function });
+        self.lambdas.push(Lambda {
+            ty,
+            captures: captures.iter().map(|capture| capture.ty).collect(),
+            function,
+        });
         if self.lambda_base + self.lambdas.len() > MAX_LAMBDAS {
             return Err(error("function value limit"));
         }
@@ -1098,6 +1109,7 @@ impl Checker<'_> {
         self.uses_cleanup |= inner.uses_cleanup;
         self.uses_nio |= inner.uses_nio;
         self.uses_files |= inner.uses_files;
+        self.uses_http_get |= inner.uses_http_get;
         self.uses_durable_calls |= inner.uses_durable_calls;
         self.uses_env |= inner.uses_env;
         self.uses_stdout |= inner.uses_stdout;

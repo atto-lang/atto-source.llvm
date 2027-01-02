@@ -6,20 +6,20 @@
 +                    CliOp::MailSend(actor, message, _, site)
 +                    | CliOp::MailRequest(actor, message, site) => {
                          self.mail.push((self.site, *site));
-@@ -460,2 +461,4 @@
+@@ -461,2 +462,4 @@
                  | CliOp::MailSend(..)
 +                | CliOp::MailRequest(..)
 +                | CliOp::MailReply(..)
                  | CliOp::MailReserve(_)
-@@ -482,2 +485,3 @@
+@@ -483,2 +486,3 @@
          CliOp::MailSend(..)
 +        | CliOp::MailReply(..)
          | CliOp::MailStateGet(_)
-@@ -493,2 +497,3 @@
+@@ -494,2 +498,3 @@
          | CliOp::ActorRequestV2(_)
 +        | CliOp::MailRequest(..)
          | CliOp::ActorAwaitRequest(_)
-@@ -743,3 +748,3 @@
+@@ -744,3 +749,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;

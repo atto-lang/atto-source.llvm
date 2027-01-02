@@ -1299,14 +1299,14 @@ impl Checker<'_> {
         owned: bool,
         lender: Option<usize>,
     ) -> Result<(Vec<Instruction>, bool), String> {
-        self.uses_text = true;
-        let mut chain = vec![Instruction::Panic(Value::Text("invalid match tag".into()))];
+        let mut chain = vec![];
         let mut all_return = true;
         let mut continuing: Option<Scope> = None;
         let reply_before = self.claimed_http;
         let mut continuing_reply = false;
         let mut ends = Vec::new();
-        let (mut left, mut audit_ends) = (arms.len(), Vec::new());
+        let count = arms.len();
+        let (mut left, mut audit_ends) = (count, Vec::new());
         let messages = std::mem::take(&mut self.message_arms);
         if let Some(audit) = &mut self.audit {
             audit.statement_end();
@@ -1318,6 +1318,7 @@ impl Checker<'_> {
                 self.reply_protocol = Some(*message);
             }
             // One of the arms runs, so the last one needs no branch of its own.
+            // A failure after it would count as an effect of this code.
             let other = self.audit.as_mut().filter(|_| left > 0).map(|audit| {
                 let (arm, other) = audit.split();
                 audit.enter(arm);
@@ -1379,7 +1380,10 @@ impl Checker<'_> {
                 ends.push(arm_scope.clone());
                 continuing = Some(arm_scope);
             }
-            chain = vec![Instruction::If(condition, selected, chain)];
+            chain = match left + 1 == count {
+                true => selected,
+                false => vec![Instruction::If(condition, selected, chain)],
+            };
         }
         self.claimed_http = continuing_reply;
         if let Some(audit) = &mut self.audit {

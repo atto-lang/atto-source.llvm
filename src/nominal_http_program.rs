@@ -189,6 +189,10 @@ pub(super) fn begin_array_scratch(builder: &mut FunctionBuilder<'_>, context: Va
     builder
         .ins()
         .store(MemFlagsData::new(), opened, context, ARRAY_MARK_REGIONS);
+    let freed = hide_freed(builder, context);
+    builder
+        .ins()
+        .store(MemFlagsData::new(), freed, context, ARRAY_MARK_FREED);
     let generation = builder
         .ins()
         .load(I64, MemFlagsData::new(), context, ARRAY_GENERATION);
@@ -229,6 +233,10 @@ pub(super) fn end_array_scratch(
         .ins()
         .load(I64, MemFlagsData::new(), context, ARRAY_MARK_REGIONS);
     retire_arrays_to(builder, arrays, context, count, opened);
+    let freed = builder
+        .ins()
+        .load(I64, MemFlagsData::new(), context, ARRAY_MARK_FREED);
+    restore_freed(builder, context, freed);
     let zero = constant(builder, 0);
     builder
         .ins()
@@ -420,6 +428,12 @@ impl RootLower<'_, '_, '_> {
                 ARRAY_MARK_REGIONS,
             );
             retire_arrays_to(self.lower.builder, arrays, context, count, opened);
+            let freed =
+                self.lower
+                    .builder
+                    .ins()
+                    .load(I64, MemFlagsData::new(), context, ARRAY_MARK_FREED);
+            restore_freed(self.lower.builder, context, freed);
             let zero = constant(self.lower.builder, 0);
             self.lower.builder.ins().store(
                 MemFlagsData::new(),
@@ -1569,6 +1583,9 @@ impl RootLower<'_, '_, '_> {
                 } else {
                     (files.write_text, files.write_text_result, false)
                 }
+            }
+            NioOp::HttpGet => {
+                return Err("E_CAPABILITY_UNAVAILABLE: http.get works only in a TenantVM so far, whose host has a web client".into());
             }
             NioOp::Split => return Err("E_NIO_SPLIT_IS_SYNCHRONOUS".into()),
         };
