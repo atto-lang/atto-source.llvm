@@ -48,8 +48,8 @@ define actor Watcher receives Family as
     val parent = mail.value.parent;
     val first = mail.value.first;
     val second = mail.value.second;
-    await parent.get_done();
-    stdio.println("parent done");
+    val done = trap! await parent.get_done();
+    if done.is_err() do stdio.println("parent done"); fi
     let bool refused = false;
     for (let int i = 0; i < 100 && !refused; set i <- i + 1) {
       await process.sleep_async(5);
