@@ -6,11 +6,9 @@ use nominal_guest::{compile, run};
 use std::path::{Path, PathBuf};
 
 /// Files that this compiler cannot compile yet.
-const UNSUPPORTED: [&str; 2] = [
+const UNSUPPORTED: [&str; 1] = [
     // Units of measure exist only in the scalar compiler.
     "core/measure",
-    // Reads the environment through a runtime function that is missing here.
-    "std/env",
 ];
 
 fn accepts(source: &str) {
