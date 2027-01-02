@@ -30,7 +30,6 @@ pub struct MailActorSignature {
     pub(super) message_layouts: Vec<ActorValueLayout>,
     pub(super) init_layouts: Vec<ActorValueLayout>,
     mail_name: String,
-    converses: bool,
     /// Initial state in declaration order, then a second start hook when the
     /// actor declares both init(...) and on_start().
     defaults: Vec<Option<Expr>>,
@@ -208,7 +207,6 @@ impl Parser {
         }
         let result = self.ty(0)?;
         self.cover_signature(Some(&receiver), &params, Some(&result));
-        self.cover_type(None);
         // Without a clause the receiver decides: `mut self` may write.
         let effects = if self.peek() == "using" {
             Some(self.actor_effects()?)
@@ -222,8 +220,10 @@ impl Parser {
         let mut body = self.statements(&["}"], 0)?;
         self.need("}")?;
         self.cover_end();
+        self.cover_type(None);
         body.splice(0..0, entry);
         if !(type_parameters.is_empty() && own_parameters.is_empty()) {
+            self.cover_generic();
             self.no_targets_since(targets)?;
         }
         Ok(OutsideMethod {
@@ -830,7 +830,6 @@ impl Declarations {
                 defaults,
                 on_start,
                 init_once,
-                converses: actor.converses,
                 durable: actor.durable,
                 outputs: actor.outputs,
                 methods,
@@ -838,9 +837,11 @@ impl Declarations {
             isolated: actor.isolated,
             serial: actor.serial,
             unary: false,
+            converses: actor.converses,
             function,
             fields,
             init: Some(init),
+            starts_again: true,
             retire,
             retire_effects,
             receive_effects: actor.receive_effects,
@@ -1297,14 +1298,14 @@ impl Checker<'_> {
         owned: bool,
         lender: Option<usize>,
     ) -> Result<(Vec<Instruction>, bool), String> {
-        self.uses_text = true;
-        let mut chain = vec![Instruction::Panic(Value::Text("invalid match tag".into()))];
+        let mut chain = vec![];
         let mut all_return = true;
         let mut continuing: Option<Scope> = None;
         let reply_before = self.claimed_http;
         let mut continuing_reply = false;
         let mut ends = Vec::new();
-        let (mut left, mut audit_ends) = (arms.len(), Vec::new());
+        let count = arms.len();
+        let (mut left, mut audit_ends) = (count, Vec::new());
         let messages = std::mem::take(&mut self.message_arms);
         if let Some(audit) = &mut self.audit {
             audit.statement_end();
@@ -1316,6 +1317,7 @@ impl Checker<'_> {
                 self.reply_protocol = Some(*message);
             }
             // One of the arms runs, so the last one needs no branch of its own.
+            // A failure after it would count as an effect of this code.
             let other = self.audit.as_mut().filter(|_| left > 0).map(|audit| {
                 let (arm, other) = audit.split();
                 audit.enter(arm);
@@ -1377,7 +1379,10 @@ impl Checker<'_> {
                 ends.push(arm_scope.clone());
                 continuing = Some(arm_scope);
             }
-            chain = vec![Instruction::If(condition, selected, chain)];
+            chain = match left + 1 == count {
+                true => selected,
+                false => vec![Instruction::If(condition, selected, chain)],
+            };
         }
         self.claimed_http = continuing_reply;
         if let Some(audit) = &mut self.audit {
@@ -2105,7 +2110,7 @@ impl Declarations {
                     serial: actor.serial,
                     isolated: actor.isolated,
                     hosted: mail.durable || mail.outputs,
-                    converses: mail.converses,
+                    converses: actor.converses,
                     outputs: mail.outputs,
                     messages: mail.message_layouts.clone(),
                     answers: mail

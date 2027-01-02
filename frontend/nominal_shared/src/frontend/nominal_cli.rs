@@ -17,12 +17,11 @@ pub(super) enum Provider {
 impl Provider {
     /// Whether its unit is a file of the library, and the compiler only adds to it.
     pub(super) fn has_source(self) -> bool {
-        self == Self::Fs
+        matches!(self, Self::Fs | Self::HttpClient)
     }
     pub(super) fn ty(self, name: &str) -> Option<Ty> {
         match (self, name) {
             (Self::Fs, "TextTail") => Some(Ty::TextTail),
-            (Self::HttpClient, "HttpResponse") => Some(Ty::HttpClientResponse),
             (Self::HttpClient, "HttpBodyStream") => Some(Ty::HttpClientBody),
             (Self::Sqlite, "Connection") => Some(Ty::SqliteConnection),
             (Self::Sqlite, "Statement") => Some(Ty::SqliteStatement),

@@ -303,3 +303,46 @@ fn the_step_of_a_for_starts_where_the_body_ends() {
          for (let int i = 0; i < 3; set n <- n + show(c)) { set i <- i + 1; set c <- b; b.grow(); } return n;",
     );
 }
+
+/// Nothing can use the array of the round before, so a round frees it. Without
+/// that the loops here run out of arrays.
+#[test]
+fn a_round_refills_an_array_that_was_moved_before_the_loop() {
+    let start = "let mut Array<int> xs = [1, 2]; let Array<int> gone = take! xs; \
+                 let int n = gone.size; let int i = 0;";
+    let fill = "set xs <- [i, 7]; set n <- n + xs[1];";
+    for rounds in [
+        format!("for (let int k = 0; k < 3000; k++) {{ {fill} }}"),
+        format!("while i < 3000 do set i <- i + 1; {fill} done"),
+        // A `continue` goes to the step, which frees the array too.
+        format!(
+            "for (let int k = 0; k < 3000; k++) {{ {fill} if k > 3 {{ continue; }} set i <- 1; }}"
+        ),
+    ] {
+        accept(&format!("{start} {rounds} return n;"), 2 + 7 * 3000);
+        // The loop may have had no round.
+        refuse(&format!("{start} {rounds} return n + xs.size;"));
+        refuse(&format!(
+            "{start} {} return n;",
+            rounds.replace(fill, &format!("set n <- xs.size; {fill}"))
+        ));
+    }
+    // The last array is still there after a `break`.
+    accept(
+        &format!(
+            "{start} loop {{ set i <- i + 1; {fill} if i > 3000 {{ break; }} }} return n + xs[0];"
+        ),
+        2 + 7 * 3001 + 3001,
+    );
+    let each = format!("for (const g of gone) {{ {fill} }}");
+    accept(&format!("{start} {each} return n + gone.size;"), 18);
+    // Two names, and one of them has moved again at the end of the round.
+    accept(
+        &format!(
+            "{start} let mut Array<int> ys = take! gone; let Array<int> last = take! ys; \
+             while i < 3000 do set i <- i + 1; {fill} set ys <- take! xs; set n <- n + ys.size; done \
+             return n + last.size;"
+        ),
+        2 + 9 * 3000 + 2,
+    );
+}

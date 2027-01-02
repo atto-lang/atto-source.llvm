@@ -438,6 +438,7 @@ fn actor_cli(op: CliOp) -> bool {
                         | NioOp::ThreadJoin(_)
                         | NioOp::ReadText
                         | NioOp::WriteText
+                        | NioOp::HttpGet
                         | NioOp::DurableCall
                 )
                 | CliOp::ThreadCreate(..)
@@ -761,6 +762,32 @@ pub fnc main(): int {
   return true ? compute(41) : compute(8);
 }"#;
         assert!(check(source, &[]).is_ok(), "{:?}", check(source, &[]));
+    }
+
+    #[test]
+    fn a_match_that_covers_every_case_cannot_fail() {
+        let source = |found: &str| {
+            format!(
+                r#"define enum Kind {{ Small, Large {{ name: String }} }}
+fnc name_of(Kind kind): String {{
+  do match kind over on Small -> {{ return "small"; }} on Large {{ name }} -> {{ return name; }} end
+}}
+fnc either(Option<String> text, bool yes): String {{ return yes ? text.unwrap_or("none") : "no"; }}
+fnc both(Result<String, String> text, bool yes): String {{
+  return yes ? text.unwrap_or(name_of(Kind.Small)) : name_of(Kind.Large {{ name: "x" }});
+}}
+fnc failed(Option<String> text): String {{
+  do match text over on Some(found) -> {{ return "some"; }} on None -> {{ {found} }} end
+}}
+pub fnc main(): int {{
+  return (either(None, true) + both(Ok("a"), true) + (true ? failed(Some("b")) : "")).length;
+}}"#
+            )
+        };
+        let pure = check(&source(r#"return "none";"#), &[]);
+        assert!(pure.is_ok(), "{pure:?}");
+        let failure = check(&source(r#"throw! new Error("none");"#), &[]).unwrap_err();
+        assert!(failure.contains("includes explicit failure"), "{failure}");
     }
 
     #[test]

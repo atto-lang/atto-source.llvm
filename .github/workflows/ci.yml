@@ -20,6 +20,9 @@ jobs:
     uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@18d69811d43b0f72f78cf7c0f0ca94c05df2d62b
     with:
       tool_revision: '18d69811d43b0f72f78cf7c0f0ca94c05df2d62b'
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@5afc1066f93660204ba86e04d09229e82a8f04ae
+    with:
+      tool_revision: '5afc1066f93660204ba86e04d09229e82a8f04ae'
       require_lock: true
       compare_base: true
       profile_backend: 'llvm'
