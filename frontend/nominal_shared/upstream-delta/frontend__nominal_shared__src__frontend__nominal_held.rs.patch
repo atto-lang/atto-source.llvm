@@ -57,23 +57,22 @@
 -            | Value::TaskSpawnV3(..) => Origin {
 +            Value::Http(..) | Value::Cli(..) => Origin {
                  runtime: true,
-@@ -267,2 +273,6 @@
+@@ -267,4 +273,15 @@
              },
 +            Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..) => Origin {
 +                task: true,
 +                ..Origin::default()
 +            },
              _ => unknown,
-@@ -270,2 +280,9 @@
-     }
+         }
++    }
 +    fn results_of(&self, functions: impl Iterator<Item = usize>) -> Origin {
 +        let mut all = Origin::default();
 +        for function in functions {
 +            all.add(&self.results[function]);
 +        }
 +        all
-+    }
-     fn pass(&mut self, from: usize, to: usize, arguments: &[(usize, &Value)]) -> bool {
+     }
 @@ -291,3 +308,3 @@
              Place::Result => self.results.get_mut(body),
 -            Place::Elements(_) | Place::Elsewhere => None,
@@ -114,10 +113,11 @@
 -            awaits_runtime: true,
 -            ..Needs::default()
 -        });
+-    }
 +    if held.is_empty() && !spawns && !cancels {
 +        needs.awaits_runtime = true;
 +        return Ok(needs);
-     }
++    }
 +    needs.discards_response = false;
      let mut origins = Origins {
 @@ -392,3 +424,9 @@
@@ -152,15 +152,16 @@
 +                return Err(stored());
 +            }
              match value {
-@@ -404,3 +457,18 @@
-                     }
+@@ -403,2 +456,17 @@
+                         return Err(discarded());
++                    }
 +                    if origin.task && !origin.runtime || spawns && !responses {
 +                        needs.discards_task = true;
 +                        *value = Value::Cli(CliOp::TaskDiscard, std::mem::take(all));
 +                    } else {
 +                        needs.discards_response = true;
 +                    }
-                 }
++                }
 +                Value::Cli(CliOp::TaskCancel, all) => {
 +                    let origin = from(&all[0]);
 +                    if origin.runtime || origin.unknown || !origin.held.is_empty() || !spawns {
@@ -168,9 +169,7 @@
 +                            "E_TASK_CANCEL_TARGET: only a Future that is known to come from a \
 +                             task can be cancelled",
 +                        ));
-+                    }
-+                }
-                 Value::Cli(op, all) if *op != CliOp::TaskAwait => started(all.iter().map(from))?,
+                     }
 @@ -414,2 +482,3 @@
                  Value::Await(ty, awaited) => {
 +                    let direct = !matches!(**awaited, Value::Cli(..));

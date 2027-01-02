@@ -9,7 +9,7 @@ fnc spin(int n): int {
   return n;
 }
 define actor Worker as
-  let int kept = 0;
+  state { let int kept = 0; }
   on_start(): void { stdio.println("v1 started"); }
   susp receive(ActorMail<Job> mail): void using state.read, state.write {
     do match mail.value over

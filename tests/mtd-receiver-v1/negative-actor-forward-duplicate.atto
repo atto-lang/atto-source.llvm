@@ -1,7 +1,7 @@
 declare actor Foo1;
 declare actor Foo1;
 define serial actor Foo1 as {
-  let total: int = 0;
+  state { let total: int = 0; }
   pub on_message(int n): int { return self.handle_state(critical-read |s| -> s.total + n); }
 }
 pub fnc main(): int { return 0; }

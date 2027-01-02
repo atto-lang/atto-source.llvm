@@ -1,6 +1,6 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_actor.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_actor.rs
-@@ -4,53 +4,58 @@
+@@ -4,52 +4,57 @@
 
 -pub(crate) const MAIL_SCHEMA: i64 = (1 << 25) + 4;
 -pub(crate) const REQUEST_ERROR_SCHEMA: i64 = (1 << 25) + 5;
@@ -94,13 +94,12 @@
 +    pub init_types: Vec<Ty>,
 +    pub init_layouts: Vec<ActorValueLayout>,
 +    pub init_actor_mask: u64,
- }
++}
 +fn no_control(name: &str, owner: &str) -> String {
 +    error(format!(
 +        "E_TASK_CONTROL_TARGET: a Future has no {name}; declare {owner} without a type, or as a TaskFuture"
 +    ))
-+}
- impl Declarations {
+ }
 @@ -590,2 +595,5 @@
                      .ok_or_else(|| error("task control requires owned handle"))?;
 +                if scope[&name_of_owner].task.projected && name != "cancel" {
@@ -148,7 +147,43 @@
 +                Ok(self.cli_value(Ty::Void, CliOp::TaskCancel, vec![receiver.value]))
 +            }
              Ty::ActorRef(actor) if self.declarations.is_mail_actor(actor) => {
-@@ -711,2 +742,44 @@
+@@ -627,5 +658,15 @@
+                 match name {
+-                    "request" => {
+-                        let [message] = args else {
+-                            return Err(error("actor request arity"));
++                    "request" | "ask" => {
++                        let (message, timeout) = match args {
++                            [message] => (message, None),
++                            [message, Expr::NamedArg(label, value)]
++                                if name == "ask" && label == "timeout_ms" =>
++                            {
++                                (message, Some(value))
++                            }
++                            _ => {
++                                return Err(error(
++                                    "expected message and optional timeout_ms on ask",
++                                ));
++                            }
+                         };
+@@ -648,2 +689,6 @@
+                         };
++                        let mut operands = vec![receiver.value, message];
++                        if let Some(timeout) = timeout {
++                            operands.push(self.expression(scope, timeout)?.expect(Ty::Int, false)?);
++                        }
+                         Ok(self.cli_value(
+@@ -659,3 +704,3 @@
+                             },
+-                            vec![receiver.value, message],
++                            operands,
+                         ))
+@@ -673,3 +718,3 @@
+             }
+-            Ty::GenericMail(_) | Ty::UnionMail(_) if name == "respond_with" => {
++            Ty::GenericMail(_) | Ty::UnionMail(_) if matches!(name, "respond_with" | "reply") => {
+                 let actor = self
+@@ -711,2 +756,44 @@
              _ => Err(error("unknown actor capability method")),
 +        }
 +    }
@@ -193,7 +228,7 @@
 +            }
 +            _ => Err(error("E_TASK_CAPTURE: unsupported owned field transfer")),
          }
-@@ -716,11 +789,13 @@
+@@ -716,11 +803,13 @@
          scope: &mut Scope,
 -        ty: &TypeSyntax,
 +        requested: Option<Ty>,
@@ -212,12 +247,12 @@
 -        let shape = self.declarations.actor_value_shape(result).ok();
 -        let layout = self.declarations.actor_value_layout(result)?;
          let signature = Signature {
-@@ -738,3 +813,3 @@
+@@ -738,3 +827,3 @@
              params: vec![],
 -            result,
 +            result: requested.unwrap_or(Ty::Void),
              named_lifetime: None,
-@@ -745,14 +820,15 @@
+@@ -745,14 +834,15 @@
              .filter(|(_, binding)| {
 -                !binding.moved
 -                    && (matches!(
@@ -245,18 +280,18 @@
 +                            && binding.access == Access::Own
 +                            && binding.loan_root.is_none()))
              })
-@@ -792,3 +868,4 @@
+@@ -792,3 +882,4 @@
              capture_limit: Some(self.locals),
 -            external_reads: HashSet::new(),
 +            return_type: requested,
 +            external_reads: Vec::new(),
              uses_pop: false,
-@@ -819,2 +896,4 @@
+@@ -819,2 +910,4 @@
              loan_control_depth: 0,
 +            task_blocks: 0,
 +            moves_controls: false,
              temporary_loans: HashSet::new(),
-@@ -831,5 +910,8 @@
+@@ -831,5 +924,8 @@
          let (mut instructions, returned) = inner.statements(&mut task_scope, body)?;
 +        let result = inner.return_type.unwrap_or(Ty::Void);
 +        let shape = self.declarations.actor_value_shape(result).ok();
@@ -266,7 +301,7 @@
 -                return Err(error("task has no return on all paths"));
 +                return Err(error("E_TASK_RETURN_TYPE: task has no return on all paths"));
              }
-@@ -840,9 +922,3 @@
+@@ -840,9 +936,3 @@
          }
 -        let mut indexes = std::mem::take(&mut inner.external_reads)
 -            .into_iter()
@@ -277,7 +312,7 @@
 -        }
 +        let indexes = std::mem::take(&mut inner.external_reads);
          if let Some(audit) = &mut self.audit
-@@ -854,6 +930,33 @@
+@@ -854,6 +944,33 @@
          }
 -        let captures = indexes
 -            .iter()
@@ -315,28 +350,28 @@
 +        }
 +        entry.append(&mut instructions);
          let mut actor_mask = 0u64;
-@@ -885,5 +988,3 @@
+@@ -885,5 +1002,3 @@
              }
 -            if self.capture_limit.is_some_and(|limit| *index < limit) {
 -                self.external_reads.insert(*index);
 -            }
 +            self.note_capture(*index);
          }
-@@ -899,2 +1000,3 @@
+@@ -899,2 +1014,3 @@
              spawns_tasks,
 +            gives_task: false,
              actor: None,
-@@ -904,3 +1006,3 @@
+@@ -904,3 +1020,3 @@
              local_types: inner.local_types,
 -            body: instructions,
 +            body: entry,
          };
-@@ -934,3 +1036,3 @@
+@@ -934,3 +1050,3 @@
                      nio_masks,
 -                    indexes.into_iter().map(Value::Local).collect(),
 +                    arguments,
                  )
-@@ -943,12 +1045,6 @@
+@@ -943,12 +1059,6 @@
                      channel_mask,
 -                    indexes.into_iter().map(Value::Local).collect(),
 +                    arguments,

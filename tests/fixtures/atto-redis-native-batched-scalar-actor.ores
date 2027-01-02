@@ -6,12 +6,14 @@
 // 3435 => GET7 DEL1 GETnil PING => digest 207301200401
 // 2343 => SET9 GET9 DEL1 GETnil => digest 109209301200
 define serial actor NativeBatchedScalarRedis as {
-  let stored: int = 0;
-  let present: int = 0;
-  let previously_present: int = 0;
-  let digest: int = 0;
-  let remaining: int = 0;
-  let digit: int = 0;
+  state {
+    let stored: int = 0;
+    let present: int = 0;
+    let previously_present: int = 0;
+    let digest: int = 0;
+    let remaining: int = 0;
+    let digit: int = 0;
+  }
 
   pub fnc on_message(int batch): int {
     self.handle_state(critical-write |s| -> {

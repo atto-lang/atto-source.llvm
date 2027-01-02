@@ -10,6 +10,11 @@
 -                Instruction::Protect(body, _, _, cleanup) => {
 +                Instruction::Protect(body, _, _, cleanup, _) => {
                      self.statements(body);
+@@ -250,3 +252,3 @@
+                 match op {
+-                    CliOp::MailSpawn(actor, _, site) => {
++                    CliOp::MailSpawn(actor, _, site, _) => {
+                         self.mail.push((self.site, *site));
 @@ -329,3 +331,6 @@
                  self.mark("ambient actor state access");
 +                let outside = std::mem::take(&mut self.calls);
@@ -18,7 +23,7 @@
 +                self.calls.extend(outside);
              }
 @@ -500,2 +505,64 @@
-
+ 
 +/// Marks every function that starts tasks, or gets one from a call, because its
 +/// scope ends them. An ordinary function has no scope: what it starts belongs to
 +/// the suspending function that called it, so there has to be one.
@@ -86,4 +91,4 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;
-
+ 
