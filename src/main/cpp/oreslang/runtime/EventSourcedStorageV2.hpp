@@ -455,6 +455,26 @@ inline Effect stored_effect(const Bytes& stream, std::int64_t entry, std::string
     return effect;
 }
 
+/// How a journal names a request.
+inline Digest request_digest(const Bytes& request) { return digest("atto-journal-request-v1", request); }
+
+/// A transaction over streams in different journals. It has this name in all of them.
+struct TransactionName {
+    std::string operation;
+    Digest request;
+};
+enum class Decision { None, Committed, Cancelled };
+struct Settled {
+    Decision decision = Decision::None;
+    /// Only after a decision.
+    Receipt receipt{0, {}, false};
+};
+/// What a stream waits for, and where the decision is.
+struct InDoubt {
+    TransactionName name;
+    Bytes home;
+};
+
 /// A journal that keeps the actors of one tenant. Store is one file on this computer.
 /// Every call blocks until the data is safe, and throws Error if it fails.
 class Storage {
@@ -486,6 +506,23 @@ public:
     virtual std::vector<Receipt> append_all(const std::vector<Part>&) { fail("NOT_SUPPORTED"); }
     /// The stored answers to append_all(), or nothing if the operation is new.
     virtual std::optional<std::vector<Receipt>> find_operation_all(const std::vector<Part>&) { fail("NOT_SUPPORTED"); }
+    /// Streams in different journals change together in these steps. One stream is the home.
+    /// The others promise their change with prepare(). Then the home decides, with append() or
+    /// cancel(), and the others follow with commit_prepared() or cancel(). The rules are in
+    /// docs/CONTRACT.md of atto-eventlog.rs. EventSourcedJournalsV1.hpp does all of it.
+    ///
+    /// Stores a change that nobody sees yet. Until the decision, the stream takes no other
+    /// command and gives STREAM_RESERVED. `home` is for the one who has to find the decision.
+    virtual Settled prepare(const Part&, const Bytes&) { fail("NOT_SUPPORTED"); }
+    /// Makes a promised change visible. The home has committed.
+    virtual Receipt commit_prepared(const Bytes&, std::int64_t, const TransactionName&) { fail("NOT_SUPPORTED"); }
+    /// In the home, this decides that the transaction is cancelled, for good. In the others,
+    /// it follows that. OPERATION_CONFLICT means that it is committed.
+    virtual Receipt cancel(const Bytes&, std::int64_t, const TransactionName&, const Bytes&) { fail("NOT_SUPPORTED"); }
+    /// What the stream waits for. Anyone can ask.
+    virtual std::optional<InDoubt> in_doubt(const Bytes&) { return std::nullopt; }
+    /// What the home has decided. None can change, and can come from a node that is behind.
+    virtual Settled decision(const Bytes&, const TransactionName&) { fail("NOT_SUPPORTED"); }
     /// Runs each work, and then makes everything that they stored safe at once. A work that
     /// fails undoes only what it did itself. It must not throw. After an error, nothing of
     /// any work is known to be stored or not, as after COMMIT_FAILED.
@@ -527,7 +564,7 @@ public:
                     for (const char* sql : SCHEMA) run(sql);
                     run("PRAGMA user_version=1");
                 } else if (format != 1 || tables == 0) fail("NOT_A_JOURNAL");
-                run(SNAPSHOTS);  // Older files do not have this table.
+                for (const char* sql : LATER) run(sql);  // Older files do not have these.
                 return 0;
             });
         } catch (...) {
@@ -595,6 +632,7 @@ public:
             const Head now = owned(stream, epoch);
             const Digest request = request_digest(a.request);
             if (auto old = lookup(stream, a.operation, request)) return std::move(*old);
+            if (promised(stream)) fail("STREAM_RESERVED");
             if (now.head != a.expected) fail("VERSION_CONFLICT");
             return insert(stream, a, now, request);
         });
@@ -606,8 +644,10 @@ public:
         return write([&] {
             const std::vector<Head> now = owned_all(parts);
             if (auto old = lookup_all(parts, request)) return std::move(*old);
-            for (std::size_t i = 0; i < parts.size(); ++i)
+            for (std::size_t i = 0; i < parts.size(); ++i) {
+                if (promised(parts[i].stream)) throw PartError(i, "STREAM_RESERVED");
                 if (now[i].head != parts[i].append.expected) throw PartError(i, "VERSION_CONFLICT");
+            }
             std::vector<Receipt> out;
             for (std::size_t i = 0; i < parts.size(); ++i) out.push_back(insert(parts[i].stream, parts[i].append, now[i], request));
             return out;
@@ -619,6 +659,76 @@ public:
         return write([&] {
             owned_all(parts);
             return lookup_all(parts, request);
+        });
+    }
+
+    Settled prepare(const Part& part, const Bytes& home) override {
+        const Append& a = part.append;
+        if (!a.fits() || home.size() > MAX_ITEM) fail("TOO_LARGE");
+        const Digest request = request_digest(a.request);
+        return write([&] {
+            const Head now = owned(part.stream, part.epoch);
+            Settled old = decided(part.stream, {a.operation, request});
+            if (old.decision != Decision::None) return old;
+            if (const auto other = promised(part.stream)) {
+                if (other->name.operation != a.operation) fail("STREAM_RESERVED");
+                if (other->name.request != request) fail("OPERATION_CONFLICT");
+                return old;
+            }
+            if (now.head != a.expected) fail("VERSION_CONFLICT");
+            const Bytes change = put_change(a);
+            changed(Query(db_, "INSERT INTO prepared VALUES(?,?,?,?,?,?,?)").bind(part.stream).bind(a.operation).bind(request).bind(a.expected)
+                        .bind(home).bind(change).bind(promise_digest(part.stream, {a.operation, request}, a.expected, home, change)));
+            return old;
+        });
+    }
+
+    Receipt commit_prepared(const Bytes& stream, std::int64_t epoch, const TransactionName& name) override {
+        return write([&] {
+            const Head now = owned(stream, epoch);
+            Settled old = decided(stream, name);
+            if (old.decision == Decision::Committed) return std::move(old.receipt);
+            if (old.decision == Decision::Cancelled) fail("OPERATION_CONFLICT");
+            auto waiting = promised(stream);
+            if (!waiting || waiting->name.operation != name.operation) fail("NOT_PREPARED");
+            if (waiting->name.request != name.request) fail("OPERATION_CONFLICT");
+            // Nothing else could move the head.
+            if (waiting->change.expected != now.head) fail("CORRUPT_JOURNAL");
+            forget_promise(stream);
+            return insert(stream, waiting->change, now, name.request);
+        });
+    }
+
+    Receipt cancel(const Bytes& stream, std::int64_t epoch, const TransactionName& name, const Bytes& reply) override {
+        Append none;
+        none.operation = name.operation;
+        none.reply = reply;
+        if (!none.fits()) fail("TOO_LARGE");
+        return write([&] {
+            const Head now = owned(stream, epoch);
+            Settled old = decided(stream, name);
+            if (old.decision == Decision::Cancelled) return std::move(old.receipt);
+            if (old.decision == Decision::Committed) fail("OPERATION_CONFLICT");
+            if (const auto waiting = promised(stream); waiting && waiting->name.operation == name.operation) {
+                if (waiting->name.request != name.request) fail("OPERATION_CONFLICT");
+                forget_promise(stream);
+            }
+            return insert(stream, none, now, cancelled(name.request));
+        });
+    }
+
+    std::optional<InDoubt> in_doubt(const Bytes& stream) override {
+        return transaction("BEGIN", [&]() -> std::optional<InDoubt> {
+            auto found = promised(stream);
+            if (!found) return std::nullopt;
+            return InDoubt{std::move(found->name), std::move(found->home)};
+        });
+    }
+
+    Settled decision(const Bytes& home, const TransactionName& name) override {
+        return transaction("BEGIN", [&] {
+            if (!find(home)) fail("UNKNOWN_STREAM");
+            return decided(home, name);
         });
     }
 
@@ -798,6 +908,73 @@ private:
         return Receipt{q.number(1), q.blob(2), true};
     }
 
+    /// The receipt that ends a transaction in this stream, either way.
+    Settled decided(const Bytes& stream, const TransactionName& name) {
+        Query q(db_, "SELECT request,head,reply FROM operations WHERE stream=? AND operation=?");
+        if (!q.bind(stream).bind(name.operation).row()) return {};
+        const Digest found = q.digest(0);
+        if (found != name.request && found != cancelled(name.request)) fail("OPERATION_CONFLICT");
+        return {found == name.request ? Decision::Committed : Decision::Cancelled, Receipt{q.number(1), q.blob(2), true}};
+    }
+    struct Promised {
+        TransactionName name;
+        Bytes home;
+        /// Without the request.
+        Append change;
+    };
+    std::optional<Promised> promised(const Bytes& stream) {
+        Query q(db_, "SELECT operation,request,expected,home,change,digest FROM prepared WHERE stream=?");
+        if (!q.bind(stream).row()) return std::nullopt;
+        Promised out{{q.text(0), q.digest(1)}, q.blob(3), {}};
+        const Bytes change = q.blob(4);
+        if (q.digest(5) != promise_digest(stream, out.name, q.number(2), out.home, change)) fail("CORRUPT_JOURNAL");
+        out.change = read_change(change);
+        out.change.operation = out.name.operation;
+        out.change.expected = q.number(2);
+        return out;
+    }
+    void forget_promise(const Bytes& stream) { changed(Query(db_, "DELETE FROM prepared WHERE stream=?").bind(stream)); }
+
+    /// The reply, the events and the outbox, as atto-eventlog.rs writes them.
+    static Bytes put_change(const Append& a) {
+        Bytes out;
+        put_prefixed(out, a.reply);
+        put32(out, static_cast<std::uint32_t>(a.events.size()));
+        for (const Event& event : a.events) {
+            put32(out, event.kind);
+            put32(out, event.schema);
+            put_prefixed(out, event.payload);
+        }
+        put32(out, static_cast<std::uint32_t>(a.outbox.size()));
+        for (const Bytes& item : a.outbox) put_prefixed(out, item);
+        return out;
+    }
+    static Append read_change(const Bytes& bytes) {
+        std::size_t at = 0;
+        const auto number = [&] {
+            if (bytes.size() - at < 4) fail("CORRUPT_JOURNAL");
+            std::uint32_t out = 0;
+            for (int i = 0; i < 4; ++i) out = out << 8 | bytes[at++];
+            return out;
+        };
+        const auto item = [&] {
+            const std::size_t size = number();
+            if (bytes.size() - at < size) fail("CORRUPT_JOURNAL");
+            const auto from = bytes.begin() + static_cast<std::ptrdiff_t>(at);
+            at += size;
+            return Bytes(from, from + static_cast<std::ptrdiff_t>(size));
+        };
+        Append out;
+        out.reply = item();
+        for (std::uint32_t left = number(); left > 0; --left) {
+            const std::uint32_t kind = number(), schema = number();
+            out.events.push_back({kind, schema, item()});
+        }
+        for (std::uint32_t left = number(); left > 0; --left) out.outbox.push_back(item());
+        if (at != bytes.size()) fail("CORRUPT_JOURNAL");
+        return out;
+    }
+
     /// Writes all rows of one command.
     Receipt insert(const Bytes& stream, const Append& a, const Head& now, const Digest& request) {
         std::int64_t version = now.head;
@@ -858,7 +1035,11 @@ private:
     }
 
     static Digest genesis(const Bytes& stream) { return digest("atto-journal-genesis-v1", stream); }
-    static Digest request_digest(const Bytes& request) { return digest("atto-journal-request-v1", request); }
+    /// The same request, cancelled for good.
+    static Digest cancelled(const Digest& request) { return digest("atto-journal-cancelled-v1", request); }
+    static Digest promise_digest(const Bytes& stream, const TransactionName& name, std::int64_t expected, const Bytes& home, const Bytes& change) {
+        return digest("atto-journal-promise-v1", stream, name.operation, name.request, expected, home, change);
+    }
     /// A digest of the request that covers all streams, in any order.
     static Digest request_to_all(const std::vector<Part>& parts) {
         if (parts.empty() || parts.size() > MAX_STREAMS) fail("INVALID_PARTS");
@@ -881,8 +1062,11 @@ private:
         return digest("atto-journal-snapshot-v1", event, version, epoch, schema, state);
     }
 
-    static constexpr const char* SNAPSHOTS =
-        "CREATE TABLE IF NOT EXISTS snapshots( stream BLOB PRIMARY KEY REFERENCES streams(id), sequence INTEGER NOT NULL, epoch INTEGER NOT NULL, schema INTEGER NOT NULL, state BLOB NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID";
+    static constexpr const char* LATER[] = {
+        "CREATE TABLE IF NOT EXISTS snapshots( stream BLOB PRIMARY KEY REFERENCES streams(id), sequence INTEGER NOT NULL, epoch INTEGER NOT NULL, schema INTEGER NOT NULL, state BLOB NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID",
+        "CREATE TABLE IF NOT EXISTS prepared( stream BLOB PRIMARY KEY REFERENCES streams(id), operation TEXT NOT NULL, request BLOB NOT NULL, expected INTEGER NOT NULL, home BLOB NOT NULL, change BLOB NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID",
+        "CREATE TRIGGER IF NOT EXISTS prepared_streams_wait BEFORE UPDATE OF head ON streams WHEN NEW.head<>OLD.head AND EXISTS(SELECT 1 FROM prepared WHERE stream=NEW.id) BEGIN SELECT RAISE(ABORT,'the stream waits for a transaction'); END",
+    };
     static constexpr const char* SCHEMA[] = {
         "CREATE TABLE streams( id BLOB PRIMARY KEY, epoch INTEGER NOT NULL, head INTEGER NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID",
         "CREATE TABLE events( stream BLOB NOT NULL REFERENCES streams(id), sequence INTEGER NOT NULL, epoch INTEGER NOT NULL, operation TEXT NOT NULL, kind INTEGER NOT NULL, schema INTEGER NOT NULL, payload BLOB NOT NULL, digest BLOB NOT NULL, PRIMARY KEY(stream,sequence))",

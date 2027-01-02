@@ -111,6 +111,7 @@ public:
     }
 
 private:
+    friend class Journals;
     static TransactionReply invalid(std::optional<std::size_t> part, const char* code) { return {Status::Fault, part, code, {}}; }
 
     /// What the transaction asks of whom, in any order: the digest named

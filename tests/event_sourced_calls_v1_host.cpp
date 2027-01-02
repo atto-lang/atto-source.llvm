@@ -1,19 +1,21 @@
 // Answers requests to event-sourced actors, for event_sourced_calls_v1.test.mjs.
-//   host DATABASE MOST_OPEN LIBRARY...   then requests in hex, one for each line.
-// The answer is in hex too. "fail N" makes the next N commits end with an error, after they are stored.
+//   host DATABASE,... MOST_OPEN LIBRARY...   then requests in hex, one for each line.
+// The answer is in hex too. "fail N SKIP" makes N commits end with an error, after they are stored, and SKIP good ones come first.
 // "lose N" makes SQLite undo everything at the end of the Nth step of a shared commit. "together N" answers
 // the next N requests in one call, and "commits" gives the number of commits until now.
+// "stop WHEN N" ends the program the Nth time that it gets to this step of a transaction.
 #include <sqlite3.h>
 
 #include <string>
 
-static int failures = 0, losses = 0, commits = 0;
+static int failures = 0, skipped = 0, losses = 0, commits = 0;
 static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, char**, char**), void* data, char** error) {
     const bool commit = std::string(sql) == "COMMIT";
     if (commit) ++commits;
     if (losses && std::string(sql) == "RELEASE step" && --losses == 0) return sqlite3_exec(db, "ROLLBACK", row, data, error);
     const int code = sqlite3_exec(db, sql, row, data, error);
     if (!commit || failures == 0) return code;
+    if (skipped) return --skipped, code;
     --failures;
     return SQLITE_IOERR;
 }
@@ -22,8 +24,10 @@ static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, cha
 #undef sqlite3_exec
 
 #include <dlfcn.h>
+#include <unistd.h>
 
 #include <iostream>
+#include <sstream>
 
 using namespace atto::event_sourced_v1;
 
@@ -35,17 +39,32 @@ int main(int count, char** args) {
         if (!library) return 65;
         programs.push_back(static_cast<const Program*>(dlsym(library, "atto_event_sourced_program_v1")));
     }
-    Store store(args[1], "default");
-    Calls calls(store, programs.data(), programs.size(), std::stoul(args[2]));
+    std::vector<std::unique_ptr<Store>> stores;
+    std::vector<Storage*> journals;
+    std::istringstream files(args[1]);
+    for (std::string file; std::getline(files, file, ',');) {
+        stores.push_back(std::make_unique<Store>(file, "default"));
+        journals.push_back(stores.back().get());
+    }
+    std::string stop;
+    int left = 0;
+    const Probe probe = [&](const char* when, const std::string&) {
+        if (stop == when && --left == 0) _exit(9);
+    };
+    Calls calls(journals, programs.data(), programs.size(), std::stoul(args[2]), probe);
     std::vector<std::string> waiting;
     std::size_t together = 1;
     for (std::string line; std::getline(std::cin, line);) {
         if (line.rfind("fail ", 0) == 0) {
-            failures = std::stoi(line.substr(5));
+            std::istringstream(line.substr(5)) >> failures >> skipped;
             continue;
         }
         if (line.rfind("lose ", 0) == 0) {
             losses = std::stoi(line.substr(5));
+            continue;
+        }
+        if (line.rfind("stop ", 0) == 0) {
+            std::istringstream(line.substr(5)) >> stop >> left;
             continue;
         }
         if (line == "commits") {

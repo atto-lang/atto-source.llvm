@@ -6,7 +6,7 @@
 // "submit" or "commit", the operation ID, and one item for each command. That item is a list
 // too: the namespace, the actor type, the key, the number of the case if the command is an
 // enum, and the fields in stored order.
-#include "EventSourcedTransactionV1.hpp"
+#include "EventSourcedJournalsV1.hpp"
 
 #include <charconv>
 #include <list>
@@ -20,9 +20,12 @@ namespace atto::event_sourced_v1 {
 /// fails alone.
 class Calls {
 public:
-    /// The programs and the store must live longer than this.
+    /// The programs and the stores must live longer than this.
     Calls(Storage& store, const Program* const* programs, std::size_t count, std::size_t most_open = 1024, Probe probe = {})
-        : store_(store), most_open_(most_open), probe_(std::move(probe)) {
+        : Calls(std::vector<Storage*>{&store}, programs, count, most_open, std::move(probe)) {}
+    /// Each actor lives in one of the journals, see Journals.
+    Calls(std::vector<Storage*> journals, const Program* const* programs, std::size_t count, std::size_t most_open = 1024, Probe probe = {})
+        : journals_(std::move(journals), probe, [this](const Bytes& stream) { let_go(stream); }), most_open_(most_open), probe_(std::move(probe)) {
         for (std::size_t i = 0; i < count; ++i) {
             const Program& program = *programs[i];
             if (!types_.try_emplace({program.space, program.actor_type}, program).second) fail("ACTOR_TYPE_TWICE");
@@ -71,10 +74,12 @@ public:
         return answers;
     }
 
+    const Journals& journals() const { return journals_; }
+
     /// Whether another program has one of the actors, or has just taken it. Nothing is stored,
     /// and this lets go of all actors of the request. So the same request can succeed soon.
     static bool again(const std::string& answer) {
-        return answer == status("unavailable", "HELD") || answer == status("unavailable", "STALE_EPOCH");
+        return answer == status("unavailable", "HELD") || answer == status("unavailable", "STALE_EPOCH") || answer == status("unavailable", "STREAM_RESERVED");
     }
 
     static void put(std::string& out, std::string_view item) {
@@ -112,6 +117,8 @@ private:
         std::optional<Transaction> transaction;
         std::optional<Job> job;
         Outcome outcome;
+        /// Of the actors. "submit" and "commit" in one journal are one write there.
+        std::set<std::size_t> journals;
     };
     static constexpr std::size_t MOST_TOGETHER = 256;
 
@@ -155,7 +162,7 @@ private:
         out.name = {std::string(parts[0]), std::string(parts[1]), std::string(parts[2])};
         const auto known = types_.find({std::get<0>(out.name), std::get<1>(out.name)});
         if (known == types_.end()) fail("UNKNOWN_ACTOR_TYPE");
-        (void)Stream{store_.tenant(), std::get<0>(out.name), std::get<1>(out.name), std::get<2>(out.name)}.id();
+        (void)Stream{journals_.at(place(out.name)).tenant(), std::get<0>(out.name), std::get<1>(out.name), std::get<2>(out.name)}.id();
         const Type& type = known->second.command;
         std::size_t at = 3;
         std::vector<Cell> cells(type.width(), Cell{0, nullptr});
@@ -179,40 +186,64 @@ private:
         return out;
     }
 
-    Actor& open(const Name& name) {
-        auto found = open_.find(name);
-        if (found != open_.end()) {
-            used_.splice(used_.end(), used_, found->second.used);
-            return *found->second.actor;
-        }
-        return keep(name, recover(name));
+    std::size_t place(const Name& name) const { return journals_.place(std::get<0>(name), std::get<1>(name), std::get<2>(name)); }
+
+    /// Opens the actors of a group, and gives the reasons for those that it cannot open. This
+    /// comes before all commands, because an actor that waits for a decision can close others.
+    std::map<Name, std::string> open(const std::vector<Started>& group) {
+        open_all(group);
+        std::map<Name, std::string> reasons;
+        for (int pass = 0; pass < 3; ++pass)
+            for (const Started& one : group)
+                for (const Name& name : one.names) {
+                    const auto found = open_.find(name);
+                    if (found != open_.end()) {
+                        used_.splice(used_.end(), used_, found->second.used);
+                        continue;
+                    }
+                    if (reasons.count(name)) continue;
+                    try {
+                        keep(name, journals_.open(place(name), program(name), std::get<2>(name)));
+                    } catch (const Error& error) {
+                        reasons[name] = error.what();
+                    }
+                }
+        return reasons;
     }
-    std::unique_ptr<Actor> recover(const Name& name) {
-        const Program& program = types_.at({std::get<0>(name), std::get<1>(name)}).program;
-        return std::make_unique<Actor>(store_, program, std::get<2>(name), probe_);
+    const Program& program(const Name& name) const { return types_.at({std::get<0>(name), std::get<1>(name)}).program; }
+    /// Another actor waits for a decision of this one, and has to own it for a moment.
+    void let_go(const Bytes& stream) {
+        for (const auto& [name, one] : open_)
+            if (one.actor->machine().stream() == stream) return close(name);
     }
     Actor& keep(const Name& name, std::unique_ptr<Actor> actor) {
         used_.push_back(name);
         return *open_.emplace(name, Open{std::move(actor), std::prev(used_.end())}).first->second.actor;
     }
-    /// Opens the actors of a group with one disk write. Those that it cannot open are left
-    /// to open(), which also gives the reason.
+    /// Opens the actors of a group with one disk write in each journal. Those that it cannot
+    /// open are left to open(), which also gives the reason. The same for those that wait for
+    /// a transaction: that needs more than one write.
     void open_all(const std::vector<Started>& group) {
-        std::map<Name, std::unique_ptr<Actor>> opened;
+        std::map<std::size_t, std::map<Name, std::unique_ptr<Actor>>> opened;
         for (const Started& one : group)
             for (const Name& name : one.names)
-                if (!open_.count(name)) opened.try_emplace(name);
+                if (!open_.count(name)) opened[place(name)].try_emplace(name);
+        for (auto& [journal, actors] : opened) open_all(journals_.at(journal), actors);
+    }
+    void open_all(Storage& store, std::map<Name, std::unique_ptr<Actor>>& opened) {
         if (opened.size() < 2) return;
         std::vector<std::function<void()>> works;
         for (auto& one : opened)
-            works.push_back([this, &one] {
+            works.push_back([&] {
                 try {
-                    one.second = recover(one.first);
+                    auto actor = std::make_unique<Actor>(store, program(one.first), std::get<2>(one.first), probe_);
+                    if (!store.in_doubt(actor->machine().stream())) one.second = std::move(actor);
+                    else actor->release();
                 } catch (const Error&) {
                 }
             });
         try {
-            store_.together(works);
+            store.together(works);
         } catch (const Error&) {
             return;  // None of them is surely the owner.
         }
@@ -241,17 +272,28 @@ private:
         }
         // Before opening anything: a transaction with these is refused anyway.
         if (out.names.empty() || out.names.size() > MAX_STREAMS) fail("INVALID_TRANSACTION");
+        for (const Name& name : out.names) out.journals.insert(place(name));
     }
 
-    /// Opens the actors and lets them decide. Returns an answer if there is nothing to store.
-    std::optional<std::string> begin(Started& one) {
-        try {
-            // The same actor twice is one entry here, and the transaction refuses it.
-            for (const Name& name : one.names) one.machines.push_back(&open(name).machine_);
-        } catch (const Error& error) {
+    /// Lets the actors decide. Returns an answer if there is nothing to store.
+    std::optional<std::string> begin(Started& one, const std::map<Name, std::string>& reasons) {
+        for (const Name& name : one.names) {
+            const auto found = open_.find(name);
+            if (found != open_.end()) {
+                // The same actor twice is one entry here, and the transaction refuses it.
+                one.machines.push_back(&found->second.actor->machine_);
+                continue;
+            }
+            const auto known = reasons.find(name);
+            const std::string reason = known == reasons.end() ? "STALE_EPOCH" : known->second;
             // If two programs each kept one actor and waited for the other one, both would wait.
-            if (std::string_view(error.what()) == "HELD") for (const Name& name : one.names) close(name);
-            return status("unavailable", error.what());
+            for (const Name& other : one.names) close(other);
+            return status("unavailable", reason);
+        }
+        if (one.journals.size() > 1) {
+            std::vector<Transaction::Command> commands;
+            for (std::size_t i = 0; i < one.names.size(); ++i) commands.push_back({open_.at(one.names[i]).actor.get(), std::move(one.commands[i])});
+            return end(one, journals_.commit(one.operation, commands));
         }
         if (one.one) {
             auto step = one.machines[0]->begin(one.operation, std::move(one.commands[0]));
@@ -281,22 +323,27 @@ private:
             const Name name = *next++;
             if (!busy.count(name)) close(name);
         }
-        open_all(group);
-        std::vector<Started*> jobs;
-        std::vector<std::function<void()>> works;
+        const auto reasons = open(group);
+        std::map<std::size_t, std::vector<Started*>> jobs;
         for (Started& one : group) {
-            if (auto answer = begin(one)) {
-                answers[one.place] = std::move(*answer);
-                continue;
-            }
-            jobs.push_back(&one);
-            works.push_back([this, &one] { one.outcome = perform(store_, *one.job); });
+            // Those in several journals need several steps, so they come after the others.
+            if (one.journals.size() > 1) continue;
+            if (auto answer = begin(one, reasons)) answers[one.place] = std::move(*answer);
+            else jobs[*one.journals.begin()].push_back(&one);
         }
+        for (const auto& [journal, some] : jobs) store_all(journals_.at(journal), some, answers);
+        for (Started& one : group)
+            if (one.journals.size() > 1) answers[one.place] = *begin(one, reasons);
+    }
+    /// All of them are in one journal.
+    void store_all(Storage& store, const std::vector<Started*>& jobs, std::vector<std::string>& answers) {
+        std::vector<std::function<void()>> works;
+        for (Started* one : jobs) works.push_back([&store, one] { one->outcome = perform(store, *one->job); });
         bool failed = jobs.size() < 2, unknown = false;  // One job alone needs no group.
         if (!failed) {
             if (probe_) for (const Started* one : jobs) probe_("before-append", one->operation);
             try {
-                store_.together(works);
+                store.together(works);
             } catch (const Error& error) {
                 failed = true;
                 unknown = std::string_view(error.what()) == "COMMIT_FAILED";
@@ -305,7 +352,7 @@ private:
         }
         for (Started* one : jobs) {
             // After a failed group, each of them finds out alone what is stored.
-            if (failed) one->outcome = perform(store_, *one->job, probe_, unknown);
+            if (failed) one->outcome = perform(store, *one->job, probe_, unknown);
             answers[one->place] = end(*one, one->one ? alone(one->machines[0]->finish(std::move(one->outcome)))
                                                      : one->transaction->finish(std::move(one->outcome)));
         }
@@ -319,6 +366,11 @@ private:
     }
 
     std::string end(const Started& one, const TransactionReply& reply) {
+        // An actor can have a problem of its own after the answer is stored.
+        for (const Name& name : one.names) {
+            const auto found = open_.find(name);
+            if (found != open_.end() && found->second.actor->machine().stopped()) close(name);
+        }
         switch (reply.status) {
             case Status::Committed: return status("committed", "");
             case Status::Conflict: return status("conflict", "");
@@ -338,7 +390,7 @@ private:
         // These actors take no more commands. The next call opens them again, and that also
         // settles what is stored.
         for (const Name& name : one.names) close(name);
-        if (reply.status == Status::Stale) return status("unavailable", "STALE_EPOCH");
+        if (reply.status == Status::Stale || reply.detail == "STREAM_RESERVED") return status("unavailable", reply.detail);
         return status(reply.status == Status::OutcomeUnknown ? "unknown" : "unavailable", at(reply));
     }
     /// The reason, and which command it is about.
@@ -346,7 +398,7 @@ private:
         return reply.part ? "command " + std::to_string(*reply.part) + ": " + reply.detail : reply.detail;
     }
 
-    Storage& store_;
+    Journals journals_;
     std::size_t most_open_;
     Probe probe_;
     std::map<std::pair<std::string, std::string>, Known> types_;
