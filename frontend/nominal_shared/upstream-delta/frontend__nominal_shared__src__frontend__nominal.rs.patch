@@ -364,18 +364,35 @@
 +    pub starts_again: bool,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -12930,3 +12937,3 @@
+@@ -12690,6 +12697,5 @@
+                     let value = self.expression(scope, value)?;
+-                    // A send or a reply is also written as a statement of its own.
+-                    let sent = [(Ty::SendAck, Ty::SendError), (Ty::Void, Ty::ReplyError)]
+-                        .into_iter()
+-                        .any(|(ok, failed)| value.ty == self.declarations.result_type(ok, failed));
++                    // A send is also written as a statement of its own.
++                    let sent =
++                        value.ty == self.declarations.result_type(Ty::SendAck, Ty::SendError);
+                     // The answer to a send has no name and holds no loan.
+@@ -12930,3 +12936,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -12937,3 +12944,3 @@
+@@ -12937,3 +12943,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -12952,3 +12959,3 @@
+@@ -12952,3 +12958,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
+@@ -14464,4 +14470,4 @@
+             };
+-            let reply = "mail.respond_with(new R(1));";
+-            let leaving = "mail.respond_with(new R(1)); return;";
++            let reply = "mail.respond_with(new R(1)).unwrap();";
++            let leaving = "mail.respond_with(new R(1)).unwrap(); return;";
+             for accepted in [
