@@ -1,0 +1,31 @@
+// One pooled actor whose state outlives its code. The test compiles this file
+// three times: as it is, with "v1" replaced, and with the state renamed.
+define actor Counter as
+  state { let int count = 0; let String label = "kept"; }
+
+  susp receive(ActorMail<String> mail): void using state.read, state.write {
+    val request = http.claim(mail.value);
+    if request.target eq "/slow" do
+      await sleep(700ms);
+      await request.respond(200, "text/plain", "v1 slow");
+      return;
+    fi
+    val int count = self.handle_state(critical-write |s| -> {
+      set s.count <- s.count + 1;
+      return s.count;
+    });
+    val String label = self.handle_state(critical-read |s| -> copy!! s.label);
+    await request.respond(200, "text/plain", "v1 " + label + " " + to_string(count));
+    return;
+  }
+end
+
+pub susp fnc main(): void {
+  val server = http.listen("127.0.0.1", 0, 64, 65536, 5000);
+  val handler = http.handler("Counter").pooled(1);
+  stdio.println(server.port);
+  loop {
+    val request = await server.accept();
+    handler.dispatch(take! request);
+  }
+}

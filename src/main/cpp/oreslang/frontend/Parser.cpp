@@ -9263,6 +9263,7 @@ private:
             // The scalar alias uses the existing val owner path. Do not
             // admit aggregate/capability owners through this bounded slice.
             const bool scalar_const_mut = token_.text == "const" && peek_next().text == "mut";
+            binding.declared_const = type_first_const || (token_.text == "const" && !scalar_const_mut);
             Lexer sum_look = lexer_; auto sum_first = sum_look.next();
             if (scalar_const_mut) {
                 sum_first = sum_look.next();
@@ -9963,11 +9964,13 @@ private:
                 token_.text == "string" || token_.text == "String";
             const bool mutable_slot = token_.text == "let";
             const bool mutable_referent = !default_readonly && token_.text != "const";
+            const bool declared_const = default_readonly || token_.text == "const";
             if (!default_readonly) advance();
             const bool explicit_mutable = mutable_slot && accept("mut");
             if (token_.text == "owned") fail("branch-local owned value requires destructor/drop lowering");
             auto local = std::make_unique<LocalBinding>(); local->offset = statement.offset;
             local->assignable = mutable_slot; local->owner_mutable = mutable_referent;
+            local->declared_const = declared_const;
             // Canonical AttoNATS validates early before creating token
             // arrays. This ordered, scoped lexical owner must share the
             // same checked String/Array region semantics as an initial val.
@@ -13816,6 +13819,7 @@ private:
             LocalBinding local;
             local.offset = token_.offset;
             if (accept("const")) {
+                local.declared_const = true;
                 require("int");
                 local.name = identifier();
                 require("=");

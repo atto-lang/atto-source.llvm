@@ -670,6 +670,7 @@ impl Checker<'_> {
             routine: false,
             suspends: false,
             spawns_tasks: false,
+            gives_task: false,
             actor: None,
             result,
             parameters: 1 + syntax.params.len(),

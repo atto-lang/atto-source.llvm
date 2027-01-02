@@ -139,6 +139,13 @@ int ores_native_actor_scheduler_reclaim_supervised_leaf_v1(
  * completes external actor heap/frame finalization before invoking this gate. */
 int ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
     OresNativeActorScheduler* scheduler, OresNativeActorRef supervisor, OresNativeActorRef actor);
+/* The same for a scheduler with tasks, whose host keeps its own record of which
+ * actors have ended and calls this from any turn but the actor's own. The host
+ * has finished the actor's heap and frames and holds no wake ticket of it.
+ * Returns 1 when the slot can be spawned again under a new generation, -1 when
+ * only the end of the actor's last turn is still to come, and 0 otherwise. */
+int ores_native_actor_scheduler_reclaim_ended_leaf_v1(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor);
 /* Send succeeds only after atomic admission to a live, generation-matched
  * actor mailbox. It does NOT promise execution or successful processing.
  * No guest callback, blocking wait, or memory allocation occurs here.
@@ -305,6 +312,14 @@ int ores_native_actor_scheduler_retained_cleanup_failed(
  * from STOP alone. */
 size_t ores_native_actor_scheduler_retained_data_count(
     OresNativeActorScheduler* scheduler, OresNativeActorRef actor);
+/* Messages that wait in the actor's mailbox or whose receive has not ended. */
+size_t ores_native_actor_scheduler_data_load(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor);
+/* From the actor's own turn: while on, no further DATA turn starts until every
+ * retained receive has ended. Messages wait in order, and receives that have
+ * begun still resume. An actor changes its code at the turn that follows. */
+int ores_native_actor_scheduler_drain_receives(
+    OresNativeActorScheduler* scheduler, int drain);
 
 typedef void (*OresNativeActorWakeFn)(
     void* ctx, size_t actor_index, OresNativeWakeTicket ticket,
@@ -550,6 +565,11 @@ int ores_native_actor_scheduler_arm_wake_io_observe(
  * can win immediately, even before the calling thread observes the return.
  * The actor retains fd ownership and retries nonblocking I/O on readiness. */
 int ores_native_actor_scheduler_arm_wake_io_timeout(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd,
+    uint32_t events, uint64_t delay_ns);
+/* arm_wake_io_observe with a deadline, such as for a private readiness queue
+ * (epoll or kqueue) that an actor owns and only drains without waiting. */
+int ores_native_actor_scheduler_arm_wake_io_observe_timeout(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd,
     uint32_t events, uint64_t delay_ns);
 int ores_native_actor_scheduler_cancel_wake_io(
