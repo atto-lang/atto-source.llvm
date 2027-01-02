@@ -20,7 +20,9 @@ The app links that library with the C++ library, and with SQLite if the guest us
   broken rule of the runtime itself, which aborts as in any Atto program.
 - **Stopping.** `atto_app_stop_v1` does what SIGTERM does to an Atto program: cleanup
   runs, for at most 5 seconds. Closing the input is the gentler way, if the guest's
-  `main` returns then.
+  `main` returns then. Code that calculates without end and never waits can't be stopped:
+  `atto_app_wait_v1` keeps returning 0, and no other Atto process can start until the app
+  itself ends. An ordinary program is the same, but there the system can kill it.
 - **Files.** Start with `--folder PATH` first, and then for example `--allow-read=.` and
   `--allow-write=.`, to give the guest a folder of the app, such as its data folder. Paths
   are beneath it, and the guest reaches nothing outside it. Without `--folder` they are
@@ -29,8 +31,11 @@ The app links that library with the C++ library, and with SQLite if the guest us
 - **No door for an operator.** An app can't be combined with actor hot upgrade, saved
   actors or chosen schedules.
 
-Limits: macOS, Linux, iOS and Android (from version 7, 64-bit). Not Windows. A native thread of the guest must end by itself before
-the process can. On macOS, the system keeps some memory of an ended process for reuse:
-about 90 MB in a small test, which did not grow over 1,000 starts.
+Limits: macOS, Linux, iOS and Android (from version 7, 64-bit). Not Windows. iOS was
+tested in the iPhone simulator with the to-do app of AttoXP, and Android in its emulator;
+neither was tested on a physical phone. A native thread of the guest must end by itself
+before the process can. On macOS, the system keeps some memory of an ended process for
+reuse: about 90 MB in a small test, which did not grow over 1,000 starts.
 
-`tests/app_host_v1.mjs` checks all of this.
+`tests/app_host_v1.mjs` checks this on macOS and Linux. With `--android` it also compiles
+and links for Android, but does not run there.

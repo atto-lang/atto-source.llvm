@@ -4,7 +4,7 @@
 //   --android NDK also compiles and links it for 64-bit Android phones, into --out PATH
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -18,6 +18,10 @@ const root = resolve(import.meta.dirname, '..');
 const clang = option('cc', 'clang'), cxx = clang.replace(/clang$/, 'clang++');
 const sanitize = option('sanitize', '0');
 const flags = sanitize === '0' ? ['-O2'] : ['-O1', '-g', sanitize === 'thread' ? '-fsanitize=thread' : '-fsanitize=address,undefined'];
+// An empty path, as from a variable that is not set, must not skip the Android build.
+const ndk = option('android');
+if (process.argv.includes('--android'))
+  assert.ok(ndk && existsSync(join(ndk, 'toolchains/llvm/prebuilt')), `--android needs the path of an Android NDK, not "${ndk ?? ''}"`);
 const work = mkdtempSync(join(realpathSync(tmpdir()), 'atto-app-host-'));
 const at = (name) => join(work, name);
 try {
@@ -34,8 +38,8 @@ try {
   await Promise.all([build({}), build({}, at('files')), run(clang, [...flags, '-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-I', join(root, 'src/main/cpp'),
     '-c', join(root, 'tests/app_host_v1_test.c'), '-o', at('host.o')])]);
   await Promise.all([work, at('files')].map((to) => run(cxx, [...flags, '-pthread', at('host.o'), join(to, 'libatto-app.a'), '-o', join(to, 'host')])));
-  if (option('android')) {
-    const prebuilt = join(resolve(option('android')), 'toolchains/llvm/prebuilt');
+  if (ndk) {
+    const prebuilt = join(resolve(ndk), 'toolchains/llvm/prebuilt');
     const tools = join(prebuilt, readdirSync(prebuilt)[0], 'bin');
     const phone = join(tools, 'aarch64-linux-android24-clang'), out = resolve(option('out', at('android')));
     mkdirSync(out, { recursive: true });
