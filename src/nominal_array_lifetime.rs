@@ -326,7 +326,10 @@ fn copies_its_values(op: CliOp) -> bool {
         op,
         CliOp::Nio(NioOp::Sleep)
             | CliOp::Write(..)
+            | CliOp::MailSpawn(..)
             | CliOp::MailSend(..)
+            | CliOp::ActorStop
+            | CliOp::ActorAwaitDone
             | CliOp::MailRestarted
             | CliOp::MailOutput(_)
             | CliOp::MailStateGet(_)

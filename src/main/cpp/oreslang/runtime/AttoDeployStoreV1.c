@@ -80,7 +80,13 @@ static int publish(int dir, int fd, int ok, const char* from, const char* to) {
     return ok;
 }
 
-static void record_name(char out[80], const char* cohort) { snprintf(out, 80, "%s.record", cohort); }
+static void record_name(char out[ATTO_DEPLOY_STORE_NAME], const char* cohort) { snprintf(out, ATTO_DEPLOY_STORE_NAME, "%s.record", cohort); }
+
+void atto_deploy_store_tried_v1(char out[ATTO_DEPLOY_STORE_NAME], const char* cohort, const uint8_t sha[32]) {
+    char hex[65];
+    atto_deploy_hex_v1(sha, hex);
+    snprintf(out, ATTO_DEPLOY_STORE_NAME, "%s+%s", cohort, hex);
+}
 
 static int record_text(const AttoDeployRecordV1* r, char out[RECORD_MAX_BYTES]) {
     char sha[65], by[96] = "";
@@ -93,7 +99,7 @@ static int record_text(const AttoDeployRecordV1* r, char out[RECORD_MAX_BYTES]) 
 }
 
 int atto_deploy_store_read_v1(int dir, const char* cohort, AttoDeployRecordV1* out) {
-    char name[80], text[RECORD_MAX_BYTES], sha[65], again[RECORD_MAX_BYTES];
+    char name[ATTO_DEPLOY_STORE_NAME], text[RECORD_MAX_BYTES], sha[65], again[RECORD_MAX_BYTES];
     record_name(name, cohort);
     const int fd = openat(dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
@@ -119,7 +125,7 @@ int atto_deploy_store_read_v1(int dir, const char* cohort, AttoDeployRecordV1* o
 }
 
 int atto_deploy_store_write_v1(int dir, const char* cohort, const AttoDeployRecordV1* r) {
-    char name[80], text[RECORD_MAX_BYTES];
+    char name[ATTO_DEPLOY_STORE_NAME], text[RECORD_MAX_BYTES];
     record_name(name, cohort);
     const int n = record_text(r, text);
     const int fd = openat(dir, NEW_RECORD, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -127,7 +133,7 @@ int atto_deploy_store_write_v1(int dir, const char* cohort, const AttoDeployReco
 }
 
 int atto_deploy_store_remove_v1(int dir, const char* cohort) {
-    char name[80];
+    char name[ATTO_DEPLOY_STORE_NAME];
     record_name(name, cohort);
     return (unlinkat(dir, name, 0) == 0 || errno == ENOENT) && flush(dir);
 }
@@ -182,7 +188,7 @@ static int recorded(int dir, const uint8_t sha[32]) {
     int found = !d;
     size_t stem;
     for (struct dirent* e; !found && (e = readdir(d));) {
-        char cohort[64];
+        char cohort[ATTO_DEPLOY_STORE_NAME - sizeof ".record" + 1];
         AttoDeployRecordV1 r;
         if (!ends_with(e->d_name, ".record", &stem) || stem >= sizeof cohort) continue;
         memcpy(cohort, e->d_name, stem);
@@ -192,6 +198,21 @@ static int recorded(int dir, const uint8_t sha[32]) {
     }
     if (d) closedir(d);
     return found;
+}
+
+size_t atto_deploy_store_list_tried_v1(int dir, const char* cohort, uint8_t (*out)[32], size_t most) {
+    DIR* d = list(dir);
+    const size_t name = strlen(cohort);
+    size_t n = 0, stem;
+    for (struct dirent* e; d && n < most && (e = readdir(d));) {
+        char hex[65];
+        if (!ends_with(e->d_name, ".record", &stem) || stem != name + 65 || memcmp(e->d_name, cohort, name) != 0 || e->d_name[name] != '+') continue;
+        memcpy(hex, e->d_name + name + 1, 64);
+        hex[64] = '\0';
+        n += (size_t)atto_deploy_unhex_v1(hex, out[n]);
+    }
+    if (d) closedir(d);
+    return n;
 }
 
 void atto_deploy_store_sweep_v1(int dir, int (*in_use)(void*, const uint8_t[32]), void* context) {

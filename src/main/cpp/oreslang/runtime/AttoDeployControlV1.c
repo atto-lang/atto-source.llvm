@@ -383,7 +383,7 @@ static AttoDeployStatusV1 cohort_status(void* cohort, AttoDeployOperationIdV1 id
 }
 static const AttoDeployTargetV1 cohort_ops = {
     cohort_load, cohort_retire, cohort_epoch, cohort_health, cohort_canary_tick, cohort_issue, cohort_submit, cohort_status,
-    NULL, NULL, NULL, NULL, NULL, NULL};
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 #endif
 
 static uint64_t epoch_of(const Cohort* e) { return e->ops->epoch(e->target); }
@@ -592,9 +592,87 @@ static int save(AttoDeployControlV1* c, Cohort* e, const ImageName* image) {
     return 1;
 }
 
+/* Images that a cohort tries. The record is written before the image gets any
+ * traffic. It goes when the image is unloaded, or is the recorded one. */
+static int save_tried(AttoDeployControlV1* c, const Cohort* e, const uint8_t sha[32], const char* signature) {
+    if (c->store < 0 || !e->ops->take_back) return 1;
+    AttoDeployRecordV1 record = {.starts = 0};
+    char name[ATTO_DEPLOY_STORE_NAME];
+    memcpy(record.base, c->base, sizeof record.base);
+    memcpy(record.type, e->type, sizeof e->type);
+    memcpy(record.sha, sha, 32);
+    snprintf(record.signature, sizeof record.signature, "%s", signature);
+    atto_deploy_store_tried_v1(name, e->name, sha);
+    return atto_deploy_store_write_v1(c->store, name, &record);
+}
+
+static void forget_tried(AttoDeployControlV1* c, const void* target, const uint8_t sha[32]) {
+    for (size_t i = 0; c->store >= 0 && i < c->count; ++i) {
+        const Cohort* e = &c->cohorts[i];
+        char name[ATTO_DEPLOY_STORE_NAME];
+        if (e->target != target || !e->ops->take_back) continue;
+        atto_deploy_store_tried_v1(name, e->name, sha);
+        (void)atto_deploy_store_remove_v1(c->store, name);   /* one that stays costs the next start a look */
+    }
+}
+
+static AttoDeployStatusV1 take_back(AttoDeployControlV1* c, const Cohort* e, const uint8_t sha[32]) {
+    AttoDeployRecordV1 record;
+    char name[ATTO_DEPLOY_STORE_NAME], hex[65], path[PATH_MAX];
+    atto_deploy_store_tried_v1(name, e->name, sha);
+    const int got = atto_deploy_store_read_v1(c->store, name, &record);
+    if (got <= 0) return got ? ATTO_DEPLOY_INVALID_ARTIFACT : ATTO_DEPLOY_OK;
+    if (strcmp(record.base, c->base) != 0 || names_image(&e->stable, sha))
+        return atto_deploy_store_remove_v1(c->store, name) ? ATTO_DEPLOY_OK : ATTO_DEPLOY_RESOURCE_LIMIT;
+    if (memcmp(record.sha, sha, 32) != 0 || strcmp(record.type, e->type) != 0 || !allowed(c, e->name, sha, record.signature)
+        || record.starts >= ATTO_DEPLOY_CONTROL_START_ATTEMPTS)
+        return ATTO_DEPLOY_INVALID_ARTIFACT;
+    /* Counted before any code of the image runs. */
+    record.starts++;
+    Loaded* node = calloc(1, sizeof *node);
+    if (!node || !atto_deploy_store_write_v1(c->store, name, &record)) { free(node); return ATTO_DEPLOY_RESOURCE_LIMIT; }
+    atto_deploy_hex_v1(sha, hex);
+    snprintf(path, sizeof path, "%s/%s.image", c->store_path, hex);
+    AttoDeployStatusV1 st = e->ops->load(e->target, path, sha, e->type, &node->image, &node->id);
+    if (st != ATTO_DEPLOY_OK) { free(node); return st; }
+    node->ops = e->ops;
+    node->target = e->target;
+    memcpy(node->sha, sha, 32);
+    st = e->ops->take_back(e->target, node->image);
+    /* Not with unload_unused, which would also remove the record. */
+    if (st != ATTO_DEPLOY_OK && e->ops->retire(e->target, node->image) != ATTO_DEPLOY_BUSY) { free(node); return st; }
+    node->next = c->loaded;
+    c->loaded = node;
+    return st;
+}
+
+AttoDeployStatusV1 atto_deploy_control_take_back_v1(AttoDeployControlV1* c, const char* name) {
+    Cohort* e = c && name ? find(c, name) : NULL;
+    if (!e || !e->ops->take_back) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    if (c->store < 0) return ATTO_DEPLOY_OK;
+    uint8_t tried[8][32];
+    const size_t count = atto_deploy_store_list_tried_v1(c->store, name, tried, sizeof tried / sizeof tried[0]);
+    AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
+    for (size_t i = 0; i < count; ++i) {
+        const AttoDeployStatusV1 one = take_back(c, e, tried[i]);
+        if (one != ATTO_DEPLOY_OK) st = one;
+    }
+    return st;
+}
+
 AttoDeployStatusV1 atto_deploy_control_started_v1(AttoDeployControlV1* c) {
     if (!c || c->store < 0) return ATTO_DEPLOY_INVALID_ARGUMENT;
     AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
+    for (const Loaded* p = c->loaded; p; p = p->next)
+        for (size_t i = 0; i < c->count; ++i) {
+            char name[ATTO_DEPLOY_STORE_NAME];
+            AttoDeployRecordV1 record;
+            if (c->cohorts[i].target != p->target) continue;
+            atto_deploy_store_tried_v1(name, c->cohorts[i].name, p->sha);
+            if (atto_deploy_store_read_v1(c->store, name, &record) != 1 || !record.starts) continue;
+            record.starts = 0;
+            if (!atto_deploy_store_write_v1(c->store, name, &record)) st = ATTO_DEPLOY_RESOURCE_LIMIT;
+        }
     for (size_t i = 0; i < c->count; ++i) {
         Cohort* e = &c->cohorts[i];
         if (e->starts && same_image(&e->saved, &e->stable) && !save(c, e, &e->stable)) st = ATTO_DEPLOY_RESOURCE_LIMIT;
@@ -607,7 +685,9 @@ static void save_promoted(AttoDeployControlV1* c) {
     if (c->store < 0) return;
     for (size_t i = 0; i < c->count; ++i) {
         Cohort* e = &c->cohorts[i];
-        if (e->unsaved && epoch_of(e) == e->epoch && save(c, e, &e->stable)) e->unsaved = 0;
+        if (!e->unsaved || epoch_of(e) != e->epoch || !save(c, e, &e->stable)) continue;
+        e->unsaved = 0;
+        forget_tried(c, e->target, e->stable.sha);
     }
 }
 
@@ -809,6 +889,7 @@ static AttoDeployStatusV1 stage(AttoDeployControlV1* c, Cohort* e, AttoDeployOpe
         node->next = c->loaded;
         c->loaded = node;
         if (c->store >= 0 && !atto_deploy_store_keep_v1(c->store, sha)) return ATTO_DEPLOY_RESOURCE_LIMIT;
+        if (!save_tried(c, e, sha, signature)) return ATTO_DEPLOY_RESOURCE_LIMIT;
         q.candidate = node->image;
         q.candidate_id = node->id;
     } else {
@@ -1039,6 +1120,9 @@ static void unload_unused(AttoDeployControlV1* c, int closing) {
         Loaded* node = *at;
         if ((node->restored[0] && !closing) || node->ops->retire(node->target, node->image) == ATTO_DEPLOY_BUSY) { at = &node->next; continue; }
         *at = node->next;
+        int again = 0;
+        for (const Loaded* p = c->loaded; p; p = p->next) again |= p->target == node->target && memcmp(p->sha, node->sha, 32) == 0;
+        if (!again) forget_tried(c, node->target, node->sha);
         free(node);
     }
 }
