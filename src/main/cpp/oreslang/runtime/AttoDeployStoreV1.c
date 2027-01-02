@@ -83,10 +83,13 @@ static int publish(int dir, int fd, int ok, const char* from, const char* to) {
 static void record_name(char out[80], const char* cohort) { snprintf(out, 80, "%s.record", cohort); }
 
 static int record_text(const AttoDeployRecordV1* r, char out[RECORD_MAX_BYTES]) {
-    char sha[65];
+    char sha[65], by[96] = "";
     atto_deploy_hex_v1(r->sha, sha);
-    return snprintf(out, RECORD_MAX_BYTES, HEADER "\nbase\t%s\ntype\t%s\nimage\t%s\nstarts\t%" PRIu64 "\n%s%s%send\n",
-                    r->base, r->type, sha, r->starts, r->signature[0] ? "signature\t" : "", r->signature, r->signature[0] ? "\n" : "");
+    if (r->by.sequence)
+        snprintf(by, sizeof by, "operation\t%" PRIu64 ":%" PRIu64 "\t%s\t%" PRIu64 "\n",
+                 r->by.namespace_id, r->by.sequence, r->by.kind, r->by.expected_epoch);
+    return snprintf(out, RECORD_MAX_BYTES, HEADER "\nbase\t%s\ntype\t%s\nimage\t%s\nstarts\t%" PRIu64 "\n%s%s%s%send\n",
+                    r->base, r->type, sha, r->starts, r->signature[0] ? "signature\t" : "", r->signature, r->signature[0] ? "\n" : "", by);
 }
 
 int atto_deploy_store_read_v1(int dir, const char* cohort, AttoDeployRecordV1* out) {
@@ -101,10 +104,15 @@ int atto_deploy_store_read_v1(int dir, const char* cohort, AttoDeployRecordV1* o
     close(fd);
     text[used] = '\0';
     *out = (AttoDeployRecordV1){0};
-    /* The signature may be missing. */
-    if (sscanf(text, HEADER "\nbase\t%127[^\t\n]\ntype\t%127[^\t\n]\nimage\t%64[0-9a-f]\nstarts\t%" SCNu64 "\nsignature\t%128[0-9a-f]\nend\n",
-               out->base, out->type, sha, &out->starts, out->signature) < 4 || !atto_deploy_unhex_v1(sha, out->sha))
+    int at = 0, more = 0;
+    if (sscanf(text, HEADER "\nbase\t%127[^\t\n]\ntype\t%127[^\t\n]\nimage\t%64[0-9a-f]\nstarts\t%" SCNu64 "\n%n",
+               out->base, out->type, sha, &out->starts, &at) != 4 || !at || !atto_deploy_unhex_v1(sha, out->sha))
         return -1;
+    /* The signature may be missing, and so may the operation. */
+    if (sscanf(text + at, "signature\t%128[0-9a-f]\n%n", out->signature, &more) == 1) at += more;
+    (void)sscanf(text + at, "operation\t%" SCNu64 ":%" SCNu64 "\t%15[a-z-]\t%" SCNu64,
+                 &out->by.namespace_id, &out->by.sequence, out->by.kind, &out->by.expected_epoch);
+    if (out->by.sequence && strcmp(out->by.kind, "promote") != 0 && strcmp(out->by.kind, "canary-start") != 0) return -1;
     /* Only the exact bytes that write produces are accepted. */
     (void)record_text(out, again);
     return strcmp(text, again) == 0 && strlen(text) == used ? 1 : -1;

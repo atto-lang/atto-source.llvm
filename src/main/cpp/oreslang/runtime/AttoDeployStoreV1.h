@@ -18,11 +18,18 @@ extern "C" {
 
 #define ATTO_DEPLOY_STORE_TEXT 127
 
+/* The operation that promoted an image. sequence 0: not known. */
+typedef struct {
+    uint64_t namespace_id, sequence, expected_epoch;
+    char kind[16];   /* "promote" or "canary-start" */
+} AttoDeployPromotedByV1;
+
 typedef struct {
     char base[ATTO_DEPLOY_STORE_TEXT + 1];   /* the build the promoted image belongs on */
     char type[ATTO_DEPLOY_STORE_TEXT + 1];
     uint8_t sha[32];
     char signature[129];   /* "" if nobody had to sign the image */
+    AttoDeployPromotedByV1 by;
     uint64_t starts;   /* starts with this image since the host last reported a good one */
 } AttoDeployRecordV1;
 

@@ -169,7 +169,8 @@ atto_deploy_control_started_v1(control);   /* once the service is healthy */
 - **What is kept.** Staging copies the image into the store, so the original file
   can go away. Promoting writes a small record that names the copy by SHA-256.
   A version that was staged or had traffic but was never promoted is not kept.
-  Neither are actor state and operation receipts.
+  Neither is actor state, and of the operation receipts only
+  [that of the promotion](#lost-replies).
 - **Going back.** To return to an earlier version after a promote, stage and
   promote that version. The record follows.
 - **At start.** The copy is loaded only if its bytes still match the recorded
@@ -320,8 +321,23 @@ changed the routing itself, because the endpoint did not see that change.
 A controller asks for an ID, sends the change under it, and on doubt sends the
 identical request again. The change runs at most once, and a resent `stage` does
 not load the file again. If no reply ever arrives, look the ID up with `receipt`.
-Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
-32 most recent IDs of each cohort are kept.
+The 32 most recent IDs of each cohort are kept, in memory.
+
+One receipt survives a restart: that of the `promote` or `canary-start` that
+made the stored version current. Its ID is in the same record as the version and
+is written with it, so a process that dies just after a promote can still say
+after its restart whether the promote counted. `receipt` then answers with
+`before_restart 1` and without the numbers of actors moved. A `promote` sent
+again gets the same answer and runs nothing, and any other request under its ID
+is an `OPERATION_CONFLICT`. A canary sent again gets `OUTCOME_UNKNOWN`, because
+its steps are not stored; look its ID up instead.
+
+All other old IDs return `OUTCOME_UNKNOWN` after a restart. Staged versions and
+shares of traffic are gone with the process, so `inspect` shows all there is.
+The next promotion replaces the kept receipt. A host built before this existed
+takes a record with an operation for a damaged one: restoring returns
+`INVALID_ARTIFACT` and the stored version does not run. After going back to such
+a host build, promote the version again.
 
 ## Limits
 
@@ -332,7 +348,7 @@ Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
   atto-source.llvm or atto-source.cranelift. [Tenants](#tenants) from any host of `libtenantvm`.
 - If the host runs its own canary through the cohort API, `inspect` does not show
   it and changes return `BUSY`.
-- Receipts and actor state do not survive a restart.
+- Actor state does not survive a restart, and of the receipts only the last promotion's.
 - The store has been tested against killed processes, not power loss.
 - A client that stalls keeps others waiting for up to 2 seconds. `poll` itself
   waits that long only for a client that does not read its reply.
