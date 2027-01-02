@@ -217,6 +217,25 @@ class Store {
         return 1;
     }
     void run(const std::string &sql) { (void)Statement(*this, sql).change(); }
+    /// A new file gets its write-ahead log. While another process does the same, SQLite
+    /// says that the file is locked and does not ask `wait`, so this does.
+    void use_log() {
+        for (int times = 0;; ++times) {
+            sqlite3_stmt *statement = nullptr;
+            auto status = sqlite3_prepare_v2(db_, "PRAGMA journal_mode=WAL", -1, &statement, nullptr);
+            if (status == SQLITE_OK)
+                status = sqlite3_step(statement);
+            const auto *const mode = status == SQLITE_ROW ? reinterpret_cast<const char *>(sqlite3_column_text(statement, 0)) : nullptr;
+            const bool on = mode && std::string_view(mode) == "wal";
+            sqlite3_finalize(statement);
+            if (on)
+                return;
+            if (status == SQLITE_ROW)
+                throw Error("saved actor store: this file cannot have a write-ahead log");
+            if ((status & 0xff) != SQLITE_BUSY || !wait(nullptr, times))
+                fail("write-ahead log");
+        }
+    }
     void in_transaction() const {
         if (!open_transaction_)
             throw Error("saved actor store: this needs a transaction");
@@ -307,11 +326,7 @@ class Store {
                 fail("open");
             if (sqlite3_busy_handler(db_, wait, nullptr) != SQLITE_OK)
                 fail("busy handler");
-            {
-                Statement mode(*this, "PRAGMA journal_mode=WAL");
-                if (!mode.step() || mode.text(0) != "wal")
-                    throw Error("saved actor store: this file cannot have a write-ahead log");
-            }
+            use_log();
             run("PRAGMA synchronous=FULL");
             run("PRAGMA fullfsync=ON"); // macOS: a plain fsync may stay in the drive's cache
             run("PRAGMA foreign_keys=ON");
