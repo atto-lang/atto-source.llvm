@@ -474,6 +474,12 @@ impl Lower<'_, '_> {
             self.cli_success(status);
             return Ok(constant(self.builder, 0));
         }
+        if op == CliOp::TaskKeep {
+            let function = self.imports.keep.ok_or("E_TASK_RUNTIME")?;
+            let status = call(self.builder, function, &args);
+            self.cli_success(status);
+            return Ok(args[0]);
+        }
         if let CliOp::Bytes(op, release) = op {
             return self.bytes_operation(op, release, args);
         }
@@ -534,6 +540,15 @@ impl Lower<'_, '_> {
         ) {
             return self.channel_probe_operation(op, args);
         }
+        if matches!(
+            op,
+            CliOp::FutureWatch(_)
+                | CliOp::FutureState
+                | CliOp::EndCancelled
+                | CliOp::ChannelIsClosed
+        ) {
+            return self.future_operation(op, args);
+        }
         if matches!(op, CliOp::ChannelStartRead | CliOp::ChannelStartWrite) {
             return self.start_channel_operation(op, args);
         }
@@ -554,7 +569,7 @@ impl Lower<'_, '_> {
                 | CliOp::ActorStateGet(..)
                 | CliOp::ActorStateSet(..)
                 | CliOp::ActorScalarStateSet(_)
-                | CliOp::TaskCancel
+                | CliOp::TaskCancel(_)
                 | CliOp::TaskScopeOpen
         ) {
             return self.actor_v2_operation(op, args);
@@ -669,8 +684,9 @@ impl Lower<'_, '_> {
             | CliOp::ActorRequestV2(_)
             | CliOp::ActorAwaitRequestV2(_)
             | CliOp::ActorStageReplyV2(_)
-            | CliOp::TaskCancel
+            | CliOp::TaskCancel(_)
             | CliOp::TaskDiscard
+            | CliOp::TaskKeep
             | CliOp::TaskScopeOpen
             | CliOp::TaskScopeClose
             | CliOp::ActorStateGet(..)
@@ -693,6 +709,10 @@ impl Lower<'_, '_> {
             | CliOp::ChannelTryWrite(_)
             | CliOp::ChannelTryRead(_)
             | CliOp::ChannelTryReadResult(..)
+            | CliOp::FutureWatch(_)
+            | CliOp::FutureState
+            | CliOp::EndCancelled
+            | CliOp::ChannelIsClosed
             | CliOp::ChannelStartRead
             | CliOp::ChannelStartWrite
             | CliOp::ChannelDepth

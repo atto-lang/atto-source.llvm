@@ -16,19 +16,30 @@ const AWAIT_READY: i64 = 1;
 const AWAIT_PARKED: i64 = 2;
 const AWAIT_THROW: i64 = 3;
 const LOCAL_ALIGNMENT: i64 = 8;
-const MAX_RESUME_POINTS: usize = 256;
+const MAX_RESUME_POINTS: usize = 2048;
+/// Each `select` of a function has a word in its frame, which keeps its turns fair.
+const MAX_SELECTS: i32 = 256;
 
 struct ResumeTable {
     blocks: Vec<(i64, Block)>,
     /// Where a cancelled frame goes instead of a resume block.
     cancels: Vec<(Block, Block)>,
+    selects: i32,
 }
 impl ResumeTable {
     fn new() -> Self {
         Self {
             blocks: Vec::new(),
             cancels: Vec::new(),
+            selects: 0,
         }
+    }
+    fn select(&mut self) -> Result<i32, String> {
+        if self.selects == MAX_SELECTS {
+            return Err("E_SELECT_LIMIT: a function can have at most 256 selects".into());
+        }
+        self.selects += 1;
+        Ok(self.selects - 1)
     }
     fn add(&mut self, builder: &mut FunctionBuilder<'_>) -> Result<(i64, Block), String> {
         if self.blocks.len() == MAX_RESUME_POINTS {
@@ -151,12 +162,7 @@ impl RootLayout {
                 .ok_or("E_HTTP_ROOT_INLINE_STORAGE")?;
         }
         let select_cursors = locals + 24;
-        let array_offset = select_cursors
-            + if program.uses_cli {
-                MAX_RESUME_POINTS as i32 * 8
-            } else {
-                0
-            };
+        let array_offset = select_cursors + if program.uses_cli { MAX_SELECTS * 8 } else { 0 };
         Ok((
             Self {
                 bytes: i64::from(array_offset + if arrays { ARRAY_CONTEXT_BYTES } else { 0 }),
@@ -1719,7 +1725,7 @@ impl RootLower<'_, '_, '_> {
             self.resumes.add(self.lower.builder)?,
         );
         let (pc, resume) = resume_pc;
-        let cursor_offset = self.layout.select_cursors + (pc as i32 - 1) * 8;
+        let cursor_offset = self.layout.select_cursors + self.resumes.select()? * 8;
         let cursor =
             self.lower
                 .builder
@@ -1736,7 +1742,11 @@ impl RootLower<'_, '_, '_> {
             .mixed_select;
         let status = call(self.lower.builder, function, &[ptr, count, cursor, pc]);
         self.await_stage(status, resume);
-        self.begin_scratch()?;
+        // Lines of input are dropped at the next wait. What channels and tasks give
+        // is kept like the value of `readch`, and so is what the program makes of it.
+        if streams.iter().any(|(kind, _)| *kind == 1) {
+            self.begin_scratch()?;
+        }
         let access = self.lower.value_access()?;
         let receipt = self.lower.cli_stack(6);
         let function = self.lower.imports.v2.as_ref().unwrap().mixed_result;
@@ -1929,7 +1939,7 @@ impl RootLower<'_, '_, '_> {
             operands.push(self.lower.expression(stream)?);
         }
         let (pc, resume) = self.resumes.add(self.lower.builder)?;
-        let cursor_offset = self.layout.select_cursors + (pc as i32 - 1) * 8;
+        let cursor_offset = self.layout.select_cursors + self.resumes.select()? * 8;
         let cursor =
             self.lower
                 .builder
@@ -3421,6 +3431,7 @@ impl ActorLower<'_, '_, '_> {
                 | Ty::Text
                 | Ty::Enum(_)
                 | Ty::Data(_)
+                | Ty::Worker(_)
                 | Ty::HttpExchange
                 | Ty::HttpRequest
                 | Ty::ActorMailString
@@ -4802,7 +4813,7 @@ fn emit_task(
         array_limit = 0;
         layout.bytes -= i64::from(ARRAY_CONTEXT_BYTES - ARRAY_HEADER_BYTES);
     }
-    if let Some(prepare) = graph.task_v2_prepare.get(&index).copied() {
+    if let Some((prepare, _)) = graph.task_v2_prepare.get(&index).copied() {
         let mut ctx = module.make_context();
         ctx.func.signature = module
             .declarations()

@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift bf839e2922fc.
+//! Nominal graph SSA planning pinned from atto-source.cranelift b7999e953d44.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -247,9 +247,14 @@ struct Imports<T> {
     v2: Option<V2Imports<T>>,
     /// Only for a program with a function that returns a task.
     hand_over: Option<T>,
+    /// Only for a program with a task that is given a value which is not a scalar.
+    hand_channel: Option<T>,
+    keep: Option<T>,
     pipe: Option<PipeImports<T>>,
     channel_probe: Option<ChannelProbeImports<T>>,
     channel_start: Option<ChannelStartImports<T>>,
+    /// `watch`, `state`, `end_cancelled` and `is_closed` of a channel.
+    futures: Option<[T; 4]>,
     nio: Option<NioImports<T>>,
     files: Option<FileImports<T>>,
     durable_calls: Option<DurableCallImports<T>>,
@@ -351,6 +356,32 @@ impl Imports<FuncId> {
                 )
             })
             .transpose()?;
+        let hand_channel = program
+            .tasks
+            .iter()
+            .any(|task| task.handed != 0)
+            .then(|| {
+                declare(
+                    module,
+                    "atto_source_channel_hand_over_v1",
+                    Linkage::Import,
+                    2,
+                    &[I32],
+                )
+            })
+            .transpose()?;
+        let keep = program
+            .keeps_tasks
+            .then(|| {
+                declare(
+                    module,
+                    "ores_source_cli_task_keep",
+                    Linkage::Import,
+                    1,
+                    &[I32],
+                )
+            })
+            .transpose()?;
         let pipe = program
             .actors
             .iter()
@@ -360,6 +391,19 @@ impl Imports<FuncId> {
         let channel_probe = program
             .uses_channel_probe
             .then(|| ChannelProbeImports::declare(module))
+            .transpose()?;
+        let futures = program
+            .uses_futures
+            .then(|| {
+                let mut import =
+                    |name, count| declare(module, name, Linkage::Import, count, &[I32]);
+                Ok::<_, String>([
+                    import("atto_source_future_watch_v1", 3)?,
+                    import("atto_source_future_state_v1", 2)?,
+                    import("atto_source_task_end_cancelled_v1", 0)?,
+                    import("atto_source_channel_is_closed_v1", 2)?,
+                ])
+            })
             .transpose()?;
         let channel_start = program
             .starts_channels
@@ -384,7 +428,7 @@ impl Imports<FuncId> {
         let mail = (!program.mail_actors.is_empty())
             .then(|| MailImports::declare(module, program))
             .transpose()?;
-        let task = (!program.tasks.is_empty() || program.starts_channels)
+        let task = (!program.tasks.is_empty() || program.starts_channels || program.uses_futures)
             .then(|| TaskImports::declare(module))
             .transpose()?;
         let read = declare(module, "ores_record_read", Linkage::Import, 4, &[I64, I64])?;
@@ -515,9 +559,12 @@ impl Imports<FuncId> {
             task,
             v2,
             hand_over,
+            hand_channel,
+            keep,
             pipe,
             channel_probe,
             channel_start,
+            futures,
             nio,
             files,
             durable_calls,
@@ -532,6 +579,9 @@ impl Imports<FuncId> {
     ) -> Imports<FuncRef> {
         let http = self.http.as_ref().map(|http| http.references(module, ctx));
         let cli = self.cli.as_ref().map(|cli| cli.references(module, ctx));
+        let keep = self
+            .keep
+            .map(|function| module.declare_func_in_func(function, &mut ctx.func));
         let generic_actor = self
             .generic_actor
             .as_ref()
@@ -540,6 +590,9 @@ impl Imports<FuncId> {
         let v2 = self.v2.as_ref().map(|v2| v2.references(module, ctx));
         let hand_over = self
             .hand_over
+            .map(|function| module.declare_func_in_func(function, &mut ctx.func));
+        let hand_channel = self
+            .hand_channel
             .map(|function| module.declare_func_in_func(function, &mut ctx.func));
         let pipe = self.pipe.as_ref().map(|pipe| pipe.references(module, ctx));
         let channel_probe = self
@@ -554,6 +607,9 @@ impl Imports<FuncId> {
             .durable_calls
             .as_ref()
             .map(|calls| calls.references(module, ctx));
+        let futures = self
+            .futures
+            .map(|all| all.map(|id| module.declare_func_in_func(id, &mut ctx.func)));
         let channel_start = self
             .channel_start
             .map(|start| start.references(module, ctx));
@@ -567,9 +623,12 @@ impl Imports<FuncId> {
             task,
             v2,
             hand_over,
+            hand_channel,
+            keep,
             pipe,
             channel_probe,
             channel_start,
+            futures,
             nio,
             files,
             durable_calls,
@@ -702,7 +761,7 @@ struct FunctionGraph<'a> {
     /// Functions that can call themselves, directly or through others.
     recursive: &'a BTreeSet<usize>,
     tasks: &'a BTreeMap<usize, (FuncId, FuncId, FuncId)>,
-    task_v2_prepare: &'a BTreeMap<usize, FuncId>,
+    task_v2_prepare: &'a BTreeMap<usize, (FuncId, u64)>,
     layouts: &'a BTreeMap<ActorValueLayout, LayoutData>,
     threads: &'a [cranelift_module::DataId],
     array_access: Option<AccessIds<FuncId>>,
@@ -781,7 +840,7 @@ struct ValueLayouts {
     answers: Vec<Vec<cranelift_codegen::ir::GlobalValue>>,
 }
 type V2References = (
-    BTreeMap<usize, FuncRef>,
+    BTreeMap<usize, (FuncRef, u64)>,
     ValueLayouts,
     Option<AccessIds<FuncRef>>,
 );
@@ -793,7 +852,12 @@ fn v2_refs(
     let prepare = graph
         .task_v2_prepare
         .iter()
-        .map(|(id, f)| (*id, module.declare_func_in_func(*f, &mut ctx.func)))
+        .map(|(id, (f, handed))| {
+            (
+                *id,
+                (module.declare_func_in_func(*f, &mut ctx.func), *handed),
+            )
+        })
         .collect();
     let layouts: BTreeMap<_, _> = graph
         .layouts
@@ -900,7 +964,8 @@ struct Lower<'a, 'b> {
     prepared_outputs: Vec<Option<PreparedOutput>>,
     serve_callbacks: BTreeMap<usize, (FuncRef, FuncRef)>,
     task_callbacks: BTreeMap<usize, (FuncRef, FuncRef, FuncRef)>,
-    task_v2_prepare: BTreeMap<usize, FuncRef>,
+    /// Also which captures are channels for one value, `TaskSignature::handed`.
+    task_v2_prepare: BTreeMap<usize, (FuncRef, u64)>,
     value_layouts: ValueLayouts,
     array_access: Option<AccessIds<FuncRef>>,
     texts: BTreeMap<String, cranelift_codegen::ir::GlobalValue>,
@@ -3521,13 +3586,16 @@ fn build<'a>(
         if task.layout.is_some() {
             task_v2_prepare.insert(
                 index,
-                declare(
-                    &mut module,
-                    &format!("atto_task_prepare_{index}"),
-                    Linkage::Local,
-                    2,
-                    &[I32],
-                )?,
+                (
+                    declare(
+                        &mut module,
+                        &format!("atto_task_prepare_{index}"),
+                        Linkage::Local,
+                        2,
+                        &[I32],
+                    )?,
+                    task.handed,
+                ),
             );
         }
     }

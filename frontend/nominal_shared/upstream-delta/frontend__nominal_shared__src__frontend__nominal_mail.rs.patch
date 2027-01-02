@@ -94,12 +94,12 @@
              unary: false,
 +            converses: actor.converses,
              function,
-@@ -2106,3 +2112,3 @@
+@@ -2107,3 +2113,3 @@
                      hosted: mail.durable || mail.outputs,
 -                    converses: mail.converses,
 +                    converses: actor.converses,
                      outputs: mail.outputs,
-@@ -2133,3 +2139,3 @@
+@@ -2134,3 +2140,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

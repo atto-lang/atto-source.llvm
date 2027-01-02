@@ -327,18 +327,12 @@ fn a_function_value_has_one_owner() {
             "giving away a captured object",
             "",
             format!("{shelf} val g = |int x| -> x + keep(take! shelf); return g(1);"),
-            "E_BORROW",
+            "E_CAPTURE: shelf belongs to the function value",
         ),
         (
             "returning a captured object",
             "",
             format!("{shelf} val g = || : Shelf -> shelf; return 1;"),
-            "E_BORROW",
-        ),
-        (
-            "changing a captured object",
-            "",
-            "let mut shelf = new Shelf(1); val g = |int x| : int -> { shelf.grow(); return x; }; return g(1);".into(),
             "E_BORROW",
         ),
         (

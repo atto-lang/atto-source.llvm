@@ -424,6 +424,33 @@ impl Lower<'_, '_> {
         };
         Ok(self.http_out(function, args))
     }
+    pub(super) fn future_operation(
+        &mut self,
+        op: CliOp,
+        mut args: Vec<Value>,
+    ) -> Result<Value, String> {
+        let [watch, state, end, is_closed] = self.imports.futures.ok_or("E_FUTURE_RUNTIME")?;
+        Ok(match op {
+            CliOp::FutureWatch(many) => {
+                let access = match many {
+                    true => self.value_access()?,
+                    false => constant(self.builder, 0),
+                };
+                args.insert(0, access);
+                self.http_out(watch, args)
+            }
+            CliOp::FutureState => self.http_out(state, args),
+            CliOp::ChannelIsClosed => self.http_out(is_closed, args),
+            _ => {
+                let status = call(self.builder, end, &[]);
+                self.http_status(status);
+                // The task is over: it leaves as one that failed, and ends cancelled.
+                let leave = self.builder.ins().iconst(I32, 1);
+                self.http_status(leave);
+                constant(self.builder, 0)
+            }
+        })
+    }
     pub(super) fn channel_probe_operation(
         &mut self,
         op: CliOp,
@@ -620,7 +647,7 @@ impl Lower<'_, '_> {
             values.push(self.expression(capture)?);
         }
         let (init, resume, retire) = *self.task_callbacks.get(&index).ok_or("E_TASK_CALLBACK")?;
-        let prepare = *self.task_v2_prepare.get(&index).ok_or("E_TASK_PREPARE")?;
+        let (prepare, handed) = *self.task_v2_prepare.get(&index).ok_or("E_TASK_PREPARE")?;
         let task = self.imports.v2.as_ref().ok_or("E_V2_RUNTIME")?.task_spawn;
         let prepare = self.builder.ins().func_addr(I64, prepare);
         let init = self.builder.ins().func_addr(I64, init);
@@ -636,12 +663,29 @@ impl Lower<'_, '_> {
         let text = constant(self.builder, text_mask as i64);
         let channel = constant(self.builder, channel_mask as i64);
         let layout = self.layout_pointer(layout)?;
-        Ok(self.http_out(
+        let task = self.http_out(
             task,
             vec![
                 prepare, init, resume, retire, capture, count, actor, text, channel, layout,
             ],
-        ))
+        );
+        self.hand_channels(task, handed, &values)
+    }
+    /// The channels that only bring a value to this task go away with the value.
+    fn hand_channels(
+        &mut self,
+        task: Value,
+        handed: u64,
+        captures: &[Value],
+    ) -> Result<Value, String> {
+        for (bit, channel) in captures.iter().enumerate() {
+            if handed >> bit & 1 == 1 {
+                let hand = self.imports.hand_channel.ok_or("E_CHANNEL_RUNTIME")?;
+                let status = call(self.builder, hand, &[*channel, task]);
+                self.http_status(status);
+            }
+        }
+        Ok(task)
     }
     pub(super) fn task_spawn_v3(
         &mut self,
@@ -655,7 +699,7 @@ impl Lower<'_, '_> {
             values.push(self.expression(capture)?);
         }
         let (init, resume, retire) = *self.task_callbacks.get(&index).ok_or("E_TASK_CALLBACK")?;
-        let prepare = *self.task_v2_prepare.get(&index).ok_or("E_TASK_PREPARE")?;
+        let (prepare, handed) = *self.task_v2_prepare.get(&index).ok_or("E_TASK_PREPARE")?;
         let function = self.imports.nio.as_ref().ok_or("E_NIO_RUNTIME")?.task_spawn;
         let prepare = self.builder.ins().func_addr(I64, prepare);
         let init = self.builder.ins().func_addr(I64, init);
@@ -670,7 +714,8 @@ impl Lower<'_, '_> {
                 .map(|mask| constant(self.builder, *mask as i64)),
         );
         args.push(self.layout_pointer(layout)?);
-        Ok(self.http_out(function, args))
+        let task = self.http_out(function, args);
+        self.hand_channels(task, handed, &values)
     }
     pub(super) fn actor_v2_operation(
         &mut self,
@@ -731,7 +776,7 @@ impl Lower<'_, '_> {
                 let function = self.imports.v2.as_ref().ok_or("E_V2_RUNTIME")?.scope_open;
                 Ok(self.http_out(function, args))
             }
-            CliOp::TaskCancel => {
+            CliOp::TaskCancel(_) => {
                 let function = self.imports.v2.as_ref().ok_or("E_V2_RUNTIME")?.task_cancel;
                 let status = call(self.builder, function, &args);
                 self.cli_success(status);

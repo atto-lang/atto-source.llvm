@@ -488,6 +488,24 @@ fn a_struct_has_type_parameters() {
 }
 
 #[test]
+fn rows_as_a_default_field_in_a_program_of_several_files() {
+    let world = "use namespace world;
+define pub inverted class Ball as pub let int x; end
+define pub class Table<T> as
+  pub let mut InvertedArray<T> rows = new InvertedArray<T>();
+  let int kind;
+  pub constructor(int kind) { self.kind = kind; }
+  pub kind_of(): int { return self.kind; }
+end";
+    let main = "import class Ball, Table from \"./world.atto\";
+pub fnc main(): int {
+  const mut t = new Table<Ball>(7); t.rows.push(3); t.rows.push(4);
+  return t.kind_of() * 100 + t.rows[0].x * 10 + t.rows[1].x;
+}";
+    assert_eq!(run_package(main, &[("world.atto", world)]), Some(734));
+}
+
+#[test]
 fn a_struct_with_type_parameters_is_imported() {
     let shapes = "use namespace shapes;
         define pub inverted struct Duo<A, B> as pub let A a; pub let B b; end";
@@ -1117,4 +1135,43 @@ fn a_writing_loop_over_a_field_keeps_that_field_and_the_whole_object() {
             "E_BORROW",
         );
     }
+}
+
+/// Text that is stored under a second name of something older stays, and what
+/// belongs to the round does not. The host stops a program that reads freed text.
+#[test]
+fn text_stored_under_a_second_name_stays() {
+    check(
+        "define inverted class Named as pub let String name; pub let int n; end
+         define class Shelf as
+           pub let mut InvertedArray<Named> rows = new InvertedArray<Named>();
+           pub let String last = \"\";
+         end
+         fnc put(mut Shelf shelf, int i): void {
+           val alias = borrow! mut shelf;
+           alias.rows.push(\"row\", i);
+           set alias.last <- \"last\";
+         }
+         fnc junk(int i): int {
+           const mut rows = new InvertedArray<Named>();
+           rows.push(\"junk\", i); rows.push(\"more\", i);
+           return rows.size;
+         }
+         pub fnc main(): int {
+           const mut shelf = new Shelf();
+           for (let int i = 0; i < 8; i++) {
+             if (i >= 0) { val again = borrow! mut shelf; again.rows.push(\"own\", i); }
+             put(borrow! shelf, i);
+             if (junk(i) != 2) { return 1; }
+           }
+           for (let int i = 0; i < 8; i++) {
+             if (junk(i) != 2) { return 2; }
+             if (shelf.rows[2 * i].name != \"own\") { return 3; }
+             if (shelf.rows[2 * i + 1].name != \"row\") { return 4; }
+           }
+           if (shelf.last != \"last\") { return 5; }
+           return 42;
+         }",
+        42,
+    );
 }

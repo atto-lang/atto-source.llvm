@@ -1031,6 +1031,12 @@
       "output_sha256": "38b20ee2f06f4bfa785e17f62e67c41b3ed00f5595ce0fe779a5b55cc280175d"
     },
     {
+      "source": "stdlib/std/future_with.atto",
+      "output": "stdlib/std/future_with.atto",
+      "source_sha256": "7432d27f5d973c9aa7d4e4a96b2bb84af16e964a4ffa7972eeda44c66590be18",
+      "output_sha256": "7432d27f5d973c9aa7d4e4a96b2bb84af16e964a4ffa7972eeda44c66590be18"
+    },
+    {
       "source": "stdlib/std/http.atto",
       "output": "stdlib/std/http.atto",
       "source_sha256": "fd4bde9c9895c75d7c735cef71ce9c3e12c72202f09c42ef0520f9d02ca4d405",

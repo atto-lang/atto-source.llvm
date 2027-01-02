@@ -1096,6 +1096,7 @@ impl Checker<'_> {
                 body,
             },
             captures,
+            handed: 0,
             layout: Some(self.declarations.actor_value_layout(Ty::Void)?),
         })
     }
