@@ -38,6 +38,26 @@ receive has ended. Ordinary actors commit at every `await`.
 A receive cannot start actors or threads, and cannot send to other actors. They
 would do their work although the turn is never saved.
 
+## Outputs
+
+`self.send(value)` in a receive gives the host an `int`, `bool` or `String`. The
+outputs of a message are saved together with the state, and then go to the `sink`
+of the table in order. A receive that fails has no outputs. At most 4096 belong to
+one message.
+
+The ID of an output is the message ID, `/` and its position, such as `order-7/0`.
+After a crash the same output can come again, with the same ID. If the sink does
+not take an output, the message counts as done but the key stops. The host offers
+the outputs that are left when it resumes the key.
+
+`define durable actor` says that the actor must be stored. A program cannot `spawn`
+such an actor, or one that uses `self.send`: nothing would keep its state or take
+its outputs. An actor without the word can still be a saved actor.
+
+The inbox of a saved actor has no limit. So `mailbox { capacity: ... }` does not
+compile in an actor that only a host can run, and it has no effect for another
+actor when a host runs it.
+
 ## Versions
 
 `atto_saved_move` gives one shard another version. The state of a key is converted
@@ -52,13 +72,56 @@ without one, close the table and open it on that version.
 An array is carried over if it keeps its name and type. A migration block cannot
 be used for an actor with arrays.
 
+## Changing the version with `atto deploy`
+
+Open an endpoint ([ATTO_DEPLOY_CONTROL_V1.md](ATTO_DEPLOY_CONTROL_V1.md)) and name
+it in the table's options. Then `atto deploy` stages a version, gives it traffic,
+runs a canary, promotes it and takes it back, without closing the table:
+
+```c
+AttoDeployControlV1 *control;
+atto_deploy_control_open_v1("/run/ledger/deploy.sock", &control);
+atto_deploy_control_use_store_v1(control, "/var/lib/ledger/versions", "build-41"); /* optional */
+options.deploy = control;
+atto_saved_table_open(host, &options, &table);
+atto_deploy_control_started_v1(control);
+/* in one thread: */ atto_deploy_control_poll_v1(control, 100);
+/* at the end: */ atto_deploy_control_close_v1(control); atto_saved_close(host);
+```
+
+- A member is a shard. All keys of a shard run the same version. With traffic of
+  25% and 64 shards, the first 16 shards run the new one.
+- `stage` refuses a version that could not go on with what the file holds, or that
+  could not be taken back, and says why.
+- A shard that runs a message changes when the message has ended. Before `promote`
+  succeeds, every shard has changed.
+- When traffic goes down, by hand or because a canary failed, nothing waits for the
+  messages that still run on the new version. They are stopped, nothing of them is
+  saved, and they run again on the old version. So do the messages on which the new
+  version failed. What they did outside the actor may have happened already, as
+  after a crash.
+- After an abort or a rollback, the keys that the new version saved are converted
+  back a few at a time. The version is unloaded when no key needs its `downgrade to`
+  block. If some cannot be converted, it stays loaded, and this is tried again
+  every 30 seconds.
+- A canary counts messages that were saved, and keys that stopped or could not start.
+- If the process ends while a version is being tried, the next one starts on the
+  version before. Keys that only the tried version can read stop with their next
+  message, the others run, and `atto_saved_error` says so after the table opens.
+  Stage that version again and they go on; after an abort they no longer need it.
+  Without an endpoint such a table does not open.
+- An `on_start` that fails counts as a failure of its version. One that is running
+  when its shard goes back is stopped, and the old version starts the key. Until
+  then no new key of the table can start: they start one after another.
+- With a store, the next process starts on the promoted version. If that fails, it
+  starts on `options.version` and `atto_saved_error` says why.
+- `compare` is refused: a hidden copy of an actor would need the stored state.
+- `--key-argument` and `--drain-policy` are refused, as both are for actors that
+  live in memory.
+
 ## Limits
 
 - Keys have ASCII characters only. Java and .NET accept other characters in
   Unicode normal form C, which this runtime cannot check.
 - The state of a key is at most 1 MiB. All tables of a host have at most 1023
   actors: one for each shard, and one more for each table.
-- `self.send(value)`, which gives an output to the host, and
-  `define durable actor` are not in this compiler yet. Outputs that a Java or .NET
-  program stored are delivered.
-- `atto deploy` does not reach saved actors yet.

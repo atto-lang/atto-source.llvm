@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 // Compiles the versions of two saved actors and a host program, and runs its checks.
-//   node tests/saved_actor_host_v1.mjs --compiler PATH [--sanitize 1|thread] [--carriers 1,4] [--kills 20]
+//   node tests/saved_actor_host_v1.mjs --compiler PATH [--sanitize 1|thread] [--carriers 1,4] [--kills 20] [--also COMMAND] [--power-cuts 20]
+// COMMAND is the host of another backend that understands `crash FILE`, like
+// verification/Ores.Net.DurableGeneralActors of atto-source.net. Then the two are
+// killed in turn on the same file.
+// --power-cuts also runs scripts/test-saved-actor-power-cut.sh, on Linux with sudo.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -24,6 +28,19 @@ const versions = {
   Numbers: change(ledger, ['ActorMail<String>', 'ActorMail<int>'], ['val text = mail.value', 'val text = to_string(mail.value)']),
   Init: change(ledger, ['  on_start', '  init(int first): void using state.write { self.handle_state(critical-write |s| -> { set s.count <- first; }); }\n\n  on_start']),
   StartFails: change(ledger, ['set s.log <- s.log + "start,";', 'set s.count <- Integer.div_trunc(s.count, s.count);']),
+  Durable: change(ledger, ['define actor Ledger', 'define durable actor Ledger'],
+    ['    if text eq "wait"', `    self.send(text);
+    self.send(Integer.div_trunc(20, 2));
+    self.send(text eq "one");
+    if text eq "late" do await process.sleep_async(5); self.send("later"); fi
+    if text eq "wait"`]),
+  EarlyOutput: change(ledger, ['  on_start(): void using state.write {', `  fnc announce(): void { self.send("early"); }
+  on_start(): void using state.write {
+    self.announce();`]),
+  // The deploys of tests/saved_actor_host_v1_test.cpp.
+  Slow: change(ledger, ['    if text eq "long"', "    if text eq \"slow\" do await process.sleep_async(60000); fi\n    if text eq \"long\""]),
+  Faulty: change(ledger, ...names, blocks(up, down), ['    if text eq "long"', "    if text eq \"six\" do panic! new Error(\"a new fault\"); fi\n    if text eq \"long\""]),
+  SlowStart: change(ledger, ['  on_start(): void using state.write {', '  susp on_start(): void using state.write {\n    await process.sleep_async(60000);']),
   Counter: change(ledger, ['actor Ledger', 'actor Counter']),
   ShelfV1: shelf,
   ShelfMore: change(shelf, ['new InvertedArray<Row>();\n', 'new InvertedArray<Row>();\n    let int extra = 1;\n']),
@@ -52,8 +69,10 @@ try {
   // Kill a program that tells and runs messages, and start it again on its file.
   const file = join(work, 'killed.db'), accepted = {}, tried = {};
   const kills = Number(option('kills', '20'));
+  const hosts = [[binary], ...(option('also') ? [option('also').split(' ')] : [])];
+  const gains = hosts.map(() => 0);
   for (let i = 0; i < kills; ++i) {
-    const child = spawn(binary, ['crash', file], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(hosts[i % hosts.length][0], [...hosts[i % hosts.length].slice(1), 'crash', file], { stdio: ['ignore', 'pipe', 'inherit'] });
     let text = '', killer;
     child.stdout.setEncoding('utf8').on('data', (part) => {
       text += part;
@@ -64,15 +83,20 @@ try {
     for (const line of text.split('\n').slice(0, -1)) {
       const [key, n] = line.replace('?', '').split(' ');
       const into = line[0] === '?' ? tried : accepted;
+      if (into === accepted && Number(n) >= (into[key] ?? 0)) ++gains[i % hosts.length];
       into[key] = Math.max(into[key] ?? 0, Number(n) + 1);
     }
   }
+  assert(!kills || gains.every((gain) => gain > 0), `new messages by host: ${gains}`);
   const { stdout } = await run(binary, ['check', file]);
   for (const line of stdout.trim().split('\n')) {
     const [key, count] = line.split(' ');
     assert(Number(count) >= (accepted[key] ?? 0) && Number(count) <= tried[key], `${key}: ${accepted[key]} accepted, ${tried[key]} tried, ${count} ran`);
   }
-  console.log(`PASS saved actor host: ${kills} kills, messages ${stdout.trim().split('\n').join(', ')}`);
+  console.log(`PASS saved actor host: ${kills} kills, ${gains.join(' + ')} new messages, by key ${stdout.trim().split('\n').join(', ')}`);
+  const cuts = option('power-cuts');
+  if (cuts)
+    process.stdout.write((await run('sudo', ['-E', 'bash', join(root, 'scripts/test-saved-actor-power-cut.sh'), cuts, ...hosts.map((host) => host.join(' '))], { timeout: 600000 })).stdout);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
