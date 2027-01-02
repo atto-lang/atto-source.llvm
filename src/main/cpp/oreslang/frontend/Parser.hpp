@@ -291,7 +291,7 @@ struct Parameter {
     enum class Passing { Automatic, Direct };
     Passing passing = Passing::Automatic;
     bool rebindable = false;
-    std::string shared_class; // frozen nominal payload, opaque handle ABI
+    std::string shared_class{}; // frozen nominal payload, opaque handle ABI
     bool takes_owner = false; // the callee owns the value: take!, or a receiving formal whose body keeps it
     // mut, rebind: a call may lend, or transfer with take! (atto-spec decision
     // 2026-12-31-ownership-operators-call-site-only).
@@ -675,6 +675,7 @@ struct Function {
     std::string c_export_u32_symbol;
     FunctionEffects declared_effects{};
     bool has_declared_effects = false;
+    bool declared_pure = false; // written `pure fnc`; checked by check_effects
     std::string return_sum;
     bool has_terminal_return = false;
     std::size_t return_offset = 0; // the final return marker, if there is one
