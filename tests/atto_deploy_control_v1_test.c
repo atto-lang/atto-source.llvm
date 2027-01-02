@@ -2,6 +2,7 @@
  * Control endpoint v1 with compiled .atto actors.
  *   test self <dir> <v2 image> <v2 sha256> <v3 image> <v3 sha256>
  *       raw requests, hostile ones included, against an endpoint in this process
+ *   test ask <socket> <request>   one raw request to a serving process
  *   test serve <socket> [<store> <base build> [crash]]
  *       a live process for the atto-deploy CLI: 48 actors under constant load.
  *       stdin: "probe" reports what the actors' code did in one full round,
@@ -439,6 +440,12 @@ static void lifecycle(const char* v2, const char* v2_sha, const char* v3, const 
 int main(int argc, char** argv) {
     if (argc >= 3 && strcmp(argv[1], "serve") == 0)
         return serve(argv[2], argc > 4 ? argv[3] : NULL, argc > 4 ? argv[4] : NULL, argc > 5);
+    if (argc == 4 && strcmp(argv[1], "ask") == 0) {
+        CHECK((size_t)snprintf(socket_path, sizeof socket_path, "%s", argv[2]) < sizeof socket_path);
+        CHECK(ask(argv[3]) >= 0);
+        fputs(reply, stdout);
+        return 0;
+    }
     CHECK(argc == 7 && strcmp(argv[1], "self") == 0);
     pthread_t thread;
     socket_rules(argv[2]);

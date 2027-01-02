@@ -10,9 +10,9 @@ rust-version = "1.97"
 [dependencies]
 atto-compiler-browser = { path = "../frontend" }
 atto-nominal-source = { path = "../frontend/nominal_shared" }
-cranelift-codegen = { version = "=0.137.0", default-features = false, features = ["std"] }
-cranelift-frontend = "=0.137.0"
-cranelift-module = "=0.137.0"
+cranelift-codegen = { version = "=0.137.5", default-features = false, features = ["std"] }
+cranelift-frontend = "=0.137.5"
+cranelift-module = "=0.137.5"
 target-lexicon = "0.13"
 
 [[bin]]
