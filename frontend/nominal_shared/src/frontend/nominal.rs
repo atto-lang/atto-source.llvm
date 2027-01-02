@@ -3629,7 +3629,6 @@ impl ModuleGraph {
                 // Only tests of the proxy client alone give it without the library file.
                 "http" => Some(cli::Provider::HttpClient),
                 "sqlite" => Some(cli::Provider::Sqlite),
-                "stream" => Some(cli::Provider::Stream),
                 "rx" => Some(cli::Provider::Rx),
                 "flow" => Some(cli::Provider::Flow),
                 _ => None,
@@ -3685,6 +3684,7 @@ impl ModuleGraph {
         parsed.provider = match parsed.library.as_deref() {
             Some("atto.std/fs") => Some(cli::Provider::Fs),
             Some("atto.std/http") => Some(cli::Provider::HttpClient),
+            Some("atto.std/stream") => Some(cli::Provider::Stream),
             _ => parsed.provider,
         };
         for mut inner in std::mem::take(&mut parsed.file_modules) {
@@ -4450,6 +4450,9 @@ struct TypedValue {
     root: Option<usize>,
     place: Option<usize>,
     writable: bool,
+    /// A part of an object that nothing owns by name, such as `f().due`. It may be
+    /// read on, but not lent.
+    temporary: bool,
 }
 impl TypedValue {
     fn plain(ty: Ty, value: Value) -> Self {
@@ -4460,6 +4463,7 @@ impl TypedValue {
             root: None,
             place: None,
             writable: false,
+            temporary: false,
         }
     }
     fn owned(ty: Ty, value: Value) -> Self {
@@ -4470,6 +4474,7 @@ impl TypedValue {
             root: None,
             place: None,
             writable: !matches!(ty, Ty::Shared(_)),
+            temporary: false,
         }
     }
     fn borrowed(ty: Ty, value: Value) -> Self {
@@ -4484,6 +4489,7 @@ impl TypedValue {
             root: None,
             place: None,
             writable: false,
+            temporary: false,
         }
     }
     fn expect(self, expected: Ty, own: bool) -> Result<Value, String> {
@@ -4751,6 +4757,8 @@ struct Declarations {
     union_types: RefCell<Vec<Vec<Ty>>>,
     channel_types: RefCell<Vec<Ty>>,
     thread_entries: RefCell<Vec<ThreadEntry>>,
+    /// Some actor has an array of text in its state.
+    text_in_state: Cell<bool>,
     actors: Vec<ActorSignature>,
     actor_names: HashMap<(usize, String), usize>,
     mail_actors: HashSet<usize>,
@@ -5922,6 +5930,7 @@ impl Declarations {
             union_types: RefCell::new(Vec::new()),
             channel_types: RefCell::new(Vec::new()),
             thread_entries: RefCell::new(Vec::new()),
+            text_in_state: Cell::new(false),
             actors: Vec::new(),
             actor_names: HashMap::new(),
             mail_actors: HashSet::new(),
@@ -8339,7 +8348,7 @@ impl<'d> Checker<'d> {
             return Err(error("private field"));
         }
         // The temporary object lives until the whole value has been read.
-        let temporary = receiver.access == Access::Own || receiver.root.is_none();
+        let temporary = receiver.access == Access::Own || receiver.temporary;
         if temporary && field.ty.owner() && !part {
             return Err(error(
                 "E_BORROW_AMBIGUOUS: loan from temporary record projection",
@@ -8353,6 +8362,7 @@ impl<'d> Checker<'d> {
                 Value::Field(class, index, Box::new(receiver.value))
             },
         );
+        value.temporary = temporary;
         if field.ty.owner() {
             value.root = receiver.root;
             value.place = receiver.place;
@@ -8668,6 +8678,7 @@ impl<'d> Checker<'d> {
                 None
             },
             writable: yes.writable && no.writable,
+            temporary: yes.temporary || no.temporary,
             value: Value::Choose(Box::new(condition), Box::new(yes.value), Box::new(no.value)),
         })
     }
@@ -13449,7 +13460,11 @@ mod library_checks {
             &[],
         )
         .unwrap();
-        let said: Vec<_> = program.actors.iter().map(|a| (a.name.as_str(), a.converses)).collect();
+        let said: Vec<_> = program
+            .actors
+            .iter()
+            .map(|a| (a.name.as_str(), a.converses))
+            .collect();
         assert_eq!(said, [("Quick", true), ("Slow", true), ("Open", false)]);
     }
 

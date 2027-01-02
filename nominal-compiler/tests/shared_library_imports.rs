@@ -196,6 +196,25 @@ fn the_proxy_client_keeps_its_rules() {
     );
 }
 
+#[test]
+fn write_lines_compiles_beside_tasks_and_library_streams() {
+    let program = |other: &str| {
+        format!(
+            "import module stream from std.stream;\n{other}\n\
+             pub susp fnc main(): int {{\n  \
+             await stream.write_lines(stdio.in.stream(), stdio.out);\n  return 0;\n}}\n"
+        )
+    };
+    accepts(&program(""));
+    accepts(&program(
+        "susp fnc other(): int { val t = task<int> { return 1; }; return await t; }",
+    ));
+    // The functions of the library file and the operation of the compiler in one program.
+    accepts(&program(
+        "pub fnc first(): int { val s = stream.yielded<int>(3); return 1; }",
+    ));
+}
+
 /// Until the native runtime has a web client, a program that needs one is refused, and does not
 /// fail later at run time.
 #[test]
