@@ -37,6 +37,12 @@ int32_t ores_source_cli_channel_read_checked_result_v2(const OresSourceValueAcce
 
 int32_t ores_source_cli_channel_read_v2(int64_t channel, int64_t pc);
 int32_t ores_source_cli_channel_read_result_v2(const OresSourceValueAccessV2* access, int64_t* out);
+/* `nb readch` and `nb writech`: start the operation and give a handle that is
+ * awaited, selected and dropped like that of a task. The value of a write is
+ * given up here, and its handle gives 0. */
+int32_t atto_source_channel_start_read_v1(int64_t channel, int64_t* out_future);
+int32_t atto_source_channel_start_write_v1(int64_t channel, int64_t value, const OresSourceValueAccessV2* access,
+    int64_t* out_future);
 int32_t ores_source_cli_select_mixed_v2(const OresSourceSelectArmV2* arms, uint64_t count, int64_t cursor, int64_t pc);
 int32_t ores_source_cli_select_mixed_result_v2(const OresSourceValueAccessV2* access, OresSourceMixedReceiptV2* out);
 /* Root and task callbacks use the existing CLI stdio/tail/SQLite functions

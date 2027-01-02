@@ -370,6 +370,15 @@
      uses_files: bool,
 +    uses_durable_calls: bool,
      tail_initial_reads: usize,
+@@ -6560,5 +6581,5 @@
+     in_init: bool,
+-    /// Array fields the current state loan reads: their local, and whether
+-    /// the loan may write them.
+-    state_arrays: BTreeMap<usize, (usize, bool)>,
++    /// Array and object fields the current state loan reads: their local, and
++    /// whether the loan may write them.
++    state_owners: BTreeMap<usize, (usize, bool)>,
+     state_guard: Option<(String, bool)>,
 @@ -6589,2 +6610,6 @@
      loan_control_depth: usize,
 +    /// How many `task scope` blocks the code is in.
@@ -381,6 +390,11 @@
              uses_files: false,
 +            uses_durable_calls: false,
              tail_initial_reads: 0,
+@@ -6687,3 +6713,3 @@
+             in_init: false,
+-            state_arrays: BTreeMap::new(),
++            state_owners: BTreeMap::new(),
+             state_guard: None,
 @@ -6705,2 +6731,4 @@
              loan_control_depth: 0,
 +            task_blocks: 0,
@@ -409,12 +423,36 @@
 +            return Err(error("task result already consumed"));
 +        }
          // `take!` ends the use of a value too, such as a string or an int.
-@@ -8625,3 +8661,3 @@
+@@ -8189,5 +8225,6 @@
+             let ty = output.ty;
+-            let mut instructions = self.bind_state_arrays();
++            let (mut instructions, after) = self.bind_state_owners()?;
++            let (body, output) = self.close_state_loan(body, after, ty, output.value)?;
+             instructions.extend(body);
+-            let value = Value::StateGuard(instructions, Box::new(output.value));
++            let value = Value::StateGuard(instructions, Box::new(output));
+             Ok(if ty.owner() {
+@@ -8625,3 +8662,3 @@
                  }
 -                if let Some(value) = self.old_state(receiver, name) {
 +                if let Some(value) = self.old_state(receiver, name)? {
                      return Ok(value);
-@@ -9837,3 +9873,7 @@
+@@ -8908,2 +8945,8 @@
+                 "copy!!" => {
++                    if self.mail_actor().is_some() && self.state_guard.is_some() {
++                        let inner = self.expression(scope, operand)?;
++                        return self
++                            .copied_state(inner, true)?
++                            .ok_or_else(|| error("copy!! copies an object of the actor's state"));
++                    }
+                     let Expr::Member(receiver, name) = operand.as_ref() else {
+@@ -9107,2 +9150,5 @@
+                     if inner.ty.owner() {
++                        if let Some(copy) = self.copied_state(inner, false)? {
++                            return Ok(copy);
++                        }
+                         return Err(error("object copy requires typed copy lowering"));
+@@ -9837,3 +9883,7 @@
                          receiver.ty,
 -                        Ty::ActorRef(_) | Ty::GenericMail(_) | Ty::UnionMail(_) | Ty::TaskFuture(_)
 +                        Ty::ActorRef(_)
@@ -423,7 +461,7 @@
 +                            | Ty::TaskFuture(_)
 +                            | Ty::Future(_)
                      ) {
-@@ -10960,3 +11000,8 @@
+@@ -10960,3 +11010,8 @@
                          .transpose()?;
 -                    let value = self.expression_expected(scope, expression, annotation)?;
 +                    self.moves_controls = !matches!(annotation, Some(Ty::Future(_)))
@@ -433,7 +471,7 @@
 +                    self.moves_controls = false;
 +                    let value = value?;
                      // The name keeps the task, and with it every rule about where
-@@ -11580,2 +11625,8 @@
+@@ -11580,2 +11635,8 @@
                              )?;
 +                            if self.task_blocks > 0
 +                                && matches!(value.ty, Ty::Future(_) | Ty::TaskFuture(_))
@@ -442,7 +480,7 @@
 +                                return Err(error(IN_TASK_SCOPE));
 +                            }
                              Some(
-@@ -11723,6 +11774,7 @@
+@@ -11723,6 +11784,7 @@
                          }
 -                        result.push(Instruction::Eval(
 -                            self.http_value(Ty::Void, HttpOp::FutureDiscard, vec![value.value])
@@ -454,34 +492,34 @@
 +                            vec![value.value],
 +                        )));
                      } else {
-@@ -11905,3 +11957,3 @@
+@@ -11905,3 +11967,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11912,3 +11964,3 @@
+@@ -11912,3 +11974,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11927,3 +11979,3 @@
+@@ -11927,3 +11989,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12123,2 +12175,3 @@
+@@ -12123,2 +12185,3 @@
      let mut uses_files = false;
 +    let mut uses_durable_calls = false;
      let mut uses_cleanup = false;
-@@ -12196,2 +12249,3 @@
+@@ -12196,2 +12259,3 @@
              spawns_tasks: !checker.tasks.is_empty(),
 +            gives_task: false,
              actor: signature.actor.filter(|_| method_effects.is_none()),
-@@ -12213,2 +12267,3 @@
+@@ -12213,2 +12277,3 @@
          uses_files |= checker.uses_files;
 +        uses_durable_calls |= checker.uses_durable_calls;
          uses_cleanup |= checker.uses_cleanup;
-@@ -12237,4 +12292,7 @@
+@@ -12237,4 +12302,7 @@
      uses_cli |= kept.awaits;
 -    uses_http |= awaits_future && kept.awaits_runtime;
 +    uses_cli |= kept.awaits_task || kept.discards_task;
@@ -490,7 +528,7 @@
      uses_dispatch |= kept.dispatch;
 +    purity::task_scopes(&declarations, &mut functions, &mut tasks, entry)?;
      purity::check(&declarations, &functions, &tasks)?;
-@@ -12313,2 +12371,3 @@
+@@ -12313,2 +12381,3 @@
          uses_files,
 +        uses_durable_calls,
          uses_cleanup,
