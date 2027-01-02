@@ -99,9 +99,8 @@ void mail_cancel_task(OresSourceRootContextV1 &context, MailActor &mail, int64_t
         frame.status = ORES_SOURCE_ROOT_FAILED;
     else if (std::exchange(frame.waits, false))
         mail.held.emplace_back(id, ORES_NATIVE_WAKE_CANCELLED);
-    else if (frame.task->ticket.slot_generation)
-        (void)publish_wake(context, frame.task->ticket, ORES_NATIVE_WAKE_CANCELLED);
-    // Otherwise its next turn is queued already.
+    else
+        mail_cancel_wake(context, *frame.task); // without one, its next turn is queued already
 }
 void mail_cancel_tasks(OresSourceRootContextV1 &context, MailActor &mail, int64_t parent) {
     for (auto &[id, frame] : mail.frames)
@@ -250,9 +249,8 @@ void mail_stop_scope(OresSourceRootContextV1 &context, MailActor &mail, int64_t 
         return;
     if (std::exchange(parent.waits, false))
         mail.held.emplace_back(parent_id, ORES_NATIVE_WAKE_CANCELLED);
-    else if (parent.task->ticket.slot_generation)
-        (void)publish_wake(context, parent.task->ticket, ORES_NATIVE_WAKE_CANCELLED);
-    // Otherwise its next turn is queued already.
+    else
+        mail_cancel_wake(context, *parent.task); // without one, its next turn is queued already
 }
 // The turn is over and the frame waits, so what was held back takes effect now.
 // True when the frame is not to be armed.

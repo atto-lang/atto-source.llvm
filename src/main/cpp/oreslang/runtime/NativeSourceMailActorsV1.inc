@@ -1049,6 +1049,7 @@ void mail_drop_frame(OresSourceRootContextV1 &context, OresSourceTaskContextV1 &
             mail_drop_slots_locked(context, task.id);
         if (task.pending.kind == PendingKind::actor_request)
             abandon_task_pending_locked(context, task);
+        release_file_waiter_locked(context, task.pending);
         abandon_task_requests_locked(context, task.id);
         stop_request_actors_locked(context, task, failed);
         discard_threads_locked(context, task.id);
@@ -1104,13 +1105,21 @@ void mail_cut_short([[maybe_unused]] const MailActor &mail, [[maybe_unused]] int
         atto_schedule_record("E %lld %d", (long long)id, failed ? 0 : 2);
 #endif
 }
+// Cancels the armed wake of a suspended frame. What the frame waits for forgets
+// the wake first: another thread may finish just now, and must not publish it too.
+void mail_cancel_wake(OresSourceRootContextV1 &context, OresSourceTaskContextV1 &task) {
+    if (!task.ticket.slot_generation)
+        return;
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    detach_waiters_locked(context, &task, task.pending);
+    (void)publish_wake(context, task.ticket, ORES_NATIVE_WAKE_CANCELLED);
+}
 // A suspended frame that will never resume. Its armed wake is cancelled and
 // still delivered once; the lane then finds no frame for it.
 void mail_abandon_frame(OresSourceRootContextV1 &context, MailActor &mail, int64_t id, bool failed = false) {
     const auto &frame = mail.frames.at(id);
     auto &task = *frame.task;
-    if (task.ticket.slot_generation)
-        (void)publish_wake(context, task.ticket, ORES_NATIVE_WAKE_CANCELLED);
+    mail_cancel_wake(context, task);
     task.ticket = {};
     mail_cut_short(mail, id, failed);
     if (task.started && !frame.closing)
@@ -1855,8 +1864,7 @@ void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor, bool force
         frame.cut = false;
         mail.held.erase(std::remove_if(mail.held.begin(), mail.held.end(), [&](const auto &item) { return item.first == id; }),
                         mail.held.end());
-        if (frame.task->ticket.slot_generation)
-            (void)publish_wake(context, frame.task->ticket, ORES_NATIVE_WAKE_CANCELLED);
+        mail_cancel_wake(context, *frame.task);
         frame.task->ticket = {};
         mail_interrupt(context, actor, id);
     }

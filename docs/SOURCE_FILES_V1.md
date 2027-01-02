@@ -31,7 +31,8 @@ The path checks and the error names are those of the file service for a TenantVM
 ## Waiting
 
 One thread of the program does all reading and writing, in the order of the requests. It starts with the first request.
-No carrier waits for a disk. If a task is cancelled while its write has not begun, the write does not happen.
+No carrier waits for a disk. If a task is cancelled while its write has not begun, the write does not happen. The same is
+true if an actor starts again, or a task scope fails, while it waits for a file.
 
 With an order chosen by `atto test --race`, the operation happens within the turn, so that a run can be repeated.
 
