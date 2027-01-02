@@ -1,0 +1,21 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_migration_test.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_migration_test.rs
+@@ -358 +358,18 @@
+ }
++
++#[test]
++fn isolated_http_handler_keeps_its_dedicated_carrier() {
++    let source = r#"
++        define isolated actor Echo as
++          susp receive(ActorMail<String> mail): void {
++            val request = http.claim(mail.value);
++            await request.respond(200, "text/plain", "echo");
++            return;
++          }
++        end
++        pub fnc main(): int { return 0; }"#;
++    let program = parse(source, &[]).unwrap();
++    assert!(program.actors[0].isolated);
++    let invalid = source.replace("ActorMail<String>", "String");
++    assert!(check(&invalid, &[]).unwrap_err().contains("only a general actor"));
++}

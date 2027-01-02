@@ -10,3 +10,31 @@
 -    pub(crate) fn list(&self) -> Vec<(usize, usize)> {
 +    pub fn list(&self) -> Vec<(usize, usize)> {
          self.0.borrow().clone()
+@@ -644,3 +644,14 @@
+         for (name, ty, _) in &captures {
+-            locals.push(inner.bind(&mut inside, name.clone(), *ty, Access::Copy, read, None)?);
++            locals.push(inner.bind(
++                &mut inside,
++                name.clone(),
++                *ty,
++                if ty.owner() {
++                    Access::Read
++                } else {
++                    Access::Copy
++                },
++                read,
++                None,
++            )?);
+         }
+@@ -747,2 +758,11 @@
+             };
++            if matches!(binding.ty, Ty::Class(_)) {
++                if binding.access != Access::Own {
++                    return Err(error("E_OWNERSHIP: a kept closure cannot capture a loan"));
++                }
++                let ty = binding.ty;
++                let value = self.consume(scope, &name)?.expect(ty, true)?;
++                captures.push((name, ty, value));
++                continue;
++            }
+             if !matches!(binding.ty, Ty::Int | Ty::Double | Ty::Bool) || binding.flavor.rebinds() {
