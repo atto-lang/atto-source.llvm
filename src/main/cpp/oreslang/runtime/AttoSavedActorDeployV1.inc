@@ -255,6 +255,13 @@ class SavedDeploy {
         out->waiting = deploy.phase_ == ATTO_CANARY_RUNNING && deploy.waiting_;
         return status;
     }
+    static const uint8_t *code(void *target, int candidate) {
+        auto &deploy = self(target);
+        std::lock_guard<std::mutex> guard(deploy.host_.mutex);
+        auto &context = deploy.host_.context;
+        const auto image = mail_image(context, candidate ? deploy.candidate_ : deploy.stable_);
+        return image ? code_digest(*image, context.mail_types.at(deploy.actor_)) : nullptr;
+    }
     static const char *reason(void *target) { return self(target).reason_.c_str(); }
     static AttoDeployStatusV1 issue(void *target, AttoDeployOperationIdV1 *out) { return atto_deploy_receipts_issue_v1(&self(target).receipts_, out); }
     static AttoDeployStatusV1 submit(void *target, AttoDeployOperationIdV1 id, const AttoDeployRequestV1 *request, AttoDeployOperationReceiptV1 *out) {
@@ -267,7 +274,7 @@ class SavedDeploy {
     }
 
   public:
-    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, nullptr, reason, "shard", nullptr};
+    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, nullptr, reason, "shard", nullptr, code};
 
     SavedDeploy(AttoSavedHostV1 &host, std::string actor) : host_(host), actor_(std::move(actor)) {
         if (atto_deploy_receipts_open_v1(&receipts_) != ATTO_DEPLOY_OK)
