@@ -57,6 +57,13 @@
 +        if let (Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args), Some(probe)) =
 +            (pending.as_ref(), self.lower.imports.channel_probe)
          {
+@@ -2213,4 +2221,4 @@
+                 }
+-                Instruction::Protect(body, kind, value, cleanup) => {
+-                    if self.lower_protect(body, *kind, *value, cleanup)? {
++                Instruction::Protect(body, kind, value, cleanup, finally) => {
++                    if self.lower_protect(body, *kind, *value, cleanup, *finally)? {
+                         return Ok(true);
 @@ -2234,3 +2242,3 @@
      fn panics_skip_cleanup(&mut self) -> Value {
 -        // The call depth says how this entry began. A scope that refuses a
@@ -117,17 +124,32 @@
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3928,3 +3938,3 @@
+@@ -3102,3 +3112,3 @@
+             }
+-            Instruction::Protect(body, kind, value, cleanup) => {
++            Instruction::Protect(body, kind, value, cleanup, _) => {
+                 // Every exit of the body runs the cleanup.
+@@ -3728,5 +3738,7 @@
+                 }
+-                Instruction::Protect(body, kind, value, cleanup) if self.invocation.is_some() => {
++                Instruction::Protect(body, kind, value, cleanup, finally)
++                    if self.invocation.is_some() =>
++                {
+                     self.initialized.extend([*kind, *value]);
+-                    if self.lower_protect(body, *kind, *value, cleanup)? {
++                    if self.lower_protect(body, *kind, *value, cleanup, *finally)? {
+                         return Ok(true);
+@@ -3928,3 +3940,3 @@
  fn emit_http_invocation_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3973,3 +3983,3 @@
+@@ -3973,3 +3985,3 @@
  fn emit_actor<'a>(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4104,8 +4114,6 @@
+@@ -4104,8 +4116,6 @@
      };
 -    let depth = constant(&mut builder, control::IN_ACTOR);
 +    let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
@@ -138,17 +160,17 @@
 -    {
 +    if let (true, Some(context)) = (invocation.is_some(), array_context) {
          init_array_context(&mut builder, context);
-@@ -4197,3 +4205,3 @@
+@@ -4197,3 +4207,3 @@
      // failure. The runtime sees the incomplete authenticated actor frame.
 -    if !persistent && let (Some(arrays), Some(context)) = (&failure_arrays, array_context) {
 +    if let (false, Some(arrays), Some(context)) = (persistent, &failure_arrays, array_context) {
          close_arrays(&mut builder, arrays, context);
-@@ -4255,3 +4263,3 @@
+@@ -4255,3 +4265,3 @@
              .collect();
 -        let depth = constant(&mut builder, control::IN_ACTOR);
 +        let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
          let mut lower = Lower {
-@@ -4413,2 +4421,16 @@
+@@ -4413,2 +4423,16 @@
          heap_slots: actor.fields.len() as u64,
 +        state: actor
 +            .fields
@@ -165,46 +187,51 @@
 +            })
 +            .collect(),
          isolated: actor.isolated,
-@@ -4636,3 +4658,3 @@
+@@ -4572,3 +4596,3 @@
+             Instruction::Loop(body, _) => http_statement_ops(body, ops),
+-            Instruction::Protect(body, _, _, cleanup) => {
++            Instruction::Protect(body, _, _, cleanup, _) => {
+                 http_statement_ops(body, ops);
+@@ -4636,3 +4660,3 @@
  fn emit_task(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4743,3 +4765,5 @@
+@@ -4743,3 +4767,5 @@
          .map(|offset| b.ins().iadd_imm_s(storage, i64::from(offset)));
 -    let (depth, cancelled) = cleanup_state(&mut b, &refs, program, context);
 +    let (in_actor, cancelled) = cleanup_state(&mut b, &refs, program, context);
 +    let depth = control::entry_depth(&mut b, &refs, 0);
 +    let depth = b.ins().bor(depth, in_actor);
      b.ins().jump(dispatch, &[]);
-@@ -4753,5 +4777,3 @@
+@@ -4753,5 +4779,3 @@
          .store(MemFlagsData::new(), one, storage, layout.initialized);
 -    if let Some(arrays) = array_context
 -        && task.layout.is_none()
 -    {
 +    if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
          init_array_context(&mut b, arrays);
-@@ -4909,3 +4931,3 @@
+@@ -4909,3 +4933,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4961,3 +4983,3 @@
+@@ -4961,3 +4985,3 @@
  pub(super) fn emit_pipe_receive(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -5021,3 +5043,3 @@
+@@ -5021,3 +5045,3 @@
      );
 -    let depth = constant(&mut b, control::IN_ACTOR);
 +    let depth = control::entry_depth(&mut b, &refs, control::IN_ACTOR);
      b.ins().jump(dispatch, &[]);
-@@ -5177,3 +5199,3 @@
+@@ -5177,3 +5201,3 @@
      fn client_capabilities_and_array_owners_survive_native_actor_continuations() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imported = LinkedUnit {
-@@ -5230,2 +5252,84 @@
+@@ -5230,2 +5254,84 @@
  
 +    #[test]
 +    fn proxy_data_path_operations_lower_and_keep_their_ownership_rules() {
@@ -289,12 +316,12 @@
 +    }
 +
      fn actor_source(effects: &str, state: &str, receive: &str) -> String {
-@@ -5243,3 +5347,3 @@
+@@ -5243,3 +5349,3 @@
      #[test]
 -    fn checked_state_loan_and_timer_emit_real_native_object() {
 +    fn checked_state_loan_and_timer_emit_llvm_ir() {
          let source = actor_source(
-@@ -5258,4 +5362,5 @@
+@@ -5258,4 +5364,5 @@
          let program = nominal_frontend::parse(&source, &[]).expect("typed actor source");
 -        let object = super::super::emit(&program).expect("native actor object");
 -        assert!(object.len() > 1000);
