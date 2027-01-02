@@ -18,6 +18,8 @@ endfunction()
 foreach(keyword IN ITEMS lt lifetime)
     probe("${keyword}-adjacent" "pub fnc main(): int { ${keyword}!(x, result); return 42; }" E_LIFETIME_CONTEXT)
     probe("${keyword}-spaced" "pub fnc main(): int { ${keyword}! (x, result); return 42; }" E_LIFETIME_CONTEXT)
+    probe("${keyword}-ordinary" "fnc ${keyword}(int x): int { return x; }
+pub fnc main(): int { return ${keyword}(42); }" ok)
 endforeach()
 set(decl "define class Cell as pub let int n = 21; end
 fnc add(Cell left, Cell right): int { return left.n + right.n; }")
@@ -32,10 +34,10 @@ probe(consume "${decl}
 pub fnc main(): int {
     val c = new Cell();
     return add(right: take! c, left: c);
-}" E_BORROW)
+}" E_OWNERSHIP)
 probe(escalation "define class Cell as pub let int n = 21; end
-fnc read(borrow! mut Cell c): int { return c.n; }
-fnc forward(borrow! Cell c): int { return read(borrow! mut c); }
+fnc read(mut Cell c): int { return c.n; }
+fnc forward(Cell c): int { return read(borrow! mut c); }
 pub fnc main(): int { let Cell c = new Cell(); return forward(borrow! c); }" E_BORROW)
 probe(method "define class Cell as pub let int n = 21; end
 define class Reader as pub twice(Cell c): int { return c.n + c.n; } end
@@ -44,3 +46,58 @@ pub fnc main(): int {
     val c = new Cell();
     return r.twice(c);
 }" ok)
+
+set(items "define class Item as pub let int value = 21; end")
+set(reader "pub fnc main(): int {
+    val x = new Item();
+    val n = read(x);
+    return n + n;
+}")
+foreach(keyword IN ITEMS lt lifetime)
+    probe("${keyword}-reader" "${items}
+fnc read<${keyword}! a>(Borrow<Item, lt=a> item): int { return item.value; }
+${reader}" ok)
+    probe("${keyword}-field-view" "${items}
+fnc read<${keyword}! a>(item: Borrow<Item, lt=a>): Borrow<int, lt=a> { return item.value; }
+${reader}" ok)
+    probe("${keyword}-duplicate" "${items}
+fnc read<${keyword}! a, lt! a>(Item item): int { return item.value; }
+${reader}" E_LIFETIME)
+endforeach()
+probe(inferred-field-view "${items}
+fnc read(Item item): Borrow<int> { return item.value; }
+${reader}" ok)
+probe(unbound "${items}
+fnc read<lt! a>(Borrow<Item, lt=b> item): int { return item.value; }
+${reader}" E_LIFETIME)
+probe(positional "${items}
+fnc read<lt! a>(Borrow<Item, a> item): int { return item.value; }
+${reader}" E_SYNTAX)
+probe(wrong-origin "${items}
+fnc read<lt! a, lt! b>(Borrow<Item, lt=a> x, Borrow<Item, lt=b> y): Borrow<int, lt=a> { return y.value; }
+pub fnc main(): int { return 42; }" E_LIFETIME)
+probe(ambiguous "${items}
+fnc read(Item x, Item y): Borrow<int> { return y.value; }
+pub fnc main(): int { return 42; }" E_LIFETIME)
+probe(local-escape "${items}
+fnc read(): Borrow<int> { val x = new Item(); return x.value; }
+pub fnc main(): int { return 42; }" E_LIFETIME)
+set(view "${items}
+fnc read<lt! a>(Borrow<Item, lt=a> item): Borrow<int, lt=a> { return item.value; }")
+probe(live-write "${view}
+pub fnc main(): int {
+    let mut x = new Item();
+    val n = read(x);
+    set x.value <- 22;
+    return n + x.value;
+}" E_BORROW)
+probe(last-use "${view}
+pub fnc main(): int {
+    let mut x = new Item();
+    val n = read(x);
+    val old = n + 0;
+    set x.value <- 22;
+    return old + x.value - 1;
+}" ok)
+probe(unsupported-direct-use "${view}
+pub fnc main(): int { val x = new Item(); return read(x); }" E_BORROW)

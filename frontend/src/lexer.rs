@@ -483,6 +483,9 @@ mod line_ending_parity_tests {
                 assert_eq!(err.code, "E_LIFETIME_CONTEXT");
             }
             assert!(lex(&format!("fnc f<{keyword} a>() {{ /* lt!(x) */ }}")).is_ok());
+            let name = keyword.strip_suffix('!').unwrap();
+            let ordinary = lex(&format!("{name}(42)")).unwrap();
+            assert_eq!(ordinary[0].tok, Tok::Ident(name.into()));
         }
     }
 

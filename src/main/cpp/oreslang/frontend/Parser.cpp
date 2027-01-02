@@ -8308,6 +8308,29 @@ private:
         methods_.push_back(std::move(body));
     }
 
+    // Lifetime parameters have a namespace independent of type parameters.
+    // Only an explicitly named lt= argument can refer to one.
+    struct BorrowType {
+        std::string payload;
+        std::string lifetime;
+    };
+
+    BorrowType borrow_type(const std::unordered_set<std::string>& lifetimes) {
+        require("Borrow");
+        require("<");
+        BorrowType result;
+        result.payload = accept("int") ? "int" : type_identifier();
+        if (accept(",")) {
+            if (!accept("lt") || !accept("="))
+                fail("E_SYNTAX: expected a named lifetime argument lt=a");
+            if (!lifetimes.count(std::string(token_.text)))
+                fail("E_LIFETIME: unbound lifetime '" + std::string(token_.text) + "'");
+            result.lifetime = identifier();
+        }
+        require(">");
+        return result;
+    }
+
     Function function(std::string owner = {}, bool visible = false, bool static_member = false) {
         struct Restore { std::string& target; std::string prior; ~Restore() { target = std::move(prior); } } restore{method_scope_, method_scope_};
         method_scope_ = static_member ? std::string{} : owner;
@@ -8328,6 +8351,9 @@ private:
         } restore_class_locals{class_literal_locals_, std::move(class_literal_locals_)};
         class_literal_locals_.clear();
         Function value;
+        std::unordered_set<std::string> lifetimes;
+        std::unordered_map<std::string, std::string> input_lifetimes;
+        std::string result_origin;
         bool prefix_result = false;
         bool constructing_body = false;
         value.method_owner = owner;
@@ -8499,6 +8525,16 @@ private:
         if (accept("<")) {
             if (accept(">")) fail("native generic declaration cannot be empty");
             do {
+                if (token_.text == "lt" || token_.text == "lifetime") {
+                    const auto end = token_.offset + token_.text.size();
+                    advance();
+                    if (token_.offset != end || !accept("!") || token_.kind != Kind::Identifier)
+                        fail("E_LIFETIME_CONTEXT: expected lt! a or lifetime! a");
+                    const auto name = identifier();
+                    if (!lifetimes.insert(name).second)
+                        fail("E_LIFETIME: duplicate lifetime '" + name + "'");
+                    continue;
+                }
                 GenericParameter slot;
                 slot.name = identifier();
                 if (slot.name == "_" || slot.name.rfind("$", 0) == 0)
@@ -8528,7 +8564,7 @@ private:
             } while (accept(","));
             require(">");
         }
-        if (value.name == "main" && !value.generic_parameters.empty())
+        if (value.name == "main" && (!value.generic_parameters.empty() || !lifetimes.empty()))
             fail("native entrypoint main cannot be generic");
         }
         require("(");
@@ -8578,6 +8614,7 @@ private:
                 if (token_.text == "(" || (token_.text == "tuple" && peek_next().text == "("))
                     fail("native positional tuple parameter requires verified readonly-slot and optional-tail lowering");
                 Parameter parameter;
+                std::string input_lifetime;
                 bool name_first = false;
                 if (token_.kind == Kind::Identifier) {
                     const Token next = peek_next();
@@ -8627,7 +8664,16 @@ private:
                 // unsupported structural type after name and ownership parsing.
                 if (token_.kind == Kind::Identifier && token_.text == "structural")
                     fail("native structural parameter requires verified structural shape and ABI lowering");
-                if (accept("Array")) {
+                if (token_.text == "Borrow" && peek_next().text == "<") {
+                    if (parameter.mode != Parameter::Mode::Value || parameter.rebindable)
+                        fail("E_SIGNATURE: Borrow<T> is already a shared loan");
+                    const auto type = borrow_type(lifetimes);
+                    if (type.payload == "int")
+                        fail("E_UNSUPPORTED: native Borrow<int> formals require a scalar loan ABI");
+                    parameter.class_name = type.payload;
+                    parameter.mode = Parameter::Mode::Borrow;
+                    input_lifetime = type.lifetime;
+                } else if (accept("Array")) {
                     require("<"); LocalBinding element; array_element(element); require(">");
                     parameter.int_array = true;
                     parameter.array_element_type = element.array_element_type;
@@ -8683,6 +8729,8 @@ private:
                 if (!name_first && alias_extension && token_.text == "self")
                     fail("EXTENSION_SELF_SHADOW: explicit extension parameter cannot be named self");
                 if (!name_first) parameter.name = identifier();
+                if (!input_lifetime.empty())
+                    input_lifetimes.emplace(parameter.name, input_lifetime);
                 // The ordinary scalar/class ABI has no independently verified
                 // aggregate layout. Never erase a direct boundary into it.
                 if (parameter.passing==Parameter::Passing::Direct)
@@ -8715,7 +8763,25 @@ private:
         if (!prefix_result) {
         value.returns_void = accept("void");
         if (!value.returns_void) {
-            if (accept_int_array_type()) {
+            if (token_.text == "Borrow" && peek_next().text == "<") {
+                const auto type = borrow_type(lifetimes);
+                for (const auto& parameter : value.parameters) {
+                    if (parameter.mode != Parameter::Mode::Borrow || parameter.class_name.empty()) continue;
+                    const auto it = input_lifetimes.find(parameter.name);
+                    if (!type.lifetime.empty() &&
+                            (it == input_lifetimes.end() || it->second != type.lifetime)) continue;
+                    if (!result_origin.empty()) {
+                        if (type.lifetime.empty())
+                            fail("E_LIFETIME: multiple inputs require a named result lifetime");
+                        fail("E_UNSUPPORTED: native views with multiple origins require joined loans");
+                    }
+                    result_origin = parameter.name;
+                }
+                if (result_origin.empty())
+                    fail("E_LIFETIME: borrowed return has no matching input loan");
+                if (type.payload == "int") value.borrowed_scalar_result = true;
+                else value.return_class = type.payload;
+            } else if (accept_int_array_type()) {
                 value.return_class = array_signatures::kClass;
                 value.return_type = ScalarType::I64;
             } else if (accept("int")) {
@@ -8746,6 +8812,33 @@ private:
                 value.return_type = ScalarType::I64;
             }
         }
+        }
+        if (!result_origin.empty()) {
+            // Restrict borrowed returns before any alternative body or
+            // foreign ABI path can treat the result as an owned value.
+            if (value.foreign_import || value.exported || !value.method_owner.empty() ||
+                    token_.text != "{")
+                fail("E_UNSUPPORTED: native view requires a private synchronous function body");
+            require("{");
+            value.return_offset = token_.offset;
+            require_return_marker();
+            value.has_terminal_return = true;
+            value.result = return_expression();
+            require(";");
+            require("}");
+            using K = Expression::Kind;
+            const auto* result = value.result.get();
+            const auto* root = result && result->kind == K::Field ? result->left.get() : result;
+            if (root && root->kind == K::Variable && root->name != result_origin)
+                fail("E_LIFETIME: returned view does not borrow from '" + result_origin + "'");
+            // An i64 field read can use the existing scalar ABI while the
+            // source is kept borrowed in the caller. Never send a class view
+            // through the owning record-result path.
+            if (!value.borrowed_scalar_result || !result || result->kind != K::Field ||
+                    !root || root->kind != K::Variable || value.parameters.size() != 1 ||
+                    !value.generic_parameters.empty())
+                fail("E_UNSUPPORTED: native borrowed returns require a direct read of a single input's int field");
+            return value;
         }
         if (token_.text == "?") {
             if (!scalar_result)
