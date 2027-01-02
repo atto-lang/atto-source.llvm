@@ -9,7 +9,7 @@ source_exact() {
   local n="$1"
   printf 'pub fnc main(): int { let int q = 0;\n'
   for ((i=0;i<n;i++)); do
-    printf 'if q >= 0 do set q = q + 1; fi\n'
+    printf 'if q >= 0 do set q <- q + 1; fi\n'
   done
   printf 'return q - %s + 42; }\n' "$n"
 }

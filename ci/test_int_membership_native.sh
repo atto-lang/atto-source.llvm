@@ -88,7 +88,7 @@ pass 'pub fnc main(): int { switch 8 over { case 7, 8: return 42; case -1: retur
 pass 'pub fnc main(): int { do switch -1 over case 7, 8: return 0; case -1: return 42; default: return 0; end; }'
 pass 'pub fnc main(): int { switch 5 over { case 7, 8: return 0; case -1: return 0; default: return 42; } }'
 pass 'pub fnc main(): int { do switch -9223372036854775808 over case -9223372036854775808, 0: return 42; default: return 0; end; }'
-pass 'pub fnc main(): int { let n = 0; do switch 7 over case 7: n = 42; default: n = 0; end; return n; }'
+pass 'pub fnc main(): int { let n = 0; do switch 7 over case 7: set n <- 42; default: set n <- 0; end; return n; }'
 pass 'pub fnc main(): int { switch 7 over { case 7: do switch 8 over case 8: return 42; default: return 0; end; default: return 0; } }'
 pass 'fnc subject(): int { return 8; } pub fnc main(): int { do switch subject() over case 7, 8: return 42; default: return 0; end; }'
 reject 'pub fnc main(): int { switch 7 over case 7: return 42; default: return 0; end; }' E_SYNTAX

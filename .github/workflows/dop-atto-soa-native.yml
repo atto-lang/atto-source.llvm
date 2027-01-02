@@ -89,7 +89,7 @@ jobs:
           cat > "$work/ordered.atto" <<'ATTO'
           pub fnc main(): int {
             let int n = 1;
-            n = n + 1;
+            set n <- n + 1;
             let int later = n + 2;
             return later == 4 ? 0 : 1;
           }
@@ -103,7 +103,7 @@ jobs:
                 cat > "$work/invalid.atto" <<'ATTO'
           pub fnc main(): int {
             let int n = 1;
-            n = future + 1;
+            set n <- future + 1;
             let int future = 2;
             return n;
           }
@@ -113,7 +113,7 @@ jobs:
                 cat > "$work/invalid.atto" <<'ATTO'
           pub fnc main(): int {
             let int n = 1;
-            n = n + 1;
+            set n <- n + 1;
             let int n = 2;
             return n;
           }
