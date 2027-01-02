@@ -76,36 +76,18 @@
 -    let code = module.recorded().finish(module.declarations(), &names)?;
 +    let code = recorder.finish(module.declarations(), &names)?;
      let mut bytes = vec![0; 8];
-@@ -383,4 +396,10 @@
+@@ -383,3 +396,3 @@
  /// only renames an argument still fits.
 -fn emit_arguments(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_arguments(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-+    if let Some(actor) = actors.iter().find(|actor| actor.hosted) {
-+        return Err(format!(
-+            "E_UNSUPPORTED_PERSISTENCE: {} is a durable actor or uses self.send, and this compiler cannot run saved actors yet",
-+            actor.name
-+        ));
-+    }
-     let mut bytes = vec![0; actors.len() * ARGUMENTS];
-@@ -406,3 +425,3 @@
+@@ -406,3 +419,3 @@
  /// accepts new actor code while it runs reads this table.
 -fn emit_contracts(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-@@ -439,3 +458,3 @@
+@@ -439,3 +452,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -455,4 +474,3 @@
-         put64(&mut bytes, base + 64, actor.state_kinds.len() as u64);
--        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own,
--        // 4 only when a host starts it.
-+        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own.
-         put64(
-@@ -460,3 +478,3 @@
-             base + 72,
--            u64::from(actor.serial) | u64::from(actor.isolated) << 1 | u64::from(actor.hosted) << 2,
-+            u64::from(actor.serial) | u64::from(actor.isolated) << 1,
-         );

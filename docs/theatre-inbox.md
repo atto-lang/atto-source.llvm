@@ -81,3 +81,17 @@ Run `bash ci/test_theatre_inbox.sh postgres` with local PostgreSQL server and
 development tools as an unprivileged user. The latter starts two private
 socket-only clusters, stops the synchronous primary and promotes the standby
 on the same machine. Neither test demonstrates physical host loss.
+
+## Physical retirement after a timeout or transfer
+
+Keep the dispatch object alive after a timeout. Poll `Dispatch::reap()` or
+`Recovery::reap()` on its controller thread before discarding it or restarting
+the actor. False means at least one handler may still run. Reaping releases
+only a processed native receipt. It never settles or requeues durable work.
+A lost ticket or failure to release one is an error and requires investigation.
+
+If the handler returns but settlement loses authority, dispatch releases the
+terminal receipt and reports the failure. A takeover still leaves the original
+delivery uncertain. Resolve that outcome using independent evidence before
+retrying. The Linux tests observe the actual native receipt while the handler
+is held, after retirement, and after a separate process takes over mid-turn.

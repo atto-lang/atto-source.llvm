@@ -3,6 +3,8 @@
 Source repository: `atto-lang/atto-source.cranelift` (authorized local Git checkout).
 Pinned source commit: `5a058db95c73603f9adcdd04a457176fa81b6be5`.
 Pinned source tree: `d41e35698104a2f6561b518b9d1b465cba9e7896`.
+Pinned source commit: `1bc27e2968a1ebc15e2c4707c5256fcd8e09fe96`.
+Pinned source tree: `68e7a6f0bcfd18fb240c98193d435bd9fa8d6e5e`.
 
 This source-only crate carries the checked nominal AST, type and ownership graph,
 HTTP capability declarations, and validated source package graph resolver.
@@ -30,6 +32,17 @@ standard library tracked in `vendor/atto-stdlib/lock.json`.
 | `src/frontend/nominal_migration.rs` | `793676825ad1684ad0c9e09914cc1110dfb13fde` |
 | `src/frontend/nominal_migration_test.rs` | `b89a9bf6cffd577e2cef15832a6c70503ebb0c86` |
 | `src/frontend/nominal_enum.rs` | `47015c0cfc2980c11b411c7c85ad610765f045be` |
+| `src/frontend/nominal.rs` | `7541d64081764a76d6d18a25e48a8b5e4979646a` |
+| `src/frontend/nominal_borrow_audit.rs` | `da067a47202e3fc14ff7744569e132bc99ff6df1` |
+| `src/frontend/nominal_http.rs` | `e2513554ab8cf31f410badf16a058cebd26dd1d0` |
+| `src/frontend/nominal_nio.rs` | `9a447ed1c12a15771b495e1486917ff234da6aa3` |
+| `src/frontend/nominal_cli.rs` | `7e70c09a25d485c3b3d9a8838dbbef4493296037` |
+| `src/frontend/nominal_actor.rs` | `9e657b447116bee3999c3c776d340d1adf053b4f` |
+| `src/frontend/nominal_generics.rs` | `c66d733245f7040b1f0854fa91797f071b6cd374` |
+| `src/frontend/nominal_mail.rs` | `06f78e91b2c07e1306fd2faec16e29cafca77f35` |
+| `src/frontend/nominal_migration.rs` | `793676825ad1684ad0c9e09914cc1110dfb13fde` |
+| `src/frontend/nominal_migration_test.rs` | `b89a9bf6cffd577e2cef15832a6c70503ebb0c86` |
+| `src/frontend/nominal_enum.rs` | `de02c085e7e8443385163cb1e8c3fb89a0929095` |
 | `src/frontend/nominal_error.rs` | `e91997fc1787cdca99679faecac0fb751726f7ba` |
 | `src/frontend/nominal_targets.rs` | `13b14fddc289e5fb4d540f61539fa757ac9448fe` |
 | `src/frontend/nominal_stream.rs` | `4068b0c95f6eeb7bbfab2e04b2466e48782b6dee` |
@@ -53,6 +66,7 @@ standard library tracked in `vendor/atto-stdlib/lock.json`.
 | `src/frontend/nominal_messages.rs` | `cd5b5d91045c0b43e5161263ef0a9f65ffdbb054` |
 | `src/frontend/nominal_messages_test.rs` | `737b4f0785e6e73d35b53f73d32ac7ffc638867a` |
 | `src/frontend/nominal_purity.rs` | `3dc004dc13c49a8790739ded0eb6db7a293deb57` |
+| `src/frontend/nominal_purity.rs` | `ec21b69b43db566f16b9534253b7a382f926bf5d` |
 | `src/frontend.rs` | `83fe77be0eb96a8c29225eb41bdd4efd5d2173c5` |
 | `src/quoted_source.rs` | `b98689d7cf5e4a7c55c3cb65b7fe98642640bbbe` |
 | `src/functional_pipelines_core.rs` | `425cd83ff75e3ece140d428dbc2ce6ee72f87e99` |
@@ -61,6 +75,7 @@ standard library tracked in `vendor/atto-stdlib/lock.json`.
 | `src/shared_unit_table.rs` | `25bf6c5b5f7f5b6033b5c151d30f584175700bf9` |
 | `src/import_statement.rs` | `224fdd0d3d86b6dab355c3fad0c3f5200e6912e9` |
 | `src/main.rs` | `737677b5ce97c8532ca140f2a18bd49f08b234bb` |
+| `src/main.rs` | `d5651040d3ed35844e65b6cc9dd23b3caae74fb2` |
 | `stdlib/core/budget_growth_v2.atto` | `c42b30cbd7c417a27d9aa95941c9a27e3a7e1a87` |
 | `stdlib/core/html_text_width_v1.atto` | `9ca030338f9d1010929fddab60a0c927a11c7784` |
 | `stdlib/core/utf8_width_v1.atto` | `32d92d04bc6b59f690e1852cfb8a58c9c8003472` |
@@ -74,5 +89,6 @@ The JSON text object source matches atto-common-source `3b237f16d97e8b1c50db8bc9
 After synchronizing the root shared-library lock, reproducibly refresh using an authorized local source checkout:
 
     python3 tools/sync_from_cranelift.py /path/to/atto-source.cranelift 5a058db95c73603f9adcdd04a457176fa81b6be5 . --alloc-string-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f --json-text-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f
+    python3 tools/sync_from_cranelift.py /path/to/atto-source.cranelift 1bc27e2968a1ebc15e2c4707c5256fcd8e09fe96 . --alloc-string-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f --json-text-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f
 
 Use the standalone Cargo manifest for graph and linker tests. This check does not assert that a backend emitted or executed native code.

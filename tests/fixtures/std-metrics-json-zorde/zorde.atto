@@ -83,7 +83,7 @@ pub routine main(): void {
   // Bad external octets must yield Err rather than a Reader constructor trap.
   let valid_frame = zorde.encode_bool_frame(9, 1, true).unwrap();
   let mut Array<int> invalid_frame = new Array<int>();
-  for (let int i = 0; i < valid_frame.size; i = i + 1) {
+  for (let int i = 0; i < valid_frame.size; set i <- i + 1) {
     invalid_frame.add(valid_frame.get(i));
   }
   invalid_frame.set(invalid_frame.size - 1, 256);
@@ -109,21 +109,21 @@ pub routine main(): void {
   // Wire framing must be exact: no extra octets, unsupported bootstrap
   // versions, incorrect length fields or noncanonical schema varints.
   let mut Array<int> trailing = new Array<int>();
-  for (let int i = 0; i < valid_frame.size; i = i + 1) {
+  for (let int i = 0; i < valid_frame.size; set i <- i + 1) {
     trailing.add(valid_frame.get(i));
   }
   trailing.add(0);
   stdio.println(zorde.decode_frame(trailing).is_err());
 
   let mut Array<int> wrong_version = new Array<int>();
-  for (let int i = 0; i < valid_frame.size; i = i + 1) {
+  for (let int i = 0; i < valid_frame.size; set i <- i + 1) {
     wrong_version.add(valid_frame.get(i));
   }
   wrong_version.set(4, 2);
   stdio.println(zorde.decode_frame(wrong_version).is_err());
 
   let mut Array<int> wrong_length = new Array<int>();
-  for (let int i = 0; i < valid_frame.size; i = i + 1) {
+  for (let int i = 0; i < valid_frame.size; set i <- i + 1) {
     wrong_length.add(valid_frame.get(i));
   }
   wrong_length.set(7, 2);
