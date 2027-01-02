@@ -612,6 +612,8 @@ struct MailActor {
     bool spawned = false, dropped = false; // a reserved slot until spawned
     LocalActor *parent = nullptr; // whose receive or hook spawned it, until one of them has ended
     std::map<int64_t, LocalActor *, std::greater<>> children; // newest first
+    bool has_behavior = false;
+    int64_t behavior_tag = 0;
     uint64_t incarnation = 1;
     bool terminal_failure = false;
     MailDown down = MailDown::no;
@@ -1294,6 +1296,7 @@ void mail_restart(OresSourceRootContextV1 &context, LocalActor &actor, size_t fa
     mail_event(context, &actor, mail.code.image.get(), MailEventKind::restart);
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        mail.has_behavior = false;
         ++mail.incarnation;
         if (!std::exchange(mail.start_counted, true))
             ++context.mail_outstanding;
