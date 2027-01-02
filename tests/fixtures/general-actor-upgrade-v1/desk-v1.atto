@@ -23,7 +23,7 @@ define serial actor Till as
   }
 end
 define serial actor Desk as
-  val ActorRef<Till> till;
+  state { val ActorRef<Till> till; }
   init(ActorRef<Till> till): void using state.write {
     self.handle_state(critical-write |s| -> { set s.till <- till; });
   }
