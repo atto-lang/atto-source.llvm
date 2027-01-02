@@ -2,6 +2,7 @@
 // compiles the versions and runs this program:
 //   DIRECTORY CARRIERS NAME=PATH:SHA256...     every check
 //   crash FILE | check FILE | share NAME FILE | ran FILE    see below
+//   crash-arrays FILE NAME=PATH:SHA256... | check-arrays FILE NAME=PATH:SHA256...
 #include "oreslang/runtime/AttoDeployControlV1.h"
 #include "oreslang/runtime/AttoSavedActorStoreV1.hpp"
 #include "oreslang/runtime/AttoSavedActorsV1.h"
@@ -1018,6 +1019,51 @@ void after_crashes(const std::string &file) {
         std::printf("%s %lld\n", key.c_str(), static_cast<long long>(count));
     }
 }
+/// The same for an actor that keeps arrays, while its shards change between two versions
+/// whose blocks give the arrays other names. Keys are converted by their next message.
+void crash_arrays(const std::string &file) {
+    Host h(file, 4, "NotesMoved", "Notes");
+    const uint64_t versions[] = {h.load("NotesMore"), h.load("NotesMoved")};
+    uint64_t epochs[4] = {1, 1, 1, 1};
+    for (int i = 0; i < 5; ++i)
+        (void)atto_saved_resume(h.table, ("k" + std::to_string(i)).c_str(), 0);
+    for (int n = 0;; ++n) {
+        const auto key = "k" + std::to_string(n % 5);
+        std::printf("?%s %d\n", key.c_str(), n / 5); // it may be accepted now
+        std::fflush(stdout);
+        const auto status = h.tell(key, std::to_string(n / 5), std::to_string(n / 5));
+        need(status == ATTO_SAVED_OK || status == ATTO_SAVED_DUPLICATE, "accepted");
+        std::printf("%s %d\n", key.c_str(), n / 5);
+        std::fflush(stdout);
+        if (n % 3 == 0)
+            need(h.run().empty(), "nothing stops");
+        if (n % 7 == 0) { // so messages also wait for the other version
+            auto &epoch = epochs[n / 7 % 4];
+            need(atto_saved_move(h.table, n / 7 % 4, versions[(epoch + 1) % 2], &epoch) == ATTO_SAVED_OK, "the other version");
+        }
+    }
+}
+/// Every array then holds what it holds without crashes and other versions.
+void after_array_crashes(const std::string &file) {
+    const auto last = [](Host &h, const std::string &key) {
+        h.sent.clear();
+        need(h.tell(key, "end", "end") == ATTO_SAVED_OK && h.run().empty() && !h.sent.empty(), "the last message of " + key);
+        const auto &line = h.sent.back(); // the key, a number for the output, and all that the actor keeps
+        return line.substr(line.find(' ', key.size() + 1) + 1);
+    };
+    Host h(file, 4, "NotesMoved", "Notes"), plain(file + "-plain", 4, "NotesV1", "Notes");
+    for (int i = 0; i < 5; ++i)
+        (void)atto_saved_resume(h.table, ("k" + std::to_string(i)).c_str(), 0);
+    need(h.run().empty(), "nothing stops");
+    for (int i = 0; i < 5; ++i) {
+        const auto key = "k" + std::to_string(i), found = last(h, key);
+        int count = 0;
+        for (; found.find("," + std::to_string(count) + ",,") != std::string::npos; ++count)
+            need(plain.tell(key, std::to_string(count), std::to_string(count)) == ATTO_SAVED_OK, "accepted");
+        same(found, last(plain, key), "the arrays of " + key);
+        std::printf("%s %d\n", key.c_str(), count);
+    }
+}
 /// One of several processes on a file. It tells and runs messages until it is killed, and
 /// says which it tries ("?key text") and which were accepted ("!key text"). The test of
 /// atto-source.net, `--shared-with`, can start it beside its own processes, too.
@@ -1064,16 +1110,23 @@ int main(int argc, char **argv) {
         ran(argv[2]);
         return 0;
     }
-    directory = first;
-    carriers = argv[2];
-    char short_name[] = "/tmp/atto-saved-XXXXXX";
-    need(mkdtemp(short_name), "a directory for sockets");
-    socket_directory = short_name;
+    const bool arrays = first == "crash-arrays" || first == "check-arrays";
+    if (!arrays) {
+        directory = first;
+        carriers = argv[2];
+    }
     for (int i = 3; i < argc; ++i) {
         const std::string text = argv[i];
         const auto name = text.find('='), digest = text.rfind(':');
         images[text.substr(0, name)] = {text.substr(name + 1, digest - name - 1), text.substr(digest + 1)};
     }
+    if (arrays) {
+        (first == "crash-arrays" ? crash_arrays : after_array_crashes)(argv[2]);
+        return 0;
+    }
+    char short_name[] = "/tmp/atto-saved-XXXXXX";
+    need(mkdtemp(short_name), "a directory for sockets");
+    socket_directory = short_name;
     one_key_outlives_its_host();
     a_failure_stops_one_key();
     waiting_holds_no_thread();
