@@ -168,7 +168,7 @@ void mail_fall_back(OresSourceRootContextV1 &context, LocalActor &actor) {
         mail_move(context, actor);
     } else
         mail_restore(context, actor, generation);
-    if (mail.ended)
+    if (mail.life.ended())
         return;
     // Messages that were on their way from a turn that has not committed yet.
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);

@@ -43,10 +43,10 @@ dependencies = [
 [[package]]
 name = "atto-assembly-llvm"
 version = "0.0.1"
-source = "git+https://github.com/atto-lang/atto-assembly-aot.llvm?rev=80e4a400ce8f9ba9372018b21d34ccf0008c1489#80e4a400ce8f9ba9372018b21d34ccf0008c1489"
+source = "git+https://github.com/atto-lang/atto-assembly-aot.llvm?rev=827c9606a4075ff217e9e72f32feba0f60ec8bfe#827c9606a4075ff217e9e72f32feba0f60ec8bfe"
 dependencies = [
  "atto-assembly",
- "atto-assembly-validator 0.0.1 (git+https://github.com/atto-lang/atto-assembly-validator.rs?rev=c52bcd5a6e31cf408ee082a87d5385dddbed311d)",
+ "atto-assembly-validator 0.0.1 (git+https://github.com/atto-lang/atto-assembly-validator.rs?rev=cad4a8eac3bc7f860caf63ef5e900d46a3394b43)",
  "sha2",
 ]
 
@@ -58,7 +58,7 @@ source = "git+https://github.com/atto-lang/atto-assembly-validator.rs?rev=6d1f20
 [[package]]
 name = "atto-assembly-validator"
 version = "0.0.1"
-source = "git+https://github.com/atto-lang/atto-assembly-validator.rs?rev=c52bcd5a6e31cf408ee082a87d5385dddbed311d#c52bcd5a6e31cf408ee082a87d5385dddbed311d"
+source = "git+https://github.com/atto-lang/atto-assembly-validator.rs?rev=cad4a8eac3bc7f860caf63ef5e900d46a3394b43#cad4a8eac3bc7f860caf63ef5e900d46a3394b43"
 
 [[package]]
 name = "atto-lower-assembly"
