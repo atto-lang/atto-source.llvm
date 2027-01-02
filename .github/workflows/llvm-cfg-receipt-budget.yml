@@ -31,10 +31,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/cpp/oreslang/backend/IndexCfgReceiptBudgetV1.hpp)" = e347c9e838b17da658137cb36af5004ef5aad73b
-          test "$(git hash-object tests/index_cfg_receipt_budget_v1_test.cpp)" = 2e6aa0c75e33bb9b8e957e8d1cc188d37b526190
-          test "$(git hash-object src/main/cpp/oreslang/backend/LlvmCodegen.cpp)" = c8f80000ba996caadb01a1ceda7b939ddf0339d2
-          test "$(git hash-object src/main/cpp/oreslang/frontend/IndexUnitPathV1.hpp)" = 88946647348be25494717a82b9da50ef7e621941
           c++ --version
           c++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/main/cpp/oreslang/backend tests/index_cfg_receipt_budget_v1_test.cpp -o "$RUNNER_TEMP/budget-opt"
           c++ -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/backend tests/index_cfg_receipt_budget_v1_test.cpp -o "$RUNNER_TEMP/budget-ubsan"

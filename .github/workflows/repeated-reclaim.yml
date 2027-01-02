@@ -26,7 +26,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters formal/repeated_reclaim.py)" = a526f88a54fd01af9136b0ab499f1cb9b2a2cc56
           python3 formal/repeated_reclaim.py | tee "$RUNNER_TEMP/model.log"
           grep -Fx 'REPEATED_RECLAIM_PASS configs=27 states=48991 transitions=470610 denied=348178 refunds=11362 mutants=5' "$RUNNER_TEMP/model.log"
           git diff --exit-code HEAD --

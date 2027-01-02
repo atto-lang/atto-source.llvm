@@ -5,9 +5,10 @@
 //
 // The actor always has one message: the next is sent when the last one is answered. Meanwhile the operator publishes
 // the other version, again and again. Each upgrade gives one sample: how long the first message took that the new code
-// answered. All other messages are the ordinary ones. Times run from the sending of a message to the line that the
-// actor prints, so they include two pipes and this program, and a pause much shorter than an ordinary message cannot be
-// seen. This is a measurement and not a test: it only fails if an upgrade or a message does.
+// answered. The way there and the way back are counted apart, because the way back can restore the state that was kept
+// (atto-spec chapter 27, section 3.5). All other messages are the ordinary ones. Times run from the sending of a message
+// to the line that the actor prints, so they include two pipes and this program, and a pause much shorter than an ordinary
+// message cannot be seen. This is a measurement and not a test: it only fails if an upgrade or a message does.
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -32,7 +33,7 @@ const cases = [
   ['migration, 8 MiB of text', other, 21],
 ];
 const at = (sorted, share) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))];
-console.log(`${'microseconds'.padEnd(30)}${['ordinary median', 'ordinary p99', 'first median', 'first p99', 'first max'].map((title) => title.padStart(16)).join('')}`);
+console.log(`${'microseconds'.padEnd(30)}${['ordinary median', 'ordinary p99', 'there median', 'there p99', 'there max', 'back median', 'back p99', 'back max'].map((title) => title.padStart(16)).join('')}`);
 for (const [name, next, doublings] of cases) {
   const app = new Running(binary, '2');
   await app.line('ready');
@@ -43,7 +44,7 @@ for (const [name, next, doublings] of cases) {
   };
   for (let i = 0; i < doublings; ++i) await answer('double');
   const id = await app.load(next), { id: actor } = await app.actor('Store');
-  const ordinary = [], first = [];
+  const ordinary = [], there = [], back = [];
   for (let round = 0; round < rounds + 20; ++round) {
     const version = round % 2 ? 'v1' : 'v2';
     const published = app.ask(`publish ${actor} ${round % 2 ? 1 : id} ${round + 1}`);
@@ -53,14 +54,14 @@ for (const [name, next, doublings] of cases) {
       const line = await answer('show');
       const took = Number(process.hrtime.bigint() - began) / 1000;
       const switched = line.startsWith(version);
-      if (round >= 20) (switched ? first : ordinary).push(took);
+      if (round >= 20) (!switched ? ordinary : round % 2 ? back : there).push(took);
       if (switched) break;
     }
     assert.match((await published).at(-1), /^ok/);
   }
   await app.finish();
-  for (const each of [ordinary, first]) each.sort((a, b) => a - b);
-  const row = [at(ordinary, 0.5), at(ordinary, 0.99), at(first, 0.5), at(first, 0.99), first.at(-1)];
+  for (const each of [ordinary, there, back]) each.sort((a, b) => a - b);
+  const row = [at(ordinary, 0.5), at(ordinary, 0.99), ...[there, back].flatMap((each) => [at(each, 0.5), at(each, 0.99), each.at(-1)])];
   console.log(name.padEnd(30) + row.map((value) => value.toFixed(0).padStart(16)).join(''));
 }
 rmSync(work, { recursive: true });

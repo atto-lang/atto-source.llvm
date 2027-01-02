@@ -4,8 +4,7 @@
 // Two carts are only reserved, and already have mail. "end" starts them and then
 // returns.
 define actor Cart as
-  let int asked = 0;
-  let String customer = "";
+  state { let int asked = 0; let String customer = ""; }
   init(String customer, int number): void using state.write {
     self.handle_state(critical-write |s| -> { set s.customer <- copy!(customer); });
   }
@@ -19,7 +18,7 @@ define actor Cart as
 end
 define enum Tier { Basic, Gold }
 define actor Account as
-  let int customer = 0;
+  state { let int customer = 0; }
   init(int customer, Tier tier): void using state.write {
     self.handle_state(critical-write |s| -> { s.customer = customer; });
   }

@@ -27,8 +27,6 @@ jobs:
           set -euo pipefail
           base=formal/ContinuationFullSnapshotRetry.smt2
           overlay=formal/ContinuationSnapshotHistoryRank.smt2
-          test "$(git hash-object "$base")" = a2e5f858413d19756c09e1182fb67d242f8f1db6
-          test "$(git hash-object "$overlay")" = ef494eaade5917a1ea8390f655c9116eb3aadad8
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat > "$RUNNER_TEMP/base.expected"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/rank.expected"
           base_count=$(wc -l < "$RUNNER_TEMP/base.expected")

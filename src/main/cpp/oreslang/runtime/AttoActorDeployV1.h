@@ -173,6 +173,8 @@ typedef struct AttoDeployRoutingReceiptV1 {
     size_t on_candidate;
     size_t moved_to_candidate;
     size_t moved_to_stable;
+    size_t restored;            /* RESTORE: go back to their state from before the upgrade */
+    size_t carried;             /* RESTORE: have no such state, so their present one is carried back */
 } AttoDeployRoutingReceiptV1;
 
 /* Serialized controller routing change: CAS on expected_epoch, then publish a
@@ -363,7 +365,9 @@ typedef enum AttoDeployOperationKindV1 {
     ATTO_DEPLOY_OP_ABORT = 4,
     ATTO_DEPLOY_OP_CANARY_START = 5,
     ATTO_DEPLOY_OP_CANARY_CANCEL = 6,
-    ATTO_DEPLOY_OP_CANARY_CONTINUE = 7
+    ATTO_DEPLOY_OP_CANARY_CONTINUE = 7,
+    ATTO_DEPLOY_OP_COMPARE = 8,
+    ATTO_DEPLOY_OP_RESTORE = 9   /* back to the state from before the upgrade (atto-spec chapter 27, rule 23) */
 } AttoDeployOperationKindV1;
 
 /* What happens to an actor whose old receives or old mail do not end in time. */
@@ -386,6 +390,9 @@ typedef struct AttoDeployRequestV1 {
     uint32_t candidate_bps;      /* SET_TRAFFIC */
     AttoCanaryPolicyV1 policy;   /* CANARY_START */
     uint64_t now;                /* CANARY_START */
+    uint64_t compare_receives;   /* COMPARE: how many receives to compare, at least 1 */
+    uint64_t compare_every;      /* COMPARE: one in how many, at least 1. Cohorts refuse this kind */
+    uint64_t lose_changes;       /* RESTORE: so many changes since may each actor lose. Cohorts refuse this kind */
 } AttoDeployRequestV1;
 
 typedef struct AttoDeployOperationReceiptV1 {

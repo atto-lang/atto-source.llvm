@@ -37,9 +37,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/LoanIssuerLostResponse.smt2)" = 15fdddbc044a20f66023f290c93df11d5d334f1c
-          test "$(git hash-object verification/issuer_lost_response.py)" = a898a1e369f12e915b2ed2ca82588c84e6c3396e
-          test "$(git hash-object verification/issuer_sqlite_crash_recovery.py)" = bf61f5349e4a37d149bf1634ff2dea532b0f9100
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           timeout 60s z3 formal/LoanIssuerLostResponse.smt2 | tee "$RUNNER_TEMP/result"

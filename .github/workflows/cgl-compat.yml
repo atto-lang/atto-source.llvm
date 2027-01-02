@@ -4,6 +4,7 @@ on:
     paths:
       - 'scripts/cgl-*'
       - 'scripts/compile-aot.sh'
+      - 'scripts/audit_no_gc_ir.rs'
       - 'src/main/cpp/oreslang/**'
       - 'tests/fixtures/**'
       - 'tests/test_cgl_preflight.py'
@@ -42,13 +43,14 @@ jobs:
           echo "CGL_EXACT_HEAD_SHA=$actual"
           echo "CGL_EXACT_TREE_SHA=$(git rev-parse HEAD^{tree})"
       - name: Install LLVM compiler dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang llvm-dev python3
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang llvm-dev python3 rustc
       - name: Preflight negative matrix
         run: python3 -m unittest discover -s tests -p test_cgl_preflight.py -v
       - name: Build native compiler
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           cmake --build build --target oreslang-llvmc oreslang-native-cgl-host-admission-test --parallel 2
+          rustc --edition=2021 -D warnings scripts/audit_no_gc_ir.rs -o build/oreslang-no-gc-ir-audit
       - name: End to end source to ELF64 process on generic Linux
         run: bash scripts/cgl-native-smoke.sh
       - name: Existing native scalar source regression
@@ -58,4 +60,4 @@ jobs:
           ctest --test-dir build --output-on-failure --no-tests=error \
             -R '^native_cgl_linux_host_admission$'
           ctest --test-dir build --output-on-failure --no-tests=error \
-            -R '^native_source_i64_os_exit_subset$'
+            -R '^native_source_i64_fullwidth_execution$'

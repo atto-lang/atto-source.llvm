@@ -1,5 +1,5 @@
 define actor Worker as {
-  const total: int = 0;
+  state { val total: int = 0; }
   pub fnc read(): int { return total; }
 }
 pub fnc main(): int {

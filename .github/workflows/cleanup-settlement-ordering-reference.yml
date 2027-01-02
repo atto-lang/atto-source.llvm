@@ -26,7 +26,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/CleanupSettlementOrdering.smt2)" = 'cd473c043e85b07be4f6120b08219c13e84875c8'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

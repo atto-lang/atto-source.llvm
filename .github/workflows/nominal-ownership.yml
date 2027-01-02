@@ -1,0 +1,27 @@
+name: Ownership programs on the nominal compiler
+
+# frontend/nominal_shared is a copy of the atto-source.cranelift frontend. This gives
+# the copied checker the shared ownership programs, whose answers are known.
+# To move to a newer set, change both commits below together.
+on:
+  pull_request:
+    paths:
+      - frontend/nominal_shared/**
+      - .github/workflows/nominal-ownership.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the older run.
+concurrency:
+  group: nominal-ownership-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ownership:
+    uses: atto-lang/atto-borrow-checker.rs/.github/workflows/shared-ownership-programs.yml@04d7a0c29c226dc4ec74ba79012ac75f9c32c496
+    with:
+      compilers: '["llvm-actors"]'
+      ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      checker-ref: 04d7a0c29c226dc4ec74ba79012ac75f9c32c496

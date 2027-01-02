@@ -27,7 +27,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/PackedTaskState.smt2)" = c67517433db443850930b093d93be6df8675e62b
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

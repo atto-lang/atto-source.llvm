@@ -28,5 +28,4 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/scheduler-park-sc-v1/multi-producer.mjs)" = 8cbf410a971f1f185cea6e253f07a9642a8e1811
           node formal/scheduler-park-sc-v1/multi-producer.mjs

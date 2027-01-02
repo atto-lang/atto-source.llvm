@@ -58,3 +58,21 @@ replace_exact_once '            if (kept[i] == ores_region_handle(r->generation,
 check_killed_mutant round-owner-fence "$workspace/no-round-owner-fence.c"
 replace_exact_once 'if (kept[i] == next) kept[i] = moved;' '(void)moved;' "$workspace/no-round-new-handle.c"
 check_killed_mutant round-new-handle "$workspace/no-round-new-handle.c"
+
+# The short path for records of the running region makes the same checks itself.
+replace_exact_once 'ores_region_handle_generation(handle) != r->generation' '0' "$workspace/no-own-generation.c"
+check_killed_mutant own-generation "$workspace/no-own-generation.c"
+replace_exact_once 'schema > 0 && found == schema ? record' 'schema > 0 ? record' "$workspace/no-own-schema.c"
+check_killed_mutant own-schema "$workspace/no-own-schema.c"
+replace_exact_once '(header_word(own, offsetof(RecordHeader, writable_fields)) & (UINT32_C(1) << (unsigned)field))' '1' "$workspace/no-own-write-mask.c"
+check_killed_mutant own-writable-mask "$workspace/no-own-write-mask.c"
+replace_exact_once 'if (own && field >= 0 && (uint64_t)field < header_word(own, offsetof(RecordHeader, count))) {' 'if (own && field >= 0) {' "$workspace/no-own-read-bound.c"
+check_killed_mutant own-read-bound "$workspace/no-own-read-bound.c"
+
+# The call that checks and reads in one step.
+replace_exact_once '(fields < 0 || (uint64_t)fields == count)' '1' "$workspace/no-read-shape.c"
+check_killed_mutant read-shape "$workspace/no-read-shape.c"
+replace_exact_once 'if (field >= 0 && (uint64_t)field < count && (fields' 'if ((fields' "$workspace/no-read-bound.c"
+check_killed_mutant read-bound "$workspace/no-read-bound.c"
+replace_exact_once 'read.status = current_region()->failed != 0;' 'read.status = 0;' "$workspace/no-read-failure.c"
+check_killed_mutant read-failure "$workspace/no-read-failure.c"

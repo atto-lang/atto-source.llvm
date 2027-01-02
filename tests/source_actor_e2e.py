@@ -232,14 +232,33 @@ def verify_native_owned_ir(ir, name):
             name, "panic exit must return right after reporting", body)
 
     assert allocation_denials == 2, (name, "missing allocation failure exits")
+    # The result of each allocation must decide, at once, between going on and
+    # its failure exit.
+    allocated = re.compile(r"^\s*(%[\w.$-]+) = call i32 @ores_actor_i64_heap_scoped_try_new\(")
+    denied_exits = []
+    for number, line in enumerate(original_lines):
+        matched = allocated.match(line)
+        if matched is None:
+            continue
+        test, branch = (original_lines[number + 1:] + ["", ""])[:2]
+        compared = re.fullmatch(
+            r"\s*(%[\w.$-]+) = icmp ne i32 " + re.escape(matched.group(1)) + r", 0", test)
+        target = compared and re.fullmatch(
+            r"\s*br i1 " + re.escape(compared.group(1))
+            + r", label %(?!alloc\.denied)[\w.$-]+, label %(alloc\.denied[\w.$-]*)", branch)
+        assert target, (name, "allocation result must select its failure exit", line, test, branch)
+        denied_exits.append(target.group(1))
+    assert denied_exits == [label for label in (
+        original_lines[start].split(":")[0] for start, _ in panic_exits)
+        if label.startswith("alloc.denied")], (name, "wrong allocation failure exit", denied_exits)
 
 # Canonical source bytes are also pinned in oreslang-platform-conformance
 # fixtures/mailbox-linearizability-v1/manifest.json. This pins the actual
 # guest fixture being compiled; do not replace it with a host-only simulation.
 _CANONICAL_ACTOR_GUEST_BLOBS = {
-    "source-actor-send.ores": "869b8c06d69d79f87832e0b994308f8e7f96c5e9",
-    "source-actor-interleaved-stop.ores": "8881d03d3b2efb2c5e1b70c5e6c124485840e5b7",
-    "source-actor-send-after-stop.ores": "0e65ad08fefe2f32a02b04fa7da0d762b07cbcf0",
+    "source-actor-send.ores": "204a2b83045dca1d89622b9b23ba36091c2d3666",
+    "source-actor-interleaved-stop.ores": "dcdda720fac2e676f351b4518043367dd25dbaae",
+    "source-actor-send-after-stop.ores": "ae2e9c860b74db943b62c295ae9e76653cfebbf2",
 }
 
 def require_canonical_actor_guest_blobs(fixtures):
@@ -299,6 +318,7 @@ def main():
         ("source-actor-send-reborrow-then-move.ores", 1, 2, 3),
     ]
     negatives = {
+        "source-actor-foreign-state-reject.atto": "E_STATE_ACCESS: an ActorRef",
         "source-actor-late-spawn-before-send-reject.atto": "actor message sent before spawn",
         "source-actor-late-spawn-missing-stop-reject.atto": "actor reference must be stopped",
         "source-actor-late-spawn-duplicate-reject.atto": "duplicate actor reference",
@@ -401,6 +421,7 @@ def main():
         result = run([args.compiler, *flags, str(fixtures / name)])
         assert result.returncode != 0 and diagnostic in result.stderr, (name, diagnostic, result.stderr)
         if name in {
+            "source-actor-foreign-state-reject.atto",
             "source-future-typed-unimplemented.ores",
             "source-future-unsupported-bool.ores",
             "source-future-int-without-pipeline.ores",

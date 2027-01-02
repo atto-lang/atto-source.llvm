@@ -4,13 +4,12 @@
 mod nominal_guest;
 use nominal_guest::{compile, run};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Files that this compiler cannot compile yet.
-const UNSUPPORTED: [&str; 2] = [
+const UNSUPPORTED: [&str; 1] = [
     // Units of measure exist only in the scalar compiler.
     "core/measure",
-    // Reads the environment through a runtime function that is missing here.
-    "std/env",
 ];
 
 fn accepts(source: &str) {
@@ -93,6 +92,101 @@ fn modules_functions_and_types_can_be_imported() {
     );
 }
 
+/// A library name has dots, with or without quotes, for every kind of import.
+#[test]
+fn names_with_dots_can_be_imported() {
+    let source = "import module deque from alloc.deque;\n\
+         import module collection from \"core.collection\";\n\
+         import module tcp_policy from core.net.tcp_policy;\n\
+         import fnc severity_name from std.log;\n\
+         fnc last(mut collection.Back<int> items): int { return items.pop_back().unwrap(); }\n\
+         pub fnc main(): int {\n\
+           let mut deque.Deque items = deque.new_deque(4);\n\
+           items.push_back(42);\n\
+           if severity_name(30) != \"INFO\"; do return 1; fi\n\
+           return last(borrow! items);\n\
+         }\n";
+    assert_eq!(run(source), Some(42));
+    for unit in ["core.missing", "\"core.missing\"", "core..num", "core"] {
+        refuses(
+            &format!("import module num from {unit};\npub fnc main(): int {{ return 42; }}\n"),
+            "E_LI",
+        );
+    }
+}
+
+/// The bare name is the name of the file, whatever its module is called
+/// (atto-spec language/static-imports-v2.md, 2.3). `task { }` needs no import.
+#[test]
+fn std_task_has_its_own_name() {
+    for (import, name) in [
+        ("import task from std.task;", "task"),
+        ("import task from \"std.task\";", "task"),
+        ("import namespace task from std.task;", "task"),
+        ("import ns task from std.task;", "task"),
+        ("import task as tasks from std.task;", "tasks"),
+        ("import module task_api from std.task;", "task_api"),
+        ("import module task_api from \"atto.std/task\";", "task_api"),
+        ("import module task_api from alloc.task;", "task_api"),
+    ] {
+        accepts(&format!(
+            "{import}\n\
+             fnc admit(mut {name}.GroupPolicy group): bool {{ return group.try_admit(1); }}\n\
+             pub susp fnc main(): int {{\n\
+               let mut {name}.GroupPolicy group = {name}.group_policy(1, 2);\n\
+               val t = task<int> {{ return {name}.remaining_slots(0, 42); }};\n\
+               if !admit(borrow! group); do return 1; fi\n\
+               if !{name}.can_admit(1, 2) do return 2; fi\n\
+               return await t;\n\
+             }}\n"
+        ));
+    }
+    accepts(
+        "import fnc can_admit from std.task;\n\
+         pub fnc main(): int { return can_admit(0, 4) ? 42 : 1; }\n",
+    );
+    // Another file whose module has its own name.
+    accepts(
+        "import path_posix from std.path_posix;\n\
+         pub fnc main(): int { return path_posix.separator_code() == 47 ? 42 : 1; }\n",
+    );
+    accepts(include_str!(
+        "../../tests/fixtures/tasks-v1/pass/library-policy.atto"
+    ));
+}
+
+/// Both names are the same file, so its class stays one type.
+#[test]
+fn std_task_and_alloc_task_are_one_file() {
+    accepts(
+        "import task from std.task;\n\
+         import module task_api from alloc.task;\n\
+         pub fnc main(): int {\n\
+           let mut task_api.GroupPolicy group = task.group_policy(1, 2);\n\
+           if group.try_admit(1) do return 42; fi\n\
+           return 1;\n\
+         }\n",
+    );
+}
+
+#[test]
+fn wrong_names_for_std_task_are_refused() {
+    let main = "pub fnc main(): int { return task.can_admit(0, 4) ? 42 : 1; }";
+    let other_name = "namespace selector does not match";
+    for (import, code) in [
+        ("", "unbound name task"),
+        ("import task as tasks from std.task;", "unbound name task"),
+        ("import tasks from std.task;", other_name),
+        ("import task from std.tasks;", other_name),
+    ] {
+        refuses(&format!("{import}\n{main}\n"), code);
+    }
+    refuses(
+        "import task from std.task;\npub fnc main(): int { return task.missing(0); }\n",
+        "unknown imported member",
+    );
+}
+
 /// `deque` implements an interface of `collection`, which the program imports too.
 #[test]
 fn a_type_that_arrives_twice_stays_one_type() {
@@ -123,5 +217,96 @@ fn unknown_files_and_names_are_refused() {
     refuses(
         "import fnc missing from \"atto.std/log\";\npub fnc main(): int { return missing(); }\n",
         "missing",
+    );
+}
+
+/// Checks a program without making native code, which cannot get web pages yet.
+fn checks(source: &str) {
+    // The compiler follows no links, and the folder of macOS is behind one.
+    let folder = std::env::temp_dir().canonicalize().expect("temp folder");
+    let file = folder.join(format!(
+        "atto-check-{}-{:p}.atto",
+        std::process::id(),
+        source.as_ptr()
+    ));
+    std::fs::write(&file, source).expect("write the program");
+    let checked = Command::new(env!("CARGO_BIN_EXE_atto-llvm"))
+        .arg("--check-nominal-source-v1")
+        .arg(&file)
+        .output()
+        .expect("run the compiler");
+    std::fs::remove_file(&file).expect("remove the program");
+    let why = String::from_utf8_lossy(&checked.stderr);
+    assert!(checked.status.success(), "{why}\n{source}");
+}
+
+#[test]
+fn programs_that_get_web_pages_are_accepted() {
+    checks(include_str!("../../tests/fixtures/http-get-v1/page.atto"));
+}
+
+#[test]
+fn only_the_library_calls_the_web_client_of_the_host() {
+    refuses(
+        "pub susp fnc main(): int {\n  val parts = await host_http.get(\"https://example.com/\");\n  return 42;\n}\n",
+        "E_HOST_OPERATION: only atto.std/http can call host_http.get",
+    );
+    refuses(
+        "import namespace http from std.http;\npub susp fnc main(): int {\n  val text = http.redirect_target(\"a\", \"b\");\n  return 42;\n}\n",
+        "private",
+    );
+}
+
+/// The proxy client of HTTP actors is in the same module and keeps its own rules.
+#[test]
+fn the_proxy_client_keeps_its_rules() {
+    checks(
+        "import namespace http from std.http;\npub susp fnc main(): int {\n  val pool = http.configure_pool(\"http://127.0.0.1:1\", 1, 1, 1, 1, 1);\n  return 42;\n}\n",
+    );
+    checks(include_str!("../../tests/fixtures/http-get-v1/proxy.atto"));
+    refuses(
+        "import namespace http from std.http;\npub susp fnc main(): int {\n  val answer = http.request();\n  return 42;\n}\n",
+        "HTTP client request requires an admitted suspendable HTTP actor",
+    );
+}
+
+#[test]
+fn write_lines_compiles_beside_tasks_and_library_streams() {
+    let program = |other: &str| {
+        format!(
+            "import module stream from std.stream;\n{other}\n\
+             pub susp fnc main(): int {{\n  \
+             await stream.write_lines(stdio.in.stream(), stdio.out);\n  return 0;\n}}\n"
+        )
+    };
+    accepts(&program(""));
+    accepts(&program(
+        "susp fnc other(): int { val t = task<int> { return 1; }; return await t; }",
+    ));
+    // The functions of the library file and the operation of the compiler in one program.
+    accepts(&program(
+        "pub fnc first(): int { val s = stream.yielded<int>(3); return 1; }",
+    ));
+}
+
+/// Until the native runtime has a web client, a program that needs one is refused, and does not
+/// fail later at run time.
+#[test]
+fn native_programs_cannot_get_web_pages_yet() {
+    refuses(
+        include_str!("../../tests/fixtures/http-get-v1/page.atto"),
+        "E_CAPABILITY_UNAVAILABLE: http.get",
+    );
+}
+
+/// The servers of HTTP actors have a response type of the same name, which needs no import.
+#[test]
+fn programs_name_the_response_of_the_library_through_the_module() {
+    checks(
+        "import namespace http from std.http;\nsusp fnc page(): http.HttpResponse { return await http.get(\"https://example.com/\"); }\npub susp fnc main(): int {\n  val response = await page();\n  return response.status;\n}\n",
+    );
+    refuses(
+        "import class HttpResponse from std.http;\npub fnc main(): int { return 42; }\n",
+        "E_DUPLICATE_NAME",
     );
 }

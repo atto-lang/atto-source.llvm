@@ -8,7 +8,7 @@ define class PathPattern as
   pub size() -> int { return self.segments_value.size; }
   pub segment_at(int index) -> PathSegment { return self.segments_value.get(index); }
     pub is_valid() -> bool {
-      for (let int index = 0; index < self.segments_value.size; index = index + 1) {
+      for (let int index = 0; index < self.segments_value.size; set index <- index + 1) {
         val PathSegment segment = self.segments_value.get(index);
 
         if segment.kind < 0 || segment.kind > 2 do
@@ -20,7 +20,7 @@ define class PathPattern as
             return false;
           fi
 
-          for (let int earlier = 0; earlier < index; earlier = earlier + 1) {
+          for (let int earlier = 0; earlier < index; set earlier <- earlier + 1) {
             val PathSegment previous = self.segments_value.get(earlier);
             if (previous.kind == 1 || previous.kind == 2) && previous.value == segment.value do
               return false;

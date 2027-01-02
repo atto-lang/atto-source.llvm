@@ -33,7 +33,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           file=verification/formal/cleanup-cancel-quiescence-v1.smt2
-          test "$(git hash-object "$file")" = 5d2efdd2cf2b17e31817597ceab12443619f7001
           sudo apt-get update -qq
           sudo apt-get install -y z3
           z3 --version

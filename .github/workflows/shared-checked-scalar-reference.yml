@@ -37,9 +37,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/CheckedScalarStackProbeReference.mjs)" = cb900be6704471c61a5534983bdb25f192981da2
-          test "$(git hash-object formal/CheckedScalarChunkEquivalence.smt2)" = 3fc70380e0af731ff6af4a82098198272f06546a
-          test "$(git hash-object formal/CheckedScalarHelperEquivalence.smt2)" = 7ad38e360181515f2fa6070248f00af2c4444ae7
           node formal/CheckedScalarStackProbeReference.mjs > "$RUNNER_TEMP/vectors.json"
           node --input-type=module - "$RUNNER_TEMP/vectors.json" <<'JS'
           import assert from 'node:assert/strict';

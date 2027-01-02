@@ -63,7 +63,7 @@ for count in 65535 65536 100000; do
 fnc noisy(int n): int { return n; }
 pub fnc main(): int {
     let Option<int> last = None;
-    for (let int i = 0; i < $count; i = i + 1) { last = Some(noisy(i)); }
+    for (let int i = 0; i < $count; set i <- i + 1) { set last <- Some(noisy(i)); }
     stdio.println(last.unwrap());
     return 0;
 }
@@ -74,7 +74,7 @@ passes moves "2686412 199972 2 33" <<'EOF' & pids+=($!)
 fnc pick(Option<int> a, Option<int> b, bool left): Option<int> { if left do return a; fi return b; }
 fnc inner(int n): Option<int> {
     let Option<int> best = None;
-    for (let int i = 0; i < 5; i = i + 1) { if i == Integer.rem(n, 5) do best = Some(n * 10 + i); fi }
+    for (let int i = 0; i < 5; set i <- i + 1) { if i == Integer.rem(n, 5) do set best <- Some(n * 10 + i); fi }
     return best;
 }
 pub fnc main(): int {
@@ -82,21 +82,21 @@ pub fnc main(): int {
     let Option<int> b = Some(2);
     let Option<int> c = None;
     let int sum = 0;
-    for (let int i = 0; i < 20000; i = i + 1) {
+    for (let int i = 0; i < 20000; set i <- i + 1) {
         let Option<int> t = a;
-        a = b;
-        b = t;
-        c = pick(a, b, Integer.rem(i, 3) == 0);
-        if Integer.rem(i, 4) == 1 do a = inner(i); fi
-        if Integer.rem(i, 9) == 2 do b = pick(inner(i), c, Integer.rem(i, 2) == 0); fi
+        set a <- b;
+        set b <- t;
+        set c <- pick(a, b, Integer.rem(i, 3) == 0);
+        if Integer.rem(i, 4) == 1 do set a <- inner(i); fi
+        if Integer.rem(i, 9) == 2 do set b <- pick(inner(i), c, Integer.rem(i, 2) == 0); fi
         let Option<int> d = a;
-        for (let int k = 0; k < 4; k = k + 1) {
-            if k == 2 do d = b; fi
-            if k == 3 do c = inner(k); fi
-            sum = sum + d.unwrap();
+        for (let int k = 0; k < 4; set k <- k + 1) {
+            if k == 2 do set d <- b; fi
+            if k == 3 do set c <- inner(k); fi
+            set sum <- sum + d.unwrap();
         }
-        sum = sum + a.unwrap() * 3 + b.unwrap() * 5 + c.unwrap() * 7;
-        if sum > 1000000000 do sum = Integer.rem(sum, 1000003); fi
+        set sum <- sum + a.unwrap() * 3 + b.unwrap() * 5 + c.unwrap() * 7;
+        if sum > 1000000000 do set sum <- Integer.rem(sum, 1000003); fi
     }
     stdio.println(sum, " ", a.unwrap(), " ", b.unwrap(), " ", c.unwrap());
     return 0;
@@ -112,17 +112,17 @@ pub fnc main(): int {
     let Option<int> keep = None;
     let Option<int> first = Some(-7);
     let Result<String,int> res = Err(1);
-    for (let int i = 0; i < 100000; i = i + 1) {
+    for (let int i = 0; i < 100000; set i <- i + 1) {
         let Option<int> r = find(i);
-        if r.is_some() do keep = r; fi
-        if i == 40 do first = r; fi
-        sum = sum + show(r) + peek(borrow! keep);
+        if r.is_some() do set keep <- r; fi
+        if i == 40 do set first <- r; fi
+        set sum <- sum + show(r) + peek(borrow! keep);
         if Integer.rem(i, 5) == 0 do continue; fi
-        res = Integer.rem(i, 7) == 3 ? Ok("x") : Err(i);
+        set res <- Integer.rem(i, 7) == 3 ? Ok("x") : Err(i);
         let int j = 0;
         while j < 3 do
-            j = j + 1;
-            sum = sum + find(j).unwrap_or(0);
+            set j <- j + 1;
+            set sum <- sum + find(j).unwrap_or(0);
             if j == 2 do break; fi
         done
     }
@@ -137,7 +137,7 @@ fnc touch(): void { return; }
 fnc make(int n): Pair { touch(); return new Pair(n, Some(n + 1)); }
 pub fnc main(): int {
     let int sum = 0;
-    for (let int i = 0; i < 100000; i = i + 1) { val Pair p = make(i); sum = sum + p.a + p.b.unwrap(); }
+    for (let int i = 0; i < 100000; set i <- i + 1) { val Pair p = make(i); set sum <- sum + p.a + p.b.unwrap(); }
     stdio.println(sum);
     return 0;
 }
@@ -148,7 +148,7 @@ fnc made(int n): int { val Option<Parcel> q = Some(new Parcel(n)); if q.is_none(
 fnc taken(int n): int { val Option<Parcel> q = Some(new Parcel(n)); val Parcel u = q.unwrap(); return u.a; }
 pub fnc main(): int {
     let int sum = 0;
-    for (let int i = 0; i < 70000; i = i + 1) { sum = sum + made(i) + taken(i); }
+    for (let int i = 0; i < 70000; set i <- i + 1) { set sum <- sum + made(i) + taken(i); }
     stdio.println(sum);
     return 0;
 }
@@ -221,9 +221,9 @@ pub fnc main(): int {
     touch();
     let int sum = 0;
     val Array<Item> xs = new Array<Item>();
-    for (let int i = 0; i < 100; i = i + 1) { xs.add(new Item(i)); }
-    for (let int k = 0; k < 1000; k = k + 1) {
-        for (let int i = 0; i < 100; i = i + 1) { val Item x = xs.get(i); sum = sum + even(x.a).unwrap_or(0); }
+    for (let int i = 0; i < 100; set i <- i + 1) { xs.add(new Item(i)); }
+    for (let int k = 0; k < 1000; set k <- k + 1) {
+        for (let int i = 0; i < 100; set i <- i + 1) { val Item x = xs.get(i); set sum <- sum + even(x.a).unwrap_or(0); }
     }
     stdio.println(sum);
     return 0;
@@ -235,7 +235,7 @@ fnc touch(): void { return; }
 pub fnc main(): int {
     touch();
     val Array<Item> xs = new Array<Item>();
-    for (let int i = 0; i < 70000; i = i + 1) { xs.add(new Item(i)); stdio.println(i); }
+    for (let int i = 0; i < 70000; set i <- i + 1) { xs.add(new Item(i)); stdio.println(i); }
     return 0;
 }
 EOF
@@ -246,7 +246,7 @@ define class Item as pub val int a; end
 fnc stderr(int n): int { return n; }
 pub fnc main(): int {
     val Array<Item> xs = new Array<Item>();
-    for (let int i = 0; i < 70000; i = i + 1) { xs.add(new Item(stderr(i))); stdio.println(i); }
+    for (let int i = 0; i < 70000; set i <- i + 1) { xs.add(new Item(stderr(i))); stdio.println(i); }
     return 0;
 }
 EOF

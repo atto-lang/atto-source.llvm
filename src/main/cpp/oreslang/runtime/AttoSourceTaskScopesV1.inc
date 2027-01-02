@@ -49,6 +49,12 @@ bool child_fails_scope(TaskScope &scope, const OresSourceTaskContextV1 &child) {
     scope.panicked = child.panicked;
     return true;
 }
+// A called function hands this child to the scope of its caller. True when the
+// scope has to cancel its children: it had failed before, or does so with this
+// child. The caller is running, and stops at its next wait.
+bool joins_failed_scope(TaskScope &scope, const OresSourceTaskContextV1 &child) {
+    return scope.block && (scope.failed || (child.completed && child_fails_scope(scope, child)));
+}
 // Nothing may publish the wake of a wait that the frame gives up.
 void detach_waiters_locked(OresSourceRootContextV1 &context, OresSourceTaskContextV1 *frame, Pending &pending) {
     if (pending.kind == PendingKind::actor_request) {

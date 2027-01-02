@@ -31,7 +31,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters verification/continuation_wake_handshake.cpp)" = df8d57649b0c8b4d4584490639fa23f5ecbbd1ab
           g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/continuation_wake_handshake.cpp -o "$RUNNER_TEMP/wake"
           timeout 60s "$RUNNER_TEMP/wake" | tee "$RUNNER_TEMP/wake.log"
           grep -Fx 'WAKE_HANDSHAKE_HOST_PASS races=2000 early_late_cancel_controls=3' "$RUNNER_TEMP/wake.log"

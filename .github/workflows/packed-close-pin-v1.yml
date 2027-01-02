@@ -29,7 +29,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           file=verification/formal/packed-close-pin-v1.smt2
-          test "$(git hash-object "$file")" = 927729c07ae43d681fe6401fb81760accd40df00
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

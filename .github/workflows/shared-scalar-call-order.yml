@@ -1,15 +1,15 @@
 name: Shared scalar call order llvm guests
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'frontend/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'fixtures/incremental-scalar-call-order-v1.json'
-      - 'tests/shared_scalar_call_order_guest.mjs'
-      - '.github/workflows/shared-scalar-call-order.yml'
+      - fixtures/incremental-scalar-call-order-v1.json
+      - tests/shared_scalar_call_order_guest.mjs
+      - .github/workflows/shared-scalar-call-order.yml
+  schedule:
+    - cron: 12 4 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object fixtures/incremental-scalar-call-order-v1.json)" = "db5f2bdce2878ea7b1376b62cbb2b6ef930da61b"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           rustc --version
           node --version

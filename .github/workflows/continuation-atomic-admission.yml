@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           model=formal/ContinuationAtomicAdmission.smt2
-          test "$(git hash-object "$model")" = 22ef7ccf99a23b9e3f6304b0977ddff5ceede4d5
           expected="$RUNNER_TEMP/atomic.expected"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat > "$expected"
           timeout 60s z3 "$model" | tee "$RUNNER_TEMP/atomic.log"

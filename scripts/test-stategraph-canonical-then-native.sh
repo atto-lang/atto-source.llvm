@@ -15,7 +15,7 @@ cd "$repo"
 positive=contracts/stategraph-portability/shared-canonical-then.ores
 negative=tests/fixtures/stategraph-canonical-then-assignment-reject.ores
 [[ -f "$positive" && ! -L "$positive" && -f "$negative" && ! -L "$negative" ]]
-[[ "$(git hash-object "$positive")" == 'ad42a13d1542d8df6215bff42d056a489015c842' ]] ||
+[[ "$(git hash-object "$positive")" == '89b34e7bea0b0bfa404f12f39eedc7a4b093c08b' ]] ||
   { echo 'CANONICAL_THEN_GIT_BLOB_MISMATCH' >&2; exit 1; }
 temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT

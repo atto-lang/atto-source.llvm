@@ -59,12 +59,14 @@ using Probe = std::function<void(const char* when, const std::string& operation)
 
 /// Work for storage. It holds copies only, so another thread can do it.
 struct Job {
-    enum class Kind { Take, Read, Pending, Append, Lookup, Save, Confirm, Release } kind;
+    enum class Kind { Take, Read, Pending, Append, Lookup, Save, Confirm, Release, AppendAll, LookupAll } kind;
     Bytes stream;
     std::int64_t epoch = 0;
     /// Where to continue reading events or effects, or the position of an effect.
     std::int64_t position = 0;
     Append append;
+    /// For AppendAll and LookupAll, which use nothing else but the operation in `append`.
+    std::vector<Part> parts;
 };
 struct Outcome {
     /// Empty if the job worked.
@@ -75,12 +77,21 @@ struct Outcome {
     Page page;
     std::vector<Effect> pending;
     std::optional<Receipt> receipt;
+    /// One for each part.
+    std::optional<std::vector<Receipt>> receipts;
+    /// Which part has the error, if it is only one.
+    std::optional<std::size_t> part;
 };
 
 /// Blocks until the work is safe. Never throws Error.
-inline Outcome perform(Storage& store, const Job& job, const Probe& probe = {}) {
+/// `unknown` says that an earlier attempt may have stored this job.
+inline Outcome perform(Storage& store, const Job& job, const Probe& probe = {}, bool unknown = false) {
     Outcome out;
+    out.unknown = unknown;
     const Append& append = job.append;
+    // What an earlier attempt stored is new to the caller. A command that was stored
+    // before this one cannot end at this version, unless it has no events.
+    const auto ours = [](const Receipt& receipt, const Append& a) { return receipt.version == a.expected + static_cast<std::int64_t>(a.events.size()); };
     for (int attempt = 1;; ++attempt) {
         try {
             switch (job.kind) {
@@ -94,17 +105,31 @@ inline Outcome perform(Storage& store, const Job& job, const Probe& probe = {}) 
                 case Job::Kind::Append:
                     if (probe) probe("before-append", append.operation);
                     out.receipt = store.append(job.stream, job.epoch, append);
-                    // What an earlier attempt stored is new to the caller. A command that was
-                    // stored before this one cannot end at this version, unless it has no events.
-                    if (out.unknown && out.receipt->version == append.expected + static_cast<std::int64_t>(append.events.size()))
-                        out.receipt->duplicate = false;
+                    if (out.unknown && ours(*out.receipt, append)) out.receipt->duplicate = false;
                     if (probe) probe("after-commit", append.operation);
+                    break;
+                case Job::Kind::LookupAll: out.receipts = store.find_operation_all(job.parts); break;
+                case Job::Kind::AppendAll: {
+                    if (probe) probe("before-append", append.operation);
+                    out.receipts = store.append_all(job.parts);
+                    bool all = out.unknown;
+                    for (std::size_t i = 0; i < job.parts.size(); ++i) all &= ours((*out.receipts)[i], job.parts[i].append);
+                    if (all) for (Receipt& receipt : *out.receipts) receipt.duplicate = false;
+                    if (probe) probe("after-commit", append.operation);
+                }
             }
             out.error.clear();
+            out.part.reset();
             out.unknown = false;
             return out;
-        } catch (const Error& error) { out.error = error.what(); }
-        if (job.kind != Job::Kind::Append) return out;
+        } catch (const PartError& error) {
+            out.error = error.what();
+            out.part = error.part;
+        } catch (const Error& error) {
+            out.error = error.what();
+            out.part.reset();
+        }
+        if (job.kind != Job::Kind::Append && job.kind != Job::Kind::AppendAll) return out;
         out.unknown |= out.error == "COMMIT_FAILED";
         // A failed commit can appear in the file later, after a crash. Only a repeat
         // that works settles what happened.
@@ -154,6 +179,7 @@ public:
         }
     }
 
+    const Bytes& stream() const { return stream_; }
     std::int64_t epoch() const { return epoch_; }
     std::int64_t version() const { return version_; }
     const Bytes& state() const { return state_.bytes; }
@@ -189,6 +215,26 @@ public:
         return job;
     }
 
+    /// True if the actor itself said no, and the reply has its reason.
+    static bool refused(const Bytes& reply) { return reply.size() >= 5 && reply[0] == 2; }
+    /// Between begin() and finish(): another actor in the same transaction said no, so
+    /// this one changes nothing.
+    void give_way(Append& append) {
+        append.events.clear();
+        append.outbox.clear();
+        append.snapshot.reset();
+        append.reply = OTHER_REFUSED;
+        candidate_ = Candidate();
+    }
+    /// Between begin() and finish(): the change is only promised for now, and a promise
+    /// saves no state.
+    void promise(Append& append) {
+        append.snapshot.reset();
+        candidate_.saves = false;
+    }
+    /// It takes no more commands. Open the actor again.
+    bool stopped() const { return !stopped_.empty(); }
+
     Reply finish(Outcome outcome) {
         const std::string& code = outcome.error;
         if (outcome.unknown) return stop(Status::OutcomeUnknown, code);
@@ -199,8 +245,9 @@ public:
         if (!outcome.receipt) return {Status::Fault, 0, false, {}, candidate_.fault};
         const Receipt& receipt = *outcome.receipt;
         Reply reply{Status::Committed, receipt.version, receipt.duplicate, {}, ""};
-        if (receipt.reply != ACCEPTED) {
-            if (receipt.reply.size() < 5 || receipt.reply[0] != 2) return stop(Status::Unavailable, "CORRUPT_JOURNAL");
+        if (receipt.reply == OTHER_REFUSED) reply.status = Status::Refused;
+        else if (receipt.reply != ACCEPTED) {
+            if (!refused(receipt.reply)) return stop(Status::Unavailable, "CORRUPT_JOURNAL");
             reply.status = Status::Refused;
             reply.detail.assign(receipt.reply.begin() + 5, receipt.reply.end());
         }
@@ -264,7 +311,8 @@ private:
         /// Why nothing can be stored.
         std::string fault;
     };
-    static inline const Bytes ACCEPTED{1};
+    /// Replies. The third is a 2 and the reason.
+    static inline const Bytes ACCEPTED{1}, OTHER_REFUSED{3};
 
     static const Program& check_version(const Program& program) {
         if (program.version != 2) fail("UNSUPPORTED_PROGRAM");
@@ -455,6 +503,9 @@ public:
     }
 
 private:
+    friend class Transaction;
+    friend class Journals;
+    friend class Calls;
     Storage& store_;
     Probe probe_;
     Machine machine_;

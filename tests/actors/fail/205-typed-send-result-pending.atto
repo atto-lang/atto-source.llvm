@@ -1,6 +1,6 @@
-// expect-reject: E_TYPE
-// Until guest-level Result<Ack, SendError> is implemented, this canonical
-// syntax MUST fail closed: the current native frontend types send() as void.
+// expect-reject: E_UNSUPPORTED_NATIVE_ACTOR
+// The frontend gives send() the type Result<Ack, SendError>, but this backend
+// does not lower it yet. Until it does, this canonical syntax MUST fail closed.
 // This is NOT an executable positive guest parity fixture.
 define actor Receiver as
     receive(ActorMail<int> mail): void { return; }

@@ -290,7 +290,7 @@ define pub class IntLinkedQueue as
     let int current = self.head;
     for let inspected = 0; inspected < self.length; inspected++ do
       result.add(current);
-      current = self.following.get(current);
+      set current <- self.following.get(current);
     done
     return result;
   }
@@ -331,7 +331,7 @@ define pub class IntLinkedQueue as
     let int active = 0;
     for let i = 0; i < self.capacity; i++ do
       if self.occupied.get(i) == 1 then
-        active = active + 1;
+        set active <- active + 1;
       else
         if self.occupied.get(i) != 0 then
           return false;
@@ -360,8 +360,8 @@ define pub class IntLinkedQueue as
       if self.previous.get(current) != prior then
         return false;
       fi
-      prior = current;
-      current = self.following.get(current);
+      set prior <- current;
+      set current <- self.following.get(current);
     done
     if current != -1 then
       return false;
@@ -380,8 +380,8 @@ define pub class IntLinkedQueue as
       if self.following.get(reverse_current) != later then
         return false;
       fi
-      later = reverse_current;
-      reverse_current = self.previous.get(reverse_current);
+      set later <- reverse_current;
+      set reverse_current <- self.previous.get(reverse_current);
     done
     if reverse_current != -1 then
       return false;

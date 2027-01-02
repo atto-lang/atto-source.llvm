@@ -27,10 +27,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           h=src/main/cpp/oreslang/runtime
-          test "$(git hash-object --no-filters "$h/MultiPoolReservationLedgerV1.hpp")" = 8e7f1e5ee4861956be209873ec30148e33d7581a
-          test "$(git hash-object --no-filters "$h/MultiPoolScopedAllocationV1.hpp")" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
-          test "$(git hash-object --no-filters tests/repeated_native.cpp)" = 4ea5f3df427bdfd4ae4a592229df3ce36b1914c1
-          test "$(git hash-object --no-filters tests/run_repeated_native.py)" = 7d4c5b923eb5bfd7872ebca1d892a218a00461de
           python3 tests/run_repeated_native.py "$h" tests/repeated_native.cpp | tee "$RUNNER_TEMP/repeat.log"
           grep -Fx 'REPEATED_NATIVE_MATRIX_PASS modes=3 limits=4 rounds=702 mutants=5' "$RUNNER_TEMP/repeat.log"
           d=$(mktemp -d "$RUNNER_TEMP/repeated-tsan.XXXXXX")

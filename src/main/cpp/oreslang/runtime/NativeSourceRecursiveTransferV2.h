@@ -13,7 +13,22 @@ enum {
     ORES_SOURCE_VALUE_ARRAY = 8,
     ORES_SOURCE_VALUE_BYTES = 9,
     ORES_SOURCE_VALUE_CHANNEL = 10,
-    ORES_SOURCE_ACTOR_ABI_V2 = 2
+    /* An error: a record of its code word, its message and, for a class with fields, a count
+     * and then those fields. The upper half of the code word, without bit 61, is the number of
+     * the class from 1. Child n-1 is the whole record of class n. An error may hold an error,
+     * so this kind may close a cycle too. */
+    ORES_SOURCE_VALUE_ERROR = 11,
+    /* A function value. Its children are the records it can be, which have different schemas.
+     * A function may keep another one of the same type, so this kind may close a cycle. */
+    ORES_SOURCE_VALUE_FUNCTION = 12,
+    /* A Future. It goes to the task that reads the value, which may await it but
+     * only observes it: when that task ends first, the Future goes back. */
+    ORES_SOURCE_VALUE_FUTURE = 13,
+    ORES_SOURCE_ACTOR_ABI_V2 = 2,
+    /* Bits of `serial`. CONVERSES: the actor implements a protocol, so it stops
+     * when the task or turn that started it ends. */
+    ATTO_SOURCE_ACTOR_SERIAL_V2 = 1,
+    ATTO_SOURCE_ACTOR_CONVERSES_V2 = 2
 };
 typedef struct {
     uint32_t kind, reserved;
@@ -75,6 +90,11 @@ int32_t ores_source_cli_actor_spawn_under_workers_v2(uint64_t descriptor, const 
                                       const OresSourceValueAccessV2* access, int64_t* out_future);
 int32_t ores_source_cli_actor_await_spawn_v2(int64_t future, int64_t pc);
 int32_t ores_source_cli_actor_spawn_result_v2(int64_t* actor, OresSourceErrorV1* error);
+/* Like actor_done_result, but a general actor that failed for good throws the
+ * cause of its last failure. */
+int32_t ores_source_cli_actor_done_result_v2(OresSourceErrorV1* error);
+int32_t ores_source_cli_actor_ask_v2(int64_t actor, uint64_t protocol, int64_t payload, int64_t ms,
+                                     const OresSourceValueAccessV2 *access, int64_t *out_future);
 int32_t ores_source_cli_actor_request_v2(int64_t actor, uint64_t protocol, int64_t payload,
                                         const OresSourceValueAccessV2* access, int64_t* out_future);
 int32_t ores_source_cli_actor_stage_reply_v2(int64_t mail, int64_t reply, OresSourceErrorV1* error);
@@ -102,6 +122,25 @@ int32_t ores_source_cli_task_cancel(int64_t future);
 int32_t ores_source_cli_task_discard_result(int64_t future);
 int32_t ores_source_cli_task_scope_begin(int64_t* scope);
 int32_t ores_source_cli_task_scope_finish(int64_t scope, int64_t pc);
+/* The running function returns this task, so its caller's scope takes it over. A
+   task that the function did not start stays where it is. */
+int32_t ores_source_cli_task_hand_over(int64_t future);
+/* The program stores this task in a field, a list or another value. It then belongs to the
+   nearest `task scope` block, or else to the running frame, and not to the function that stored it.
+   A block waits for it and passes its failure on. Its result can still be awaited afterwards. */
+int32_t ores_source_cli_task_keep(int64_t future);
+/* A Future of the number 0 that ends when all of `futures` have ended, or as soon as one of them
+ * has failed or was cancelled. `futures` is an array of Futures, or one Future without `access`. */
+int32_t atto_source_future_watch_v1(const OresSourceValueAccessV2 *access, int64_t futures, int64_t *out_future);
+enum {
+    ATTO_SOURCE_FUTURE_RUNS = 0,
+    ATTO_SOURCE_FUTURE_GAVE_A_VALUE = 1,
+    ATTO_SOURCE_FUTURE_FAILED = 2,
+    ATTO_SOURCE_FUTURE_WAS_CANCELLED = 3
+};
+int32_t atto_source_future_state_v1(int64_t future, int64_t *out);
+/* The calling task is cancelled, as if its owner had done it. It stops at its next wait. */
+int32_t atto_source_task_end_cancelled_v1(void);
 /* A `task scope` block. Closing it waits for the children, and cancels them first
    if the body failed. A failed child stops the body on its failure edge. */
 int32_t ores_source_cli_task_scope_open(int64_t* scope);
@@ -120,6 +159,8 @@ int32_t ores_source_cli_cleanup_state(void *frame);
 int32_t ores_source_cli_cleanup_running(int64_t begins);
 /* A panic ended a cleanup. `error` is an Error record, or zero or less. */
 int32_t ores_source_cli_cleanup_failed(int64_t error);
+/* `panic! error;`, before the frame fails. An actor keeps the cause. */
+int32_t ores_source_cli_panicked(int64_t error);
 int32_t ores_source_cli_task_result_v2(const OresSourceValueAccessV2* access, int64_t* out, OresSourceErrorV1* error);
 #ifdef __cplusplus
 }

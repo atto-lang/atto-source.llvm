@@ -293,6 +293,7 @@ inline constexpr std::string_view kCLibraryFunctions[] = {
     "pthread_condattr_destroy", "pthread_condattr_getclock", "pthread_condattr_getpshared",
     "pthread_condattr_init", "pthread_condattr_setclock", "pthread_condattr_setpshared",
     "pthread_create", "pthread_detach", "pthread_equal", "pthread_exit",
+    "pthread_get_stackaddr_np", "pthread_get_stacksize_np",
     "pthread_getaffinity_np", "pthread_getattr_default_np", "pthread_getattr_np",
     "pthread_getconcurrency", "pthread_getcpuclockid", "pthread_getname_np",
     "pthread_getschedparam", "pthread_getspecific", "pthread_join", "pthread_key_create",

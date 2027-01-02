@@ -1,7 +1,16 @@
 name: Real LLVM .atto Task native AOT (exact head)
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
+    paths:
+      - .github/workflows/source-task-atto-aot-v1.yml
+      - scripts/test-source-task-aot-receipt-verifier.sh
+      - scripts/test-source-task-atto-aot.sh
+      - scripts/verify-source-task-aot-receipts.sh
+  schedule:
+    - cron: 18 4 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

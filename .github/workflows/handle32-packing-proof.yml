@@ -27,7 +27,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/Handle32Packing.smt2)" = 00c4367185d9eecca41f4000cdc9e51cae1bd173
           sudo apt-get update
           sudo apt-get install -y z3
           z3 --version

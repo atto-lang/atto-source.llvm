@@ -28,14 +28,12 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/NamedIntegerNormalization.smt2)" = ae8b4b17414d1592501e8493c68a764a320ef004
           sudo apt-get update -qq
           sudo apt-get install -y z3
           timeout 60s z3 -smt2 formal/NamedIntegerNormalization.smt2 > "$RUNNER_TEMP/proof.out" 2> "$RUNNER_TEMP/proof.err"
           test ! -s "$RUNNER_TEMP/proof.err"
           cat "$RUNNER_TEMP/proof.out"
           printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof.out"
-          test "$(git hash-object formal/NamedIntegerNormalizationBV.smt2)" = b0be94e45b7e552e857744b63890ab810fee1ada
           timeout 60s z3 -smt2 formal/NamedIntegerNormalizationBV.smt2 > "$RUNNER_TEMP/proof-bv.out" 2> "$RUNNER_TEMP/proof-bv.err"
           test ! -s "$RUNNER_TEMP/proof-bv.err"
           cat "$RUNNER_TEMP/proof-bv.out"

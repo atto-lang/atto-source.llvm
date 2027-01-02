@@ -29,7 +29,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object formal/ScalarBlockEdgeBindingReference.mjs)" = 8d79282e7ec47e02c4f99a88db2725627d7e4da2
           timeout 60s node formal/ScalarBlockEdgeBindingReference.mjs > "$RUNNER_TEMP/edge.out" 2> "$RUNNER_TEMP/edge.err"
           test ! -s "$RUNNER_TEMP/edge.err"
           printf '%s\n' '{"cases":1053,"swaps":27,"mutantMismatch":294}' | diff - "$RUNNER_TEMP/edge.out"

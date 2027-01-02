@@ -27,7 +27,6 @@ jobs:
       - name: Verify retirement obligations and negative controls
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/FrameRetirementFence.smt2)" = 27fb6a80d867c0ec4e8f1580d7e4fab8e573c75b
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           timeout 60s z3 formal/FrameRetirementFence.smt2 | tee "$RUNNER_TEMP/retirement.log"

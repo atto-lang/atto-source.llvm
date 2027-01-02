@@ -1,0 +1,50 @@
+// A saved actor that keeps text and doubles: alone, in arrays, in columns and in
+// an enum. The checks derive the other versions from it.
+define enum Mark { None, Scored { by: double } }
+define inverted class Item as
+  pub let String title;
+  pub let double price;
+  pub let bool ticked;
+  pub constructor(String title, double price) { self.title = title; self.price = price; self.ticked = false; }
+end
+
+define actor Notes as
+  state {
+    let double total = -0.0;
+    let Mark mark = Mark.None;
+    let Array<String> words = new Array<String>();
+    let Array<double> sums = new Array<double>();
+    let InvertedArray<Item> items = new InvertedArray<Item>();
+  }
+
+  receive(ActorMail<String> mail): void using state.read, state.write {
+    val word = mail.value;
+    self.handle_state(critical-write |s| -> {
+      if (word eq "many") { for (let int i = 0; i < 20000; i++) { s.words.add("0123456789 0123456789 0123456789 0123456789 0123456789"); } }
+      if (word eq "nan") { s.sums.add(0 / 0); }
+      if (word eq "é") { s.sums.add(-0.0); }
+      s.total = s.total + 0.1;
+      s.mark = Mark.Scored { by: s.total / 2 };
+      s.words.add(word);
+      s.words.add("");
+      s.sums.add(s.total);
+      s.items.push(new Item(word + "!", s.total * 10));
+      s.items[0].title = s.items[0].title + "?";
+      s.items[0].ticked = !s.items[0].ticked;
+      if (s.items.size > 2) { s.items.erase_swap(1); }
+    });
+    val String text = self.handle_state(critical-read |s| -> {
+      let String all = "";
+      if (word neq "many") {
+        set all <- to_string(s.total) + " " + (match s.mark over on Mark.None -> "none", on Mark.Scored { by } -> to_string(by) end);
+        for (const one of s.words) { set all <- all + "," + one; }
+        for (const sum of s.sums) { set all <- all + " " + to_string(sum); }
+        for (const item of s.items) { set all <- all + " " + item.title + to_string(item.price) + (item.ticked ? "+" : "-"); }
+      }
+      return all;
+    });
+    self.send(text);
+  }
+end
+
+pub fnc main(): int { return 0; }

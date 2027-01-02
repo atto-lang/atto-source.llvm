@@ -58,14 +58,14 @@ for opt in O0 O2; do
   for part in "${fields[@]:1}"; do
     key="${part%%=*}"; value="${part#*=}"
     case "$key" in
-      constructor_on_worker|released|ready|accepted|processed|abandoned|last) ;;
+      constructor_on_worker|released|ready|accepted|processed|abandoned|last|successful|failed|failure_code) ;;
       *) echo "unexpected actor receipt key $key" >&2; exit 1 ;;
     esac
     [[ "$value" =~ ^[0-9]+$ ]] || exit 1
     test -z "${attributes[$key]+present}" || exit 1
     attributes[$key]="$value"
   done
-  test "${#attributes[@]}" -eq 7
+  test "${#attributes[@]}" -eq 10
   test "${attributes[released]}" -eq 1
   # The guest explicitly awaited READY; an early-stop-only receipt is invalid.
   test "${attributes[constructor_on_worker]}" -eq 1
@@ -74,6 +74,9 @@ for opt in O0 O2; do
   processed="${attributes[processed]}"
   test "$processed" -ge 0 && test "$processed" -le 5
   test "${attributes[abandoned]}" -eq "$((5 - processed))"
+  test "${attributes[successful]}" -eq "$processed"
+  test "${attributes[failed]}" -eq 0
+  test "${attributes[failure_code]}" -eq 0
   hashes=(0 1 13 146 1610 17715)
   test "${attributes[last]}" -eq "${hashes[$processed]}"
   # A true native scheduler continuation must resume once. It is not

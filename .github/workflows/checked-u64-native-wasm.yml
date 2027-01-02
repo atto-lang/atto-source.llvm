@@ -25,6 +25,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Require native compiler and freestanding wasm linker
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld
           clang --version
           clang++ --version
           wasm-ld --version

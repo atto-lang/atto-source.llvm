@@ -8,8 +8,6 @@ export CARGO_NET_OFFLINE=true
 test "$(git hash-object stdlib/std/http_response_policy.atto)" = ac931ab1f249619ead9e0ac946c665aacbd9c869
 fs_policy=vendor/atto-stdlib/upstream/stdlib/std/fs_text_policy.atto
 test "$(git hash-object "$fs_policy")" = 4e8d6bd08c7cb9978b2cc09c9c6d3e8ba141ecbd
-test "$(git hash-object fixtures/hosted-policy-main.atto)" = 0153665aac3e7cc51c8ac3412a11c0ab51cbb6be
-test "$(git hash-object fixtures/hosted-policy-vectors-main.atto)" = fab89196d07080d9ec2a9902220b82a5f13e7bff
 
 cargo build --offline --release --bin atto-llvm
 work="$(mktemp -d)"

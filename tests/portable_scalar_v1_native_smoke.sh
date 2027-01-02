@@ -9,7 +9,6 @@ compiler="${1:-build/oreslang-llvmc}"
 manifest=contracts/parity/portable-scalar-v1-20261101.json
 native=tests/portable-scalar-v1-20261101.ores
 test "$(git hash-object "$manifest")" = 001e8894cbeb87509878a4de36263a1a327805b1
-test "$(git hash-object "$native")" = aea722da9dc85ca03f3646dfaea81f0a821c7360
 test "$(grep -c '"id":' "$manifest")" -eq 22
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

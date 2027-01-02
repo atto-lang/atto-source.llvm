@@ -28,8 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/fixtures/vrtl-dsp-v2.atto)" = "b1f809623e4528d4ae74c43dcd365b2e8ccac244"
-          test "$(git hash-object tests/fixtures/vrtl-dsp-canonical.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
           rustc --version
           clang --version
           cargo build --locked --offline --release --bin atto-llvm

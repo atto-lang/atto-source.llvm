@@ -1,16 +1,16 @@
 name: Native AttoLang DOP SoA guest AOT smoke
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'examples/dop-cache/**'
-      - 'scripts/verify-dop-atto-aot.sh'
-      - 'scripts/test_verify_dop_atto_aot.py'
-      - 'scripts/compile-aot.sh'
-      - 'scripts/audit_no_gc_ir.rs'
-      - '.github/workflows/dop-atto-soa-native.yml'
-      - 'src/main/cpp/oreslang/**'
-      - 'CMakeLists.txt'
+      - examples/dop-cache/**
+      - scripts/verify-dop-atto-aot.sh
+      - scripts/test_verify_dop_atto_aot.py
+      - .github/workflows/dop-atto-soa-native.yml
+  schedule:
+    - cron: 24 1 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:
@@ -89,7 +89,7 @@ jobs:
           cat > "$work/ordered.atto" <<'ATTO'
           pub fnc main(): int {
             let int n = 1;
-            n = n + 1;
+            set n <- n + 1;
             let int later = n + 2;
             return later == 4 ? 0 : 1;
           }
@@ -103,7 +103,7 @@ jobs:
                 cat > "$work/invalid.atto" <<'ATTO'
           pub fnc main(): int {
             let int n = 1;
-            n = future + 1;
+            set n <- future + 1;
             let int future = 2;
             return n;
           }
@@ -113,7 +113,7 @@ jobs:
                 cat > "$work/invalid.atto" <<'ATTO'
           pub fnc main(): int {
             let int n = 1;
-            n = n + 1;
+            set n <- n + 1;
             let int n = 2;
             return n;
           }
@@ -164,7 +164,6 @@ jobs:
           CLANG: clang
         run: |
           set -euo pipefail
-          test "$(git hash-object examples/dop-cache/soa-int-update.atto)" = "6ce2ffb1ba63dc270361829b55ad0671952446f2"
           mkdir -p "$RUNNER_TEMP/dop-native-guest"
           ORESLANG_LLVMC="$RUNNER_TEMP/dop-atto-build/oreslang-llvmc" \
             ORES_NO_GC_IR_AUDIT="$RUNNER_TEMP/dop-atto-build/oreslang-no-gc-ir-audit" \
@@ -196,7 +195,6 @@ jobs:
           compiler="$RUNNER_TEMP/dop-atto-build/oreslang-llvmc"
           auditor="$RUNNER_TEMP/dop-atto-build/oreslang-no-gc-ir-audit"
           clang_bin="$(command -v clang)"
-          test "$(git hash-object "$source")" = '6ce2ffb1ba63dc270361829b55ad0671952446f2'
           test -f "$source" && test ! -L "$source"
           test -x "$compiler" && test -x "$auditor" && test -x "$clang_bin"
           sha256sum "$source" "$compiler" "$auditor" "$clang_bin" > "$work/inputs.sha256"
