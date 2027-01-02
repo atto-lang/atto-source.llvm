@@ -832,9 +832,11 @@ void mail_drop_slot_locked(OresSourceRootContextV1 &context, LocalActor &actor) 
 void mail_drop_slots_locked(OresSourceRootContextV1 &context, int64_t owner) {
     if (!context.mail_unspawned)
         return;
-    for (auto &[id, actor] : context.actors)
-        if (actor.mail && actor.owner_task == owner)
-            mail_drop_slot_locked(context, actor);
+    const auto made = context.mail_by_owner.find(owner);
+    if (made == context.mail_by_owner.end())
+        return;
+    for (auto *actor : made->second)
+        mail_drop_slot_locked(context, *actor);
 }
 void mail_stop_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
     if (actor.mail->stopping)
@@ -850,9 +852,13 @@ bool mail_converses(const LocalActor &actor) {
 }
 // The actors that only an ended task or turn could still talk to.
 void mail_stop_conversations_locked(OresSourceRootContextV1 &context, int64_t owner) {
-    for (auto &[id, actor] : context.actors)
-        if (actor.owner_task == owner && mail_converses(actor))
-            mail_stop_locked(context, actor);
+    const auto made = context.mail_by_owner.find(owner);
+    if (made == context.mail_by_owner.end())
+        return;
+    for (auto *actor : made->second)
+        if (mail_converses(*actor))
+            mail_stop_locked(context, *actor);
+    context.mail_by_owner.erase(made);
 }
 // The actors that an ended one spawned end as well, as if it had told them to:
 // they take no more messages, handle what they have and run tear_down. A restart

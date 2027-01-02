@@ -1097,13 +1097,17 @@ struct OresSourceRootContextV1 {
     std::map<int64_t, LocalActor> actors;
     std::vector<LocalActor *> supervised; // of those, the ones under `workers`; guarded by mailbox_mutex
     std::vector<LocalActor *> mail_ending; // general actors, the newest last, for the end of the program; the same
+    // General actors by the task or turn that made them, until it ends; the same.
+    std::map<int64_t, std::vector<LocalActor *>> mail_by_owner;
     LocalActor &add_actor(LocalActor &&entry) { // with its id; an entry stays until the program ends
         const auto id = entry.id;
         auto &actor = actors.emplace(id, std::move(entry)).first->second;
         if (actor.under_workers)
             supervised.push_back(&actor);
-        if (actor.mail)
+        if (actor.mail) {
             mail_ending.push_back(&actor);
+            mail_by_owner[actor.owner_task].push_back(&actor);
+        }
         return actor;
     }
     size_t mail_unspawned = 0; // reserved slots without a start
