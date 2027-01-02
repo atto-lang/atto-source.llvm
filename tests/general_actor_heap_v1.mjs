@@ -111,8 +111,19 @@ const operatorLimits = async () => {
     }));
   }
 };
+// A receive that calls itself without end fails alone, also when its frames are
+// large and the system gives threads a small stack. glibc takes that size from ulimit.
+const largeFrames = async () => {
+  const program = await build('large-frames');
+  for (const n of carriers) {
+    const { stdout, stderr } = await run('bash', ['-c', 'ulimit -S -s 512; exec "$0" "$@"', program, '--carriers', n, '--'], { timeout: 120_000 });
+    assert.deepEqual(lines(stdout).sort(), ['1', '2', '70', '71'], stdout + stderr);
+    assert(lines(stderr).includes('actor Worker restarted after a failure'), stderr);
+    ++passed;
+  }
+};
 try {
-  await Promise.all([operatorLimits(), ...Object.entries(checks).map(async ([name, check]) => {
+  await Promise.all([operatorLimits(), largeFrames(), ...Object.entries(checks).map(async ([name, check]) => {
     const program = await build(name);
     for (const n of carriers) {
       check(await run(program, ['--carriers', n, '--'], { timeout: 120_000 }));

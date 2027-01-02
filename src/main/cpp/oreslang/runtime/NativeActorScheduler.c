@@ -1637,6 +1637,18 @@ static int matching(OresNativeActorScheduler* s, OresNativeActorRef ref) {
         && s->actors[ref.actor_slot].spawned
         && s->actors[ref.actor_slot].generation == ref.generation;
 }
+/* Compiled code stops a receive at 512 nested calls (MAX_NATIVE_CALL_DEPTH in
+ * nominal_native.rs). It counts calls, not bytes, so a carrier needs room for
+ * 512 large frames: 16 KiB each. Platform defaults differ (8 MiB on most Linux
+ * systems, 512 KiB on macOS, 128 KiB on musl), and on a smaller stack one actor
+ * would end the whole process. The memory is reserved, not used. */
+#define CARRIER_STACK_BYTES ((size_t)512 * 16 * 1024)
+static int carrier_stack(pthread_attr_t* attr) {
+    size_t bytes = 0;
+    const int rc = pthread_attr_getstacksize(attr, &bytes);
+    if (rc != 0 || bytes >= CARRIER_STACK_BYTES) return rc;
+    return pthread_attr_setstacksize(attr, CARRIER_STACK_BYTES);
+}
 /* The scheduler and its bounded queues exist at VM bootstrap, but no OS
  * carriers are created until runnable work is actually admitted. Creation is
  * under the scheduler mutex: competing producers cannot over-provision or
@@ -1654,13 +1666,11 @@ static int create_carrier(pthread_t* tid, void* context) {
 #endif
     CarrierSlot* slot = (CarrierSlot*)context;
     OresNativeActorScheduler* s = slot->scheduler;
-    if (!s->explicit_carrier_policy && !s->cpu_affinity_configured)
-        return pthread_create(tid, NULL, carrier, context);
-
     pthread_attr_t attr;
     int rc = pthread_attr_init(&attr);
     if (rc != 0) return rc;
-    if (s->explicit_carrier_policy) {
+    rc = carrier_stack(&attr);
+    if (rc == 0 && s->explicit_carrier_policy) {
         rc = pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
         if (rc == 0) rc = pthread_attr_setschedpolicy(&attr, s->carrier_policy);
         if (rc == 0) {
