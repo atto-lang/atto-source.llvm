@@ -30,9 +30,19 @@ pub enum Type {
     /// First nested ADT profile: Some(Result<int,string>) or None.
     /// Generic ADT instantiations remain deliberately restricted.
     OptionResultIntStr,
+    /// `Result<Ack,SendError>`: what `send` returns. An `int` in every backend:
+    /// the message's sequence number if it was accepted, else minus the error code.
+    SendResult,
+    /// The payload of its `Ok`, with the same value.
+    SendAck,
+    /// The payload of its `Err`, with the same value.
+    SendError,
     /// Bounded, owned guest-Wasm generator handle for the admitted subset.
     GeneratorInt,
 }
+
+/// The name under which the parser records this type, for the checker to resolve.
+pub const SEND_RESULT: &str = "Result<Ack,SendError>";
 
 impl Type {
     /// Name of a scalar type. User types are named by the checker, which
@@ -47,6 +57,9 @@ impl Type {
             Type::OptionInt => "Option<int>",
             Type::ResultIntStr => "Result<int,string>",
             Type::OptionResultIntStr => "Option<Result<int,string>>",
+            Type::SendResult => SEND_RESULT,
+            Type::SendAck => "Ack",
+            Type::SendError => "SendError",
             Type::GeneratorInt => "Generator<int>",
             _ => "object",
         }

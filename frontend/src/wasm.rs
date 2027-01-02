@@ -21,6 +21,13 @@
 //!   FIFO order. Actor state lives in that instance's globals.
 //!   `actor_receive` may itself call `actor_spawn` and `actor_send`, so a host
 //!   queues that mail and must not start another message before it returns.
+//! * a program that uses what `send` returns imports
+//!   `actor_send_result(i32 ref, i64 value) -> i64`. The host sends the message
+//!   if it can and returns its `sequence`, 0 or more. Otherwise it returns -1
+//!   (FULL), -2 (CLOSED: the actor is stopping) or -3 (TERMINATED: it has
+//!   ended), and the message is the sender's problem. When the program ignores
+//!   the result, it calls `actor_send`, where the host decides what to do with a
+//!   message that has no place. It must not lose it silently.
 //! * when an actor has `on_start`, also export `actor_start(i32 type)`. The host
 //!   calls it after `actor_init` and before the first message, as a step of its
 //!   own: a failure there is the new actor's, not its parent's. It sends and
@@ -98,7 +105,7 @@ fn vt(t: Type) -> Option<u8> {
         Type::Float => Some(F64),
         Type::Str => Some(I64),
         Type::Class(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr => Some(I32),
-        Type::GeneratorInt => Some(I64),
+        Type::GeneratorInt | Type::SendResult | Type::SendAck | Type::SendError => Some(I64),
         Type::Named(_) | Type::NamedRef(_) => unreachable!("types are resolved by the checker"),
     }
 }
@@ -370,6 +377,8 @@ impl Emit<'_> {
             TStmt::Continue => self.br_to(Frame::Continue),
             TStmt::Block(b) => self.stmts(b),
             TStmt::Unreachable => self.op(0x00),
+            // Line sites are a native debug feature; Wasm emits nothing for them.
+            TStmt::DebugSite { .. } => {}
         }
     }
 
@@ -634,13 +643,13 @@ impl Emit<'_> {
                 self.i32c(*a as i32);
                 self.call(self.l.import(Import::ActorSpawn));
             }
-            TExpr::Send { target, value } => {
+            TExpr::Send { target, value, answer } => {
                 self.expr(target);
                 self.expr(value);
                 if value.ty == Type::Bool {
                     self.op(0xAD); // i64.extend_i32_u
                 }
-                self.call(self.l.import(Import::ActorSend));
+                self.call(self.l.import(if *answer { Import::ActorSendResult } else { Import::ActorSend }));
             }
             TExpr::PrintObj { obj, tmp, pieces, newline } => {
                 self.expr(obj);
@@ -1145,6 +1154,7 @@ fn emit_profile(p: &TProgram, isolated: bool) -> Vec<u8> {
             Import::PrintF64 => Sig(vec![F64], vec![]),
             Import::ActorSpawn => Sig(vec![I32], vec![I32]),
             Import::ActorSend => Sig(vec![I32, I64], vec![]),
+            Import::ActorSendResult => Sig(vec![I32, I64], vec![I64]),
             Import::ActorInitPut => Sig(vec![I64, I32], vec![]),
             Import::ActorInitGet => Sig(vec![I32], vec![I64]),
         };

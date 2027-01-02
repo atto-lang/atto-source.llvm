@@ -1,0 +1,51 @@
+// Every kind of answer that one program can get.
+import class BankAccount from "./bank_account.atto";
+import enum AccountCommand from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+fnc shown(transaction.CommitResult result): String {
+  do match result over
+    on Committed -> { return "committed"; }
+    on Refused { refusals } -> {
+      let String all = "refused";
+      for (let int i = 0; i < refusals.size; set i <- i + 1) {
+        set all <- all + " " + to_string(refusals.get(i).index) + ":" + refusals.get(i).reason;
+      }
+      return all;
+    }
+    on Conflict -> { return "conflict"; }
+    on Fault { reason } -> { return "fault " + reason; }
+    on Unavailable { reason } -> { return "unavailable " + reason; }
+    on OutcomeUnknown -> { return "unknown"; }
+  end
+}
+
+pub susp fnc main(): int {
+  const ada = BankAccount.ref_for("ada");
+  const bob = BankAccount.ref_for("bob");
+  const opened = await transaction.submit("1", ada.command(AccountCommand.Open({ owner: "Ada: 3:x" })));
+  stdio.println(shown(opened));
+  const paid = await transaction.submit("2", ada.command(AccountCommand.Deposit({ amount: 10 })));
+  stdio.println(shown(paid));
+  const again = await transaction.submit("2", ada.command(AccountCommand.Deposit({ amount: 10 })));
+  stdio.println(shown(again));
+  const other = await transaction.submit("2", ada.command(AccountCommand.Deposit({ amount: 11 })));
+  stdio.println(shown(other));
+  const much = await transaction.commit("3", [
+    ada.command(AccountCommand.Withdraw({ amount: 11 })),
+    bob.command(AccountCommand.Deposit({ amount: 0 })),
+  ]);
+  stdio.println(shown(much));
+  const twice = await transaction.commit("4", [
+    ada.command(AccountCommand.Withdraw({ amount: 1 })),
+    ada.command(AccountCommand.Deposit({ amount: 1 })),
+  ]);
+  stdio.println(shown(twice));
+  const none = await transaction.commit("5", []);
+  stdio.println(shown(none));
+  const closed = await transaction.commit("6", [ada.command(AccountCommand.Close), bob.command(AccountCommand.Close)]);
+  stdio.println(shown(closed));
+  const late = await transaction.submit("7", ada.command(AccountCommand.Deposit({ amount: 1 })));
+  stdio.println(shown(late));
+  return 0;
+}

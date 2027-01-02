@@ -7,7 +7,10 @@
 //     lose COUNT | hide COUNT                 the next COUNT commits report a failure.
 //                                             "lose" stores nothing, "hide" stores all
 //     save ACTOR
+//   host together FOLDER   opens 40 new files, each from four programs at once, and prints
+//                          how many of the programs could not open theirs
 // Commands are hex, and "-" is an empty one. Each answer is one line of JSON.
+// With C_HOST, all of this goes through the C interface.
 #include <sqlite3.h>
 
 #include <string>
@@ -21,10 +24,15 @@ static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, cha
     return SQLITE_IOERR;
 }
 #define sqlite3_exec failing_exec
+#ifdef C_HOST
+#include "event_sourced_transaction_v1_c_host.hpp"
+#else
 #include "EventSourcedTransactionV1.hpp"
+#endif
 #undef sqlite3_exec
 
 #include <dlfcn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <iostream>
@@ -32,6 +40,12 @@ static int failing_exec(sqlite3* db, const char* sql, int (*row)(void*, int, cha
 #include <sstream>
 
 using namespace atto::event_sourced_v1;
+#ifdef C_HOST
+// A using declaration would be ambiguous here.
+#define Actor c_host::Actor
+#define Store c_host::Store
+#define Transaction c_host::Transaction
+#endif
 
 static const char* name(Status status) {
     static constexpr const char* NAMES[] = {"COMMITTED", "REFUSED", "CONFLICT", "FAULT", "STALE", "OUTCOME_UNKNOWN", "UNAVAILABLE"};
@@ -56,7 +70,39 @@ static std::string json(Actor& actor) {
     return out + "]}";
 }
 
+static int open_together(const std::string& folder) {
+    int failed = 0;
+    for (int file = 0; file < 40; ++file) {
+        int gate[2];
+        if (pipe(gate) != 0) return 70;
+        pid_t programs[4];
+        for (pid_t& program : programs) {
+            program = fork();
+            if (program < 0) return 71;
+            if (program != 0) continue;
+            (void)close(gate[1]);
+            char none;
+            const bool opened = read(gate[0], &none, 1) == 0; // All start when the gate closes.
+            try {
+                const Store store(folder + "/together-" + std::to_string(file) + ".db", "tenant-a");
+                _exit(opened ? 0 : 1);
+            } catch (const Error&) {
+                _exit(1);
+            }
+        }
+        (void)close(gate[0]);
+        (void)close(gate[1]);
+        for (const pid_t program : programs) {
+            int status = 0;
+            failed += waitpid(program, &status, 0) != program || status != 0;
+        }
+    }
+    std::cout << failed << std::endl;
+    return 0;
+}
+
 int main(int count, char** args) {
+    if (count == 3 && std::string(args[1]) == "together") return open_together(args[2]);
     if (count < 5 || count % 2 != 1) return 64;
     std::string hold, line;
     const Probe probe = [&](const char* when, const std::string&) {

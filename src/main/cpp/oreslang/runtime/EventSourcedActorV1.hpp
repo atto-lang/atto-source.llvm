@@ -84,8 +84,10 @@ struct Outcome {
 };
 
 /// Blocks until the work is safe. Never throws Error.
-inline Outcome perform(Storage& store, const Job& job, const Probe& probe = {}) {
+/// `unknown` says that an earlier attempt may have stored this job.
+inline Outcome perform(Storage& store, const Job& job, const Probe& probe = {}, bool unknown = false) {
     Outcome out;
+    out.unknown = unknown;
     const Append& append = job.append;
     // What an earlier attempt stored is new to the caller. A command that was stored
     // before this one cannot end at this version, unless it has no events.
@@ -224,6 +226,14 @@ public:
         append.reply = OTHER_REFUSED;
         candidate_ = Candidate();
     }
+    /// Between begin() and finish(): the change is only promised for now, and a promise
+    /// saves no state.
+    void promise(Append& append) {
+        append.snapshot.reset();
+        candidate_.saves = false;
+    }
+    /// It takes no more commands. Open the actor again.
+    bool stopped() const { return !stopped_.empty(); }
 
     Reply finish(Outcome outcome) {
         const std::string& code = outcome.error;
@@ -494,6 +504,8 @@ public:
 
 private:
     friend class Transaction;
+    friend class Journals;
+    friend class Calls;
     Storage& store_;
     Probe probe_;
     Machine machine_;

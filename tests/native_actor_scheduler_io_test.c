@@ -459,6 +459,55 @@ static void test_stop_releases_watch(void) {
     close_fixture(f);
 }
 
+/* A delivered wait may stay known to the kernel. Later waits on the descriptor,
+ * and on a new socket with the same number, must still see only their own events. */
+static void test_same_descriptor_waits_again(void) {
+    Fixture* f = open_fixture(2, 0);
+    int sv[2]; pair(sv);
+    char c;
+    uint64_t id = 100;
+    for (int round = 0; round < 60; ++round, ++id) {
+        const size_t actor = (size_t)(round % 3);
+        OresNativeWakeTicket t = ticket(f, actor, id);
+        if (round % 4 == 3) { /* off again before anything happens */
+            CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, t, sv[0], ORES_NATIVE_IO_READABLE));
+            CHECK(ores_native_actor_scheduler_cancel_wake_io(f->s, t));
+            await_wake(f, id, 2000);
+            CHECK(atomic_load(&f->outcome[id]) == ORES_NATIVE_WAKE_CANCELLED);
+            continue;
+        }
+        const int both = round % 4 == 2;
+        CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, t, sv[0],
+            ORES_NATIVE_IO_READABLE | (both ? ORES_NATIVE_IO_WRITABLE : 0)));
+        if (!both) {
+            if (round % 8 == 0) { sleep_ms(5); CHECK(atomic_load(&f->wakes[id]) == 0); }
+            CHECK(write(sv[1], "r", 1) == 1);
+        }
+        await_wake(f, id, 2000);
+        CHECK(atomic_load(&f->outcome[id]) == ORES_NATIVE_WAKE_READY);
+        CHECK(atomic_load(&f->io_events[id]) & (both ? ORES_NATIVE_IO_WRITABLE : ORES_NATIVE_IO_READABLE));
+        if (!both) CHECK(read(sv[0], &c, 1) == 1 && c == 'r');
+    }
+    /* Nobody waits, so data and a hangup must not wake anyone. */
+    CHECK(write(sv[1], "q", 1) == 1);
+    close(sv[1]);
+    sleep_ms(10);
+    CHECK(ores_native_actor_scheduler_pending_io_watches(f->s) == 0);
+    const int number = sv[0];
+    close(sv[0]);
+    pair(sv);
+    if (sv[0] != number) { CHECK(sv[1] != number && dup2(sv[0], number) == number); close(sv[0]); sv[0] = number; }
+    OresNativeWakeTicket t = ticket(f, 0, id);
+    CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, t, sv[0], ORES_NATIVE_IO_READABLE));
+    sleep_ms(10);
+    CHECK(atomic_load(&f->wakes[id]) == 0);
+    CHECK(write(sv[1], "n", 1) == 1);
+    await_wake(f, id, 2000);
+    CHECK(atomic_load(&f->io_events[id]) == ORES_NATIVE_IO_READABLE);
+    close(sv[0]); close(sv[1]);
+    close_fixture(f);
+}
+
 static void test_busy_carrier_delivers_readiness(void) {
     Fixture* f = open_fixture(1, 0);
     int sv[2]; pair(sv);
@@ -955,6 +1004,7 @@ int main(void) {
     test_cancel_arbitration();
     test_publish_cancel_race();
     test_stop_releases_watch();
+    test_same_descriptor_waits_again();
     test_late_io_configuration_moves_keeper();
     test_parked_keeper_owns_poll_lease();
     test_busy_carrier_delivers_readiness();

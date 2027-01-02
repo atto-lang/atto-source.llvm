@@ -1,5 +1,6 @@
 // Commits one command for each of several event-sourced actors, on real SQLite files.
 //   ATTO_LLVM=path/to/atto-llvm node --test tests/event_sourced_transaction_v1.test.mjs
+// ES_HOST=c commits them through the C interface.
 // The rows in transaction-vectors-v1.json come from the journal of atto-eventlog.rs.
 import {after, describe, test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,7 +39,7 @@ end`;
 
 const host = (async () => {
   const out = fresh('.host');
-  await run(cxx, ['-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pedantic', ...sanitize, `-I${join(root, 'src/main/cpp/oreslang/runtime')}`,
+  await run(cxx, ['-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pedantic', ...(process.env.ES_HOST === 'c' ? ['-DC_HOST'] : []), ...sanitize, `-I${join(root, 'src/main/cpp/oreslang/runtime')}`,
     join(root, 'tests/event_sourced_transaction_v1_host.cpp'), '-lsqlite3', ...(process.platform === 'linux' ? ['-ldl'] : []), '-o', out]);
   return out;
 })();
@@ -108,6 +109,10 @@ describe('transactions over event-sourced actors', {concurrency: 4, timeout: 120
   after(() => {
     for (const child of running) child.kill('SIGKILL'); // A test that failed leaves its host.
     rmSync(dir, {recursive: true, force: true});
+  });
+
+  test('several programs can open a new file at the same moment', async () => {
+    assert.equal((await run(await host, ['together', dir])).stdout, '0\n');
   });
 
   test('all actors change, and a repeat changes nothing', async () => {

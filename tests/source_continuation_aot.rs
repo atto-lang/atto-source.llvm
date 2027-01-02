@@ -859,7 +859,7 @@ fn main() {
         assert_eq!(output.status.code(), Some(42), "{output:?}");
     }
     let overflow =
-        CRITICAL_FAST.replace("set result <- result + 2;", "result = 9223372036854775807 + 1;");
+        CRITICAL_FAST.replace("set result <- result + 2;", "set result <- 9223372036854775807 + 1;");
     let guest = harness.compile(&work.0, &overflow, "2");
     let output = collect(
         Command::new(guest)

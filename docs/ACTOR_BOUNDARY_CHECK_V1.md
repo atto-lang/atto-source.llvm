@@ -12,8 +12,12 @@ atto: actor Bank: `switch_ok` cannot happen here: child=live.upgrading.draining.
 atto: before that: slot.spawn init_ok slot.ready mail suspend slot.promote upgrade
 ```
 
-It is for tests. Any other program contains none of it. The check decides nothing: the
-runtime works as before and only says what it does.
+The check is for tests, and any other program contains none of it. It decides nothing.
+
+Whether an actor is there, starts, runs, fails or is over comes from the same table in every
+program (`src/main/cpp/oreslang/runtime/AttoSourceActorLifeV1.inc`). The runtime only tells
+the states apart that it decides by, so all of `live` is one state there. The check also follows
+the turns and changes of code inside it, and the two have to agree.
 
 The runtime is the supervisor of these actors, so:
 
@@ -23,7 +27,7 @@ The runtime is the supervisor of these actors, so:
 | `stop` of the slot | the program ends, or the reserved actor is given up. It does not restart |
 | `mail` | a receive begins |
 | `suspend`, `resume` | a receive waits and goes on. Output that the source did not await is part of the turn |
-| `promote`, `upgrade` | the route leads to other code, and the mail that only the present code can read is handled |
+| `promote`, `upgrade` | the route leads to other code, and the mail that only the present code can read is handled, or the time for that is over |
 | `failed` with `budget` | the actor restarts, or goes back to what it was before an upgrade |
 | `failed` with `exhausted` | the program fails |
 

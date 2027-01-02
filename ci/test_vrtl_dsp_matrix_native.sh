@@ -61,9 +61,9 @@ echo "VRTL_LLVM_DSP fixture_checks=12 cases=$cases optimizations=2 executions=$e
 # No output IR may be published for an invalid assignment.
 for lane in immutable unbound wrong_type; do
   case "$lane" in
-    immutable) body='const int q = 1; set q = 42; return q;' ;;
-    unbound) body='set absent = 42; return 42;' ;;
-    wrong_type) body='let int q = 1; set q = true; return q;' ;;
+    immutable) body='const int q = 1; set q <- 42; return q;' ;;
+    unbound) body='set absent <- 42; return 42;' ;;
+    wrong_type) body='let int q = 1; set q <- true; return q;' ;;
   esac
   printf 'pub fnc main(): int { %s }\n' "$body" > "$work/$lane.atto"
   if "$compiler" "$work/$lane.atto" -o "$work/$lane.ll" --emit-llvm > "$work/$lane.out" 2> "$work/$lane.err"; then

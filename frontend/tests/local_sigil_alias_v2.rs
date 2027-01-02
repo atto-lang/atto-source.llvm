@@ -13,7 +13,7 @@ fn scalar_aliases_match_existing_guest_and_warning() {
 }
 #[test]
 fn fixed_root_and_declaration_context_reject() {
-    for body in ["@x=1; x=42; return x;", "@mut x=1; @x=42; return x;", "const @x=42; return x;", "@x=42; return @x;", "@x; return 42;", "val mut mut x=42; return x;"] {
+    for body in ["@x=1; set x <- 42; return x;", "@mut x=1; @x=42; return x;", "const @x=42; return x;", "@x=42; return @x;", "@x; return 42;", "val mut mut x=42; return x;"] {
         assert!(compile(&format!("pub fnc main(): int {{ {body} }}")).is_err(),"{body}");
     }
 }

@@ -5,12 +5,19 @@ on:
       - frontend/src/event_sourced.rs
       - frontend/src/lexer.rs
       - src/event_sourced_native.rs
+      - frontend/nominal_shared/src/event_sourced_calls.rs
+      - frontend/nominal_shared/src/module_link.rs
+      - stdlib/std/distributed/**
+      - scripts/build-native-source-cli.sh
       - src/main.rs
       - src/main/cpp/oreslang/runtime/EventSourced*
       - src/main/cpp/oreslang/runtime/NativeActorScheduler.*
       - src/main/cpp/oreslang/runtime/NativeOresVM.*
+      - src/main/cpp/oreslang/runtime/NativeSourceRootV1.cpp
+      - src/main/cpp/oreslang/runtime/AttoSourceFile*
       - tests/event_sourced_*
       - tests/fixtures/event-sourced-actor-v1/**
+      - tests/fixtures/event-sourced-program-v1/**
       - .github/workflows/event-sourced-actor-v1.yml
 permissions:
   contents: read
@@ -29,10 +36,13 @@ jobs:
         include:
           - {sanitize: "address,undefined", tests: tests/event_sourced_actor_v1.test.mjs}
           - {sanitize: "address,undefined", tests: "tests/event_sourced_actor_v1_syntax.test.mjs tests/event_sourced_service_v1.test.mjs tests/event_sourced_transaction_v1.test.mjs"}
-          - {sanitize: "address,undefined", host: c, tests: tests/event_sourced_actor_v1.test.mjs}
+          - {sanitize: "address,undefined", tests: "tests/event_sourced_calls_v1.test.mjs tests/event_sourced_journals_v1.test.mjs tests/event_sourced_program_v1.test.mjs"}
+          - {sanitize: thread, tests: "tests/event_sourced_calls_v1.test.mjs tests/event_sourced_program_v1.test.mjs"}
+          - {sanitize: "address,undefined", host: c, tests: "tests/event_sourced_actor_v1.test.mjs tests/event_sourced_journals_v1.test.mjs tests/event_sourced_transaction_v1.test.mjs"}
+          - {sanitize: "address,undefined", host: calls, tests: "tests/event_sourced_calls_v1.test.mjs tests/event_sourced_journals_v1.test.mjs"}
           - {sanitize: thread, tests: tests/event_sourced_service_v1.test.mjs}
           - {sanitize: thread, host: c, tests: tests/event_sourced_actor_v1.test.mjs}
-          - {sanitize: "", tests: "tests/event_sourced_actor_v1.test.mjs tests/event_sourced_service_v1.test.mjs tests/event_sourced_transaction_v1.test.mjs", power_cuts: 40}
+          - {sanitize: "", tests: "tests/event_sourced_actor_v1.test.mjs tests/event_sourced_service_v1.test.mjs tests/event_sourced_transaction_v1.test.mjs tests/event_sourced_calls_v1.test.mjs tests/event_sourced_program_v1.test.mjs", power_cuts: 40}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -52,6 +62,9 @@ jobs:
           cargo build --release --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           export ATTO_LLVM="$PWD/nominal-compiler/target/release/atto-llvm"
           node --test ${{ matrix.tests }}
+          if [ "$ES_HOST" = c ] && [ "$ES_SANITIZE" != thread ]; then
+            ES_NODES=1 node --test tests/event_sourced_journals_v1.test.mjs
+          fi
           if [ -n "${{ matrix.power_cuts }}" ]; then
             sudo --preserve-env=ATTO_LLVM "$(command -v node)" tests/event_sourced_service_v1_power_cut.mjs ${{ matrix.power_cuts }}
           fi
