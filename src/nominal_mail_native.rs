@@ -379,8 +379,8 @@ pub(super) fn emit_code(
     Ok(code)
 }
 
-/// AttoSourceMailArgumentsV1: one text.
-const ARGUMENTS: usize = 16;
+/// AttoSourceMailArgumentsV1 and AttoSourceMailOutsideV1: one text.
+const TEXT: usize = 16;
 
 /// The names and types of each actor's constructor arguments, in the same order
 /// as the descriptors. The names are not part of the contract: a version that
@@ -393,14 +393,20 @@ fn emit_arguments(module: &mut IrModule, program: &Program) -> Result<(), String
             actor.name
         ));
     }
-    let mut bytes = vec![0; actors.len() * ARGUMENTS];
+    let texts: Vec<_> = actors.iter().map(|actor| actor.arguments.as_str()).collect();
+    emit_texts(module, "arguments", &texts)
+}
+
+/// One text for each descriptor, in the same order.
+fn emit_texts(module: &mut IrModule, name: &str, rows: &[&str]) -> Result<(), String> {
+    let mut bytes = vec![0; rows.len() * TEXT];
     let mut texts = Vec::new();
-    for (index, actor) in actors.iter().enumerate() {
-        let base = index * ARGUMENTS;
-        let mut text = actor.arguments.clone().into_bytes();
+    for (index, text) in rows.iter().enumerate() {
+        let base = index * TEXT;
         put64(&mut bytes, base + 8, text.len() as u64);
+        let mut text = text.as_bytes().to_vec();
         text.resize(text.len().max(1), 0);
-        let id = data(module, &format!("atto_mail_arguments_{index}"), text)?;
+        let id = data(module, &format!("atto_mail_{name}_{index}"), text)?;
         texts.push((base, id));
     }
     let mut table = DataDescription::new();
@@ -409,7 +415,7 @@ fn emit_arguments(module: &mut IrModule, program: &Program) -> Result<(), String
         let value = module.declare_data_in_data(id, &mut table);
         table.write_data_addr(offset as u32, value, 0);
     }
-    export(module, "atto_source_mail_arguments_v1", &mut table)
+    export(module, &format!("atto_source_mail_{name}_v1"), &mut table)
 }
 
 /// One contract for each descriptor, in the same order. Only a program that
@@ -525,6 +531,12 @@ pub(super) fn emit_descriptors(
     export(module, "oreslang_source_mail_actor_table_v1", &mut table)?;
     emit_contracts(module, program)?;
     emit_arguments(module, program)?;
+    // Why a receive must not run on a hidden copy of its actor, empty if it may.
+    emit_texts(
+        module,
+        "outside",
+        &crate::nominal_frontend::actor_outside(program),
+    )?;
     mail_schema::emit(module, graph, program)?;
     let mut count = DataDescription::new();
     count.define(
