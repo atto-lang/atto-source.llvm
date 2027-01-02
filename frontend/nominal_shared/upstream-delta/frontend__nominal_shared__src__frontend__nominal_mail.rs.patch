@@ -10,25 +10,25 @@
 +pub const STATE_TEXT_ARRAY: u64 = 5;
 +pub fn is_state_array(kind: u64) -> bool {
      matches!(kind, STATE_ARRAY | STATE_TEXT_ARRAY)
-@@ -15,7 +15,8 @@
+@@ -15,8 +15,8 @@
  
 -pub(crate) struct MailActorSignature {
++pub struct MailActorSignature {
+     mailbox_capacity: Option<u32>,
 -    pub(crate) messages: Vec<Ty>,
 -    pub(crate) init_types: Vec<Ty>,
-+pub struct MailActorSignature {
-+    mailbox_capacity: Option<u32>,
 +    pub messages: Vec<Ty>,
 +    pub init_types: Vec<Ty>,
      init_names: Vec<String>,
 -    pub(crate) state_kinds: Vec<u64>,
 +    pub state_kinds: Vec<u64>,
      /// Each state field and its first runtime cell; an enum takes several, and an
-@@ -45,3 +46,3 @@
+@@ -46,3 +46,3 @@
  /// version of the actor that it has the same messages, arguments and state.
 -pub(crate) struct MailActorContract {
 +pub struct MailActorContract {
      pub messages: String,
-@@ -51,12 +52,12 @@
+@@ -52,12 +52,12 @@
  /// One descriptor of the compiled general actor table. Hooks index `tasks`.
 -pub(crate) struct MailActorProgram {
 -    pub(crate) name: String,
@@ -49,7 +49,7 @@
 +    pub messages: Vec<ActorValueLayout>,
 +    pub init: Vec<ActorValueLayout>,
      /// "customer:String,number:int" for an operator who chooses a rollout's
-@@ -64,11 +65,11 @@
+@@ -65,11 +65,11 @@
      /// differ only in the names are compatible.
 -    pub(crate) arguments: String,
 -    pub(crate) state_kinds: Vec<u64>,
@@ -69,12 +69,12 @@
 +    pub fields: Vec<MailField>,
 +    pub migrations: Vec<MailMigration>,
  }
-@@ -92,3 +93,3 @@
+@@ -93,3 +93,3 @@
  impl MailActorProgram {
 -    pub(crate) fn state_arrays(&self) -> usize {
 +    pub fn state_arrays(&self) -> usize {
          let kinds = self.state_kinds.iter();
-@@ -534,19 +535,31 @@
+@@ -539,19 +539,31 @@
      }
 +    /// The cells of a state field that holds a value, not memory of its own.
 +    /// An `Option` is one cell that says whether there is a value, and the
@@ -119,7 +119,7 @@
 +        };
 +        Ok(cells.iter().map(kind).collect())
      }
-@@ -563,2 +576,7 @@
+@@ -568,2 +580,7 @@
              ));
 +        }
 +        if (actor.durable || actor.outputs) && actor.mailbox_capacity.is_some() {
@@ -127,42 +127,21 @@
 +                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
 +            )));
          }
-@@ -736,2 +754,3 @@
-             mail: Some(MailActorSignature {
-+                mailbox_capacity: actor.mailbox_capacity,
-                 messages,
-@@ -1001,2 +1020,3 @@
+@@ -1007,2 +1024,3 @@
                  spawns_tasks: false,
 +                gives_task: false,
                  actor: Some(actor),
-@@ -1207,2 +1227,4 @@
-         let mut continuing: Option<Scope> = None;
-+        let reply_before = self.claimed_http;
-+        let mut continuing_reply = false;
-         let mut ends = Vec::new();
-@@ -1213,2 +1235,3 @@
-         for (condition, bindings, body) in arms.into_iter().rev() {
-+            self.claimed_http = reply_before;
-             left -= 1;
-@@ -1269,2 +1292,3 @@
-                 self.require_consumed_try_writes(&arm_scope, payload)?;
-+                continuing_reply |= self.claimed_http;
-                 if let Some(previous) = &continuing {
-@@ -1277,2 +1301,3 @@
-         }
-+        self.claimed_http = continuing_reply;
-         if let Some(audit) = &mut self.audit {
-@@ -1293,3 +1318,3 @@
+@@ -1304,3 +1322,3 @@
      }
 -    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> TypedValue {
 +    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> Result<TypedValue, String> {
          let actor = self.signature.actor.expect("mail actor state");
-@@ -1298,3 +1323,3 @@
+@@ -1309,3 +1327,3 @@
      }
 -    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> TypedValue {
 +    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> Result<TypedValue, String> {
          if let Ty::Data(id) = ty {
-@@ -1305,5 +1330,22 @@
+@@ -1316,5 +1334,22 @@
                  .collect();
 -            return TypedValue::plain(ty, Value::Product(Declarations::enum_schema(id), cells));
 -        }
@@ -188,7 +167,7 @@
 +        }
 +        Ok(self.cli_value(ty, CliOp::MailStateGet(first), vec![]))
      }
-@@ -1413,2 +1455,28 @@
+@@ -1424,2 +1459,28 @@
      }
 +    /// Copies the `Option` at `place` into its cells. `place` is only looked
 +    /// at, so an `Option` inside it keeps its one owner.
@@ -217,7 +196,7 @@
 +        ))
 +    }
      pub(super) fn write_cells(
-@@ -1421,2 +1489,8 @@
+@@ -1432,2 +1493,8 @@
          let set = |at: usize, value| Value::Cli(CliOp::MailStateSet(first + at), vec![value]);
 +        if let Ty::Option(_) = ty {
 +            let local = self.hidden_local(ty)?;
@@ -226,22 +205,7 @@
 +            return Ok(Value::Block(code, Box::new(Value::Int(0))));
 +        }
          if !matches!(ty, Ty::Data(_)) {
-@@ -1456,3 +1530,3 @@
-             Ty::ActorRef(id),
--            CliOp::MailSpawn(ordinal, selection, self.site),
-+            CliOp::MailSpawn(ordinal, selection, self.site, self.declarations.mail(id).unwrap().mailbox_capacity),
-             operands,
-@@ -1497,3 +1571,3 @@
-         match (name, args) {
--            ("send", [message]) => {
-+            ("send" | "try_send" | "try_send_result", [message]) => {
-                 if self.in_init {
-@@ -1537,3 +1611,3 @@
-             ("get_ready", []) => Ok(TypedValue::owned(Ty::SpawnFuture(actor), receiver)),
--            ("send" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
-+            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
-             _ => Err(error(
-@@ -1713,3 +1787,3 @@
+@@ -1724,3 +1791,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

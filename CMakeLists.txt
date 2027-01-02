@@ -1362,13 +1362,6 @@ if(BUILD_TESTING)
     target_compile_features(oreslang-native-http-proxy-v1-test PRIVATE cxx_std_17)
     add_test(NAME native_http_proxy_v1 COMMAND oreslang-native-http-proxy-v1-test)
     set_tests_properties(native_http_proxy_v1 PROPERTIES TIMEOUT 60)
-    find_package(Python3 COMPONENTS Interpreter QUIET)
-    if(Python3_Interpreter_FOUND)
-        add_test(NAME native_http_client_v1 COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_http_client_v1_origin.py"
-            $<TARGET_FILE:oreslang-native-http-client-v1-test>)
-        set_tests_properties(native_http_client_v1 PROPERTIES TIMEOUT 30)
-    endif()
     add_test(NAME native_actor_string_state COMMAND oreslang-native-actor-string-state-test)
     set_tests_properties(native_actor_string_state PROPERTIES TIMEOUT 30)
     add_test(NAME native_source_http_actor_operations COMMAND oreslang-native-source-http-actor-operations-test)
@@ -2679,6 +2672,12 @@ if(BUILD_TESTING)
         BYPRODUCTS "${ORES_RUST_TEST_HARNESS_BIN}"
         COMMENT "Building Rust-only LLVM test harness"
         VERBATIM)
+    if(TARGET oreslang-native-http-client-v1-test)
+        add_test(NAME native_http_client_v1
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" http-client
+                $<TARGET_FILE:oreslang-native-http-client-v1-test>)
+        set_tests_properties(native_http_client_v1 PROPERTIES TIMEOUT 30)
+    endif()
     # Host-only generational reply slab proof; not source-level actor RPC.
     add_executable(oreslang-native-generational-reply-test
         tests/native_generational_reply_slots_test.cpp)
@@ -2941,8 +2940,7 @@ if(BUILD_TESTING)
     # native compiler control. This does NOT enable CPU/GPU graph execution.
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME native_cpu_gpu_nb_domain_fail_closed
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpu_gpu_nb_fail_closed.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission cpu-gpu-nb
             "$<TARGET_FILE:oreslang-llvmc>"
             "${CMAKE_CURRENT_SOURCE_DIR}/contracts/v1/cpu-gpu-nb-unsupported-v1.json")
     set_tests_properties(native_cpu_gpu_nb_domain_fail_closed PROPERTIES TIMEOUT 90)
@@ -3150,9 +3148,8 @@ if(BUILD_TESTING)
     # Native compiler must not reinterpret nominal Result signatures as int,
     # emit partial IR, or silently admit an unsupported sum representation.
     add_test(NAME native_result_typed_source_fail_closed
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_result_source_admission.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission result-source
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_result_typed_source_fail_closed
         PROPERTIES TIMEOUT 45)
     # This invokes the real LLVM frontend (not a compiler stub); analysis must
@@ -3164,8 +3161,7 @@ if(BUILD_TESTING)
     set_tests_properties(native_effect_analysis_no_codegen_cli PROPERTIES TIMEOUT 90)
 
     add_test(NAME native_structural_fail_closed
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_structural_fail_closed.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission structural
             "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_structural_fail_closed PROPERTIES TIMEOUT 65)
     # Canonical formatter emits '->' returns; the native compiler must
@@ -3185,9 +3181,8 @@ if(BUILD_TESTING)
     # Compiler-backed rejection-only tuple value-pipe source conformance.
     # A passing rejection gate does not enable tuple ABI or guest execution.
     add_test(NAME native_value_pipe_tuple_v1_unsupported_admission
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_value_pipe_tuple_v1_admission.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission tuple-pipe
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_value_pipe_tuple_v1_unsupported_admission
         PROPERTIES TIMEOUT 180 LABELS "compiler;tuple;unsupported")
 
@@ -3233,8 +3228,7 @@ if(BUILD_TESTING)
             callable-nominal "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_callable_nominal_boundary PROPERTIES TIMEOUT 35)
     add_test(NAME runtime_libc_names
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime_libc_names.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" runtime-libc-names
             "${CMAKE_C_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}")
     set_tests_properties(runtime_libc_names PROPERTIES TIMEOUT 120)
     # Constrained compiler-owned alias/trait/interface type declarations:
@@ -3245,9 +3239,8 @@ if(BUILD_TESTING)
             --compiler "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_type_only_declaration_boundaries PROPERTIES TIMEOUT 90)
     add_test(NAME native_member_namespace_census
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_member_namespace.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission member-namespace
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_member_namespace_census PROPERTIES TIMEOUT 180)
     add_test(NAME native_type_constraint_descriptor_v1
         COMMAND "${Python3_EXECUTABLE}"
@@ -3269,10 +3262,9 @@ if(BUILD_TESTING)
 
     # Unsupported guest Option/Result APIs must not emit LLVM IR.
     add_test(NAME native_functional_composition_admission
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_functional_composition_admission.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>"
-            --fixtures "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission functional-composition
+            "$<TARGET_FILE:oreslang-llvmc>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     set_tests_properties(native_functional_composition_admission PROPERTIES TIMEOUT 90)
     add_test(NAME native_scalar_generic_contract_harness_selftest
         COMMAND "${Python3_EXECUTABLE}"
@@ -3303,8 +3295,7 @@ if(BUILD_TESTING)
     # production oreslang-llvmc rather than an independent scanner.
     # Source lexical admission is not a String guest runtime execution proof.
     add_test(NAME native_template_comment_nesting_admission
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_template_comment_budget.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission template-comments
             "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_template_comment_nesting_admission
         PROPERTIES TIMEOUT 60)
@@ -3315,9 +3306,8 @@ if(BUILD_TESTING)
             --compiler "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_private_abstract_slot_capability_boundary PROPERTIES TIMEOUT 60)
     add_test(NAME native_build_profile_cli_admission
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/build_profile_cli.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission build-profiles
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_build_profile_cli_admission PROPERTIES TIMEOUT 25)
     # End-to-end source -> LLVM IR -> Clang -> actual native OS process.
     # Exact signed i64 results observed through a full-width C ABI harness, not lossy exit status.
@@ -3589,10 +3579,8 @@ if(BUILD_TESTING)
     # Real source→LLVM IR→Clang→native guest proof for reverse scalar <|.
     # Continuous rpipe is checked and fails closed until owned transport.
     add_test(NAME native_reverse_pipe_scalar_guest_and_rejection
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_reverse_pipe_parity.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>"
-            --clang "${ORE_NATIVE_ARRAY_CLANG}")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" pipe-directions
+            "$<TARGET_FILE:oreslang-llvmc>" "${ORE_NATIVE_ARRAY_CLANG}")
     set_tests_properties(native_reverse_pipe_scalar_guest_and_rejection
         PROPERTIES TIMEOUT 240)
 
@@ -3607,10 +3595,8 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_annotation_macro_aot_harness.py")
     set_tests_properties(native_annotation_macro_aot_harness_selftest PROPERTIES TIMEOUT 30)
     add_test(NAME native_int_array_llvm_abi
-        COMMAND "${Python3_EXECUTABLE}"
-          "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_int_array_llvm_abi.py"
-          --clang "${ORE_NATIVE_ARRAY_CLANG}"
-          --source-root "${CMAKE_CURRENT_SOURCE_DIR}")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" int-array-abi
+          "${ORE_NATIVE_ARRAY_CLANG}" "${CMAKE_CURRENT_SOURCE_DIR}")
     set_tests_properties(native_int_array_llvm_abi PROPERTIES TIMEOUT 120)
     add_test(NAME native_int_array_view_layout
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_int_array_view_layout.sh"
@@ -4167,7 +4153,7 @@ if(BUILD_TESTING)
     endif()
     # Executable Oreslang method fixtures, using Rust-only tooling.
     if(ORE_CLANG)
-        foreach(case IN ITEMS removed-rt-fail value-elif owned-factory-take)
+        foreach(case IN ITEMS removed-rt-fail value-elif owned-factory-take package-cycles)
             string(REPLACE "-" "_" name "native_guest_${case}")
             add_test(NAME "${name}"
                 COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" "${case}"
@@ -4681,10 +4667,9 @@ if(BUILD_TESTING)
     # reject all six explicitly until module linking and typed OTP lowering
     # exist; a generic parser accident is not the long-term contract.
     add_test(NAME native_otp_stdlib_imports_fail_closed
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/otp_stdlib_import_fail_closed.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>"
-            --positive-fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/constant-main.ores")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission otp-imports
+            "$<TARGET_FILE:oreslang-llvmc>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/constant-main.ores")
     set_tests_properties(native_otp_stdlib_imports_fail_closed PROPERTIES TIMEOUT 45)
     # Verify deliberate rejection of currently unsupported opaque types.
     # Source files are exact Git blobs shared with canonical conformance.
@@ -5352,8 +5337,7 @@ if(BUILD_TESTING)
         dispatch-do-match-wildcard-only-run.ores --ir "return.snapshot.slot")
     if(ORE_CLANG)
         add_test(NAME native_delimited_procedural_dispatch_runtime
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/delimited_procedural_dispatch.py"
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" procedural-dispatch
                 "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
         set_tests_properties(native_delimited_procedural_dispatch_runtime PROPERTIES TIMEOUT 120)
         find_program(ATTO_COLON_SWITCH_BASH bash)
@@ -5670,13 +5654,11 @@ if(BUILD_TESTING)
             --no-main-link --clang "${ORE_CLANG}")
     endif()
     add_test(NAME native_explicit_wasm32_target_ir
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm32_target_ir_test.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission wasm32-target
             "$<TARGET_FILE:oreslang-llvmc>"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/constant-main.ores")
     add_test(NAME native_explicit_android_aarch64_target_ir
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/android_aarch64_target_ir_test.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission android-target
             "$<TARGET_FILE:oreslang-llvmc>"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/android-aarch64-scalar.ores")
     set_tests_properties(native_explicit_android_aarch64_target_ir PROPERTIES TIMEOUT 30)
@@ -8073,13 +8055,11 @@ if(BUILD_TESTING)
     # Do not accept sealed declarations until native class/interface metadata,
     # admission and typed exhaustive matching are implemented.
     add_test(NAME native_sealed_permits_fail_closed
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_sealed_permits_fail_closed.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission sealed-permits
             "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_sealed_permits_fail_closed PROPERTIES TIMEOUT 60)
     add_test(NAME native_sealed_permits_harness_selftest
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_sealed_permits_harness.py")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission sealed-permits-selftest)
     set_tests_properties(native_sealed_permits_harness_selftest PROPERTIES TIMEOUT 60)
     # Focused unsafe admission is independently reportable. The full keyword
     # parity suite remains registered and mandatory; no failure is hidden.
@@ -8868,11 +8848,9 @@ if(BUILD_TESTING)
             class-projection-nested-release-native.atto --run 42 --clang "${ORE_CLANG}" --no-native-abi)
 
         add_test(NAME native_projection_borrow_compiler_to_clang_matrix
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_projected_field_borrow_matrix.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>"
-                --clang "${ORE_CLANG}"
-                --fixtures "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" field-borrows
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
         set_tests_properties(native_projection_borrow_compiler_to_clang_matrix
             PROPERTIES TIMEOUT 120)
 
@@ -8895,10 +8873,8 @@ if(BUILD_TESTING)
         oreslang_contract_test(cfg_exec_scalar_branch_move cfg-scalar-branch-move.ores --run 42 --clang "${ORE_CLANG}" --no-native-abi)
         oreslang_contract_test(cfg_exec_experimental_owned_early_drop cfg-heap-owned-early-drop.ores --experimental-owned-int --run 42 --clang "${ORE_CLANG}" --native-runtime "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime/NativeOwnedI64Region.c" --ir "guard.return")
         add_test(NAME cfg_guarded_drop_all_native_exit_edges
-            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/guarded_cfg_drop_matrix.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>"
-                --clang "${ORE_CLANG}"
-                --native-runtime "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime/NativeOwnedI64Region.c")
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" guarded-drops
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${CMAKE_CURRENT_SOURCE_DIR}")
         set_tests_properties(cfg_guarded_drop_all_native_exit_edges PROPERTIES TIMEOUT 240)
         oreslang_contract_test(class_exec_two_field_shared_read class-multifield-shared-read.ores --run 42 --clang "${ORE_CLANG}" --no-native-abi)
         add_test(NAME class_native_1_to_16_field_layout_matrix
@@ -9465,14 +9441,8 @@ if(BUILD_TESTING)
         find_program(ORE_CLANGXX NAMES clang++)
         if(ORE_CLANG AND ORE_CLANGXX)
             add_test(NAME native_rt_compiled_scalar_carrier_cooperate
-                COMMAND "${Python3_EXECUTABLE}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_carrier_aot.py"
-                    --compiler "$<TARGET_FILE:oreslang-llvmc>"
-                    --clang "${ORE_CLANG}"
-                    --clangxx "${ORE_CLANGXX}"
-                    --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-rt-scalar-step-positive.ores"
-                    --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_carrier_aot_test.cpp"
-                    --source-root "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+                COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" scalar-carrier
+                    "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANGXX}" "${CMAKE_CURRENT_SOURCE_DIR}")
             set_tests_properties(native_rt_compiled_scalar_carrier_cooperate
                 PROPERTIES TIMEOUT 120)
         endif()
@@ -10224,8 +10194,8 @@ endif()
 
 if(BUILD_TESTING AND ORE_CLANG)
     add_test(NAME refreshed_i64_module_contract_execution
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/module_contract_refresh.py"
-        "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${CMAKE_CURRENT_SOURCE_DIR}")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" module-contract
+        "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 endif()
 
 if(BUILD_TESTING)
@@ -10504,9 +10474,8 @@ if(BUILD_TESTING)
             PROPERTIES TIMEOUT 120)
     endif()
     add_test(NAME native_core_std_library_profile_admission
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/library_profile_boundary.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission library-profiles
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_core_std_library_profile_admission PROPERTIES TIMEOUT 60)
     add_test(NAME native_core_library_profile_artifact_boundary
         COMMAND "${Python3_EXECUTABLE}"
@@ -10600,8 +10569,9 @@ endif()
 if(BUILD_TESTING)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_test(NAME value_boundary_admission
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/value_boundaries.py"
-      "$<TARGET_FILE:oreslang-llvmc>")
+    COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission value-boundaries
+      "$<TARGET_FILE:oreslang-llvmc>"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/value-boundary-rejections.json")
   set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 60)
 endif()
 
@@ -13103,9 +13073,8 @@ if(BUILD_TESTING)
     add_test(NAME deployment_profile_static_fail_closed
         COMMAND oreslang-deployment-profile-admission-test)
     add_test(NAME deployment_profile_compiler_negative_matrix
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/deployment_profile_cli_admission.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission deployment-profiles
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(deployment_profile_static_fail_closed
         deployment_profile_compiler_negative_matrix PROPERTIES TIMEOUT 30)
 endif()
@@ -13855,9 +13824,8 @@ if(BUILD_TESTING AND TARGET oreslang-llvmc)
     set_tests_properties(native_scalar_effect_ir_v1_admission PROPERTIES TIMEOUT 20)
 
     add_test(NAME native_scalar_effect_ir_source_compiler_v1
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_scalar_effect_ir_cli.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission scalar-effects
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_scalar_effect_ir_source_compiler_v1
         PROPERTIES TIMEOUT 45)
 endif()

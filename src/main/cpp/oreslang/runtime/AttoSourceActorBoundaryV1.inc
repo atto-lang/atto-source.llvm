@@ -194,8 +194,8 @@ class MailBoundary {
             child(name, starts() ? ATTO_CHILD_EVENT_INIT_FAIL : ATTO_CHILD_EVENT_PANIC);
         child(name, ATTO_CHILD_EVENT_OWNED_SETTLED);
     }
-    // `due`: it is to run other code, and has handled the mail that only its present
-    // code can read.
+    // `due`: it is to run other code, and handles no more mail on its present code. It
+    // has handled what only that can read, or the time for the change is over.
     void route(const std::string &name, bool due) {
         std::lock_guard<std::mutex> guard(lock_);
         if (due && serves() && !upgrades())
