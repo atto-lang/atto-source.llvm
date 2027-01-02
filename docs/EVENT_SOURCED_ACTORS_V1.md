@@ -240,7 +240,8 @@ compiled code stay the same. What changes for the host:
   several actors can write at the same time.
 - A command can be too large for this journal. It is then a `Fault`, and the actor goes on.
 
-The C interface opens this journal with `atto_event_sourced_store_open_nodes_v1`. Build it
+The C interface opens this journal with `atto_event_sourced_store_open_nodes_v1`, and several
+groups with `atto_event_sourced_store_open_several_nodes_v1`. Build it
 with the header and the library of atto-eventlog.rs, or the call says `NOT_BUILT_IN`:
 
 ```sh
@@ -272,8 +273,11 @@ only frozen and wakes up. Its next command gets `Stale`.
 - Transactions work with `Actor`, with the C interface, and with one `Store` or
   `EventlogStorage`. `Service` does not have them yet.
 - Actors in different files change together in Atto programs, in C++ with `Journals`, and through
-  the C interface with `atto_event_sourced_store_open_several_v1`. The C interface cannot do that
-  with several groups of computers yet.
+  the C interface with `atto_event_sourced_store_open_several_v1`. For several groups of
+  computers, C has `atto_event_sourced_store_open_several_nodes_v1`.
+- While one group of several does not answer, a transaction or an opening that needs it can take
+  half a minute. The host does not renew the leases of the other groups in that time, so another
+  program can take their actors.
 - The host sends the effects. Atto code cannot name their receiver yet.
 - Files of version 1 are refused, and there is no program that converts them.
 - The namespace must be written in the file. It is not taken from the folder, because
