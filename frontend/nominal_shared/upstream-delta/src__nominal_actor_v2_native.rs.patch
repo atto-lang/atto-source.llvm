@@ -1,10 +1,5 @@
 --- a/src/nominal_actor_v2_native.rs
 +++ b/src/nominal_actor_v2_native.rs
-@@ -4,3 +4,3 @@
- use crate::nominal_frontend::{
--    ActorValueLayout, CliOp, MAIL_SCHEMA, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA,
-+    ActorSignature, ActorValueLayout, CliOp, MAIL_SCHEMA, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA,
-     SupervisorSelection,
 @@ -11,4 +11,4 @@
      pub(super) struct V2Imports<T>{$(pub(super) $field:T,)+}
 -    impl V2Imports<FuncId>{pub(super) fn declare(module:&mut ObjectModule)->Result<Self,String>{Ok(Self{$($field:declare(module,$symbol,Linkage::Import,$argc,&[I32])?,)+})}
@@ -104,22 +99,7 @@
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -1153,7 +1148,9 @@
- ) -> Result<(), String> {
--    if program
--        .actors
--        .iter()
--        .any(|actor| actor.pipe.is_none() && !actor.generic.as_ref().is_some_and(|g| g.v2))
--    {
-+    // General actors have a table of their own.
-+    let mixed = |actor: &ActorSignature| {
-+        actor.pipe.is_none()
-+            && actor.mail.is_none()
-+            && !actor.generic.as_ref().is_some_and(|g| g.v2)
-+    };
-+    if program.actors.iter().any(mixed) {
-         return Err("E_V2_ACTOR_INVENTORY_MIXED".into());
-@@ -1283,3 +1280,6 @@
+@@ -1285,3 +1280,6 @@
              (56, i64::from(actor.unary)),
 -            (60, i64::from(actor.serial)),
 +            (
@@ -127,7 +107,7 @@
 +                i64::from(actor.serial) | i64::from(actor.converses) << 1,
 +            ),
              (64, 0),
-@@ -1335,3 +1335,3 @@
+@@ -1337,3 +1335,3 @@
  pub(super) fn emit_pipe_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

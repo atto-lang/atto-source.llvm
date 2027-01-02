@@ -51,7 +51,7 @@
 +            request: self.request.map(&mut r),
 +            reply: self.reply.map(&mut r),
              arrays: self.arrays.map(|arrays| StateArrayImports {
-@@ -251,2 +266,10 @@
+@@ -254,2 +269,10 @@
      }
 +    /// The layout of what message `ordinal` of an actor is answered with.
 +    fn mail_answer(&mut self, actor: usize, ordinal: usize) -> Result<Value, String> {
@@ -62,7 +62,7 @@
 +        Ok(self.builder.ins().symbol_value(I64, layout))
 +    }
      pub(super) fn mail_operation(&mut self, op: CliOp, args: Vec<Value>) -> Result<Value, String> {
-@@ -291,2 +314,28 @@
+@@ -294,2 +317,28 @@
              }
 +            CliOp::MailRequest(actor, ordinal, site) => {
 +                self.mail_site(site)?;
@@ -91,17 +91,17 @@
 +                self.cli_checked(reply, values, schema, REPLY_ERROR_SCHEMA, false)
 +            }
              CliOp::MailRestarted => Ok(self.http_out(runtime.restarted, vec![])),
-@@ -376,3 +425,3 @@
+@@ -379,3 +428,3 @@
  fn layout_array(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -399,3 +448,3 @@
+@@ -402,3 +451,3 @@
  pub(super) fn export(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -412,6 +461,10 @@
+@@ -415,6 +464,10 @@
  /// because it covers everything else.
 -pub(super) fn emit_code(module: &mut ObjectModule, program: &Program) -> Result<ActorCode, String> {
 +pub(super) fn emit_code(
@@ -114,7 +114,7 @@
 -    let code = module.recorded().finish(module.declarations(), &names)?;
 +    let code = recorder.finish(module.declarations(), &names)?;
      let mut bytes = vec![0; 8];
-@@ -433,5 +486,5 @@
+@@ -436,5 +489,5 @@
  /// only renames an argument still fits.
 -fn emit_arguments(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 -    let actors = program.mail_actors.iter();
@@ -123,27 +123,27 @@
 +    let actors = &program.mail_actors;
 +    let texts: Vec<_> = actors.iter().map(|actor| actor.arguments.as_str()).collect();
      emit_texts(module, "arguments", &texts)
-@@ -440,3 +493,3 @@
+@@ -443,3 +496,3 @@
  /// One text for each descriptor, in the same order.
 -fn emit_texts(module: &mut ObjectModule, name: &str, rows: &[&str]) -> Result<(), String> {
 +fn emit_texts(module: &mut IrModule, name: &str, rows: &[&str]) -> Result<(), String> {
      let mut bytes = vec![0; rows.len() * TEXT];
-@@ -462,3 +515,3 @@
+@@ -465,3 +518,3 @@
  /// accepts new actor code while it runs reads this table.
 -fn emit_contracts(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-@@ -495,3 +548,3 @@
+@@ -498,3 +551,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -512,3 +565,3 @@
+@@ -515,3 +568,3 @@
          // How it takes its turns: 1 one message at a time, 2 on a carrier of its own,
 -        // 4 only when a host starts it.
 +        // 4 only when a host starts it. 8: it implements a protocol.
          put64(
-@@ -516,3 +569,6 @@
+@@ -519,3 +572,6 @@
              base + 72,
 -            u64::from(actor.serial) | u64::from(actor.isolated) << 1 | u64::from(actor.hosted) << 2,
 +            u64::from(actor.serial)
