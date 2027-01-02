@@ -11,10 +11,10 @@ fnc initialize(): void { return; }
 pub routine main(): int {
   initialize();
   let int total = 0;
-  for (let int index = 0; index < 4; index = index + 1) {
+  for (let int index = 0; index < 4; set index <- index + 1) {
     let int increment = index;
-    if index == 2; then increment = 10; fi
-    total = total + increment;
+    if index == 2; then set increment <- 10; fi
+    set total <- total + increment;
   }
   return total == 14 ? 0 : 1;
 }

@@ -318,6 +318,7 @@ def main():
         ("source-actor-send-reborrow-then-move.ores", 1, 2, 3),
     ]
     negatives = {
+        "source-actor-foreign-state-reject.atto": "E_STATE_ACCESS: an ActorRef",
         "source-actor-late-spawn-before-send-reject.atto": "actor message sent before spawn",
         "source-actor-late-spawn-missing-stop-reject.atto": "actor reference must be stopped",
         "source-actor-late-spawn-duplicate-reject.atto": "duplicate actor reference",
@@ -420,6 +421,7 @@ def main():
         result = run([args.compiler, *flags, str(fixtures / name)])
         assert result.returncode != 0 and diagnostic in result.stderr, (name, diagnostic, result.stderr)
         if name in {
+            "source-actor-foreign-state-reject.atto",
             "source-future-typed-unimplemented.ores",
             "source-future-unsupported-bool.ores",
             "source-future-int-without-pipeline.ores",
