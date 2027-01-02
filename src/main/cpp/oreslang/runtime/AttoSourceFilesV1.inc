@@ -2,7 +2,8 @@
 // task code, and only for a program that uses files.
 //
 // One thread does the reading and writing, so that no carrier waits for a disk.
-// It starts with the first request and ends with the program.
+// It starts with the first request and ends with the program. If the actors are in several
+// journals, it starts with the program.
 
 void release_file_waiter_locked(OresSourceRootContextV1 &context, const Pending &pending) {
     if (pending.kind != PendingKind::file)
@@ -34,6 +35,10 @@ FileOutcome perform_file_work(OresSourceRootContextV1 &context, const FileWork &
 // If another program has an actor, the command is tried again for a while. That is longer
 // than a lease, so it also ends the wait for a program that was killed.
 constexpr auto actor_patience = std::chrono::seconds(12);
+// How often a program looks for transfers between journals that another one has left open. The
+// second look that finds the same one ends it.
+constexpr auto open_transfers_pause = std::chrono::seconds(5);
+bool several_journals(const Files &files) { return files.journal && files.journal->stores.size() > 1; }
 std::chrono::milliseconds actor_pause() {
     // Two programs that want the same actors must not try in step.
     static thread_local std::minstd_rand random(std::random_device{}());
@@ -93,13 +98,32 @@ void file_worker(OresSourceRootContextV1 &context) {
     (void)pthread_setname_np(pthread_self(), "files");
 #endif
     auto &files = context.files;
+    std::optional<std::chrono::steady_clock::time_point> look; // for open transfers
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+    if (several_journals(files))
+        look = std::chrono::steady_clock::now();
+#endif
     std::unique_lock<std::mutex> lock(context.mailbox_mutex);
     for (;;) {
         const auto ready = [&] { return files.closing || !files.queue.empty(); };
-        if (files.later.empty())
-            files.wake.wait(lock, ready);
+        auto next = look;
+        if (!files.later.empty() && (!next || files.later.begin()->first < *next))
+            next = files.later.begin()->first;
+        if (next)
+            files.wake.wait_until(lock, *next, ready);
         else
-            files.wake.wait_until(lock, files.later.begin()->first, ready);
+            files.wake.wait(lock, ready);
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+        if (look && !files.closing && std::chrono::steady_clock::now() >= *look) {
+            lock.unlock();
+            try {
+                files.journal->calls.finish_open();
+            } catch (const std::bad_alloc &) { // the next look can have the memory
+            }
+            look = std::chrono::steady_clock::now() + open_transfers_pause + actor_pause(); // not in step with others
+            lock.lock();
+        }
+#endif
         for (const auto now = std::chrono::steady_clock::now(); !files.later.empty() && files.later.begin()->first <= now;) {
             files.queue.push_back(files.later.begin()->second);
             files.later.erase(files.later.begin());
@@ -134,6 +158,20 @@ void file_worker(OresSourceRootContextV1 &context) {
         if (work->abandoned)
             files.works.erase(id);
     }
+}
+// Transfers that an earlier program left open also end if this one sends no command.
+void watch_open_transfers(OresSourceRootContextV1 &context) {
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+#if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
+    if (atto_schedule_active())
+        return;
+#endif
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    if (several_journals(context.files) && !context.files.thread.joinable())
+        context.files.thread = std::thread([&context] { file_worker(context); });
+#else
+    (void)context;
+#endif
 }
 // The working folder of the start is the root of every path. A program that was
 // granted nothing may be started from a folder it cannot open.

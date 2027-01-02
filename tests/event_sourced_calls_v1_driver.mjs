@@ -92,6 +92,7 @@ export async function start(db = fresh('.db'), most = 1024) {
       return Promise.all(requests.map(raw));
     },
     commits: async () => { child.stdin.write('commits\n'); return Number((await lines.next()).value); },
+    finish: async () => { child.stdin.write('finish\n'); return Number((await lines.next()).value); },
     stop: (when, times = 1) => child.stdin.write(`stop ${when} ${times}\n`),
     kill() { child.kill('SIGKILL'); return ended; },
     close() { child.stdin.end(); return ended; },
