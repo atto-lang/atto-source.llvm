@@ -7,7 +7,11 @@ trap 'rm -rf "$work"' EXIT
 flags=(-Wall -Wextra -Werror -pthread -O2)
 "${CC:-cc}" -std=c11 "${flags[@]}" -c runtime/actor_runtime.c -o "$work/actor.o"
 build() {
-    "${CXX:-c++}" -std=c++17 "${flags[@]}" tests/theatre_inbox.cpp "$work/actor.o" "$@" -o "$work/inbox"
+    local observe=()
+    if [[ $(uname -s) == Linux ]]; then
+        observe=(-DATTO_CAPTURE_RECEIPT -Wl,--wrap=atto_host_actor_send_ticket)
+    fi
+    "${CXX:-c++}" "${observe[@]}" -std=c++17 "${flags[@]}" tests/theatre_inbox.cpp "$work/actor.o" "$@" -o "$work/inbox"
 }
 run() { timeout 45 "$work/inbox" "$@"; }
 case "${1:-sqlite}" in
@@ -23,6 +27,7 @@ sqlite)
     rm -rf "$work/source"
     run recover "$work/replacement/store.db"
     run verify "$work/replacement/store.db"
+    run late "$work/replacement/store.db"
     echo 'PASS SQLite WAL crash, relocation and recovery'
     ;;
 postgres)
@@ -73,6 +78,7 @@ CFG
     test "$(psql -XAtc 'SELECT pg_is_in_recovery()')" = f
     run recover "dbname=postgres"
     run verify "dbname=postgres"
+    run late "dbname=postgres"
     echo 'PASS PostgreSQL synchronous standby promotion and actor recovery'
     ;;
 *) echo 'expected sqlite or postgres' >&2; exit 2 ;;

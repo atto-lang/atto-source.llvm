@@ -18873,6 +18873,16 @@ private:
                          payload_place->kind == Expression::Kind::Share) &&
                         payload_place->left)
                         payload_place = payload_place->left.get();
+                    // An ActorRef is a capability, never a record of the actor's fields.
+                    // Resolve the root before accepting a projection as a scalar message.
+                    if (payload_place->kind == Expression::Kind::Field) {
+                        const Expression* root = payload_place;
+                        while (root->kind == Expression::Kind::Field && root->left)
+                            root = root->left.get();
+                        if (root->kind == Expression::Kind::Variable && references.count(root->name))
+                            throw std::runtime_error(
+                                "E_STATE_ACCESS: an ActorRef cannot expose another actor's state");
+                    }
                     if (payload_place->kind == Expression::Kind::Variable) {
                         const auto local = std::find_if(fn.locals.begin(), fn.locals.end(),
                             [&](const LocalBinding& binding) {

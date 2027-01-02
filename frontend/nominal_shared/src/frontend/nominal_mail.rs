@@ -29,6 +29,10 @@ pub struct MailActorSignature {
     on_start: Option<(RawFunction, (bool, bool))>,
     /// The start hook is `init`, which a restart does not run again.
     init_once: bool,
+    /// The host stores its state.
+    durable: bool,
+    /// Calls `self.send`.
+    outputs: bool,
     /// Methods are ordinary functions, checked even when nothing calls them.
     methods: HashMap<usize, (bool, bool)>,
 }
@@ -46,6 +50,9 @@ pub struct MailActorProgram {
     pub serial: bool,
     /// Runs on a carrier of its own.
     pub isolated: bool,
+    /// Only a host may start it: it is durable or has outputs.
+    pub hosted: bool,
+    pub outputs: bool,
     pub messages: Vec<ActorValueLayout>,
     pub init: Vec<ActorValueLayout>,
     /// "customer:String,number:int" for an operator who chooses a rollout's
@@ -494,6 +501,19 @@ impl Declarations {
         }
         Ok(elements.len())
     }
+    /// Whether a value of this type names a running actor.
+    fn holds_actor(&self, ty: Ty) -> bool {
+        let (mut open, mut seen) = (vec![ty], HashSet::new());
+        while let Some(ty) = open.pop() {
+            match ty {
+                Ty::ActorRef(_) => return true,
+                _ if self.target_message(ty).is_some() => return true,
+                Ty::Enum(id) | Ty::Data(id) if seen.insert(id) => open.extend(self.enum_fields(id)),
+                _ => {}
+            }
+        }
+        false
+    }
     pub(super) fn mail(&self, actor: usize) -> Option<&MailActorSignature> {
         self.actors.get(actor)?.mail.as_ref()
     }
@@ -531,6 +551,16 @@ impl Declarations {
         actor: RawActor,
     ) -> Result<(), String> {
         let id = self.actors.len();
+        if actor.durable && !actor.has_state {
+            return Err(error(
+                "E_STATE: a durable actor needs a state block: state { let int count = 0; }",
+            ));
+        }
+        if (actor.durable || actor.outputs) && actor.mailbox_capacity.is_some() {
+            return Err(error(format!(
+                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
+            )));
+        }
         let mut receive = actor.receive;
         let message = receive.params.pop().expect("classified mail parameter");
         if receive.result.name.as_slice() != ["void"] {
@@ -615,6 +645,12 @@ impl Declarations {
         let (mut state_kinds, mut slots, mut literals) = (vec![], vec![], vec![]);
         for field in actor.fields {
             let ty = self.resolve_member(unit, &field.ty)?;
+            if actor.durable && self.holds_actor(ty) {
+                return Err(error(format!(
+                    "E_NON_PERSISTABLE_STATE: an ActorRef cannot be stored, because the actor it names may be gone: {}",
+                    field.name
+                )));
+            }
             slots.push(StateSlot {
                 name: field.name.clone(),
                 ty,
@@ -704,6 +740,8 @@ impl Declarations {
                 defaults,
                 on_start,
                 init_once,
+                durable: actor.durable,
+                outputs: actor.outputs,
                 methods,
             }),
             isolated: actor.isolated,
@@ -760,6 +798,72 @@ impl Checker<'_> {
             return Err(error("E_STATE: actor method inside a critical state loan"));
         }
         Ok(Some(Expr::Name(target)))
+    }
+    /// `self.send(value)`: an output for the host that runs the actor, which
+    /// stores it together with the state. An actor may have its own `send`.
+    pub(super) fn mail_output(
+        &mut self,
+        scope: &mut Scope,
+        callee: &Expr,
+        args: &[Expr],
+    ) -> Result<Option<TypedValue>, String> {
+        let Expr::Member(receiver, name) = callee else {
+            return Ok(None);
+        };
+        if name != "send" || !matches!(receiver.as_ref(), Expr::Name(alias) if alias == "self") {
+            return Ok(None);
+        }
+        if !self.mail_actor().is_some_and(|mail| mail.outputs) {
+            return Ok(None);
+        }
+        if self.state_guard.is_some() {
+            return Err(error("E_STATE: self.send inside a critical state loan"));
+        }
+        if self.mail_hook() {
+            return Err(error(
+                "E_STATE: self.send belongs to receive; a lifecycle hook has no output",
+            ));
+        }
+        let [value] = args else {
+            return Err(error("E_TYPE: self.send takes one value"));
+        };
+        let value = self.expression(scope, value)?;
+        let (ty, kind) = match value.ty {
+            ty @ Ty::Int => (ty, 1),
+            ty @ Ty::Bool => (ty, 2),
+            ty @ Ty::Text => (ty, 3),
+            _ => {
+                return Err(error(
+                    "E_TYPE: self.send supports int, bool and String in this version",
+                ));
+            }
+        };
+        let value = value.expect(ty, false)?;
+        Ok(Some(self.cli_value(
+            Ty::Void,
+            CliOp::MailOutput(kind),
+            vec![value],
+        )))
+    }
+    /// Whether this is the body of init, on_start, tear_down or a migration.
+    fn mail_hook(&self) -> bool {
+        ["$actor_init_", "$actor_retire_", "$actor_migrate_"]
+            .iter()
+            .any(|hook| self.signature.name.starts_with(hook))
+    }
+    /// Spec chapter 22: a durable actor never falls back to memory, and an
+    /// output always has somebody who takes it.
+    pub(super) fn spawned_without_host(&self, id: usize) -> Result<(), String> {
+        let name = &self.declarations.actors[id].name;
+        match self.declarations.mail(id) {
+            Some(mail) if mail.durable => Err(error(format!(
+                "E_PERSISTENCE_IO: spawn has no storage for the durable actor {name}; the host runs it, one actor per key"
+            ))),
+            Some(mail) if mail.outputs => Err(error(format!(
+                "E_ACTOR: nothing would take the output of self.send in {name}: only a host can run this actor, as a saved actor"
+            ))),
+            _ => Ok(()),
+        }
     }
     pub(super) fn mail_actor(&self) -> Option<&MailActorSignature> {
         let actor = self.signature.actor?;
@@ -1339,6 +1443,7 @@ impl Checker<'_> {
         if self.state_guard.is_some() {
             return Err(error("E_STATE: spawn inside a critical state loan"));
         }
+        self.spawned_without_host(id)?;
         if capacity.is_some() {
             return Err(error(
                 "mailbox resource policy not supported on general actors",
@@ -1583,6 +1688,8 @@ impl Declarations {
                     name: actor.name.clone(),
                     serial: actor.serial,
                     isolated: actor.isolated,
+                    hosted: mail.durable || mail.outputs,
+                    outputs: mail.outputs,
                     messages: mail.message_layouts.clone(),
                     init: mail.init_layouts.clone(),
                     arguments: mail.arguments(),
@@ -1622,6 +1729,28 @@ pub(super) fn contains_return(body: &[Stmt]) -> bool {
         _ => false,
     })
 }
+pub(super) fn one_persistence_modifier() -> String {
+    error("E_ACTOR_PERSISTENCE_MODIFIER: an actor has at most one of `persistent` and `durable`")
+}
+impl Parser {
+    /// `durable`, or a refusal of `persistent`, which needs hooks of its own.
+    pub(super) fn durable_modifier(&mut self) -> Result<bool, String> {
+        let durable = self.eat("durable");
+        if !durable && !self.eat("persistent") {
+            return Ok(false);
+        }
+        if matches!(self.peek(), "durable" | "persistent") {
+            return Err(one_persistence_modifier());
+        }
+        if !durable {
+            return Err(error(
+                "persistent actors, with their own load_state and save_state, are not supported yet; the runtime stores the state of a `durable actor`",
+            ));
+        }
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::parse;

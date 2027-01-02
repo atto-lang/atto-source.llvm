@@ -22,7 +22,7 @@
 +                self.guarded_calls.extend(&self.calls);
 +                self.calls.extend(outside);
              }
-@@ -500,2 +505,64 @@
+@@ -501,2 +506,64 @@
  
 +/// Marks every function that starts tasks, or gets one from a call, because its
 +/// scope ends them. An ordinary function has no scope: what it starts belongs to
@@ -87,7 +87,7 @@
 +}
 +
  pub(super) fn check(
-@@ -579,3 +646,3 @@
+@@ -580,3 +647,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;

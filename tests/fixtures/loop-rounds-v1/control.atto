@@ -23,13 +23,13 @@ define actor Fail as
   }
 end
 // The outer loop's marks must survive the calls that its rounds make.
-susp fnc climb(int rounds, int depth, int from): int {
+susp fnc climb(int rounds, int depth, int first): int {
   let int sum = 0; let String kept = "none"; let int i = 0;
   while i < rounds do
     val step = new Step(i, "s" + to_string(i));
     val other = new Step(depth, step.name + "." + to_string(depth));
-    if depth > 0 { set sum <- sum + await climb(1, depth - 1, from + i); }
-    if Integer.rem(from + i, 30000) == 0 { await process.sleep_async(1); }
+    if depth > 0 { set sum <- sum + await climb(1, depth - 1, first + i); }
+    if Integer.rem(first + i, 30000) == 0 { await process.sleep_async(1); }
     set kept <- other.name;
     set sum <- sum + step.at - i + 1;
     i++;
