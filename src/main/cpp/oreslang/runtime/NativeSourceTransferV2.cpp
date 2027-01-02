@@ -47,6 +47,7 @@ bool validate(const OresSourceValueLayoutV2 &layout, uint64_t index, size_t dept
     case ORES_SOURCE_VALUE_STRING:
     case ORES_SOURCE_VALUE_BYTES:
     case ORES_SOURCE_VALUE_VOID:
+    case ORES_SOURCE_VALUE_FUTURE:
         if (node.schema || node.child_count || node.writable_fields)
             return false;
         break;
@@ -136,8 +137,15 @@ bool freeze_value(const OresSourceValueLayoutV2 &layout, uint64_t index,
             !budget.capabilities->channel(budget.capabilities->context, raw, child, false))
             return false;
         out.scalar = raw;
+        out.channel = true;
         return true;
     }
+    case ORES_SOURCE_VALUE_FUTURE:
+        if (!budget.capabilities || !budget.capabilities->future ||
+            !budget.capabilities->future(budget.capabilities->context, raw, false))
+            return false;
+        out.scalar = raw;
+        return true;
     case ORES_SOURCE_VALUE_RECORD: {
         if (ores_record_check_shape(raw, node.schema, node.child_count))
             return false;
@@ -246,6 +254,12 @@ bool thaw_value(const OresSourceValueLayoutV2 &layout, uint64_t index,
         out = value.scalar;
         return true;
     }
+    case ORES_SOURCE_VALUE_FUTURE:
+        if (!budget.capabilities || !budget.capabilities->future || !value.children.empty() ||
+            !budget.capabilities->future(budget.capabilities->context, value.scalar, true))
+            return false;
+        out = value.scalar;
+        return true;
     case ORES_SOURCE_VALUE_RECORD: {
         if (value.children.size() != node.child_count)
             return false;

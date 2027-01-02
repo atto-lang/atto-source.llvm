@@ -2,7 +2,7 @@
 //! (atto-spec chapter 27).
 #[path = "support/nominal_guest.rs"]
 mod nominal_guest;
-use nominal_guest::{compile, run};
+use nominal_guest::{compile, run, run_package};
 
 const PARTICLE: &str = "define inverted class Particle as
   pub let int x;
@@ -172,6 +172,138 @@ fn erase_swap_moves_the_last_row() {
 }
 
 #[test]
+fn insert_and_remove_at_keep_the_order() {
+    // Each digit is one row.
+    let digits =
+        "let int all = 0; for (const p of ps) { set all <- all * 10 + p.x + p.y - 7; } return all;";
+    for (edits, expected) in [
+        (
+            "ps.insert(0, 1, 7); ps.insert(1, 2, 7); ps.insert(0, 3, 7); ps.insert(1, 4, 7);",
+            3412,
+        ),
+        (
+            "for (let int i = 1; i < 7; i++) { ps.insert(i - 1, i, 7); } ps.remove_at(0); ps.remove_at(2); ps.remove_at(3);",
+            235,
+        ),
+        (
+            "for (let int i = 1; i < 7; i++) { ps.insert(0, Point { x: i, y: 7 }); } ps.insert(2, ps.snapshot(5));",
+            6_514_321,
+        ),
+        ("ps.push(1, 7); ps.remove_at(0); ps.insert(0, 2, 7);", 2),
+    ] {
+        check(&points(&format!("{edits} {digits}")), expected);
+    }
+    for edit in [
+        "insert(3, 1, 7)",
+        "insert(-1, 1, 7)",
+        "remove_at(2)",
+        "remove_at(-1)",
+    ] {
+        let source = points(&format!(
+            "ps.push(1, 7); ps.push(2, 7); ps.{edit}; return 1;"
+        ));
+        assert_eq!(run(&source), None, "{source}");
+    }
+    for edit in ["ps.insert(0);", "ps.insert(0, 1);", "ps.remove_at();"] {
+        assert!(compile(&points(&format!("{edit} return 0;"))).is_err());
+    }
+    rejects(
+        &points("for (const p of ps) { ps.remove_at(0); } return 0;"),
+        "E_BORROW",
+    );
+    rejects(
+        &format!(
+            "{POINT}fnc change(InvertedArray<Point> ps): void {{ ps.insert(0, 1, 2); }} pub fnc main(): int {{ return 0; }}"
+        ),
+        "E_BORROW",
+    );
+}
+
+/// Seven rows, and the digits of their ids in the order they have after `edits`.
+fn rows_by(edits: &str) -> String {
+    format!(
+        "define inverted class Row as
+  pub let int id; pub let String name; pub let double weight; pub let bool gone;
+end
+fnc broken(Row r): int {{ if (r.id == 5) {{ throw new Error(\"no key\"); }} return r.id; }}
+fnc by_id(Row r): int {{ return r.id; }}
+pub fnc main(): int {{
+  const mut rows = new InvertedArray<Row>();
+  rows.sort_by_key(|r| -> r.id);
+  rows.push(1, \"\u{10000}\", 0.0, true); rows.push(2, \"\u{e000}\", -0.0, false);
+  rows.push(3, \"ab\", 0.0 / 0.0, true); rows.push(4, \"a\", -1.0 / 0.0, true);
+  rows.push(5, \"\u{e9}\", 1.0 / 0.0, false); rows.push(6, \"ab\", 0.0 / 0.0, false); rows.push(7, \"\", 0.0, true);
+  {edits}
+  let int all = 0;
+  for (const r of rows) {{ set all <- all * 10 + r.id; }}
+  return all;
+}}"
+    )
+}
+
+#[test]
+fn rows_are_sorted_by_a_key() {
+    for (edits, expected) in [
+        ("rows.sort_by_key(|r| -> r.name);", 7_436_521),
+        ("rows.sort_by_key(|r| -> r.weight);", 4_217_536),
+        ("rows.sort_by_key(|r| -> r.gone);", 2_561_347),
+        ("rows.sort_by_key(|r| -> 0 - r.id);", 7_654_321),
+        (
+            "rows.sort_by_key(|Row r| -> r.gone); rows.sort_by_key(by_id);",
+            1_234_567,
+        ),
+        (
+            "const int base = 3; rows.sort_by_key(|r|: int -> { const int far = r.id - base; return far * far; });",
+            3_241_567,
+        ),
+        (
+            "try { rows.sort_by_key(|r| -> 0 - broken(r)); } catch (e) { rows.erase_swap(0); }",
+            723_456,
+        ),
+    ] {
+        check(&rows_by(edits), expected);
+    }
+    for (edits, message) in [
+        ("rows.sort_by_key(5);", "E_SORT_KEY"),
+        ("rows.sort_by_key(|a, b| -> 1);", "E_FUNCTION_TYPE"),
+        ("rows.sort_by_key(susp |r| -> r.id);", "E_SORT_KEY"),
+        ("const x = rows.sort_by_key(|r| -> r.id);", "E_SORT_KEY"),
+        ("rows.sort_by_key(|r| -> new Array<int>());", "E_SORT_KEY"),
+        (
+            "for (const r of rows) { rows.sort_by_key(|q| -> q.id); }",
+            "E_BORROW",
+        ),
+        (
+            "const qs = new InvertedArray<Row>(); qs.sort_by_key(|r| -> r.id);",
+            "E_MUTABILITY",
+        ),
+        (
+            "rows.sort_by_key(|r|: int -> { r.id = 4; return 1; });",
+            "E_BORROW",
+        ),
+    ] {
+        rejects(&rows_by(edits), message);
+    }
+}
+
+#[test]
+fn rows_with_equal_keys_keep_their_order() {
+    let source = points(
+        "let int seed = 12345;
+         for (let int i = 0; i < 60; i++) {
+           set seed <- Integer.rem(seed * 1103515245 + 12345, 2147483648);
+           ps.push(Integer.rem(seed, 7), i);
+         }
+         ps.sort_by_key(|p| -> p.x);
+         for (let int i = 1; i < ps.size; i++) {
+           if (ps[i - 1].x > ps[i].x || (ps[i - 1].x == ps[i].x && ps[i - 1].y > ps[i].y)) { return 0; }
+         }
+         return ps.size;",
+    );
+    check(&source, 60);
+}
+
+#[test]
 fn columns_that_grow_are_read_where_they_are_now() {
     check(
         &format!(
@@ -297,10 +429,94 @@ fn generic_classes_and_structs() {
          }",
         130_206,
     );
-    rejects(
-        "define struct Cell<T> as let value: T; end pub fnc main(): int { return 0; }",
-        "E_GENERIC",
+}
+
+#[test]
+fn a_struct_has_type_parameters() {
+    check(
+        "define inverted struct Entry<K, V> implements Show as
+           pub let K key;
+           pub let V value;
+           pub int count;
+         end
+         define interface Show as show(): int; end
+         impl Entry<K, V> as pub mtd show(): int { return self.count; } end
+         define struct Two<T> as { pub let T a; pub let T b; }
+         pub mtd (self: Two<T>) ready(): bool { return true; }
+         fnc made<T>(T key): Entry<T, int> { return Entry<T, int> { key: take! key, value: 4, count: 5 }; }
+         fnc rows<K>(InvertedArray<Entry<K, double>> es): int { return es.size; }
+         fnc fill<T>(mut InvertedArray<Two<T>> ts, T value, int n): void {
+           for (let int i = 0; i < n; i++) { ts.push(copy! value, copy! value); }
+           return;
+         }
+         pub fnc main(): int {
+           const mut es = new InvertedArray<Entry<String, double>>();
+           es.push(\"b\", 1.5, 1);
+           es.push(Entry<String, double> { count: 2, value: 0.5, key: \"a\" });
+           for (borrow! mut e of es) { e.value = e.value * 2.0; }
+           let int answer = 0;
+           if (es[0].key == \"b\" && es[1].value == 1.0) { set answer <- es[1].show(); }
+           const two = Two<bool> { a: true, b: false };
+           if (two.a && two.ready()) { set answer <- answer + 10 * rows(es); }
+           const mut ts = new InvertedArray<Two<int>>();
+           fill(borrow! mut ts, 3, 4);
+           const entry = made(\"k\");
+           return answer + 100 * (entry.value + entry.count) + 1000 * ts.size + 10000 * ts[3].b;
+         }",
+        34_922,
     );
+    for (main, message) in [
+        (
+            "const p = Two { a: 1, b: 2 };",
+            "E_GENERIC: write the type arguments",
+        ),
+        ("const p = Two<int, int> { a: 1, b: 2 };", "E_GENERIC"),
+        ("const p = Two<int> { a: 1, b: true };", "type mismatch"),
+        (
+            "const p = Two<int> { a: 1 };",
+            "field b of Two<int> has no value",
+        ),
+        ("const p = new Two<int>(1, 2);", "E_STRUCT"),
+    ] {
+        rejects(
+            &format!(
+                "define struct Two<T> as pub let T a; pub let T b; end pub fnc main(): int {{ {main} return 0; }}"
+            ),
+            message,
+        );
+    }
+}
+
+#[test]
+fn rows_as_a_default_field_in_a_program_of_several_files() {
+    let world = "use namespace world;
+define pub inverted class Ball as pub let int x; end
+define pub class Table<T> as
+  pub let mut InvertedArray<T> rows = new InvertedArray<T>();
+  let int kind;
+  pub constructor(int kind) { self.kind = kind; }
+  pub kind_of(): int { return self.kind; }
+end";
+    let main = "import class Ball, Table from \"./world.atto\";
+pub fnc main(): int {
+  const mut t = new Table<Ball>(7); t.rows.push(3); t.rows.push(4);
+  return t.kind_of() * 100 + t.rows[0].x * 10 + t.rows[1].x;
+}";
+    assert_eq!(run_package(main, &[("world.atto", world)]), Some(734));
+}
+
+#[test]
+fn a_struct_with_type_parameters_is_imported() {
+    let shapes = "use namespace shapes;
+        define pub inverted struct Duo<A, B> as pub let A a; pub let B b; end";
+    let source = "import struct Duo from \"./shapes.atto\";
+        pub fnc main(): int {
+          const mut ds = new InvertedArray<Duo<int, String>>();
+          ds.push(Duo<int, String> { a: 2, b: \"x\" });
+          const d = Duo<bool, int> { a: true, b: 4 };
+          return ds[0].a * 10 + d.b;
+        }";
+    assert_eq!(run_package(source, &[("shapes.atto", shapes)]), Some(24));
 }
 
 #[test]

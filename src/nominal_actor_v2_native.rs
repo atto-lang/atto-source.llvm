@@ -1323,7 +1323,10 @@ pub(super) fn emit_descriptors(
             (0, 2),
             (4, 120),
             (56, i64::from(actor.unary)),
-            (60, i64::from(actor.serial)),
+            (
+                60,
+                i64::from(actor.serial) | i64::from(actor.converses) << 1,
+            ),
             (64, 0),
             (68, 0),
         ] {

@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: # compiles the guests with typed messages
           repository: atto-lang/atto-source.rs
-          ref: 5821c78638820e4365b858e74a95cabf0dc87079
+          ref: aa3d123a5640afbaf3ecbed82e59583f430edd75
           path: build/rs
           persist-credentials: false
       - name: Build libtenantvm and run the hostile suite on it

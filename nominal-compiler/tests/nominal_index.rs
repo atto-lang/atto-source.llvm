@@ -119,3 +119,36 @@ fn nothing_is_written_over_or_for_a_command_that_is_not_understood() {
     assert!(error.starts_with("E_OUTPUT"), "{error}");
     assert_eq!(tree.facts().as_deref(), Some("mine"));
 }
+
+/// The last statement of a closure was listed where the statement around the
+/// closure begins, and a failure or a missing hit then named the wrong line.
+#[test]
+fn a_statement_of_a_closure_keeps_its_own_place() {
+    let source = "fnc run(fnc(int) => int f): int { return f(1); }
+pub fnc main(): int {
+  let mut Array<int> all = [0];
+  run(|n| -> {
+    val twice = n * 2;
+    return twice;
+  });
+  all.add(run(|n| -> {
+    return n;
+  }));
+  return 42;
+}
+";
+    let facts = facts("closures", source);
+    let number = |row: &str, name: &str| {
+        let rest = row.split(name).nth(1).unwrap();
+        rest.split([',', '}']).next().unwrap().to_owned()
+    };
+    let places: Vec<_> = of_kind(&facts, "site")
+        .into_iter()
+        .filter(|row| row.contains(r#""fn":"main/0""#))
+        .map(|row| {
+            let (line, column) = (number(row, r#""line":"#), number(row, r#""col":"#));
+            format!("{line}:{column}")
+        })
+        .collect();
+    assert_eq!(places, ["3:3", "4:3", "5:5", "6:5", "8:6", "9:5", "11:3"]);
+}

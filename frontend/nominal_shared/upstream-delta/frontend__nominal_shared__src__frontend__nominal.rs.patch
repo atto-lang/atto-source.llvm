@@ -309,7 +309,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4645,20 +4650,20 @@
+@@ -4645,20 +4650,22 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -343,29 +343,66 @@
 +    pub isolated: bool,
 +    pub serial: bool,
 +    pub unary: bool,
++    /// It implements a protocol, so only whoever started it may talk to it.
++    pub converses: bool,
 +    pub function: usize,
 +    pub fields: Vec<ActorStateField>,
 +    pub init: Option<usize>,
      /// Whether `init` runs each time the actor starts, as a lone `on_start`
-@@ -4666,4 +4671,4 @@
+@@ -4666,4 +4673,4 @@
      #[allow(dead_code)]
 -    pub(crate) starts_again: bool,
 -    pub(crate) retire: Option<usize>,
 +    pub starts_again: bool,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -12916,3 +12921,3 @@
+@@ -6479,2 +6486,3 @@
+                     unary: actor.unary,
++                    converses: actor.converses,
+                     function: index,
+@@ -12916,3 +12924,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -12923,3 +12928,3 @@
+@@ -12923,3 +12931,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -12938,3 +12943,3 @@
+@@ -12938,3 +12946,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
+@@ -13420,2 +13428,30 @@
+     #[test]
++    fn an_actor_says_whether_it_implements_a_protocol() {
++        let program = parse(
++            r#"
++            define protocol Counting as
++              initial Idle
++              state Idle as on Start -> Done replies bool end
++              terminal state Done
++            end
++            define class Start implements UnaryRequest<bool> as pub val int base; end
++            define actor Quick implements Counting as
++              receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }
++            end
++            define actor Slow implements Counting as
++              susp receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }
++            end
++            define serial actor Open receives Start sends bool as
++              receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }
++            end
++            pub fnc main(): int { return 0; }
++            "#,
++            &[],
++        )
++        .unwrap();
++        let said: Vec<_> = program.actors.iter().map(|a| (a.name.as_str(), a.converses)).collect();
++        assert_eq!(said, [("Quick", true), ("Slow", true), ("Open", false)]);
++    }
++
++    #[test]
+     fn suspending_functions_have_layouts_for_their_locals() {

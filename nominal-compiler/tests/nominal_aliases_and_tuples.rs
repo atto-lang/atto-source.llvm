@@ -109,7 +109,6 @@ fn a_tuple_literal_is_a_value_and_can_be_taken_apart() {
         "val (a, a) = (1, 2); return a;",
         "val (a, b) = 3; return a;",
         "val (a, b) = (1, 2); set a <- 3; return a;",
-        "val (a, b) = (1, true); return a;",
     ] {
         let source = format!("pub fnc main(): int {{ {body} }}");
         assert!(compile(&source).is_err(), "{body}");

@@ -1,12 +1,16 @@
 #include "EventSourcedHostV1.h"
+#include "EventSourcedCallsV1.hpp"
 #include "EventSourcedJournalsV1.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string_view>
+#include <thread>
 
 #ifdef ATTO_EVENT_SOURCED_NODES
 #include ATTO_EVENT_SOURCED_NODES
@@ -59,8 +63,8 @@ struct atto_event_sourced_store_v1 {
 
     /// The actors that have their owner here and can go on, also while they still read their
     /// events. If one of them has to cancel a transaction of somebody else, it keeps its owner.
-    /// All others are taken for that, as from another program. The caller holds the locks of all
-    /// journals since it became the owner, so nobody can be in between.
+    /// All others are taken for that, as from another program. The caller holds the lock of the
+    /// actor's journal since it became the owner, so nobody can be in between.
     void opened(const Bytes& stream, std::int64_t epoch) {
         std::lock_guard<std::mutex> guard(epochs_lock_);
         if (several) epochs_[stream] = epoch;
@@ -183,16 +187,30 @@ atto_event_sourced_store_v1* atto_event_sourced_store_open_v1(Input path, Input 
     return new atto_event_sourced_store_v1(std::move(one));
 } catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what()); }
 
-atto_event_sourced_store_v1* atto_event_sourced_store_open_several_v1(const Input* paths, std::int64_t count, Input tenant, char* error) try {
+template <class Open> static atto_event_sourced_store_v1* open_several(const Input* names, std::int64_t count, Open open) {
     if (count < 2) fail("INVALID_JOURNALS");
     std::vector<std::unique_ptr<Storage>> all;
     for (std::int64_t i = 0; i < count; ++i) {
-        for (std::int64_t j = 0; j < i; ++j) if (text(paths[i]) == text(paths[j])) fail("SAME_JOURNAL_TWICE");
-        all.push_back(std::make_unique<ATTO_EVENT_SOURCED_FILE>(text(paths[i]), text(tenant), true));
+        for (std::int64_t j = 0; j < i; ++j) if (text(names[i]) == text(names[j])) fail("SAME_JOURNAL_TWICE");
+        all.push_back(open(text(names[i])));
+        // The tenant is a part of the name of every actor.
+        if (all.back()->tenant() != all[0]->tenant()) fail("DIFFERENT_TENANTS");
     }
     auto out = std::make_unique<atto_event_sourced_store_v1>(std::move(all));
-    out->several->number();
-    return out.release();
+    // Another program can do the same now, or was killed while it did. Atto programs wait as long.
+    for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(12);;) {
+        try {
+            out->several->number();
+            return out.release();
+        } catch (const Error& error) {
+            const std::string_view code = error.what();
+            if ((code != "HELD" && code != "STALE_EPOCH") || std::chrono::steady_clock::now() > give_up) throw;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+atto_event_sourced_store_v1* atto_event_sourced_store_open_several_v1(const Input* paths, std::int64_t count, Input tenant, char* error) try {
+    return open_several(paths, count, [&](const std::string& path) { return std::make_unique<ATTO_EVENT_SOURCED_FILE>(path, text(tenant), true); });
 } catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what(), 512); }
 std::int64_t atto_event_sourced_store_finish_open_v1(atto_event_sourced_store_v1* store) {
     if (!store->several) return 0;
@@ -207,6 +225,16 @@ atto_event_sourced_store_v1* atto_event_sourced_store_open_nodes_v1(Input direct
     return new atto_event_sourced_store_v1(std::move(one));
 #else
     (void)directory;
+    fail("NOT_BUILT_IN");
+#endif
+} catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what(), 512); }
+
+atto_event_sourced_store_v1* atto_event_sourced_store_open_several_nodes_v1(const Input* directories, std::int64_t count, char* error) try {
+#ifdef ATTO_EVENT_SOURCED_NODES
+    return open_several(directories, count, [](const std::string& directory) { return std::make_unique<EventlogStorage>(directory); });
+#else
+    (void)directories;
+    (void)count;
     fail("NOT_BUILT_IN");
 #endif
 } catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what(), 512); }
@@ -254,15 +282,17 @@ std::int32_t atto_event_sourced_release_v1(Actor_* actor) {
 static Outcome take(Actor_& actor) {
     atto_event_sourced_store_v1& store = actor.store;
     const Job& job = *actor.job;
-    // Any journal can have the decision.
-    const auto locks = store.hold();
     Storage& own = *store.journals[actor.place].storage;
-    for (int tries = 0; tries < 3; ++tries) {
+    for (int tries = 0; tries < 4; ++tries) {
+        // Most actors wait for nothing. So the first try needs only their own journal, and
+        // another one that does not answer holds up nobody. After that, any can have the decision.
+        const bool first = tries == 0;
+        const auto locks = store.hold([&](std::size_t place) { return !first || place == actor.place; });
         Outcome out = perform(own, job);
         if (!out.error.empty()) return out;
         const std::int64_t epoch = out.taken.epoch;
         try {
-            if (!store.several->settle(own, job.stream, epoch)) {
+            if (first ? !own.in_doubt(job.stream) : !store.several->settle(own, job.stream, epoch)) {
                 store.opened(job.stream, actor.epoch = epoch);
                 return out;
             }
@@ -412,3 +442,52 @@ void atto_event_sourced_transaction_reply_v1(const Transaction_* all, atto_event
     const TransactionReply& reply = all->reply;
     *out = {static_cast<std::int32_t>(reply.status), all->stored, reply.part ? static_cast<std::int64_t>(*reply.part) : -1, view(reply.detail)};
 }
+
+struct atto_event_sourced_calls_v1 {
+    atto_event_sourced_calls_v1(atto_event_sourced_store_v1& from, const void* const* programs, std::size_t count, std::size_t most_open)
+        : store(from), calls(journals(from), list(programs, count).data(), count, most_open, watched) {}
+    static std::vector<Storage*> journals(atto_event_sourced_store_v1& from) {
+        std::vector<Storage*> out;
+        for (auto& one : from.journals) out.push_back(one.storage.get());
+        return out;
+    }
+    static std::vector<const Program*> list(const void* const* programs, std::size_t count) {
+        std::vector<const Program*> out;
+        for (std::size_t i = 0; i < count; ++i) out.push_back(static_cast<const Program*>(programs[i]));
+        return out;
+    }
+
+    atto_event_sourced_store_v1& store;
+    /// Uses the journals only while this holds all their locks. Renewing a lease waits for it.
+    Calls calls;
+    std::vector<std::string> answers;
+};
+using Calls_ = atto_event_sourced_calls_v1;
+
+Calls_* atto_event_sourced_calls_new_v1(atto_event_sourced_store_v1* store, const void* const* programs, std::int64_t count, std::int64_t most_open, char* error) try {
+    if (count < 1 || most_open < 1) fail("INVALID_CALLS");
+    return new Calls_(*store, programs, static_cast<std::size_t>(count), static_cast<std::size_t>(most_open));
+} catch (const std::exception& e) { return failed<Calls_>(error, e.what()); }
+void atto_event_sourced_calls_free_v1(Calls_* calls) {
+    atto_event_sourced_store_v1& store = calls->store;
+    const auto locks = store.hold();
+    delete calls;
+}
+std::int32_t atto_event_sourced_calls_run_v1(Calls_* calls, const Input* requests, std::int64_t count) try {
+    calls->answers.clear();
+    std::vector<std::string_view> all;
+    for (std::int64_t i = 0; i < count; ++i)
+        all.emplace_back(reinterpret_cast<const char*>(requests[i].data), static_cast<std::size_t>(requests[i].length));
+    const auto locks = calls->store.hold();
+    calls->answers = calls->calls.call(all);
+    return 1;
+} catch (const std::bad_alloc&) { return 0; }
+std::int32_t atto_event_sourced_calls_answer_v1(const Calls_* calls, std::int64_t index, Input* out) {
+    const std::string& answer = calls->answers.at(static_cast<std::size_t>(index));
+    *out = view(answer);
+    return Calls::again(answer);
+}
+std::int64_t atto_event_sourced_calls_finish_open_v1(Calls_* calls) try {
+    const auto locks = calls->store.hold();
+    return static_cast<std::int64_t>(calls->calls.finish_open());
+} catch (const std::bad_alloc&) { return 0; }  // The next call can have the memory.

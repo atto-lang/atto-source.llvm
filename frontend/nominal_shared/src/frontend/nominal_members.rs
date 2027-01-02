@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 const FILES: [(Of, &str); 5] = [
     (
         Of::Future,
-        include_str!("../../stdlib/std/future_with.atto"),
+        include_str!("../../../../stdlib/std/future_with.atto"),
     ),
     (
         Of::Function,

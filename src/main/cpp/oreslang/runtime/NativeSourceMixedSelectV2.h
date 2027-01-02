@@ -34,6 +34,8 @@ int32_t ores_source_cli_channel_close_v2(int64_t channel);
  * and takes the value with try_read. The channel goes away once the value is
  * read, or with the task if that never happens, and not only with the caller. */
 int32_t atto_source_channel_hand_over_v1(int64_t channel, int64_t future);
+/* 1 once the channel is closed, also while it still holds values. */
+int32_t atto_source_channel_is_closed_v1(int64_t channel, int64_t *out);
 /* Add checked ordinary failure receipts without changing the existing ABI. */
 int32_t ores_source_cli_channel_write_checked_result_v2(OresSourceErrorV1* error);
 int32_t ores_source_cli_channel_read_checked_result_v2(const OresSourceValueAccessV2* access,
