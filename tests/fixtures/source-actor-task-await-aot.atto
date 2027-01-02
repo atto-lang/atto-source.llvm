@@ -55,6 +55,20 @@ define actor TcpDeadline as {
     return await socket.read_byte_async(20ms);
   }
 }
+define actor TcpTransform as {
+  state { let state: int = 0; }
+  pub suspends fnc on_message(mut NioConnection socket): int {
+    val int received = await socket.read_byte_async(30s);
+    return received + 1;
+  }
+}
+define actor TcpOverflow as {
+  state { let state: int = 0; }
+  pub suspends fnc on_message(mut NioConnection socket): int {
+    val int received = await socket.read_byte_async(30s);
+    return 9223372036854775807 + received;
+  }
+}
 pub fnc main(): int {
   const worker: ActorRef<Worker> = spawn Worker();
   const timer: ActorRef<Timed> = spawn Timed();

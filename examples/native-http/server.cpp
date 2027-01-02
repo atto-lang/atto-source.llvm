@@ -2848,9 +2848,17 @@ public:
         require(ores_native_actor_scheduler_pending_timers(scheduler) == 0);
         const auto shared_carriers = ores_native_actor_scheduler_started_carriers(scheduler);
         std::size_t isolated_carriers = 0;
+        std::size_t unused_isolated_reclaims = 0;
         std::uint64_t isolated_turns = 0;
         for (auto& a : actors) if (a.worker_pool) {
             require(ores_native_actor_scheduler_drain(a.worker_pool));
+            // A reservation can request multiple private reclaims while only
+            // one slot is ultimately needed. Each CONTROL receipt must settle,
+            // even if shutdown arrives before a fresh incarnation is admitted.
+            if (a.reclaim_pending) {
+                require(a.reclaim_ready.load(std::memory_order_acquire));
+                ++unused_isolated_reclaims;
+            }
             isolated_carriers += ores_native_actor_scheduler_started_carriers(a.worker_pool);
             ores_native_actor_scheduler_retire(a.worker_pool);
             require(ores_native_actor_scheduler_drain(a.worker_pool));
@@ -2892,6 +2900,7 @@ public:
             << ",\"shared_carriers\":" << shared_carriers
             << ",\"isolated_carriers\":" << isolated_carriers
             << ",\"isolated_control_turns\":" << private_control_turns.load(std::memory_order_relaxed)
+            << ",\"unused_isolated_reclaims\":" << unused_isolated_reclaims
             << ",\"isolated_domains\":" << (isolated_actor ? actors.size() : 0)
             << ",\"pending_io_watches\":" << ores_native_actor_scheduler_pending_io_watches(scheduler)
             << ",\"pending_timers\":" << ores_native_actor_scheduler_pending_timers(scheduler)

@@ -215,11 +215,11 @@ def main():
                     raise AssertionError(metrics)
             if metrics['fresh_restarts'] != (accepted - actor_count if args.terminal else 0):
                 raise AssertionError(metrics)
-            if args.isolated:
-                # A completed private reclaim can remain unused at shutdown.
-                if not metrics['fresh_restarts'] <= metrics['isolated_control_turns'] <= metrics['fresh_restarts'] + actor_count:
-                    raise AssertionError(metrics)
-            elif metrics['isolated_control_turns']:
+            unused = metrics['unused_isolated_reclaims']
+            if not 0 <= unused <= (actor_count if args.isolated else 0):
+                raise AssertionError(metrics)
+            expected_private_turns = metrics['fresh_restarts'] + unused if args.isolated else 0
+            if metrics['isolated_control_turns'] != expected_private_turns:
                 raise AssertionError(metrics)
             print('PASS compiled native HTTP actor ownership:', json.dumps(metrics, sort_keys=True))
         finally:

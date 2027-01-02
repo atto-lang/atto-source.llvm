@@ -2438,6 +2438,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                     !method.locals.empty() || !method.actor_field_writes.empty() ||
                     *actor.hosted_socket_deadline_ns == std::numeric_limits<std::uint64_t>::max())
                 throw std::runtime_error("invalid hosted socket read plan");
+            if (!actor.hosted_socket_result_binding.empty() &&
+                    (!method.result || closed_recur_operand(*method.result,
+                        {actor.hosted_socket_result_binding}) != ScalarType::I64))
+                throw std::runtime_error("invalid hosted socket read continuation");
             for (const auto& fn : source.functions)
                 for (const auto& spawn : fn.actor_spawns)
                     if (spawn.actor_type == actor.name)
@@ -3190,7 +3194,27 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 auto* resume = llvm::Function::Create(resume_type,
                     llvm::Function::InternalLinkage, prefix + "read_resume", module);
                 llvm::IRBuilder<> complete(llvm::BasicBlock::Create(context, "entry", resume));
-                complete.CreateRet(resume->getArg(0));
+                if (actor.hosted_socket_result_binding.empty()) {
+                    complete.CreateRet(resume->getArg(0));
+                } else {
+                    auto* slot = complete.CreateAlloca(i64, nullptr, "read.result.slot");
+                    complete.CreateStore(resume->getArg(0), slot);
+                    const std::unordered_map<std::string, llvm::Value*> values{
+                        {actor.hosted_socket_result_binding, slot}};
+                    const std::unordered_map<std::string, llvm::Value*> noFields;
+                    const std::unordered_map<std::string, llvm::Function*> noFunctions;
+                    RegionMoveLowering checked;
+                    checked.checked_failure =
+                        llvm::BasicBlock::Create(context, "read.arithmetic.failure", resume);
+                    auto* result = lower(*actor.on_message.result, complete, i64,
+                        values, noFields, noFunctions, &checked);
+                    complete.CreateRet(result);
+                    complete.SetInsertPoint(checked.checked_failure);
+                    auto panic = module.getOrInsertFunction("oreslang_source_actor_panic",
+                        llvm::FunctionType::get(voidTy, {}, false));
+                    complete.CreateCall(panic);
+                    complete.CreateRet(llvm::ConstantInt::get(i64, 0));
+                }
 
                 auto spawn_host_read = module.getOrInsertFunction(
                     "oreslang_source_actor_spawn_host_read_id",

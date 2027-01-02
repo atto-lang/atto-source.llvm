@@ -284,6 +284,8 @@ static void stop_and_observe(OresSourceActorId actor) {
 
 extern OresSourceActorId oreslang_actor_TcpReader_spawn_host_read(int fd);
 extern OresSourceActorId oreslang_actor_TcpDeadline_spawn_host_read(int fd);
+extern OresSourceActorId oreslang_actor_TcpTransform_spawn_host_read(int fd);
+extern OresSourceActorId oreslang_actor_TcpOverflow_spawn_host_read(int fd);
 
 static void test_host_socket_actor(void) {
     atomic_store(&wait_context, "TCP data");
@@ -314,10 +316,10 @@ static void test_host_socket_actor(void) {
     atomic_store(&wait_context, "TCP deadline actor STOP notice");
     stop_and_observe(reader);
 
-    atomic_store(&wait_context, "revoked TCP READY");
+    atomic_store(&wait_context, "revoked TCP READY with scalar continuation");
     atomic_store(&ready_check_entered, 0);
     atomic_store(&release_ready_check, 0);
-    reader = oreslang_actor_TcpReader_spawn_host_read(sockets[0]);
+    reader = oreslang_actor_TcpTransform_spawn_host_read(sockets[0]);
     assert(reader && oreslang_source_actor_try_send_id(reader, 1));
     while (!oreslang_source_actor_test_io_arms(reader)) poll();
     atomic_store(&hold_ready_check, 1);
@@ -357,8 +359,51 @@ static void test_host_socket_actor(void) {
     assert(!shutdown(sockets[1], SHUT_WR));
     await_result(reader, 1, -2);
     stop_and_observe(reader);
+    assert(!close(sockets[0]) && !close(sockets[1]));
+
+    atomic_store(&wait_context, "TCP scalar post-await continuation");
+    // Timed has spent its two lifetime frame credits. Admit a fresh actor
+    // before retiring the replay witness, keeping the VM live throughout.
+    OresSourceActorId replay_peer = peer;
+    peer = oreslang_source_actor_spawn_planned_task_id(
+        timed_plan.init, timed_plan.body, timed_plan.resume, 1, timed_plan.steps, timed_plan.count);
+    assert(peer);
+    stop_and_observe(replay_peer);
+    tcp_pair(sockets);
+    reader = oreslang_actor_TcpTransform_spawn_host_read(sockets[0]);
+    assert(reader && oreslang_source_actor_try_send_id(reader, 1));
+    while (!oreslang_source_actor_test_io_arms(reader)) poll();
+    assert(outstanding_actor_pins(reader) == 1);
+    assert(oreslang_source_actor_try_send_id(peer, 1));
+    await_result(peer, 1, 42);
+    assert(!receipt(reader).processed_callbacks);
+    assert(write(sockets[1], ")", 1) == 1);
+    await_result(reader, 1, 42);
+    assert(oreslang_source_actor_try_send_id(reader, 2));
+    assert(write(sockets[1], "A", 1) == 1);
+    await_result(reader, 2, 66);
+    stop_and_observe(reader);
+
+    atomic_store(&wait_context, "TCP post-await checked overflow");
+    reader = oreslang_actor_TcpOverflow_spawn_host_read(sockets[0]);
+    const uint64_t prior_panics = oreslang_source_actor_test_panic_notices();
+    assert(reader && oreslang_source_actor_try_send_id(reader, 1));
+    while (!oreslang_source_actor_test_io_arms(reader)) poll();
+    assert(outstanding_actor_pins(reader) == 1);
+    assert(write(sockets[1], "!", 1) == 1);
+    while (!receipt(reader).stop_requested) poll();
+    const OresSourceActorMessageReceipt failed = receipt(reader);
+    assert(failed.processed_callbacks == 1 && failed.failed_messages == 1);
+    assert(!failed.successful_messages && failed.failure_code == ORES_SOURCE_ACTOR_FAILURE_PANIC);
+    assert(oreslang_source_actor_test_panic_notices() == prior_panics);
+    oreslang_source_actor_join_done_id(reader);
+    while (oreslang_source_actor_test_panic_notices() == prior_panics) poll();
+    assert(oreslang_source_actor_test_panic_notices() == prior_panics + 1);
+    assert(oreslang_source_actor_test_last_panic_code() == ORES_SOURCE_ACTOR_FAILURE_PANIC);
+    assert(!outstanding_actor_pins(reader));
     oreslang_source_actor_stop_id(peer);
     assert(!close(sockets[0]) && !close(sockets[1]));
+    puts("COMPILED_ACTOR_TCP_POST_AWAIT_SCALAR_PASS");
     puts("COMPILED_ACTOR_TCP_DEADLINE_STOP_PASS");
     puts("COMPILED_ACTOR_TCP_RETIRED_TICKET_REPLAY_PASS");
     atomic_store(&wait_context, "compiled actor task");
