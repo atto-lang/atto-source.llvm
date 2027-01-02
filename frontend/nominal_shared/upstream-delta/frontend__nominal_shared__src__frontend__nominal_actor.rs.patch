@@ -95,6 +95,15 @@
 +    pub init_layouts: Vec<ActorValueLayout>,
 +    pub init_actor_mask: u64,
  }
+@@ -247,6 +247,6 @@
+             }
+-            if ty.owner() {
++            if self.declarations.state_cells(ty).is_none() {
+                 return self.mail_state_array(index, ty, mutable);
+             }
+-            return Ok(self.mail_state_read(index, ty));
++            return self.mail_state_read(index, ty);
+         }
 @@ -590,2 +590,7 @@
                      .ok_or_else(|| error("task control requires owned handle"))?;
 +                if scope[&name_of_owner].task_as_future {
