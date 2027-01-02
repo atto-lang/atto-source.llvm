@@ -16,6 +16,7 @@ on:
       - tests/fixtures/actor-pools-v1/**
       - tests/fixtures/actor-tasks-v1/**
       - tests/fixtures/enum-actors-v1/**
+      - tests/fixtures/option-state-v1/**
       - tests/fixtures/protocol-actors-v1/**
       - tests/fixtures/task-scope-v1/**
       - tests/fixtures/expect-v1/**
@@ -51,4 +52,4 @@ jobs:
           sudo apt-get install -y -qq clang libsqlite3-dev
           cargo build --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           scripts/test-native-threads.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/threads"
-          scripts/test-native-programs.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/programs" tasks-v1 actor-pools-v1 actor-tasks-v1 enum-actors-v1 protocol-actors-v1 task-scope-v1 expect-v1 contracts-v1 taken-mail-v1
+          scripts/test-native-programs.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/programs" tasks-v1 actor-pools-v1 actor-tasks-v1 enum-actors-v1 option-state-v1 protocol-actors-v1 task-scope-v1 expect-v1 contracts-v1 taken-mail-v1

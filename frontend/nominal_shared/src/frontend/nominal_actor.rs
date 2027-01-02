@@ -245,7 +245,7 @@ impl Checker<'_> {
                     "E_SEALED: an ActorTargets field is only broadcast to",
                 ));
             }
-            if ty.owner() {
+            if self.declarations.state_cells(ty).is_none() {
                 return self.mail_state_array(index, ty, mutable);
             }
             return Ok(self.mail_state_read(index, ty));
