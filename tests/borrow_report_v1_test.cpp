@@ -77,7 +77,7 @@ int main() {
     // if / else is a structured CFG: test block with two successors and a join.
     const std::string branches = report(
         "pub fnc main(): int {\n  let int k = 1;\n"
-        "  if k > 0 { k = k + 1; } else { k = k - 1; }\n  return k;\n}\n",
+        "  if k > 0 { set k <- k + 1; } else { set k <- k - 1; }\n  return k;\n}\n",
         "if.atto", kSha);
     const std::string branch = record(branches, "main");
     expect(has(branch, "\"mir\":{") && has(branch, "\"successors\":[1,2]") &&
@@ -108,7 +108,7 @@ int main() {
     // of the scope: the jump and the fall-through.
     const std::string loop = record(report(
         "pub fnc main(): int {\n  let int k = 0;\n"
-        "  loop { let int d = k + 1; if d > 3 { break; } k = d; }\n  return k;\n}\n",
+        "  loop { let int d = k + 1; if d > 3 { break; } set k <- d; }\n  return k;\n}\n",
         "loop.atto", kSha), "main");
     // 0 entry, 1 head and body, 2 then (break), 3 else, 4 join, 5 exit.
     expect(has(loop, "\"id\":0,") && has(loop, "\"successors\":[1]") &&
@@ -121,10 +121,10 @@ int main() {
     // while with continue, and an index loop whose step is the continue target.
     const std::string jumps = report(
         "fnc odd_sum(int n): int {\n  let int total = 0;\n"
-        "  for (let int i = 0; i < n; i = i + 1) {\n"
-        "    if Integer.rem(i, 2) == 0 { continue; }\n    total = total + i;\n  }\n  return total;\n}\n"
+        "  for (let int i = 0; i < n; set i <- i + 1) {\n"
+        "    if Integer.rem(i, 2) == 0 { continue; }\n    set total <- total + i;\n  }\n  return total;\n}\n"
         "pub fnc main(): int {\n  let int k = 0;\n"
-        "  while k < 10 { k = k + 1; if k == 5 { continue; } }\n  return odd_sum(k);\n}\n",
+        "  while k < 10 { set k <- k + 1; if k == 5 { continue; } }\n  return odd_sum(k);\n}\n",
         "jumps.atto", kSha);
     for (const char* name : {"odd_sum", "main"}) {
         const std::string r = record(jumps, name);
@@ -211,7 +211,7 @@ int main() {
     const std::string scoped = record(report(
         "define class C as\n  pub let int x = 1;\nend\n"
         "pub fnc main(): int {\n  let int k = 0;\n"
-        "  while k < 3 { let mut C c = new C(); k = k + c.x; let mut C d = rt take c; k = k + d.x; }\n"
+        "  while k < 3 { let mut C c = new C(); set k <- k + c.x; let mut C d = rt take c; set k <- k + d.x; }\n"
         "  return k;\n}\n",
         "scoped.atto", kSha), "main");
     expect(has(scoped, "\"verdict\":\"accept\"") &&

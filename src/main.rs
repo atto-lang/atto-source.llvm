@@ -2357,7 +2357,7 @@ mod incoming_scalar_ssa_tests {
 
     #[test]
     fn conditional_write_retains_slot_and_caller_value() {
-        let source = "fnc bump(int mut n): int { if n > 0 then n = n + 2; fi return n; } pub fnc main(): int { val int n = 20; return bump(n) + n; }";
+        let source = "fnc bump(int mut n): int { if n > 0 then set n <- n + 2; fi return n; } pub fnc main(): int { val int n = 20; return bump(n) + n; }";
         let ir = compile_ir(source).expect("legacy writable copied scalar");
         assert!(ir.contains("%local0 = alloca i64"), "{ir}");
         assert!(ir.contains("store i64 %arg0, ptr %local0"), "{ir}");
@@ -2366,7 +2366,7 @@ mod incoming_scalar_ssa_tests {
 
     #[test]
     fn fixed_parameter_assignment_still_rejected() {
-        let source = "fnc bump(int n): int { n = n + 2; return n; } pub fnc main(): int { return bump(40); }";
+        let source = "fnc bump(int n): int { set n <- n + 2; return n; } pub fnc main(): int { return bump(40); }";
         assert!(compile_ir(source).is_err());
     }
 }

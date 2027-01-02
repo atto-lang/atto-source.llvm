@@ -32,6 +32,8 @@ void mail_keep(OresSourceRootContextV1 &context, LocalActor &actor, std::unique_
 // Before a switch that leaves the state where it is.
 void mail_keep_copy(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
+    if (mail.hidden)
+        return;
     auto trial = std::make_unique<MailTrial>();
     size_t bytes = 0;
     trial->state.arrays = mail.arrays != nullptr;
@@ -79,6 +81,7 @@ void mail_restore(OresSourceRootContextV1 &context, LocalActor &actor, uint64_t 
         mail.adopted = generation;
         mail.cancelling = false;
         mail.kept = 0;
+        ATTO_BOUNDARY(mail, switched(mail.name, true));
         if (mail.generation == generation) {
             failed = mail.may_lose == UINT64_MAX;
             mail.restoring = false;

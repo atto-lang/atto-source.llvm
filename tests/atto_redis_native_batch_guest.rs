@@ -152,7 +152,7 @@ fn main() {
     assert!(rejected.stdout.is_empty(), "unsupported native Redis emitted partial IR");
     // Pin and test the *actual* 100-client batched Atto Redis guest.
     // It must not silently degrade to this scalar-only actor compiler path.
-    const CANONICAL_100_GIT_BLOB: &str = "ca343bbcae1e18deae857382221eac35b8d135cd";
+    const CANONICAL_100_GIT_BLOB: &str = "55bcf17f6cdf8277ba9bcdabc624ef1071fb58c8";
     let canonical_100 = root.join("tests/fixtures/atto-redis-native-binary-100-batch-parity.atto");
     let canonical_text = fs::read_to_string(&canonical_100)
         .expect("exact canonical 100-client batched Redis guest");
