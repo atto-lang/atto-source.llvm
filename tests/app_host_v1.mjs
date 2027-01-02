@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Builds a guest as a library for an app (AttoAppHostV1.h), and runs a host program with it.
 //   node tests/app_host_v1.mjs --compiler PATH [--cc PATH] [--sanitize 1|thread] [--carriers 1,4]
+//   --android NDK also compiles and links it for 64-bit Android phones, into --out PATH
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -28,7 +29,20 @@ try {
     await assert.rejects(build({ [setting]: setting === 'ATTO_SAVED_ACTOR_HOST' ? at('guest.o') : '1' }), /ATTO_APP_HOST does not go with/);
   await Promise.all([build({}), run(clang, [...flags, '-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-I', join(root, 'src/main/cpp'),
     '-c', join(root, 'tests/app_host_v1_test.c'), '-o', at('host.o')])]);
-  await run(cxx, [...flags, '-pthread', at('host.o'), at('libatto-app.a'), '-lsqlite3', '-o', at('host')]);
+  await run(cxx, [...flags, '-pthread', at('host.o'), at('libatto-app.a'), '-o', at('host')]);
+  if (option('android')) {
+    const prebuilt = join(resolve(option('android')), 'toolchains/llvm/prebuilt');
+    const tools = join(prebuilt, readdirSync(prebuilt)[0], 'bin');
+    const phone = join(tools, 'aarch64-linux-android24-clang'), out = resolve(option('out', at('android')));
+    mkdirSync(out, { recursive: true });
+    const to = (name) => join(out, name);
+    await run(phone, ['-Wno-override-module', '-O2', '-fPIC', '-c', at('guest.ll'), '-o', to('guest.o')]);
+    await run('bash', [join(root, 'scripts/build-native-source-cli.sh'), to('guest.o'), out],
+      { env: { ...process.env, CLANG: phone, CXX: `${phone}++`, AR: join(tools, 'llvm-ar'), SANITIZE: '0', ATTO_APP_HOST: '1' } });
+    await run(phone, ['-O2', '-D_GNU_SOURCE', '-I', join(root, 'src/main/cpp'), '-c', join(root, 'tests/app_host_v1_test.c'), '-o', to('host.o')]);
+    await run(`${phone}++`, ['-static-libstdc++', to('host.o'), to('libatto-app.a'), '-o', to('host')]);
+    process.stdout.write('android: linked\n');
+  }
   await Promise.all(option('carriers', '1,4').split(',').map(async (carriers) => {
     const { stdout } = await run(at('host'), [carriers], { timeout: 300000 });
     assert.match(stdout, /^PASS app host: \d+ checks$/m);

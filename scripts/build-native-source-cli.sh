@@ -91,11 +91,14 @@ if nm -g "$object" | awk '$NF ~ /^_?atto_source_fs_/ {found=1} END {exit !found}
 # The same for reading the environment.
 env_flag=-DATTO_SOURCE_ENV=0
 if nm -g "$object" | awk '$NF ~ /^_?atto_source_env_/ {found=1} END {exit !found}'; then env_flag=-DATTO_SOURCE_ENV=1; fi
+# An app links SQLite only for a program that uses it: a phone may not have it.
+sqlite_flag=-DATTO_SOURCE_SQLITE=1
+if [[ "$app_flag" == *=1 ]] && ! nm -g "$object" | awk '$NF ~ /^_?ores_source_cli_sqlite_/ {found=1} END {exit !found}'; then sqlite_flag=-DATTO_SOURCE_SQLITE=0; fi
 # A caller that links many guests against one unchanged checkout can name a
 # directory for the runtime objects, so they compile once per set of flags.
 units="$output"
 if [[ -n "${ATTO_RUNTIME_OBJECTS:-}" ]]; then
-    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$boundary_flag" "$files_flag" "$env_flag" "$host_flag" "$app_flag" | shasum -a 256 | cut -c1-16)"
+    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$boundary_flag" "$files_flag" "$env_flag" "$host_flag" "$app_flag" "$sqlite_flag" | shasum -a 256 | cut -c1-16)"
     mkdir -p "$units"
 fi
 unit() { # unit NAME COMMAND...: compile NAME.o unless this run already has it
@@ -116,7 +119,7 @@ if [[ "$schedule_flag" != *=0 ]]; then
     unit AttoScheduleControlV1 "$clang" "${flags[@]}" "$schedule_flag" -std=c11 -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/AttoScheduleControlV1.c"
 fi
 for name in NativeSourceRootV1 NativeSourceTransferV2 NativeSourceBytesV1 NativeSourceTcpV1; do
-    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$boundary_flag" "$files_flag" "$env_flag" "$host_flag" "$app_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -I "$root/native/include" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
+    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$mail_flag" "$upgrade_flag" "$schedule_flag" "$events_flag" "$boundary_flag" "$files_flag" "$env_flag" "$host_flag" "$app_flag" "$sqlite_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -I "$root/native/include" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
 done
 if [[ "$files_flag" == *=1 ]]; then
     unit host_fs_broker "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/native/include" -c "$root/native/src/host_fs_broker.c"
@@ -131,7 +134,7 @@ product="$output/native-cli"
 if [[ "$app_flag" == *=1 ]]; then
     product="$output/libatto-app.a"
     rm -f "$product"
-    "${AR:-ar}" rcs "$product" "$object" "${runtime[@]}" # the app links it, with -lsqlite3 and the C++ library
+    "${AR:-ar}" rcs "$product" "$object" "${runtime[@]}" # the app links it with the C++ library, and -lsqlite3 if the guest uses that
 else
     "$cxx" "${flags[@]}" -pthread "$object" "${runtime[@]}" ${link[@]+"${link[@]}"} -lsqlite3 -o "$product"
 fi
