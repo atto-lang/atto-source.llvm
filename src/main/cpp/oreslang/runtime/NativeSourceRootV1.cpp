@@ -848,6 +848,7 @@ struct LocalChannel {
     size_t capacity = 0;
     int64_t owner_task = 0;
     bool closed = false, owner_retired = false;
+    bool once = false; // it was handed to a task for one value, and goes when that is read
     std::deque<ores::source_transfer::FrozenValue> values;
     std::deque<int64_t> started_reads, started_writes; // operations that `nb` started, in that order
 };
@@ -5817,6 +5818,8 @@ extern "C" int32_t ores_source_cli_channel_try_read_v2(int64_t channel, const Or
         return ORES_SOURCE_OP_DENIED;
     ATTO_SCHEDULE_RECORD("Q %lld r %lld", (long long)caller.task, (long long)channel);
     owned->values.pop_front();
+    if (owned->once)
+        owned->closed = owned->owner_retired = true;
     *ready = 1;
     notify_local_waits(context);
     return ORES_SOURCE_OP_OK;
@@ -5842,6 +5845,25 @@ extern "C" int32_t ores_source_cli_channel_close_v2(int64_t channel) {
         return ORES_SOURCE_OP_DENIED;
     owned->closed = true;
     notify_local_waits(*caller.root);
+    return ORES_SOURCE_OP_OK;
+}
+extern "C" int32_t atto_source_channel_hand_over_v1(int64_t channel, int64_t future) {
+    const auto caller = io_caller();
+    if (!caller || caller.pending->kind != PendingKind::none)
+        return ORES_SOURCE_OP_DENIED;
+    auto &context = *caller.root;
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    auto *const owned = owned_channel(caller, channel);
+    const auto task = context.tasks.find(future);
+    if (!owned || owned->owner_task != caller.task || owned->once || task == context.tasks.end() ||
+        task->second->owner_task != caller.task || !task->second->channel_authority.count(channel))
+        return ORES_SOURCE_OP_DENIED;
+    owned->once = true;
+    owned->owner_task = future;
+    if (owned->values.empty() || task->second->completed)
+        owned->closed = owned->owner_retired = true;
+    if (caller.task)
+        active_task->channel_authority.erase(channel);
     return ORES_SOURCE_OP_OK;
 }
 extern "C" int32_t ores_source_cli_channel_read_v2(int64_t channel, int64_t pc) {
