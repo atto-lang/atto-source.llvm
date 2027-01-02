@@ -1325,6 +1325,12 @@ impl Parser {
                 return Err(error("named argument must stay on one line"));
             }
         }
+        if self.peek() == "," {
+            return Err(error(format!(
+                "E_NAMED_ORDER: expected named argument or end of line before comma at argument {}",
+                args.len() + 1
+            )));
+        }
         if grouped {
             if self.peek() != ")" {
                 return Err(error("expected ')' after grouped named call"));
