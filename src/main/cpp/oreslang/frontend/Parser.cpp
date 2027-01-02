@@ -10994,36 +10994,12 @@ private:
             value.early_returns.clear();
             return_guards_started = false;
         };
-        // Legacy guards are emitted after the statement list. When the next
-        // conditional needs structured CFG, move the preceding guards into
-        // that list in source order instead of allowing it to leapfrog them.
-        // Restrict this bridge to closed, non-owning scalar free functions.
+        // Legacy guards are emitted after the statement list. When a conditional
+        // follows them, move them into that list in source order first, as any
+        // other statement after a guard does.
         auto promote_scalar_return_guards = [&]() {
             if (!return_guards_started) return;
-            if (!owner.empty() || value.returns_void ||
-                    value.return_type != ScalarType::I64 || !value.return_class.empty() ||
-                    !value.return_sum.empty() || !value.pending_return_type_alias.empty() ||
-                    !value.generic_parameters.empty() || value.has_declared_effects ||
-                    value.async_source_i64 || terminal_try_finally || value.scalar_while ||
-                    value.bounded_actor_churn || !value.locals.empty() ||
-                    !value.statements.empty() || !value.actor_actions.empty() ||
-                    !value.actor_spawns.empty() || !value.actor_sends.empty() ||
-                    !value.actor_stops.empty() || !value.actor_field_writes.empty() ||
-                    !value.source_tasks.empty() || !value.future_pipelines.empty() ||
-                    !value.actor_task_await_name.empty() || !value.ready_future_actor.empty() ||
-                    value.ready_await_form != NativeAwaitForm::None || value.caught_throw_value ||
-                    !value.caught_throw_defers.empty() || !value.catch_binding.empty() ||
-                    value.foreign_import || value.native_internal || !value.c_export_u32_symbol.empty() ||
-                    !value.ready_future_name.empty() || !value.ready_await_actor.empty() ||
-                    !value.done_await_actor.empty() ||
-                    !std::all_of(value.parameters.begin(), value.parameters.end(),
-                        [](const Parameter& p) {
-                            return p.mode == Parameter::Mode::Value &&
-                                p.class_name.empty() && p.sum_type.empty() &&
-                                p.generic_type.empty() && p.pending_type_alias.empty() &&
-                                (p.scalar_type == ScalarType::I64 ||
-                                 p.scalar_type == ScalarType::Bool);
-                        }))
+            if (terminal_try_finally || !value.return_class.empty())
                 fail("native conditional statements cannot follow return guards in this context");
             order_return_guards();
         };
