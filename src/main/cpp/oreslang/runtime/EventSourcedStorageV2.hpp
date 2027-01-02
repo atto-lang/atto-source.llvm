@@ -523,6 +523,9 @@ public:
     virtual Receipt cancel(const Bytes&, std::int64_t, const TransactionName&, const Bytes&) { fail("NOT_SUPPORTED"); }
     /// What the stream waits for. Anyone can ask.
     virtual std::optional<InDoubt> in_doubt(const Bytes&) { return std::nullopt; }
+    /// The streams of this tenant that wait for a decision, in their order, after a stream or
+    /// nothing, and up to a limit. Anyone can ask. It can come from a node that is behind.
+    virtual std::vector<Bytes> waiting(const Bytes&, std::size_t) { fail("NOT_SUPPORTED"); }
     /// What the home has decided. None can change, and can come from a node that is behind.
     virtual Settled decision(const Bytes&, const TransactionName&) { fail("NOT_SUPPORTED"); }
     /// Runs each work, and then makes everything that they stored safe at once. A work that
@@ -741,6 +744,18 @@ public:
             auto found = promised(stream);
             if (!found) return std::nullopt;
             return InDoubt{std::move(found->name), std::move(found->home)};
+        });
+    }
+
+    std::vector<Bytes> waiting(const Bytes& after, std::size_t most) override {
+        Bytes mine{1};
+        put_prefixed(mine, tenant_);
+        return transaction("BEGIN", [&] {
+            std::vector<Bytes> out;
+            Query q(db_, "SELECT stream FROM prepared WHERE stream>? AND substr(stream,1,?)=? ORDER BY stream LIMIT ?");
+            q.bind(std::max(after, mine)).bind(static_cast<std::int64_t>(mine.size())).bind(mine).bind(static_cast<std::int64_t>(most));
+            while (q.row()) out.push_back(q.blob(0));
+            return out;
         });
     }
 

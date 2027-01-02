@@ -75,6 +75,8 @@ public:
     }
 
     const Journals& journals() const { return journals_; }
+    /// See Journals::finish_open(). Call it between other calls, from the same thread.
+    std::size_t finish_open() { return journals_.finish_open(); }
 
     /// Whether another program has one of the actors, or has just taken it. Nothing is stored,
     /// and this lets go of all actors of the request. So the same request can succeed soon.

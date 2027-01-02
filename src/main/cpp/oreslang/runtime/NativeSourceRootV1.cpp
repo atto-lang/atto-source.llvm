@@ -3974,6 +3974,9 @@ bool host_rests(OresSourceRootContextV1 &context) {
     open_vm(context);
     require(ores_native_actor_scheduler_try_send(context.scheduler, context.root, 0) ==
                 ORES_NATIVE_SEND_ACCEPTED);
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+    watch_open_transfers(context);
+#endif
     uint64_t cleanup_deadline = 0;
     bool rests = false; // an idle app should not wake a phone a hundred times a second
     std::unique_lock<std::mutex> lock(context.finish_mutex);
