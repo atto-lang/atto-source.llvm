@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -14,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -518,7 +520,8 @@ public:
         try {
             check(sqlite3_busy_timeout(db_, 5000));
             // On macOS, only fullfsync makes the drive write out its own cache.
-            for (const char* sql : {"PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA fullfsync=ON", "PRAGMA foreign_keys=ON"}) run(sql);
+            use_log();
+            for (const char* sql : {"PRAGMA synchronous=FULL", "PRAGMA fullfsync=ON", "PRAGMA foreign_keys=ON"}) run(sql);
             if (number("SELECT journal_mode='wal' FROM pragma_journal_mode") != 1 || number("PRAGMA synchronous") != 2 || number("PRAGMA fullfsync") != 1)
                 fail("SQLITE_NOT_DURABLE");
             write([&] {
@@ -737,6 +740,15 @@ private:
         int bound_ = 0;
     };
 
+    /// While another program gives a new file its write-ahead log, SQLite says that the file is
+    /// busy and does not wait. So this waits, as long as for any other lock.
+    void use_log() {
+        for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);;) {
+            const int code = sqlite3_exec(db_, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
+            if ((code & 0xff) != SQLITE_BUSY || std::chrono::steady_clock::now() > end) return check(code);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
     void run(const char* sql) { check(sqlite3_exec(db_, sql, nullptr, nullptr, nullptr)); }
     std::int64_t number(const char* sql) {
         Query q(db_, sql);
