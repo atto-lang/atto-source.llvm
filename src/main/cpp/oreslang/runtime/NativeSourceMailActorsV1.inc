@@ -614,6 +614,9 @@ struct MailActor {
     std::map<int64_t, LocalActor *, std::greater<>> children; // newest first
     bool has_behavior = false;
     int64_t behavior_tag = 0;
+    bool configured = false;
+    std::atomic<size_t> restart_limit{mail_restarts};
+    std::atomic<uint64_t> restart_window{mail_restart_window_ns};
     uint64_t incarnation = 1;
     bool terminal_failure = false;
     MailDown down = MailDown::no;
@@ -1274,7 +1277,7 @@ void mail_restart(OresSourceRootContextV1 &context, LocalActor &actor, size_t fa
     auto &mail = *actor.mail;
     if (mail.lane)
         return mail_lane_failed(context, actor, "the receive failed");
-    const bool again = mail.failures.size() <= mail_restarts;
+    const bool again = mail.failures.size() <= mail.restart_limit.load();
     const auto abandoned = failed + (again || mail.trial ? mail_abandon_all(context, mail) : 0);
     // Without memory for another incarnation the actor ends as well, unless it
     // can go back to what it was before an upgrade.
@@ -1320,7 +1323,7 @@ void mail_start_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
 }
 void mail_count_failure(MailActor &mail) {
     const auto now = now_ns();
-    while (!mail.failures.empty() && now - mail.failures.front() > mail_restart_window_ns)
+    while (!mail.failures.empty() && now - mail.failures.front() > mail.restart_window.load())
         mail.failures.pop_front();
     mail.failures.push_back(now);
 }

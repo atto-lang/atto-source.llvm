@@ -6625,6 +6625,23 @@ extern "C" int32_t ores_source_mail_behavior(int64_t set, int64_t tag, int64_t *
     return ORES_SOURCE_OP_OK;
 }
 
+extern "C" int32_t ores_source_mail_supervise(int64_t id, int64_t limit, int64_t window, int64_t *out) {
+    int64_t caller = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller, pending, true);
+    if (!context || !out || pending->kind != PendingKind::none || limit < 0 || limit > 4096 ||
+        window < 1 || window > 9223372036854LL) return ORES_SOURCE_OP_DENIED;
+    auto *actor = mail_target(*context, id);
+    if (!actor || actor->owner_task != caller || current_mail()) return ORES_SOURCE_OP_DENIED;
+    std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+    if (actor->mail->configured || actor->mail->ended) return ORES_SOURCE_OP_DENIED;
+    actor->mail->configured = true;
+    actor->mail->restart_limit.store(static_cast<size_t>(limit));
+    actor->mail->restart_window.store(static_cast<uint64_t>(window) * 1000000);
+    *out = id;
+    return ORES_SOURCE_OP_OK;
+}
+
 // Watch ids are opaque, root-local and never reused. Each handle retains
 // only an id and an epoch. No observers are installed on the target lane.
 extern "C" int32_t ores_source_mail_observe(int64_t mode, int64_t handle, int64_t *out) {
