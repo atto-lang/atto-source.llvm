@@ -100,7 +100,7 @@
 +        "E_TASK_CONTROL_TARGET: a Future has no {name}; declare {owner} without a type, or as a TaskFuture"
 +    ))
  }
-@@ -247,6 +252,6 @@
+@@ -258,6 +263,6 @@
              }
 -            if ty.owner() {
 -                return self.mail_state_array(index, ty, mutable);
@@ -111,19 +111,23 @@
 +            }
 +            return self.mail_state_read(index, ty);
          }
-@@ -590,2 +595,5 @@
+@@ -601,6 +606,4 @@
                      .ok_or_else(|| error("task control requires owned handle"))?;
+-                if scope[&name_of_owner].task_as_future {
+-                    return Err(error(format!(
+-                        "a Future has no {name}; declare {name_of_owner} without a type, or as a TaskFuture"
+-                    )));
 +                if scope[&name_of_owner].task_as_future && name != "cancel" {
 +                    return Err(no_control(name, &name_of_owner));
-+                }
-                 if !args.is_empty() {
-@@ -603,3 +611,3 @@
+                 }
+@@ -619,3 +622,3 @@
                      }
 -                    "cancel_task" => {
 +                    "cancel" | "cancel_task" => {
                          // Cancellation is part of the recursive value runtime,
-@@ -612,2 +620,18 @@
-             }
+@@ -627,2 +630,18 @@
+                 }
++            }
 +            // Where the Future comes from is known once every body is checked.
 +            Ty::Future(_) => {
 +                let owner = scope
@@ -139,49 +143,8 @@
 +                }
 +                self.uses_arrays = true;
 +                Ok(self.cli_value(Ty::Void, CliOp::TaskCancel, vec![receiver.value]))
-+            }
-             Ty::ActorRef(actor) if self.declarations.is_mail_actor(actor) => {
-@@ -627,5 +651,15 @@
-                 match name {
--                    "request" => {
--                        let [message] = args else {
--                            return Err(error("actor request arity"));
-+                    "request" | "ask" => {
-+                        let (message, timeout) = match args {
-+                            [message] => (message, None),
-+                            [message, Expr::NamedArg(label, value)]
-+                                if name == "ask" && label == "timeout_ms" =>
-+                            {
-+                                (message, Some(value))
-+                            }
-+                            _ => {
-+                                return Err(error(
-+                                    "expected message and optional timeout_ms on ask",
-+                                ));
-+                            }
-                         };
-@@ -648,2 +682,6 @@
-                         };
-+                        let mut operands = vec![receiver.value, message];
-+                        if let Some(timeout) = timeout {
-+                            operands.push(self.expression(scope, timeout)?.expect(Ty::Int, false)?);
-+                        }
-                         Ok(self.cli_value(
-@@ -659,3 +697,3 @@
-                             },
--                            vec![receiver.value, message],
-+                            operands,
-                         ))
-@@ -673,3 +711,3 @@
              }
--            Ty::GenericMail(_) | Ty::UnionMail(_) if name == "respond_with" => {
-+            Ty::GenericMail(_) | Ty::UnionMail(_) if matches!(name, "respond_with" | "reply") => {
-                 let actor = self
-@@ -716,9 +754,13 @@
-         scope: &mut Scope,
--        ty: &TypeSyntax,
-+        result: Ty,
-         body: &[Stmt],
+@@ -749,3 +768,8 @@
      ) -> Result<TypedValue, String> {
 -        if !self.can_suspend() || self.state_guard.is_some() {
 +        // An ordinary function starts a task in the scope of its caller.
@@ -191,20 +154,17 @@
 +            && self.member_suspends.is_none();
 +        if !(self.can_suspend() || ordinary) || self.state_guard.is_some() {
              return Err(error("task admission requires suspendable owner scope"));
-         }
--        let result = self.declarations.resolve_type(self.signature.unit, ty)?;
-         let shape = self.declarations.actor_value_shape(result).ok();
-@@ -804,3 +846,3 @@
+@@ -837,3 +861,3 @@
              in_init: false,
 -            state_arrays: BTreeMap::new(),
 +            state_owners: BTreeMap::new(),
              state_guard: None,
-@@ -820,2 +862,4 @@
+@@ -855,2 +879,4 @@
              loan_control_depth: 0,
 +            task_blocks: 0,
 +            moves_controls: false,
              temporary_loans: HashSet::new(),
-@@ -900,2 +944,3 @@
+@@ -935,2 +961,3 @@
              spawns_tasks,
 +            gives_task: false,
              actor: None,

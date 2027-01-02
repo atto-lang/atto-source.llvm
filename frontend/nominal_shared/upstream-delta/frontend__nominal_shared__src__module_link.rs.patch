@@ -9,7 +9,7 @@
  const MAX_PACKAGES: usize = 128;
 -const MAX_PACKAGE_DEPTH: usize = 32;
  /// Folders and files looked at to find the files of one namespace.
-@@ -55,8 +54,8 @@
+@@ -69,8 +68,8 @@
          "core/budget_growth_v2" | "alloc/budget_growth_v2" => {
 -            Some(include_str!("../stdlib/core/budget_growth_v2.atto"))
 +            Some(include_str!("../../../stdlib/core/budget_growth_v2.atto"))
@@ -22,29 +22,29 @@
 +        }
 +        "core/utf8_width_v1" => Some(include_str!("../../../stdlib/core/utf8_width_v1.atto")),
          // These compiler-owned namespace interfaces carry only a trusted
-@@ -69,4 +68,4 @@
+@@ -82,4 +81,4 @@
          "std/db/sqlite" => Some("define pub module sqlite as end"),
 -        "std/json_text_object" => Some(include_str!("../stdlib/std/json_text_object.atto")),
 -        "alloc/string" => Some(include_str!("../stdlib/alloc/string.atto")),
 +        "std/json_text_object" => Some(include_str!("../../../stdlib/std/json_text_object.atto")),
 +        "alloc/string" => Some(include_str!("../../../stdlib/alloc/string.atto")),
          _ => None,
-@@ -265,3 +264,3 @@
+@@ -280,3 +279,3 @@
      {
 -        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());
 +        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed sum constructors are reserved import identifiers".into());
      }
-@@ -687,2 +686,3 @@
+@@ -702,2 +701,3 @@
  
 +#[derive(Clone)]
  struct PackageRoot {
-@@ -1032,2 +1032,5 @@
+@@ -1047,2 +1047,5 @@
  
 +/// Reads what `owner` depends on. `open` holds the packages that the walk is in,
 +/// from the root down. Packages may depend on each other: `cycles` gets one way
 +/// round for each dependency that leads back to an open package.
  fn collect_path_dependencies(
-@@ -1035,20 +1038,28 @@
+@@ -1050,20 +1053,28 @@
      packages: &mut HashMap<String, PackageRoot>,
 -    visiting: &mut HashSet<String>,
 -    depth: usize,
@@ -85,7 +85,7 @@
 -        if packages.len() + visiting.len() >= MAX_PACKAGES {
 +        if packages.len() + open.len() >= MAX_PACKAGES {
              return Err("E_PACKAGE_LIMIT: dependency graph is too large".into());
-@@ -1063,7 +1074,22 @@
+@@ -1078,7 +1089,22 @@
          }
 -        collect_path_dependencies(&dependency, packages, visiting, depth + 1)?;
 +        collect_path_dependencies(&dependency, packages, open, cycles)?;
@@ -110,7 +110,7 @@
 +        }
 +    }
  }
-@@ -1259,8 +1285,68 @@
+@@ -1282,8 +1308,68 @@
  
 -/// The names in a source text, also those in comments and quoted text.
 -fn mentioned(source: &str) -> HashSet<&str> {
@@ -185,22 +185,22 @@
 +    }
 +    Ok(())
  }
-@@ -1274,3 +1360,3 @@
+@@ -1297,3 +1383,3 @@
      };
 -    crate::nominal_frontend::published_names(&body).ok()
 +    crate::frontend::nominal::published_names(&body).ok()
  }
-@@ -1279,3 +1365,4 @@
+@@ -1302,3 +1388,4 @@
  /// manifest names, and the others of that namespace that publish a name in
 -/// `used`.
 +/// `used`. A file that does not parse is needed, so that its error is reported,
 +/// unless it is one of those being read.
  fn namespace_files(
-@@ -1284,2 +1371,3 @@
+@@ -1307,2 +1394,3 @@
      used: &HashSet<&str>,
 +    reading: &HashSet<PathBuf>,
      module_bytes: u64,
-@@ -1334,3 +1422,7 @@
+@@ -1357,3 +1445,7 @@
          check(&names)?;
 -        if names.is_none_or(|names| names.iter().any(|name| used.contains(name.as_str()))) {
 +        let needed = match names {
@@ -209,7 +209,7 @@
 +        };
 +        if needed {
              files.push(file.path);
-@@ -1420,20 +1512,3 @@
+@@ -1443,20 +1535,3 @@
  
 -/// Link explicitly named public scalar helpers and modules in a manifest-backed
 -/// single-package source graph. The resulting validated graph is lowered
@@ -231,7 +231,7 @@
 -
 +/// Resolve the named nominal source graph.
  pub(crate) fn load_nominal_linked_units(
-@@ -1443,39 +1518,4 @@
+@@ -1466,39 +1541,4 @@
      let max = MAX_NOMINAL_MODULE_BYTES;
 -    let (body, units, _) = load_source_graph(entry_path, source, max, false, None)?;
 +    let (body, units, _) = load_source_graph(entry_path, source, max, false)?;
@@ -272,16 +272,16 @@
 -        siblings,
 -    })
  }
-@@ -1505,3 +1545,3 @@
+@@ -1528,3 +1568,3 @@
      let (body, units, siblings) =
 -        load_source_graph(entry_path, header, MAX_NOMINAL_MODULE_BYTES, true, None)?;
 +        load_source_graph(entry_path, header, MAX_NOMINAL_MODULE_BYTES, true)?;
      Ok((!siblings.is_empty()).then_some(WholeProgram {
-@@ -1518,3 +1558,2 @@
+@@ -1541,3 +1581,2 @@
      whole_namespaces: bool,
 -    reads: Option<&mut Reads>,
  ) -> Result<(String, Vec<LinkedUnit>, Vec<PathBuf>), String> {
-@@ -1545,3 +1584,12 @@
+@@ -1568,3 +1607,12 @@
          root.admit_source(&entry)?;
 -        collect_path_dependencies(root, &mut packages, &mut HashSet::new(), 0)?;
 +        let mut cycles = Vec::new();
@@ -295,15 +295,15 @@
 +            packages.insert(root.name.clone(), root.clone());
 +        }
      }
-@@ -1554,3 +1602,2 @@
+@@ -1577,3 +1625,2 @@
          module_bytes,
 -        reads,
      };
-@@ -1711,3 +1758,2 @@
+@@ -1734,3 +1781,2 @@
      module_bytes: u64,
 -    reads: Option<&'a mut Reads>,
  }
-@@ -1715,8 +1761,2 @@
+@@ -1738,8 +1784,2 @@
  impl SourceGraph<'_> {
 -    fn note_read(&mut self, path: &Path, source: Option<&str>) {
 -        if let Some(reads) = &mut self.reads {
@@ -312,16 +312,16 @@
 -        }
 -    }
      /// A namespace holds at most one module of a given name, whichever files of
-@@ -1814,3 +1854,3 @@
+@@ -1837,3 +1877,3 @@
                  // A file that does not parse is loaded, which reports why.
 -                let names = crate::nominal_frontend::shared_names(&body);
 +                let names = crate::frontend::nominal::shared_names(&body);
                  if names.is_ok_and(|names| !names.iter().any(|name| used.contains(name))) {
-@@ -1825,3 +1865,2 @@
+@@ -1848,3 +1888,2 @@
                  }
 -                self.note_read(&file.path, Some(&file.source));
                  self.admit_module_names(package, &file.path, &file.source)?;
-@@ -1979,5 +2018,6 @@
+@@ -2001,5 +2040,6 @@
                  let owner = dependency(root, packages, &import.specifier)?;
 -                let used = mentioned(body);
 +                let used = names_used_through(&import.local_name, body)?;
@@ -330,7 +330,7 @@
 +                let files =
 +                    namespace_files(owner, names, &used, &self.visiting, self.module_bytes)?;
                  let mut parts = Vec::with_capacity(files.len());
-@@ -2066,5 +2106,4 @@
+@@ -2088,5 +2128,4 @@
              }
 -            let source = load_bounded(&path, self.module_bytes);
 -            self.note_read(&path, source.as_deref().ok());
@@ -338,7 +338,7 @@
 +            let source = load_bounded(&path, self.module_bytes)?;
 +            crate::frontend::reject_source_unicode_controls(&source)?;
              let scope = self.admit_module_names(owner, &path, &source)?;
-@@ -2113,2 +2152,26 @@
+@@ -2135,2 +2174,26 @@
      #[test]
 +    fn a_namespace_import_uses_the_names_behind_its_alias() {
 +        for (alias, source, expected) in [

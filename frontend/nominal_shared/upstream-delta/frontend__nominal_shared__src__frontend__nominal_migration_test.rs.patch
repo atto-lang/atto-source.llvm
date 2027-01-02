@@ -1,13 +1,13 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_migration_test.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_migration_test.rs
-@@ -9,2 +9,6 @@
+@@ -15,2 +15,6 @@
          define enum Link {{ Nobody, To {{ sink: ActorRef<Sink>, tries: int }} }}
 +        define class Spot as
 +          pub let int x; pub let String name;
 +          constructor(int x) {{ self.x = x; self.name = ""; }}
 +        end
          define actor Sink as
-@@ -141,2 +145,58 @@
+@@ -147,2 +151,58 @@
      assert_eq!(cells(&program), [&[(3, None)], carried.as_slice()].concat());
 +}
 +
