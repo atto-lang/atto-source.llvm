@@ -595,7 +595,7 @@ ProcessOptions options(int argc, char **argv, std::string folder = working_folde
                 result.denied_paths.insert("/");
 #if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
         } else if (arg == "--journal" && i + 1 < argc) {
-            const auto path = absolute_path(argv[++i]);
+            const auto path = absolute_path(argv[++i], working_folder());
             if (!path)
                 throw std::runtime_error("--journal needs the path of a file or folder");
             result.journals.push_back(*path);
