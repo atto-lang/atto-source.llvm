@@ -74,6 +74,11 @@ OresNativeVM* ores_native_vm_open_with_tasks(
 OresNativeVM* ores_native_vm_open_with_wakes_and_tasks(
     const OresNativeVMConfig* config, const OresNativeVMWakeConfig* wakes,
     const OresNativeVMTaskConfig* tasks);
+/* open_with_wakes for a general-purpose host such as a network server. Its
+ * schedulers use ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT, so hard-RT admission,
+ * which needs priority inheritance, fails closed in this VM. */
+OresNativeVM* ores_native_vm_open_for_throughput(
+    const OresNativeVMConfig* config, const OresNativeVMWakeConfig* wakes);
 /* RT bootstrap: prestart every configured carrier in all four domains before
  * exposing the VM to guest work. No carrier will be created on its DATA or
  * CONTROL hot path thereafter. Unlike normal open(), this starts pthreads.

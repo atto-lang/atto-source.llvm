@@ -103,10 +103,6 @@ std::optional<MailPlan> mail_plan(const MailImage &from, const MailImage &to, si
     if (!from.schemas || !to.schemas)
         return std::nullopt;
     const auto a = mail_position(from, type), b = mail_position(to, type);
-    // The elements of an array are not in the cells that a plan moves.
-    for (const auto *each : {from.descriptors[a], to.descriptors[b]})
-        if (std::any_of(each->state_kinds, each->state_kinds + each->state_count, mail_is_array))
-            return std::nullopt;
     const auto &old_schema = from.schemas[a], &new_schema = to.schemas[b];
     for (uint64_t i = 0; i < new_schema.migration_count; ++i)
         if (const auto &block = new_schema.migrations[i]; !block.reverse && same_fields(block, old_schema, plan.read)) {
@@ -131,7 +127,7 @@ std::optional<MailPlan> mail_plan(const MailImage &from, const MailImage &to, si
             for (size_t cell = 0; cell < field.cells; ++cell)
                 plan.write.push_back(first + cell);
             ++carried;
-        } else if (field.has_default)
+        } else if (mail_is_array(to.descriptors[b]->state_kinds[first]) ? field.default_word == 1 : field.has_default)
             plan.defaults.emplace_back(first, &field);
         else
             return std::nullopt;
@@ -170,24 +166,47 @@ bool mail_can_cancel(const MailFrame &frame) {
     return frame.role == MailRole::receive && !frame.closing && !frame.task->cancelled &&
            (!frame.task->unwinding.active || frame.task->unwinding.scope);
 }
-// True when the time for a change is over and the lane has something to give up.
+// A message that only the present code can read. The actor keeps it until it has
+// left that code, because it may have to stay on it.
+bool mail_is_old_locked(const MailActor &mail, const MailMessage &message) {
+    return !mail_readable(message, mail.route.message_type(mail.type)) && mail_readable(message, mail.code.message_type(mail.type));
+}
+// Whether old messages hold the actor up. Once the time for the change is over it
+// handles none of them, but all have to be here: the turn that sends one may
+// still fail.
+bool mail_waits_for_mail_locked(const MailActor &mail) {
+    if (!mail.unread || !mail.cancelling || !mail.moving)
+        return mail.unread != 0;
+    return static_cast<size_t>(std::count_if(mail.inbox.begin(), mail.inbox.end(), [&](const auto &message) {
+               return mail_is_old_locked(mail, message);
+           })) != mail.unread;
+}
+// Tells the check whether the actor is to run other code and begins nothing more on
+// its present one. Messages that only this one can read hold that up until the time
+// for the change is over.
+void mail_boundary_route_locked([[maybe_unused]] MailActor &mail) {
+    if (!mail.move) // otherwise it is on its way already
+        ATTO_BOUNDARY(mail, route(mail.name, mail.moving && (!mail.unread || mail.cancelling)));
+}
+// True when the time for a change is over and the lane has something to give up:
+// receives, and messages that neither the route nor the present code can read.
 bool mail_gives_way_locked(const MailActor &mail) {
-    if (!mail.cancelling || !mail.started || mail.exclusive || mail.holder)
+    if (!mail.cancelling || !mail.life.runs() || mail.exclusive || mail.holder)
         return false;
     return (mail.moving && std::any_of(mail.frames.begin(), mail.frames.end(), [](const auto &item) { return mail_can_cancel(item.second); })) ||
            (mail.unread && std::any_of(mail.inbox.begin(), mail.inbox.end(), [&](const auto &message) {
-                return !mail_readable(message, mail.route.message_type(mail.type));
+                return !mail_readable(message, mail.route.message_type(mail.type)) && !mail_is_old_locked(mail, message);
             }));
 }
-// Messages that `to` cannot read are lost, and the others keep their order.
-size_t mail_drop_unread_locked(OresSourceRootContextV1 &context, MailActor &mail, const MailType *to) {
+// Messages that neither `to` nor `other` can read are lost. The rest keep their order.
+size_t mail_drop_unread_locked(OresSourceRootContextV1 &context, MailActor &mail, const MailType *to, const MailType *other) {
     if (!mail.unread)
         return 0;
     const auto *const route = mail.route.message_type(mail.type);
     std::deque<MailMessage> rest;
     size_t dropped = 0;
     for (auto &message : mail.inbox) {
-        if (mail_readable(message, to)) {
+        if (mail_readable(message, to) || (other != to && mail_readable(message, other))) {
             rest.push_back(std::move(message));
             continue;
         }
@@ -202,7 +221,19 @@ size_t mail_drop_unread_locked(OresSourceRootContextV1 &context, MailActor &mail
     return dropped;
 }
 size_t mail_drop_unread_locked(OresSourceRootContextV1 &context, MailActor &mail) {
-    return mail_drop_unread_locked(context, mail, mail.route.message_type(mail.type));
+    const auto *const route = mail.route.message_type(mail.type);
+    return mail_drop_unread_locked(context, mail, route, route);
+}
+// The time for the change was over, and the actor has just left its old code.
+void mail_lose_old_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
+    auto &mail = *actor.mail;
+    const auto *const now = mail.code.message_type(mail.type);
+    mail.unread = std::max<size_t>(mail.unread, 1); // look at every message
+    const auto lost = mail_drop_unread_locked(context, mail, now, now);
+    if (!lost)
+        return;
+    context.mail_losses[mail.type].messages += lost;
+    mail_report(context, actor, "changes its code late: receives cancelled=0 messages lost=" + std::to_string(lost));
 }
 void mail_plan_route_locked(OresSourceRootContextV1 &context, MailActor &mail) {
     const bool waiting = mail.moving || mail.unread;
@@ -210,6 +241,7 @@ void mail_plan_route_locked(OresSourceRootContextV1 &context, MailActor &mail) {
     mail.moving = mail.adopted != mail.generation && (mail.restoring || &mail_source_locked(mail) != mail.route.image.get());
     if (!waiting || (!mail.moving && !mail.unread))
         mail.cancelling = false;
+    mail_boundary_route_locked(mail);
     if (!mail.moving && !mail.unread)
         return;
     if (!waiting)
@@ -242,11 +274,11 @@ uint64_t mail_may_lose(OresSourceRootContextV1 &context, const MailActor &mail) 
     return mail.generation == mail.move->generation ? mail.may_lose : 0;
 }
 // The actor runs the code that `move` leads to from here on. If it left code that
-// had failed for good, that code's failures do not count any more, and messages
-// that its present code cannot read are lost.
+// had failed for good, that code's failures do not count any more. Messages that
+// its present code cannot read are lost.
 void mail_arrive(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
-    const bool forward = mail.move->forward;
+    const bool forward = mail.move->forward, late = mail.move->late;
     size_t lost = 0;
     if (forward)
         mail.failures.clear();
@@ -256,10 +288,13 @@ void mail_arrive(OresSourceRootContextV1 &context, LocalActor &actor) {
         mail.code = taken->to;
         mail.adopted = taken->generation;
         mail.cancelling = false;
+        ATTO_BOUNDARY(mail, switched(mail.name, true));
         if (forward) {
             mail.unread = std::max<size_t>(mail.unread, 1); // look at every message
-            lost = mail_drop_unread_locked(context, mail, mail.code.message_type(mail.type));
-        }
+            const auto *const now = mail.code.message_type(mail.type);
+            lost = mail_drop_unread_locked(context, mail, now, now);
+        } else if (late)
+            mail_lose_old_locked(context, actor);
         mail_plan_route_locked(context, mail);
         // Messages that were on their way from a turn that has not committed yet.
         if (forward && mail.adopted == mail.generation)
@@ -272,13 +307,15 @@ void mail_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) 
     if (mail.lane)
         return mail_lane_moved(context, actor, done);
     if (done) {
-        mail.memory->commit(mail_is_text(mail));
+        mail_settle_state(mail);
         if (!mail.trial && mail_wants_trial(context) && !mail.hidden)
-            mail_keep_heap(context, actor, std::move(mail.move->old));
+            mail_keep_heap(context, actor, std::move(mail.move->old), std::move(mail.move->old_arrays));
     } else {
         if (mail_goes_back(mail) && mail.changes <= mail_may_lose(context, mail))
             return mail_restore(context, actor, mail.move->generation);
+        mail.arrays.reset(); // before the heap they are in
         mail.memory = std::move(mail.move->old);
+        mail.arrays = std::move(mail.move->old_arrays);
         mail_report(context, actor, "could not migrate its state and keeps its old code");
     }
     mail_try(mail);
@@ -287,6 +324,7 @@ void mail_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) 
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     const auto move = std::move(mail.move);
     mail.cancelling = false;
+    ATTO_BOUNDARY(mail, switched(mail.name, false));
     mail_refuse_move_locked(context, actor, move->generation);
 }
 void mail_begin(OresSourceRootContextV1 &context, LocalActor &actor, MailRole role, MailMessage message);
@@ -309,6 +347,7 @@ void mail_move(OresSourceRootContextV1 &context, LocalActor &actor) {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         const auto refused = std::move(mail.move);
         mail.cancelling = false;
+        ATTO_BOUNDARY(mail, switched(mail.name, false));
         return mail_refuse_move_locked(context, actor, refused->generation);
     }
     const auto plan = mail_plan(*mail.code.image.get(), *move.to.image.get(), mail.type);
@@ -318,9 +357,10 @@ void mail_move(OresSourceRootContextV1 &context, LocalActor &actor) {
         mail_try(mail);
         return mail_arrive(context, actor);
     }
-    auto next = plan ? atto::runtime::ActorMemory::create(move.to.descriptor->state_count) : nullptr;
     move.old = std::move(mail.memory);
-    mail.memory = std::move(next);
+    move.old_arrays = std::move(mail.arrays);
+    if (plan)
+        mail_make_state(mail, *move.to.descriptor);
     if (!mail.memory)
         return mail_moved(context, actor, false);
     move.plan = *plan;
@@ -332,10 +372,14 @@ void mail_move(OresSourceRootContextV1 &context, LocalActor &actor) {
         const auto from = move.plan.read[i], to = move.plan.write[i];
         if (kinds[to] == ORES_SOURCE_MAIL_STATE_TEXT)
             done = mail.memory->set_text(to, move.old->text(from));
+        else if (mail_is_array(kinds[to]))
+            done = mail_carry_array(mail, from, to);
         else
             mail.memory->set_number(to, move.old->number(from));
     }
     for (const auto &[to, field] : move.plan.defaults) {
+        if (mail_is_array(kinds[to])) // a new one starts without elements
+            continue;
         if (kinds[to] != ORES_SOURCE_MAIL_STATE_TEXT)
             mail.memory->set_number(to, field->default_word);
         else if (done)

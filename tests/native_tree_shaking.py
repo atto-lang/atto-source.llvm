@@ -70,7 +70,7 @@ pub fnc main(): int {
 SCALAR_CONTINUATION_SURFACE = """pub routine count_to_one_thousand(): int {
   val count: int = 0;
   while (count < 1000) {
-    count = count + 1;
+    set count <- count + 1;
   }
   return count;
 }

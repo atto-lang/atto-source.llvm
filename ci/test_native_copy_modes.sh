@@ -33,7 +33,7 @@ negative() {
   test ! -e "$work/$id.ll"
   echo "PASS native copy denial $id $code"
 }
-positive modes 'pub fnc main(): int { let int a = 20; let int b = copy! a; let int c = copy!! a; a = 2; return a+b+c; }'
+positive modes 'pub fnc main(): int { let int a = 20; let int b = copy! a; let int c = copy!! a; set a <- 2; return a+b+c; }'
 positive spaced 'pub fnc main(): int { let bool a = false; let bool b = copy! !a; let bool c = copy!! !a; return (b && c) ? 42 : 0; }'
 positive precedence 'pub fnc main(): int { return copy! 20 + copy!! 22; }'
 positive exact_once 'fnc value(): int { return 21; } pub fnc main(): int { return copy! value() + copy!! value(); }'

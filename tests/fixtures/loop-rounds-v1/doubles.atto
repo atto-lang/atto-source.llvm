@@ -16,8 +16,8 @@ pub fnc main(): int {
   for (let int i = 0; i < 150000; i++) do
     val half = i / 2;
     val line = "v" + to_string(half);
-    letters = letters + line.length;
-    mean.add(half); last.set(0, half); x = half * 2;
+    set letters <- letters + line.length;
+    mean.add(half); last.set(0, half); set x <- half * 2;
   done
   stdio.println("mean " + to_string(mean.sum / mean.count) + " last " + to_string(last[0]) + " x " + to_string(x));
   val printer = spawn Last(); printer.send(letters);

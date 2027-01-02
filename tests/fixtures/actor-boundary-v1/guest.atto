@@ -1,0 +1,92 @@
+// The running program of the scenarios in tests/actor_boundary_v1.mjs. main turns
+// each input line into a message for the guest, or starts and stops another one.
+define enum Step { Say { text: String }, Pause { ms: int, fails: bool }, Busy, Fail }
+define enum Start { Plain, Slow { fails: bool }, BadEnd }
+define actor Guest as
+  state { val String name; let int said = 0; val Start how; }
+  init(String name, Start how): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.name <- name; set s.how <- how; });
+  }
+  susp on_start(): void using state.read {
+    val name = self.handle_state(critical-read |s| -> s.name);
+    do match self.handle_state(critical-read |s| -> s.how) over
+      on Plain -> { }
+      on BadEnd -> { }
+      on Slow { fails } -> {
+        stdio.println(name + " starts");
+        await process.sleep_async(300);
+        if fails do panic! new Error("no start"); fi
+      }
+    end
+    stdio.println(name + " started");
+  }
+  susp receive(ActorMail<Step> mail): void using state.read, state.write {
+    val name = self.handle_state(critical-read |s| -> s.name);
+    do match mail.value over
+      on Say { text } -> {
+        self.handle_state(critical-write |s| -> { set s.said <- s.said + 1; });
+        val said = self.handle_state(critical-read |s| -> s.said);
+        stdio.println(name + " v1 " + text + " " + to_string(said));
+      }
+      on Pause { ms, fails } -> {
+        stdio.println(name + " waits");
+        await process.sleep_async(ms);
+        if fails do panic! new Error("after the wait"); fi
+        stdio.println(name + " wakes");
+      }
+      on Busy -> {
+        stdio.println(name + " is busy");
+        let int seed = 1;
+        let int i = 0;
+        while i < 300000000 do
+          set seed <- Integer.rem(seed * 48271, 2147483647);
+          set i <- i + 1;
+        done
+        stdio.println(name + " is done " + to_string(seed));
+      }
+      on Fail -> { panic! new Error("told to"); }
+    end
+  }
+  tear_down(): void using state.read {
+    val name = self.handle_state(critical-read |s| -> s.name);
+    stdio.println(name + " ends");
+    do match self.handle_state(critical-read |s| -> s.how) over
+      on BadEnd -> { panic! new Error("a bad end"); }
+      on Plain -> { }
+      on Slow { fails } -> { }
+    end
+  }
+end
+fnc other(Start how): void {
+  val guest = spawn Guest("other", how);
+  guest.send(Step.Fail);
+  guest.send(Step.Say { text: "still here" });
+  stop! guest;
+}
+pub susp fnc main(): int {
+  val guest = await spawn Guest("guest", Start.Plain);
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    if text eq "wait" do guest.send(Step.Pause { ms: 1500, fails: false });
+    elif text eq "wait and fail" do guest.send(Step.Pause { ms: 1500, fails: true });
+    elif text eq "busy" do guest.send(Step.Busy);
+    elif text eq "fail" do guest.send(Step.Fail);
+    elif text eq "stop" do stop! guest;
+    elif text eq "other" do other(Start.Plain);
+    elif text eq "slow other" do other(Start.Slow { fails: false });
+    elif text eq "bad other" do other(Start.Slow { fails: true });
+    elif text eq "give up" do
+      val bad = await spawn Guest("bad", Start.BadEnd);
+      panic! new Error("main gives up");
+    else guest.send(Step.Say { text: text }); fi
+  }
+  stop! guest;
+  await guest.get_done();
+  return 0;
+}

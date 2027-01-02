@@ -71,8 +71,8 @@ typedef struct atto_fs_broker {
     char write_deny_layers[ATTO_FS_POLICY_LAYER_COUNT][ATTO_FS_SCOPE_LIMIT];
 } atto_fs_broker;
 
-/* Return 0 on success, otherwise negative errno; fail closed if openat2, or
- * O_RESOLVE_BENEATH on macOS, is unavailable. This intentionally uses a trusted host-supplied root. */
+/* Return 0 on success, otherwise negative errno; fail closed if Linux has
+ * no openat2. This intentionally uses a trusted host-supplied root. */
 int atto_fs_broker_init(atto_fs_broker *out, const char *trusted_root,
                         const atto_fs_policy *policy);
 /* Trusted-host-only constructor with all six independent permission ceilings.

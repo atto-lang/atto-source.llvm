@@ -1,7 +1,7 @@
 pub routine main(): int {
   if (1 == 2) {
   } else {
-    for (let i = 0; i < 3; i = i + 1) do
+    for (let i = 0; i < 3; set i <- i + 1) do
       return 3;
     done
   } fi

@@ -2,6 +2,7 @@
 //! the compiler must refuse without writing any IR.
 use crate::{require, run, stderr, stdout, TempDir};
 use std::{
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::Output,
@@ -19,18 +20,22 @@ impl<'a> Bench<'a> {
         Ok(Self { compiler, clang, temp })
     }
 
-    fn compile(&self, source: &str) -> Result<Output, String> {
+    fn compile(&self, flags: &[&str], source: &str) -> Result<Output, String> {
         let path = self.temp.path.join("case.atto");
         fs::write(&path, source).map_err(|e| e.to_string())?;
-        run(self.compiler, [&path])
+        run(self.compiler, flags.iter().map(OsStr::new).chain([path.as_os_str()]))
     }
 
     /// The IR of a program the compiler accepts, and where it is stored.
     fn accept(&self, source: &str) -> Result<(String, PathBuf), String> {
-        let output = self.compile(source)?;
+        self.accept_with(&[], source)
+    }
+
+    fn accept_with(&self, flags: &[&str], source: &str) -> Result<(String, PathBuf), String> {
+        let output = self.compile(flags, source)?;
         let ir = stdout(&output);
         require(
-            output.status.success() && ir.contains("@main"),
+            output.status.success() && output.stderr.is_empty() && ir.contains("@main"),
             format!("refused: {}\n{source}", stderr(&output)),
         )?;
         let path = self.temp.path.join("case.ll");
@@ -40,7 +45,7 @@ impl<'a> Bench<'a> {
 
     /// An ordinary error exit that names `diagnostic`, with no IR.
     fn refuse(&self, source: &str, diagnostic: &str) -> Result<(), String> {
-        let output = self.compile(source)?;
+        let output = self.compile(&[], source)?;
         let message = stderr(&output);
         require(
             matches!(output.status.code(), Some(1..=127))
@@ -51,8 +56,8 @@ impl<'a> Bench<'a> {
         )
     }
 
-    /// Links with extra Clang arguments; the guest must return 42 silently.
-    fn returns_42(&self, ir: &Path, optimization: &str, extra: &[String]) -> Result<(), String> {
+    /// Links with extra Clang arguments and runs the guest.
+    fn guest(&self, ir: &Path, optimization: &str, extra: &[String]) -> Result<Output, String> {
         let guest = self.temp.path.join("guest");
         let mut args: Vec<String> = [optimization, "-Wno-override-module", "-x", "ir"].map(String::from).to_vec();
         args.push(ir.display().to_string());
@@ -60,11 +65,26 @@ impl<'a> Bench<'a> {
         args.extend(["-o".to_string(), guest.display().to_string()]);
         let linked = run(self.clang, &args)?;
         require(linked.status.success(), format!("clang {optimization}: {}", stderr(&linked)))?;
-        let ran = run(&guest, std::iter::empty::<&str>())?;
+        run(&guest, std::iter::empty::<&str>())
+    }
+
+    /// The guest returns 42 and prints nothing.
+    fn returns_42(&self, ir: &Path, optimization: &str, extra: &[String]) -> Result<(), String> {
+        let ran = self.guest(ir, optimization, extra)?;
         require(
             ran.status.code() == Some(42) && ran.stdout.is_empty() && ran.stderr.is_empty(),
             format!("guest {optimization}: {ran:?}"),
         )
+    }
+}
+
+#[cfg(unix)]
+impl Bench<'_> {
+    /// The guest is stopped by a trap instruction: SIGILL or SIGTRAP.
+    fn traps(&self, ir: &Path, optimization: &str) -> Result<(), String> {
+        use std::os::unix::process::ExitStatusExt;
+        let ran = self.guest(ir, optimization, &[])?;
+        require(matches!(ran.status.signal(), Some(4 | 5)), format!("guest {optimization}: no trap: {ran:?}"))
     }
 }
 
@@ -193,6 +213,306 @@ pub fn owned_factory_take(compiler: &Path, clang: &Path, root: &Path) -> Result<
             let text = format!("let mut Bag b = {word}{operand}; return 0;");
             bench.refuse(&program(&text), "E_BANG_KEYWORD_WHITESPACE")?;
         }
+    }
+    Ok(())
+}
+
+/// Packages that depend on each other compile with one warning. A package that
+/// depends on itself, and one name in two folders, stay errors.
+pub fn package_cycles(compiler: &Path, clang: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    let root = &bench.temp.path;
+    let write = |path: &str, text: &str| -> Result<PathBuf, String> {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
+        fs::write(&path, text).map_err(|e| e.to_string())?;
+        Ok(path)
+    };
+    let package = |name: &str, needs: &[(&str, &str)], namespace: &str, file: &str| {
+        let needs: String =
+            needs.iter().map(|(name, folder)| format!("\"@acme.demo.{name}\" = {{ path = \"../{folder}\" }}\n")).collect();
+        format!(
+            "[package]\nname = \"@acme.demo.{name}\"\nversion = \"1.0.0\"\n[dependencies]\n{needs}\
+             [namespaces]\n{namespace} = \"{file}\"\n[exports]\n{namespace} = \"{namespace}\"\n"
+        )
+    };
+    write("app/.atto.pkg.toml", &package("app", &[("lib", "lib")], "base", "base.atto"))?;
+    // The library uses a file of the app that imports nothing, so only the packages form a cycle.
+    write("app/base.atto", "namespace base; define pub module Base as pub fnc next(int n):int{return n+1;} end")?;
+    // The library's own file with the same path must not take its place.
+    write("lib/base.atto", "namespace base; define pub module Base as pub fnc next(int n):int{return n+900;} end")?;
+    let entry = write(
+        "app/main.atto",
+        "import module Lib from pkg \"@acme.demo.lib/lib\"; pub fnc main():int{return Lib.answer(20);}",
+    )?;
+    write(
+        "lib/lib.atto",
+        "namespace lib; import module Base from pkg \"@acme.demo.app/base\"; \
+         define pub module Lib as pub fnc answer(int n):int{return Base.next(n)*2;} end",
+    )?;
+    write("copy/.atto.pkg.toml", &package("app", &[], "base", "base.atto"))?;
+
+    write("lib/.atto.pkg.toml", &package("lib", &[("app", "app")], "lib", "lib.atto"))?;
+    let accepted = run(compiler, [&entry])?;
+    let warned = stderr(&accepted);
+    let warned: Vec<_> = warned.lines().filter(|line| line.contains("W_PACKAGE_CYCLE")).collect();
+    require(
+        accepted.status.success()
+            && warned
+                == ["warning: W_PACKAGE_CYCLE: @acme.demo.app -> @acme.demo.lib -> @acme.demo.app; \
+                     packages that depend on each other cannot be published"],
+        format!("packages that depend on each other: {}", stderr(&accepted)),
+    )?;
+    let ir = write("cycle.ll", &stdout(&accepted))?;
+    bench.returns_42(&ir, "-O0", &[])?;
+
+    for (needs, diagnostic) in [
+        (("lib", "lib"), "E_PACKAGE_CYCLE: '@acme.demo.lib' depends on itself"),
+        (("app", "copy"), "E_PACKAGE_DUPLICATE"),
+    ] {
+        write("lib/.atto.pkg.toml", &package("lib", &[needs], "lib", "lib.atto"))?;
+        let refused = run(compiler, [&entry])?;
+        require(
+            matches!(refused.status.code(), Some(1..=127))
+                && stdout(&refused).trim().is_empty()
+                && stderr(&refused).contains(diagnostic),
+            format!("expected {diagnostic}: {refused:?}"),
+        )?;
+    }
+
+    // The language asks for 64 packages; 128 is the limit here, also in one long ring.
+    for (count, diagnostic) in [(64, "W_PACKAGE_CYCLE"), (128, "W_PACKAGE_CYCLE"), (129, "E_PACKAGE_LIMIT")] {
+        for at in 0..count {
+            let next = (at + 1) % count;
+            write(
+                &format!("ring{count}/p{at}/.atto.pkg.toml"),
+                &package(&format!("p{at}"), &[(&format!("p{next}"), &format!("p{next}"))], "m", "m.atto"),
+            )?;
+        }
+        write(
+            &format!("ring{count}/p1/m.atto"),
+            "namespace m; define pub module M as pub fnc n():int{return 42;} end",
+        )?;
+        let entry = write(
+            &format!("ring{count}/p0/main.atto"),
+            "import module M from pkg \"@acme.demo.p1/m\"; pub fnc main():int{return M.n();}",
+        )?;
+        let built = run(compiler, [&entry])?;
+        require(
+            built.status.success() == (diagnostic == "W_PACKAGE_CYCLE")
+                && stderr(&built).matches(diagnostic).count() == 1,
+            format!("a ring of {count} packages: {}", stderr(&built)),
+        )?;
+    }
+    Ok(())
+}
+
+/// Each way out of a function runs the one shared cleanup: a region drop and close.
+pub fn guarded_drops(compiler: &Path, clang: &Path, root: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    let sources = root.join("src/main/cpp");
+    let runtime = [
+        "-x".to_string(),
+        "c".to_string(),
+        "-std=c11".to_string(),
+        "-I".to_string(),
+        sources.display().to_string(),
+        sources.join("oreslang/runtime/NativeOwnedI64Region.c").display().to_string(),
+    ];
+    for guards in [1, 2, 4, 8] {
+        // The first guard is taken, or none is.
+        for chosen in [0, guards] {
+            let tests: String = (0..guards)
+                .map(|i| format!("  if (p.a eq {}) {{ return p.b; }} fi\n", if i == chosen { 7 } else { 100 + i }))
+                .collect();
+            let source = format!(
+                "define class Pair as\n  pub let int a = 7;\n  pub let int b = 42;\nend\n\
+                 pub fnc main(): int {{\n  const owned_value: owned int = 1;\n  let Pair p = new Pair();\n\
+                 {tests}  return owned_value + 41;\n}}\n"
+            );
+            let label = format!("{guards} guards, guard {chosen} taken");
+            let (ir, path) =
+                bench.accept_with(&["--experimental-owned-int"], &source).map_err(|e| format!("{label}: {e}"))?;
+            for once in [
+                "exit.cleanup:",
+                "call void @oreslang_owned_i64_region_drop(",
+                "call void @oreslang_owned_i64_region_close(",
+            ] {
+                let found = ir.matches(once).count();
+                require(found == 1, format!("{label}: {once:?} is there {found} times"))?;
+            }
+            require(ir.contains("call void @llvm.lifetime.end"), format!("{label}: the class is not cleaned up"))?;
+            require(!ir.contains("gc.statepoint") && !ir.contains("gc.root"), format!("{label}: uses a tracing GC"))?;
+            bench.returns_42(&path, "-O1", &runtime).map_err(|e| format!("{label}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Borrows of single class fields.
+pub fn field_borrows(compiler: &Path, clang: &Path, fixtures: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    let read = |name: &str| {
+        let path = fixtures.join(format!("class-projection-{name}.ores"));
+        fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    for name in ["shared-native", "exclusive-native", "shared-reborrow-native", "two-shared-native"] {
+        let (ir, path) = bench.accept(&read(name)?)?;
+        require(
+            !ir.contains("oreslang_owned_i64_region_") && !ir.contains("gc.statepoint"),
+            format!("{name}: a borrow must not need the heap or a tracing GC"),
+        )?;
+        bench.returns_42(&path, "-O1", &[]).map_err(|e| format!("{name}: {e}"))?;
+    }
+    for (name, diagnostic) in [
+        ("overlap-reject", "conflicting active native borrow"),
+        ("immutable-mut-reject", "cannot mutably borrow immutable owner"),
+        ("moved-field-reject", "cannot borrow a moved class field"),
+        ("private-reject", "private class field"),
+        ("type-mismatch-reject", "borrowed argument type mismatch"),
+        ("whole-object-conflict-reject", "conflicting active native borrow"),
+    ] {
+        bench.refuse(&read(name)?, diagnostic).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// `|>` and `<|`, which do not mix, and `pipe`/`rpipe`, which need actors.
+pub fn pipe_directions(compiler: &Path, clang: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    const STEPS: &str = "fnc add_three(int x):int{return x+3;}\nfnc twice(int x):int{return x*2;}\n";
+    const SAME: &str = "fnc f(int x):int{return x;}\n";
+    for source in [
+        format!("{STEPS}pub fnc main():int{{return 18 |> add_three |> twice;}}\n"),
+        format!("{STEPS}pub fnc main():int{{return twice <| add_three <| 18;}}\n"),
+        "fnc add(int x,int y):int{return x+y;}\npub fnc main():int{return add(2) <| 40;}\n".to_string(),
+    ] {
+        bench.returns_42(&bench.accept(&source)?.1, "-O0", &[])?;
+    }
+    for (source, diagnostic) in [
+        (format!("{SAME}pub fnc main():int{{return 41 |> f <| 42;}}"), "E_PIPE_DIRECTION"),
+        (format!("{SAME}pub fnc main():int{{return f <| 41 |> f;}}"), "E_PIPE_DIRECTION"),
+        ("pub fnc main():int{return 41 pipe 42;}".into(), "NATIVE_ACTOR_PIPE_UNSUPPORTED"),
+        ("pub fnc main():int{return 42 rpipe 41;}".into(), "NATIVE_ACTOR_PIPE_UNSUPPORTED"),
+        (
+            "pub fnc main():int{ (let results: Stream<int> = Stream.buffered<int>(64)) rpipe readable;return 0;}".into(),
+            "",
+        ),
+        ("pub fnc main():int{val x = trap panic Error(\"panic\");return 0;}".into(), ""),
+        ("pub fnc main():int{return 41 pipe 42 rpipe 43;}".into(), ""),
+        (format!("{SAME}pub fnc main():int{{return f <| ;}}"), ""),
+    ] {
+        bench.refuse(&source, diagnostic)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+/// `do match` and `do switch` evaluate their subject once, and always.
+pub fn procedural_dispatch(compiler: &Path, clang: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    const ARMS: &str = "on 0 -> { return 0; } on 42 -> { return 42; } on _ -> { return 99; } end; return 0;";
+    let choose = |text: &str, argument: &str| {
+        format!("fnc choose(int v): int {{ {text} }} pub fnc main(): int {{ return choose({argument}); }}\n")
+    };
+    for text in [
+        format!("const int v = 7; do match |v * 6| over {ARMS}"),
+        "do switch |6 * 7| over case 1 -> { return 1; } case 42 -> { return 42; } \
+         default -> { return 99; } end; return 0;"
+            .to_string(),
+        "do match |6 * 7| over on _ -> { return 42; } end; return 0;".to_string(),
+        "let int n = 0; do switch |true| over case true -> { set n <- 42; } default -> { set n <- 99; } end; return n;".to_string(),
+    ] {
+        bench.returns_42(&bench.accept(&body(&text))?.1, "-O0", &[])?;
+    }
+    for (source, diagnostic) in [
+        (body("do match |missing_subject| over on _ -> { return 42; } end; return 0;"), "unknown parameter"),
+        (
+            body("do match |7| over on _ -> { return 42; } on 7 -> { return 1; } end; return 0;"),
+            "native delimited match fallback must be last",
+        ),
+        (
+            format!(
+                "fnc subject(): int {{ return 7; }} {}",
+                body("do match |subject()| over on _ -> { return 42; } end; return 0;")
+            ),
+            "native procedural dispatch subject must be a replay-safe scalar expression",
+        ),
+    ] {
+        bench.refuse(&source, diagnostic)?;
+    }
+
+    let (ir, path) = bench.accept(&choose(&format!("do match |v * 6| over {ARMS}"), "7"))?;
+    let products =
+        ir.lines().filter(|line| line.contains("call ") && line.contains("@llvm.smul.with.overflow.i64(")).count();
+    require(products == 1, format!("the subject is multiplied {products} times"))?;
+    for optimization in ["-O0", "-O2"] {
+        bench.returns_42(&path, optimization, &[])?;
+    }
+    // A subject that overflows stops the program, even if only `default` is there.
+    let source =
+        choose("do switch |v * 6| over default -> { return 42; } end; return 0;", "9223372036854775807");
+    let (_, path) = bench.accept(&source)?;
+    for optimization in ["-O0", "-O2"] {
+        bench.traps(&path, optimization)?;
+    }
+    Ok(())
+}
+
+/// A module with contracts runs through the process entry point.
+pub fn module_contract(compiler: &Path, clang: &Path, fixtures: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    let path = fixtures.join("native-contract-i64-valid.ores");
+    let source = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (ir, path) = bench.accept(&source)?;
+    require(ir.contains("define i32 @main()"), "there is no i32 process entry point")?;
+    bench.returns_42(&path, "-O0", &[])
+}
+
+/// A compiled scalar loop cooperates with the real carrier.
+pub fn scalar_carrier(compiler: &Path, clangxx: &Path, root: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clangxx)?;
+    let fixture = root.join("tests/fixtures/native-rt-scalar-step-positive.ores");
+    let compiled = run(compiler, ["--experimental-rt-scalar-loop".as_ref(), fixture.as_os_str()])?;
+    let ir = stdout(&compiled);
+    require(
+        compiled.status.success() && ir.contains("define i32 @oreslang_rt_scalar_frame_step"),
+        format!("the scalar loop did not compile: {}", stderr(&compiled)),
+    )?;
+    let (module, program) = (bench.temp.path.join("loop.ll"), bench.temp.path.join("carrier"));
+    fs::write(&module, ir).map_err(|e| e.to_string())?;
+    let sources = root.join("src/main/cpp");
+    for optimization in [&["-O2"][..], &["-O3", "-DNDEBUG"]] {
+        let mut args: Vec<String> = [
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-Wpedantic",
+            "-Werror",
+            "-Wno-error=override-module",
+            "-pthread",
+        ]
+        .iter()
+        .chain(optimization)
+        .map(|flag| flag.to_string())
+        .collect();
+        args.extend(["-I".to_string(), sources.display().to_string()]);
+        for file in [
+            root.join("tests/native_rt_scalar_carrier_aot_test.cpp"),
+            sources.join("oreslang/runtime/HungryCarrier.cpp"),
+            sources.join("oreslang/runtime/ParkingSignal.cpp"),
+        ] {
+            args.push(file.display().to_string());
+        }
+        args.extend(["-x".to_string(), "ir".to_string(), module.display().to_string()]);
+        args.extend(["-o".to_string(), program.display().to_string()]);
+        let linked = run(clangxx, &args)?;
+        require(linked.status.success(), format!("{optimization:?}: {}", stderr(&linked)))?;
+        let ran = run(&program, std::iter::empty::<&str>())?;
+        require(
+            ran.status.success() && stdout(&ran).contains("NATIVE_COMPILED_SCALAR_CARRIER_COOPERATE_PASS"),
+            format!("{optimization:?}: {ran:?}"),
+        )?;
     }
     Ok(())
 }

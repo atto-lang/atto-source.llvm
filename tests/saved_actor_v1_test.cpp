@@ -1,20 +1,26 @@
 // Saved actors: the bytes and the SQLite tables that LLVM shares with Java and .NET.
 // The schemas, states and messages below were written by those two; their tests check
 // the same ones (AttoDurableGeneralActorsGuestTest.java, Ores.Net.DurableGeneralActors).
+#include "oreslang/runtime/AttoSavedActorReportV1.hpp"
 #include "oreslang/runtime/AttoSavedActorStoreV1.hpp"
 
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <atomic>
+#include <chrono>
 #include <functional>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 using namespace atto::saved_actor_v1;
 namespace {
-int checks = 0;
+std::atomic<int> checks = 0;
 void require(bool good, const std::string &what) {
     ++checks;
     if (!good) {
@@ -52,6 +58,17 @@ Value text(const std::string &value) { return {{{0, value}}, {}}; }
 const std::string unit = "enum Unit{Meter{},Foot{}}";
 const std::string ledger = "let log:String;let count:int;let odd:bool;";
 const std::string gauge = "let unit:" + unit + ";let level:enum Level{Low{},High{by:int;unit:" + unit + ";},Named{text:String;loud:bool;}};";
+const std::string notes = "let total:double;let mark:enum Mark{None{},Scored{by:double;}};let words:[String];let sums:[double];"
+                          "let items:class $InvertedArray.Item{let $title:[String];let $price:[double];let $ticked:[bool];};";
+// The bytes in tests/fixtures/saved-actors-v1/notes-state-v1.hex, which atto-source.net checks as well.
+const std::string notes_hex = "4154544F41533031000000050005746F74616C083FB999999999999A00046D61726B04000653636F726564083FA999999999999A000577"
+                              "6F72647306030000000200000002C3A900000000000473756D7306080000000280000000000000003FB999999999999A00056974656D73"
+                              "0700030005707269636508000000013FF000000000000000067469636B656402000000010100057469746C65030000000100000004C3A9"
+                              "213F";
+const std::vector<Value> notes_values{{{{0x3FB999999999999A, ""}}, {}}, {{{1, ""}, {0x3FA999999999999A, ""}}, {}},
+                                      {{}, {Column(std::vector<std::string>{"\xC3\xA9", ""})}},
+                                      {{}, {{std::numeric_limits<std::int64_t>::min(), 0x3FB999999999999A}}},
+                                      {{}, {Column(std::vector<std::string>{"\xC3\xA9!?"}), {0x3FF0000000000000}, {1}}}};
 const std::string shelf = "let sizes:[int];let flags:[bool];let units:[" + unit + "];let rows:class $InvertedArray.Row{val $n:[int];val $even:[bool];val $unit:[" + unit + "];};";
 
 void known(const State &type, const std::vector<Value> &values, const std::string &hex, const std::string &what) {
@@ -79,6 +96,16 @@ void the_bytes_are_those_of_java_and_net() {
           "4154544F4153303100000004000573697A65730601000000020000000000000000000000000000000A0005666C61677306020000000200010005756E"
           "697473060400000002000200054D657465720004466F6F74000000010004726F777307000300046576656E0200000002000100016E01000000020000"
           "00000000000AFFFFFFFFFFFFFFFF0004756E69740400000002000200054D657465720004466F6F7400010001", "state of Shelf");
+    const auto n = State::read("Notes", notes);
+    known(n, notes_values, notes_hex, "state of Notes");
+    // A NaN keeps every bit. A type number that is not known is refused.
+    auto odd = notes_hex;
+    require(odd.find("8000000000000000") != odd.npos, "one -0.0");
+    auto values = notes_values;
+    values[3].columns[0].numbers[0] = 0x7FF8000000000123;
+    known(n, values, odd.replace(odd.find("8000000000000000"), 16, "7FF8000000000123"), "another NaN");
+    odd.replace(odd.find("746F74616C08") + 10, 2, "09");
+    (void)refused([&] { (void)decode(n.fields, from_hex(odd)); }, "not readable");
     known(State::read("Echo", ""), {}, "4154544F4153303100000000", "an actor without fields");
     known(State::read("Counter", "let total:int;let count:int;let scratch:int;"), {number(-1), number(2), number(7)},
           "4154544F41533031000000030005746F74616C01FFFFFFFFFFFFFFFF0005636F756E740100000000000000020007736372617463680100000000000000"
@@ -108,7 +135,7 @@ void a_type_is_known_by_its_definition() {
 }
 void what_cannot_be_saved_is_refused() {
     (void)refused([] { (void)State::read("A", "let other:ActorRef<B>;"); }, "field other of actor A: E_NON_PERSISTABLE_STATE: an ActorRef");
-    for (const auto *type : {"double", "bytes", "Option<int>", "[double]", "[String]", "[" "enum E{A{x:int;}}" "]", "enum E{A{x:double;}}", "enum E{A{x:[int];}}", "class C{let n:int;}", "class $InvertedArray.R{}", "integer", "?"})
+    for (const auto *type : {"bytes", "Option<int>", "[bytes]", "[[int]]", "[" "enum E{A{x:int;}}" "]", "enum E{A{x:[int];}}", "class C{let n:int;}", "class $InvertedArray.R{}", "integer", "?"})
         (void)refused([&] { (void)State::read("A", std::string("let f:") + type + ";"); }, "cannot be saved");
     for (const auto *contract : {"n:int;", "let n:int", "let n", "let n:int;x"})
         (void)refused([&] { (void)State::read("A", contract); }, "");
@@ -118,11 +145,19 @@ void what_cannot_be_saved_is_refused() {
     const auto a = State::read("A", "let n:[int];");
     Value many{{}, {std::vector<std::int64_t>(140000, 1)}};
     (void)refused([&] { (void)encode(a.fields, {many}); }, "larger than 1 MiB");
+    const auto words = State::read("A", "let n:[String];");
+    const auto of = [](std::vector<std::string> all) { return Value{{}, {Column(std::move(all))}}; };
+    (void)refused([&] { (void)encode(words.fields, {of(std::vector<std::string>(300000))}); }, "larger than 1 MiB");
+    (void)refused([&] { (void)encode(words.fields, {of({"a", std::string(max_state_bytes, 'x')})}); }, "larger than 1 MiB");
+    (void)refused([&] { (void)encode(words.fields, {of({"a", "\xff"})}); }, "not UTF-8");
+    (void)refused([&] { (void)encode(words.fields, {Value{{}, {{1, 2}}}}); }, "do not fit");
+    (void)refused([&] { (void)encode(a.fields, {of({"a"})}); }, "do not fit");
     (void)refused([&] { (void)encode(State::read("G", "let u:" + unit + ";").fields, {number(2)}); }, "without a case");
 }
 void damaged_state_is_not_read() {
     for (const auto &[type, values] : std::vector<std::pair<State, std::vector<Value>>>{
              {State::read("Gauge", gauge), {number(1), {{{1, ""}, {2, ""}, {1, ""}, {}}, {}}}},
+             {State::read("Notes", notes), notes_values},
              {State::read("Shelf", shelf), {{{}, {{0, 10}}}, {{}, {{0, 1}}}, {{}, {{0, 1}}}, {{}, {{10, -1}, {0, 1}, {1, 1}}}}}}) {
         const auto good = encode(type.fields, values);
         const auto read = [&type = type](const Bytes &bytes) -> std::optional<std::vector<Value>> {
@@ -215,6 +250,82 @@ void a_turn_is_saved_as_one() {
     }); }, "not the one that was read");
     require(in(store, [&] { return store.activate(other); }).saved.version == 0, "neither was changed");
 }
+/// The first is alone in its transaction, and the others wait until it ends. Returns what each was refused for.
+std::vector<std::string> together(Store &store, sqlite3 *other, const std::vector<std::function<void()>> &runs) {
+    const auto sql = [&](const char *text) { require(sqlite3_exec(other, text, nullptr, nullptr, nullptr) == SQLITE_OK, text); };
+    std::vector<std::string> refusals(runs.size());
+    std::vector<std::thread> threads;
+    std::atomic<std::size_t> started{0};
+    sql("BEGIN IMMEDIATE"); // while another process writes, the first waits for it
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+        threads.emplace_back([&, i] {
+            ++started;
+            try {
+                store.save(runs[i]);
+            } catch (const Error &refusal) {
+                refusals[i] = refusal.what();
+            }
+        });
+        if (!i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    while (started != runs.size())
+        std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    sql("COMMIT");
+    for (auto &thread : threads)
+        thread.join();
+    return refusals;
+}
+void saves_that_wait_share_a_transaction() {
+    const File file;
+    const auto type = State::read("Ledger", ledger);
+    Store store(file.path);
+    sqlite3 *other = nullptr;
+    require(sqlite3_open(file.path.c_str(), &other) == SQLITE_OK, "another connection");
+    const auto key = [](std::size_t i) { return Address{"tenant", "test", "Ledger", "k" + std::to_string(i)}; };
+    in(store, [&] {
+        store.describe(type);
+        for (std::size_t i = 0; i < 20; ++i)
+            (void)store.bootstrap(key(i), type.schema, state_of(type, 0));
+        (void)store.enqueue(key(7), {"m1", {'I', 9}});
+    });
+    const auto tell = [&](const char *id) {
+        std::vector<std::function<void()>> runs;
+        for (std::size_t i = 0; i < 20; ++i)
+            runs.push_back([&, i, id] { require(store.enqueue(key(i), {id, {'I', 1}}), "a new message"); });
+        return runs;
+    };
+    const auto waiting = [&](std::size_t i) { return store.unread(key(i)).size(); };
+    auto refusals = together(store, other, tell("m1"));
+    for (std::size_t i = 0; i < 20; ++i) {
+        require(refusals[i].empty() != (i == 7), "only the same ID with other contents is refused: " + refusals[i]);
+        require(waiting(i) == 1, "one message");
+    }
+    // A failure that ends the transaction fails all that are in it, and none of them is saved.
+    require(sqlite3_exec(other, "CREATE TRIGGER ends BEFORE INSERT ON durable_inbox WHEN NEW.node='k9' BEGIN SELECT RAISE(ROLLBACK,'disk full'); END", nullptr, nullptr, nullptr) == SQLITE_OK, "trigger");
+    refusals = together(store, other, tell("m2"));
+    for (std::size_t i = 0; i < 20; ++i) {
+        require(i ? refusals[i].find("disk full") != std::string::npos : refusals[i].empty(), "all but the first fail: " + refusals[i]);
+        require(waiting(i) == (i ? 1u : 2u), "and only the first is saved");
+    }
+    require(sqlite3_exec(other, "DROP TRIGGER ends", nullptr, nullptr, nullptr) == SQLITE_OK, "no trigger");
+    for (const auto &refusal : together(store, other, tell("m3")))
+        require(refusal.empty(), "the store goes on: " + refusal);
+    sqlite3_close(other);
+
+    // Many at once, each several times.
+    std::vector<std::thread> threads;
+    for (std::size_t i = 0; i < 20; ++i)
+        threads.emplace_back([&, i] {
+            for (int n = 0; n < 50; ++n)
+                store.save([&] { (void)store.enqueue(key(i), {"n" + std::to_string(n), {'I', 1}}); });
+        });
+    for (auto &thread : threads)
+        thread.join();
+    for (std::size_t i = 0; i < 20; ++i)
+        require(waiting(i) == (i ? 52u : 53u), "all are saved");
+}
 void what_an_upgrade_asks_for() {
     const File file;
     const auto type = State::read("Ledger", ledger), newer = State::read("Ledger", ledger + "let tag:String;");
@@ -236,6 +347,30 @@ void what_an_upgrade_asks_for() {
     require(waiting.size() == 2 && waiting[0].messages == 3 && decode_mail(waiting[0].greatest).number == 'c' && decode_mail(waiting[1].greatest).text == "x", "messages by type");
     require(store.saved_states("tenant", "other", "Ledger").empty(), "another domain");
 }
+// Processes that start together all find a new file, and one of them prepares it.
+// Connections lock each other out in the same way, so threads show it too.
+void a_new_file_is_opened_together() {
+    for (int round = 0; round < 40; ++round) {
+        const File file;
+        std::atomic<int> ready{0}, failed{0};
+        std::vector<std::thread> owners;
+        for (int i = 0; i < 6; ++i)
+            owners.emplace_back([&] {
+                for (++ready; ready < 6;)
+                    std::this_thread::yield();
+                try {
+                    Store store(file.path);
+                } catch (const std::exception &why) {
+                    ++failed;
+                    std::cerr << why.what() << "\n";
+                }
+            });
+        for (auto &owner : owners)
+            owner.join();
+        require(!failed, "every owner opens the new file");
+    }
+}
+
 // A process that is killed between any two writes leaves whole turns only.
 void a_killed_owner_leaves_whole_turns(int kills) {
     const File file;
@@ -293,13 +428,39 @@ void a_killed_owner_leaves_whole_turns(int kills) {
     std::cout << "killed " << killed << " owners\n";
 }
 } // namespace
+void the_report_is_that_of_java_and_net() {
+    Report report;
+    report.actor = "Order";
+    report.shards = 8;
+    report.active = 3;
+    report.stopped = 2;
+    report.waiting_messages = 6;
+    report.waiting_outputs = 1;
+    report.nodes = {{"v2", {7, 1, 5}}, {"v\"1\\", {40, 1, 0}}};
+    report.saves.took = {0, 2, 1, 0, 0, 1, 0, 0};
+    report.saves.nanoseconds = 1'500'000'002;
+    report.saves.failed = 1;
+    report.removal_fails = true;
+    std::ifstream file(std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/') + 1) + "fixtures/saved-actors-v1/report.txt");
+    const std::string expected{std::istreambuf_iterator<char>(file), {}};
+    require(!expected.empty(), "the text of the other backends");
+    same_text(expected, open_metrics(report), "the report");
+    Saves saves;
+    for (const std::uint64_t time : {1'000'000ULL, 1'000'001ULL, 10'000'000'000ULL, 10'000'000'001ULL})
+        saves.add(time, time != 1'000'001);
+    require(saves.took == decltype(saves.took){1, 1, 0, 0, 0, 0, 1, 1} && saves.failed == 1 && saves.nanoseconds == 20'002'000'002, "a bound belongs to its bucket");
+}
+
 int main(int argc, char **argv) {
+    the_report_is_that_of_java_and_net();
     the_bytes_are_those_of_java_and_net();
     a_type_is_known_by_its_definition();
     what_cannot_be_saved_is_refused();
     damaged_state_is_not_read();
     a_turn_is_saved_as_one();
+    saves_that_wait_share_a_transaction();
     what_an_upgrade_asks_for();
+    a_new_file_is_opened_together();
     a_killed_owner_leaves_whole_turns(argc > 1 ? std::atoi(argv[1]) : 10);
     std::cout << "PASS saved actors, bytes and store: " << checks << " checks\n";
 }

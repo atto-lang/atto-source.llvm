@@ -5,24 +5,33 @@ on:
     paths:
       - src/main/cpp/oreslang/runtime/**
       - src/nominal_mail_native.rs
+      - src/nominal_native.rs
+      - src/nominal_http_program.rs
       - src/nominal_array_lifetime.rs
       - frontend/nominal_shared/**
       - scripts/build-native-source-cli.sh
       - scripts/build-actor-image.sh
+      - tests/actor_boundary_v1_test.cpp
+      - tests/actor_boundary_v1.mjs
+      - tests/fixtures/actor-boundary-v1/**
       - tests/general_actor_harness_v1.mjs
       - tests/general_actor_upgrade_v1.mjs
       - tests/general_actor_upgrade_trial_v1.mjs
       - tests/general_actor_upgrade_rules_v1.mjs
       - tests/atto_deploy_general_actors_v1.mjs
+      - tests/atto_deploy_load_v1.mjs
       - tests/atto_deploy_release_v1.mjs
+      - tests/general_actor_compare_v1.mjs
       - tests/fixtures/general-actor-upgrade-v1/**
       - tests/schedule_control_v1.mjs
       - tests/fixtures/schedule-control-v1/**
       - tests/general_actor_heap_v1.mjs
       - tests/loop_rounds_v1.mjs
       - tests/general_actor_mailbox_v1.mjs
+      - tests/general_actor_capacity_v1.mjs
       - tests/fixtures/loop-rounds-v1/**
       - tests/fixtures/general-actor-mailbox-v1/**
+      - tests/fixtures/general-actor-capacity-v1/**
       - tests/fixtures/general-actor-heap-v1/**
       - tests/actor_events_v1.mjs
       - tests/actor_events_upgrade_v1.mjs
@@ -32,6 +41,9 @@ on:
       - tests/saved_actor_v1_test.cpp
       - tests/saved_actor_host_v1_test.cpp
       - tests/saved_actor_host_v1.mjs
+      - tests/app_host_v1_test.c
+      - tests/app_host_v1.mjs
+      - tests/fixtures/app-host-v1/**
       - tests/fixtures/saved-actors-v1/**
       - .github/workflows/general-actor-upgrade-v1.yml
   schedule:
@@ -39,6 +51,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  ATTO_ACTOR_BOUNDARY: "1" # stop at what the shared supervisor state machines do not allow
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
   group: general-actor-upgrade-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
@@ -70,9 +84,28 @@ jobs:
           cargo build --release --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Check the check of the supervisor state machines
+        if: matrix.sanitize == '0'
+        run: |
+          set -euo pipefail
+          cargo run --release --locked --manifest-path _common/tools/supervisor-boundary/Cargo.toml -- \
+            --c _common/contracts/v1/supervisor-boundary/boundary-machine-v1.tsv | diff - src/main/cpp/oreslang/runtime/AttoSupervisorBoundaryV1.h
+          clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -I src/main/cpp \
+            tests/actor_boundary_v1_test.cpp -o "$RUNNER_TEMP/actor-boundary-v1-test"
+          "$RUNNER_TEMP/actor-boundary-v1-test"
+      - name: Fail and stop while new code waits, and stop during a start
+        run: |
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/actor_boundary_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Go back to the code and state from before an upgrade
         run: |
           ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_trial_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Upgrade an actor that asks request actors
+        run: |
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/request_actor_upgrade_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/waiting_request_upgrade_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Compare waiting actors with the shared rules
         run: |
@@ -90,9 +123,17 @@ jobs:
           "$RUNNER_TEMP/saved-actor-v1-test"
           ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/saved_actor_host_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Run a program inside an app
+        run: |
+          node tests/app_host_v1.mjs --android "$ANDROID_NDK_LATEST_HOME" \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Keep what a receive creates in its actor's heap
         run: |
           node tests/general_actor_heap_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Have many actors, at once and one after the other
+        run: |
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_capacity_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Free what each round of a loop made
         run: |
@@ -118,12 +159,20 @@ jobs:
       matrix:
         sanitize: ["0", "1"]
     env:
-      DEPLOY_COMMIT: aa3af2cc7cab3902e10904391ce449fa404eb529
+      DEPLOY_COMMIT: f83bc7f1c8c06377fa1e7043aaf1123ab4109a43
       # Also builds images for processes of this compiler, and says who sends what.
       CRANELIFT_COMMIT: 46da201a7ca0887798f8e765f659d308339c1fb5
+      # The list of edits that must or may change an actor's code, the same for every compiler.
+      COMMON_COMMIT: 4b94af8aa8106ef1ab2eb171e44989b7f069f165
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          ref: ${{ env.COMMON_COMMIT }}
+          path: _common
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -145,6 +194,12 @@ jobs:
           cargo build --locked --workspace --manifest-path _deploy/Cargo.toml --target-dir "$RUNNER_TEMP/deploy"
           cargo build --release --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           cargo build --locked --manifest-path _cranelift/Cargo.toml --bin attoc-cranelift
+      - name: Name the actor types that an edit changes
+        if: matrix.sanitize == '0'
+        run: |
+          for compiler in "$PWD/nominal-compiler/target/release/atto-llvm --print-actor-code-v1" "$PWD/_cranelift/target/debug/attoc-cranelift print-actor-code-v1"; do
+            ATTO_ACTOR_CODE="$compiler" node --test _common/tests/actor-code-vectors.test.mjs
+          done
       - name: Deploy to live actors with atto-deploy
         run: |
           node tests/atto_deploy_general_actors_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
@@ -159,3 +214,14 @@ jobs:
         run: |
           node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
             --compiler _cranelift/target/debug/attoc-cranelift --emit emit-hosted-nominal-object-v1 --sanitize ${{ matrix.sanitize }}
+          node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Answer HTTP requests while versions change
+        if: matrix.sanitize == '0'
+        run: |
+          node tests/atto_deploy_load_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler nominal-compiler/target/release/atto-llvm --cycles 10
+      - name: Compare a new version on real messages
+        run: |
+          node tests/general_actor_compare_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}

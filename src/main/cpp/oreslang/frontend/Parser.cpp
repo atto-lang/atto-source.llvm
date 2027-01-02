@@ -874,26 +874,17 @@ bool native_overflow_catch_tree(const Expression& expr, bool& may_overflow, std:
 }
 
 // Restrict arithmetic to checked scalar reads. General calls, array
-// mutations, ownership transfers and suspension are excluded. The source of
-// an explicit update (`set x <- ...`) may also divide, call and read fields:
-// it is evaluated once, and the type and ownership passes check each operand.
-bool native_pure_scalar_tree(const Expression& expr, std::size_t depth = 1,
-                             bool explicit_update = false) {
+// mutations, ownership transfers and suspension are excluded.
+bool native_pure_scalar_tree(const Expression& expr, std::size_t depth = 1) {
     require_expression_depth(depth, expr);
     if (nonthrowing_protected_read(expr)) return true;
-    if (explicit_update && (expr.kind == Expression::Kind::Call ||
-                            expr.kind == Expression::Kind::String ||
-                            expr.kind == Expression::Kind::ArrayCall ||
-                            expr.kind == Expression::Kind::SumAccess ||
-                            expr.kind == Expression::Kind::Field)) return true;
     if (expr.kind == Expression::Kind::Negate ||
             expr.kind == Expression::Kind::Abs ||
             expr.kind == Expression::Kind::LogicalNot)
-        return expr.left && native_pure_scalar_tree(*expr.left, depth + 1, explicit_update);
+        return expr.left && native_pure_scalar_tree(*expr.left, depth + 1);
     if (expr.kind == Expression::Kind::Add ||
             expr.kind == Expression::Kind::Subtract ||
             expr.kind == Expression::Kind::Multiply ||
-            (explicit_update && expr.kind == Expression::Kind::Divide) ||
             expr.kind == Expression::Kind::Remainder ||
             expr.kind == Expression::Kind::ShiftLeft ||
             expr.kind == Expression::Kind::ShiftRight ||
@@ -912,17 +903,17 @@ bool native_pure_scalar_tree(const Expression& expr, std::size_t depth = 1,
             expr.kind == Expression::Kind::LogicalOr ||
             expr.kind == Expression::Kind::LogicalXor)
         return expr.left && expr.right &&
-            native_pure_scalar_tree(*expr.left, depth + 1, explicit_update) &&
-            native_pure_scalar_tree(*expr.right, depth + 1, explicit_update);
+            native_pure_scalar_tree(*expr.left, depth + 1) &&
+            native_pure_scalar_tree(*expr.right, depth + 1);
     if (expr.kind == Expression::Kind::Conditional)
         return (expr.condition ||
                 (expr.condition_lhs && expr.condition_rhs)) &&
             expr.when_true && expr.when_false &&
-            (!expr.condition || native_pure_scalar_tree(*expr.condition, depth + 1, explicit_update)) &&
-            (!expr.condition_lhs || native_pure_scalar_tree(*expr.condition_lhs, depth + 1, explicit_update)) &&
-            (!expr.condition_rhs || native_pure_scalar_tree(*expr.condition_rhs, depth + 1, explicit_update)) &&
-            native_pure_scalar_tree(*expr.when_true, depth + 1, explicit_update) &&
-            native_pure_scalar_tree(*expr.when_false, depth + 1, explicit_update);
+            (!expr.condition || native_pure_scalar_tree(*expr.condition, depth + 1)) &&
+            (!expr.condition_lhs || native_pure_scalar_tree(*expr.condition_lhs, depth + 1)) &&
+            (!expr.condition_rhs || native_pure_scalar_tree(*expr.condition_rhs, depth + 1)) &&
+            native_pure_scalar_tree(*expr.when_true, depth + 1) &&
+            native_pure_scalar_tree(*expr.when_false, depth + 1);
     return false;
 }
 
@@ -2688,8 +2679,9 @@ public:
             } else if (!locals.count(name) || !locals.at(name).writable) {
                 fail("native continuation assignment requires a mutable local");
             }
-            if (explicit_update) require_binding_arrow();
-            else require("=");
+            if (declare) require("=");
+            else if (token_.text == "=") assign_needs_arrow(name);
+            else require_binding_arrow();
             auto value = continuation_scalar(locals);
             require(";");
             if (declare) locals.emplace(name, ContinuationLocal{mutable_local});
@@ -6512,12 +6504,11 @@ private:
             ActorFieldWrite write;
             write.offset = token_.offset;
             const bool explicit_update = accept("set");
-            if (explicit_update) {
-                if (token_.text != "self") require_sealed_handler_field(std::string(token_.text));
-                require("self"); require(".");
-            } else if (accept("self")) require(".");
+            const bool own_field = accept("self");
+            if (own_field) require(".");
             require_sealed_handler_field(std::string(token_.text));
             write.field = identifier();
+            if (!own_field && token_.text == "=") assign_needs_arrow(write.field);
             if (explicit_update) require_binding_arrow();
             else require("=");
             write.expression = expression();
@@ -7241,9 +7232,7 @@ private:
         require(";");
         require("while"); require("("); require("true"); require(")");
         require("{");
-        if (identifier() != loop.variable)
-            fail("AOT continuation requires assignment to its sole frame-owned scalar");
-        require("=");
+        require_variable_write(loop.variable, "AOT continuation requires assignment to its sole frame-owned scalar");
         if (identifier() != loop.variable)
             fail("AOT continuation update must read its frame-owned scalar");
         require("+");
@@ -9263,6 +9252,7 @@ private:
             // The scalar alias uses the existing val owner path. Do not
             // admit aggregate/capability owners through this bounded slice.
             const bool scalar_const_mut = token_.text == "const" && peek_next().text == "mut";
+            binding.declared_const = type_first_const || (token_.text == "const" && !scalar_const_mut);
             Lexer sum_look = lexer_; auto sum_first = sum_look.next();
             if (scalar_const_mut) {
                 sum_first = sum_look.next();
@@ -9963,11 +9953,13 @@ private:
                 token_.text == "string" || token_.text == "String";
             const bool mutable_slot = token_.text == "let";
             const bool mutable_referent = !default_readonly && token_.text != "const";
+            const bool declared_const = default_readonly || token_.text == "const";
             if (!default_readonly) advance();
             const bool explicit_mutable = mutable_slot && accept("mut");
             if (token_.text == "owned") fail("branch-local owned value requires destructor/drop lowering");
             auto local = std::make_unique<LocalBinding>(); local->offset = statement.offset;
             local->assignable = mutable_slot; local->owner_mutable = mutable_referent;
+            local->declared_const = declared_const;
             // Canonical AttoNATS validates early before creating token
             // arrays. This ordered, scoped lexical owner must share the
             // same checked String/Array region semantics as an initial val.
@@ -10110,10 +10102,10 @@ private:
                     loop.loop_step->right = make_expression(Expression::Kind::Integer, loop.offset);
                     loop.loop_step->right->integer = 1;
                 } else {
-                    if (explicit_update && binding_arrow_pair(token_, peek_next())) {
-                        require_binding_arrow();
-                        loop.scalar_update_arrow = true;
-                    } else require("=");
+                    if (token_.text == "=") assign_needs_arrow(loop.branch_local->name);
+                    if (!explicit_update) fail("native index loop must update its own counter");
+                    require_binding_arrow();
+                    loop.scalar_update_arrow = true;
                     loop.loop_step = expression();
                 }
                 require(")");
@@ -10555,17 +10547,11 @@ private:
                     actions.push_back(scalar_transfer_set());
                     continue;
                 }
-                // Contextual `set name = expr` shares the existing scalar-write checks.
-                // A callable named set(...) and legacy statement forms are unchanged.
                 if (token_.text == "set" && peek_next().kind == Kind::Identifier) {
                     advance();
-                    statement.kind = Statement::Kind::ScalarWrite;
-                    statement.receiver = identifier();
-                    require("=");
-                    statement.expression = expression();
-                    require(";");
-                    actions.push_back(std::move(statement));
-                    continue;
+                    const auto name = identifier();
+                    if (token_.text == "=") assign_needs_arrow(name);
+                    require_binding_arrow();
                 }
                 auto target = primary();
                 Expression::Kind compound_kind = Expression::Kind::ShiftLeft;
@@ -10589,9 +10575,8 @@ private:
                     rhs->left = std::move(target);
                     rhs->right = expression();
                     statement.expression = std::move(rhs);
-                } else if (target->kind == Expression::Kind::Variable && accept("=")) {
-                    statement.kind = Statement::Kind::ScalarWrite;
-                    statement.receiver = target->name; statement.expression = expression();
+                } else if (target->kind == Expression::Kind::Variable && token_.text == "=") {
+                    assign_needs_arrow(target->name);
                 } else if (target->kind == Expression::Kind::Field && accept("=")) {
                     if (!target->left || target->left->kind != Expression::Kind::Variable)
                         fail("native conditional requires named class field");
@@ -11244,9 +11229,7 @@ private:
                 if (identifier() != loop->worker.name)
                     fail("bounded actor churn must stop its exact scoped actor");
                 require(";");
-                if (identifier() != loop->counter)
-                    fail("bounded actor churn must increment its unique counter");
-                require("=");
+                require_variable_write(loop->counter, "bounded actor churn must increment its unique counter");
                 if (identifier() != loop->counter)
                     fail("bounded actor churn increment must read its unique counter");
                 require("+");
@@ -11286,9 +11269,7 @@ private:
                 loop->upper_bound = integer_literal();
                 require(")");
                 require("{");
-                if (identifier() != loop->counter)
-                    fail("experimental scalar loop must update its counter");
-                require("=");
+                require_variable_write(loop->counter, "experimental scalar loop must update its counter");
                 if (identifier() != loop->counter)
                     fail("experimental scalar loop cannot read another owner");
                 require("+");
@@ -11828,17 +11809,11 @@ private:
                 value.statements.push_back(scalar_transfer_set());
                 continue;
             }
-            // Contextual `set name = expr` shares the existing scalar-write checks.
-            // A callable named set(...) and legacy statement forms are unchanged.
             if (token_.text == "set" && peek_next().kind == Kind::Identifier) {
                 advance();
-                statement.kind = Statement::Kind::ScalarWrite;
-                statement.receiver = identifier();
-                require("=");
-                statement.expression = expression();
-                require(";");
-                value.statements.push_back(std::move(statement));
-                continue;
+                const auto name = identifier();
+                if (token_.text == "=") assign_needs_arrow(name);
+                require_binding_arrow();
             }
             auto action = primary();
             if (action->kind == Expression::Kind::Field && action->name == "send"
@@ -11882,9 +11857,8 @@ private:
                 rhs->left = std::move(action);
                 rhs->right = expression();
                 statement.expression = std::move(rhs);
-            } else if (action->kind == Expression::Kind::Variable && accept("=")) {
-                statement.kind = Statement::Kind::ScalarWrite;
-                statement.receiver = action->name; statement.expression = expression();
+            } else if (action->kind == Expression::Kind::Variable && token_.text == "=") {
+                assign_needs_arrow(action->name);
             } else if (action->kind == Expression::Kind::Field && accept("=")) {
                 // No nested assignment may resolve through a flattened field.
                 if (!action->left || action->left->kind != Expression::Kind::Variable)
@@ -13223,15 +13197,17 @@ private:
                 auto scan=lexer_;auto tok=token_;
                 while(tok.kind!=Kind::End&&tok.text!="{")tok=scan.next();
                 if(tok.kind==Kind::End)fail("E_VERIFY_UNSUPPORTED: loop block required");
+                // `name = value` and `set name <- value` both write; an update that is
+                // not counted here would keep a range that the loop no longer has.
                 unsigned nesting=1;std::unordered_set<std::string> writes;
-                tok=scan.next();
+                tok=scan.next(); bool after_set=false;
                 while(nesting&&tok.kind!=Kind::End){
                     auto next=scan.next();
                     if(tok.text=="{")++nesting;
                     else if(tok.text=="}")--nesting;
-                    else if(tok.kind==Kind::Identifier&&next.text=="="&&mutable_types.count(std::string(tok.text)))
+                    else if(tok.kind==Kind::Identifier&&(next.text=="="||(after_set&&next.text=="<"))&&mutable_types.count(std::string(tok.text)))
                         writes.emplace(tok.text);
-                    tok=next;
+                    after_set=tok.text=="set";tok=next;
                 }
                 if(nesting)fail("E_VERIFY_UNSUPPORTED: unterminated loop");
                 auto header=verified_locals_;
@@ -13347,8 +13323,12 @@ private:
                 stmt.receiver=slot.name;stmt.expression=std::move(value.expression);
                 function.locals.push_back(std::move(slot));body.push_back(std::move(stmt));continue;
             }
-            if(token_.kind==Kind::Identifier&&peek_next().text=="="){
-                const auto key=identifier();require("=");
+            const bool arrow=token_.text=="set"&&peek_next().kind==Kind::Identifier;
+            if(arrow||(token_.kind==Kind::Identifier&&peek_next().text=="=")){
+                if(arrow)require("set");
+                const auto key=identifier();
+                if(token_.text=="=")assign_needs_arrow(key);
+                require_binding_arrow();
                 const auto found=mutable_types.find(key);
                 if(found==mutable_types.end())fail("E_VERIFY_UNSUPPORTED: assignment requires mutable scalar");
                 auto value=verified_expression(0);require(";");
@@ -13811,6 +13791,7 @@ private:
             LocalBinding local;
             local.offset = token_.offset;
             if (accept("const")) {
+                local.declared_const = true;
                 require("int");
                 local.name = identifier();
                 require("=");
@@ -16475,6 +16456,17 @@ private:
         }
         return binding_arrow_pair(first, probe.next());
     }
+    // A variable gets a new value only with `set a <- b`. Fields and elements also take `=`.
+    [[noreturn]] void assign_needs_arrow(const std::string& name) const {
+        fail("E_ASSIGN_NEEDS_ARROW: write `set " + name + " <- value` to give a variable a new value");
+    }
+    // `set NAME <-`, where the loop accepts no other variable.
+    void require_variable_write(const std::string& name, const char* other_name) {
+        const bool set = accept("set");
+        if (identifier() != name) fail(other_name);
+        if (!set || token_.text == "=") assign_needs_arrow(name);
+        require_binding_arrow();
+    }
     void require_binding_arrow() {
         if (!binding_arrow_pair(token_, peek_next()))
             fail("E_OWNERSHIP: expected contiguous binding transfer arrow");
@@ -18868,6 +18860,16 @@ private:
                          payload_place->kind == Expression::Kind::Share) &&
                         payload_place->left)
                         payload_place = payload_place->left.get();
+                    // An ActorRef is a capability, never a record of the actor's fields.
+                    // Resolve the root before accepting a projection as a scalar message.
+                    if (payload_place->kind == Expression::Kind::Field) {
+                        const Expression* root = payload_place;
+                        while (root->kind == Expression::Kind::Field && root->left)
+                            root = root->left.get();
+                        if (root->kind == Expression::Kind::Variable && references.count(root->name))
+                            throw std::runtime_error(
+                                "E_STATE_ACCESS: an ActorRef cannot expose another actor's state");
+                    }
                     if (payload_place->kind == Expression::Kind::Variable) {
                         const auto local = std::find_if(fn.locals.begin(), fn.locals.end(),
                             [&](const LocalBinding& binding) {
@@ -19106,10 +19108,13 @@ private:
 
             using ScopedNominals = std::unordered_set<std::string>;
             ScopedNominals nonintrinsic_bindings;
+            // An Option or Result is copied as a value. Its own checks follow below.
+            ScopedNominals sum_bindings;
             for (const auto& local : fn.locals) {
                 if (local.heap_owned || local.native_box_i64 || local.int_array ||
                         local.record_view || !local.class_name.empty() || !local.sum_type.empty())
                     nonintrinsic_bindings.insert(local.name);
+                if (!local.sum_type.empty()) sum_bindings.insert(local.name);
             }
             for (const auto& parameter : fn.parameters) {
                 if (!parameter.class_name.empty() || !parameter.sum_type.empty() ||
@@ -19127,8 +19132,6 @@ private:
             };
             auto check_update_rhs = [&](const Expression& rhs, const TypeMap& env,
                                         const ScopedNominals& nominals) {
-                if (!native_pure_scalar_tree(rhs, 1, true))
-                    throw std::runtime_error("E_OWNERSHIP: native update arrow requires a scalar expression");
                 std::vector<const Expression*> pending{&rhs};
                 while (!pending.empty()) {
                     const Expression& expression = *pending.back();
@@ -19153,6 +19156,7 @@ private:
                     if (local.int_array || local.heap_owned || local.native_box_i64 ||
                             local.record_view || !local.class_name.empty() || !local.sum_type.empty())
                         scoped_nominals.insert(local.name);
+                    if (!local.sum_type.empty()) sum_bindings.insert(local.name);
                     scope.emplace(local.name, local.scalar_type);
                     permissions.emplace(local.name, local.assignable);
                     if (local.int_array) scope.emplace(local.name + ".$element", local.array_element_type);
@@ -19276,7 +19280,7 @@ private:
                     if (permission == assignable.end() || !permission->second)
                         throw std::runtime_error(
                             "E_IMMUTABLE_REBIND: cannot reassign immutable scalar local '" + stmt.receiver + "'");
-                    if (stmt.scalar_update_arrow) {
+                    if (stmt.scalar_update_arrow && !sum_bindings.count(stmt.receiver)) {
                         require_intrinsic_binding(stmt.receiver, env, nominals);
                         check_update_rhs(*stmt.expression, env, nominals);
                     }

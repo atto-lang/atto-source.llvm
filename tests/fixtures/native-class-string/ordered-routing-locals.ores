@@ -3,10 +3,10 @@ fnc evaluate(bool early):int {
   stdio.print("enter;");
   if early do return 7; fi
   let int total=mark("initialize;",0);
-  for(let int index=0;index<4;index=index+1){
+  for(let int index=0;index<4;set index <- index+1){
     let int increment=index;
-    if index==2 do increment=10;fi
-    total=total+increment;
+    if index==2 do set increment <- 10;fi
+    set total <- total+increment;
   }
   stdio.print("finish;");
   val String label="done;";

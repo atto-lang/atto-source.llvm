@@ -4,13 +4,12 @@
 mod nominal_guest;
 use nominal_guest::{compile, run};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Files that this compiler cannot compile yet.
-const UNSUPPORTED: [&str; 2] = [
+const UNSUPPORTED: [&str; 1] = [
     // Units of measure exist only in the scalar compiler.
     "core/measure",
-    // Reads the environment through a runtime function that is missing here.
-    "std/env",
 ];
 
 fn accepts(source: &str) {
@@ -146,5 +145,94 @@ fn unknown_files_and_names_are_refused() {
     refuses(
         "import fnc missing from \"atto.std/log\";\npub fnc main(): int { return missing(); }\n",
         "missing",
+    );
+}
+
+/// Checks a program without making native code, which cannot get web pages yet.
+fn checks(source: &str) {
+    let file = std::env::temp_dir().join(format!(
+        "atto-check-{}-{:p}.atto",
+        std::process::id(),
+        source.as_ptr()
+    ));
+    std::fs::write(&file, source).expect("write the program");
+    let checked = Command::new(env!("CARGO_BIN_EXE_atto-llvm"))
+        .arg("--check-nominal-source-v1")
+        .arg(&file)
+        .output()
+        .expect("run the compiler");
+    std::fs::remove_file(&file).expect("remove the program");
+    let why = String::from_utf8_lossy(&checked.stderr);
+    assert!(checked.status.success(), "{why}\n{source}");
+}
+
+#[test]
+fn programs_that_get_web_pages_are_accepted() {
+    checks(include_str!("../../tests/fixtures/http-get-v1/page.atto"));
+}
+
+#[test]
+fn only_the_library_calls_the_web_client_of_the_host() {
+    refuses(
+        "pub susp fnc main(): int {\n  val parts = await host_http.get(\"https://example.com/\");\n  return 42;\n}\n",
+        "E_HOST_OPERATION: only atto.std/http can call host_http.get",
+    );
+    refuses(
+        "import namespace http from std.http;\npub susp fnc main(): int {\n  val text = http.redirect_target(\"a\", \"b\");\n  return 42;\n}\n",
+        "private",
+    );
+}
+
+/// The proxy client of HTTP actors is in the same module and keeps its own rules.
+#[test]
+fn the_proxy_client_keeps_its_rules() {
+    checks(
+        "import namespace http from std.http;\npub susp fnc main(): int {\n  val pool = http.configure_pool(\"http://127.0.0.1:1\", 1, 1, 1, 1, 1);\n  return 42;\n}\n",
+    );
+    checks(include_str!("../../tests/fixtures/http-get-v1/proxy.atto"));
+    refuses(
+        "import namespace http from std.http;\npub susp fnc main(): int {\n  val answer = http.request();\n  return 42;\n}\n",
+        "HTTP client request requires an admitted suspendable HTTP actor",
+    );
+}
+
+#[test]
+fn write_lines_compiles_beside_tasks_and_library_streams() {
+    let program = |other: &str| {
+        format!(
+            "import module stream from std.stream;\n{other}\n\
+             pub susp fnc main(): int {{\n  \
+             await stream.write_lines(stdio.in.stream(), stdio.out);\n  return 0;\n}}\n"
+        )
+    };
+    accepts(&program(""));
+    accepts(&program(
+        "susp fnc other(): int { val t = task<int> { return 1; }; return await t; }",
+    ));
+    // The functions of the library file and the operation of the compiler in one program.
+    accepts(&program(
+        "pub fnc first(): int { val s = stream.yielded<int>(3); return 1; }",
+    ));
+}
+
+/// Until the native runtime has a web client, a program that needs one is refused, and does not
+/// fail later at run time.
+#[test]
+fn native_programs_cannot_get_web_pages_yet() {
+    refuses(
+        include_str!("../../tests/fixtures/http-get-v1/page.atto"),
+        "E_CAPABILITY_UNAVAILABLE: http.get",
+    );
+}
+
+/// The servers of HTTP actors have a response type of the same name, which needs no import.
+#[test]
+fn programs_name_the_response_of_the_library_through_the_module() {
+    checks(
+        "import namespace http from std.http;\nsusp fnc page(): http.HttpResponse { return await http.get(\"https://example.com/\"); }\npub susp fnc main(): int {\n  val response = await page();\n  return response.status;\n}\n",
+    );
+    refuses(
+        "import class HttpResponse from std.http;\npub fnc main(): int { return 42; }\n",
+        "E_DUPLICATE_NAME",
     );
 }

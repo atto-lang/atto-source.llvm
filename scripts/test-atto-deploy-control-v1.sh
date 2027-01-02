@@ -107,7 +107,8 @@ canary() (
   # A good version is promoted, and that survives a restart too.
   stage "$v2" "$s2"; want 0 "${ramp[@]}"; said 'canary\tpromoted'; said 'canary_step\t3/3'; said 'canary_failures\t0'
   said "stable\t$s2"; said 'candidate\tnone'; said "after_restart\t$s2"; probe 0 48 0
-  die; start build-a; runs "$s2" "$s2"; probe 0 48 0
+  id="$(awk '$1=="operation"{id=$2} END{print id}' "$dir/err")"; die; start build-a; runs "$s2" "$s2"; probe 0 48 0
+  want 0 receipt "${c[@]}" --operation "$id"; said 'kind\tcanary-start'; said 'before_restart\t1'; said "stable\t$s2"
 
   # A version that gives wrong answers never gets past the first step.
   stage "$v3" "$s3"; want 1 "${ramp[@]}"; said 'status\tCANARY_ROLLED_BACK'; said 'canary_step\t1/3'
@@ -172,6 +173,26 @@ restarts() (
   die; start build-a; runs "$s2" "$s2"; probe 0 48 0
   dies 14 build-a                                            # the store is in use
 
+  # A promote whose every reply was lost, in a process that then died: its ID still tells what happened.
+  asked() { "$dir/../host" ask "$ATTO_DEPLOY_SOCKET" "$(printf '%b' "$1")" >"$dir/cli" 2>>"$dir/err" || fail "no answer to $1"; }
+  value() { awk -F'\t' -v k="$1" '$1==k{print $2}' "$dir/cli"; }
+  last_id() { awk '$1=="operation"{id=$2} END{print id}' "$dir/err"; }
+  ramp "$v3" "$s3"; want 0 inspect; at="$(value epoch)"; stale="$(last_id)"; echo 'drop 4' >&3; read -r -t 120 line <&4
+  want 3 promote "${c[@]}"; id="$(last_id)"; raw="${id/:/\\t}"; [ "$id" != "$stale" ] || fail 'no ID'
+  for _ in 1 2; do   # the next start keeps it too
+    die; start build-a; runs "$s3" "$s3"
+    want 0 receipt "${c[@]}" --operation "$id"; said 'ran\t1'; said 'replayed\t1'; said 'kind\tpromote'; said "operation\t$id"
+    said 'result\tOK'; said 'before_restart\t1'; said "stable\t$s3"; said "after_restart\t$s3"
+  done
+  asked "promote\tcounter\t$raw\t$at"; said 'replayed\t1'; said 'result\tOK'                 # sent again: nothing runs
+  for other in "promote\tcounter\t$raw\t$((at + 1))" "abort\tcounter\t$raw\t$at" "traffic\tcounter\t$raw\t$at\t0"; do
+    asked "$other"; grep -q "OPERATION_CONFLICT" "$dir/cli" || fail "another request under that ID: $other"; said 'ran\t0'
+  done
+  want 1 receipt "${c[@]}" --operation "$stale"; said 'status\tOUTCOME_UNKNOWN'                # traffic is gone with its process
+  ramp "$v2" "$s2"; want 0 promote "${c[@]}"; now="$(last_id)"; die; start build-a; runs "$s2" "$s2"
+  want 1 receipt "${c[@]}" --operation "$id"; said 'status\tOUTCOME_UNKNOWN'                   # only the latest promotion
+  want 0 receipt "${c[@]}" --operation "$now"; said "stable\t$s2"
+
   # Going back after a promote is recorded too, and old copies are removed.
   ramp "$v3" "$s3"; want 0 promote "${c[@]}"; probe 0 0 48
   want 0 inspect; said 'images\t2'                          # the image the actors started from stays loaded
@@ -198,7 +219,8 @@ restarts() (
   # Damage is reported, never run.
   cp "$store/$s4.image" "$dir/good"; printf x >>"$store/$s4.image"; dies 11 build-a; cp "$dir/good" "$store/$s4.image"
   cp "$store/counter.record" "$dir/good"; printf x >>"$store/counter.record"; dies 11 build-a
-  head -c 40 "$dir/good" >"$store/counter.record"; dies 11 build-a; cp "$dir/good" "$store/counter.record"
+  head -c 40 "$dir/good" >"$store/counter.record"; dies 11 build-a
+  sed 's/	promote	/	demote	/' "$dir/good" >"$store/counter.record"; dies 11 build-a; cp "$dir/good" "$store/counter.record"
   start build-a; runs "$s4" "$s4"; die
 
   # An ordinary release replaces the deploy, for good.

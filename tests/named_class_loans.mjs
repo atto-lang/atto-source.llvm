@@ -41,20 +41,20 @@ ok('keeps',C+'return keep(take! c);',1,'fnc keep(rebind C c): int { let mut C d 
 no('keeps-lend',C+'return keep(c);','ownership','fnc keep(rebind C c): int { let mut C d = take! c; return d.x; }\n');
 no('kept-rebind-write','return 0;','let mut|mutat','fnc keep(rebind C c): int { c.x = 4; let mut C d = take! c; return d.x; }\n');
 ok('keeps-mut',C+'return keep(take! c);',7,'fnc keep(mut C c): int { c.x = 7; let mut C d = take! c; return d.x; }\n');
-ok('take-in-branch',C+'let int k = 0;\nif (c.y == 2) { k = eat(take! c); } else { k = 5; }\nreturn k;',1);
-no('take-in-branch-use',C+'let int k = 0;\nif (c.y == 2) { k = eat(take! c); } else { k = 5; }\nreturn k + c.x;','move');
-no('take-in-loop',C+'let int k = 0;\nfor (let int i = 0; i < 3; i = i + 1) { k = k + eat(take! c); }\nreturn k;','outer owners|moved');
+ok('take-in-branch',C+'let int k = 0;\nif (c.y == 2) { set k <- eat(take! c); } else { set k <- 5; }\nreturn k;',1);
+no('take-in-branch-use',C+'let int k = 0;\nif (c.y == 2) { set k <- eat(take! c); } else { set k <- 5; }\nreturn k + c.x;','move');
+no('take-in-loop',C+'let int k = 0;\nfor (let int i = 0; i < 3; set i <- i + 1) { set k <- k + eat(take! c); }\nreturn k;','outer owners|moved');
 // a loop may move an outer owner if no iteration can follow (atto-spec decision 2027-01-01)
-ok('take-then-break',C+'let int k = 0;\nwhile k < 5 do k = k + 1; if k > 2 do k = k + eat(take! c) * 10; break; fi done\nreturn k;',13);
-ok('take-then-always-break',C+'let int k = 0;\nwhile k < 5 do k = k + eat(take! c); break; done\nreturn k;',1);
-ok('take-then-break-for',C+'let int k = 0;\nfor (let int i = 0; i < 5; i = i + 1) { if (i == 2) { k = i + eat(take! c) * 10; break; } }\nreturn k;',12);
-ok('take-then-return',C+'let int k = 0;\nwhile k < 5 do k = k + 1; if k > 2 do return k * 10 + eat(take! c); fi done\nreturn look(c);',31);
-ok('take-then-both-breaks',C+'let int k = 0;\nwhile k < 5 do while k < 9 do k = k + eat(take! c); break; done break; done\nreturn k;',1);
-no('take-then-break-use',C+'let int k = 0;\nwhile k < 5 do k = k + 1; if k > 2 do k = k + eat(take! c); break; fi done\nreturn k + look(c);','move');
-no('take-then-break-for-use',C+'let int k = 0;\nfor (let int i = 0; i < 5; i = i + 1) { if (i == 2) { k = eat(take! c); break; } }\nreturn k + look(c);','move');
-no('take-then-continue',C+'let int k = 0;\nwhile k < 5 do k = k + 1; if k > 2 do k = k + eat(take! c); continue; fi done\nreturn k;','.c. was moved');
-no('take-then-inner-break',C+'let int k = 0;\nwhile k < 5 do while k < 9 do k = k + eat(take! c); break; done k = k + 1; done\nreturn k;','.c. was moved');
-ok('take-inner-loop','let int k = 0;\nfor (let int i = 0; i < 3; i = i + 1) { let mut C c = new C(); k = k + eatm(take! c); }\nreturn k;',33);
+ok('take-then-break',C+'let int k = 0;\nwhile k < 5 do set k <- k + 1; if k > 2 do set k <- k + eat(take! c) * 10; break; fi done\nreturn k;',13);
+ok('take-then-always-break',C+'let int k = 0;\nwhile k < 5 do set k <- k + eat(take! c); break; done\nreturn k;',1);
+ok('take-then-break-for',C+'let int k = 0;\nfor (let int i = 0; i < 5; set i <- i + 1) { if (i == 2) { set k <- i + eat(take! c) * 10; break; } }\nreturn k;',12);
+ok('take-then-return',C+'let int k = 0;\nwhile k < 5 do set k <- k + 1; if k > 2 do return k * 10 + eat(take! c); fi done\nreturn look(c);',31);
+ok('take-then-both-breaks',C+'let int k = 0;\nwhile k < 5 do while k < 9 do set k <- k + eat(take! c); break; done break; done\nreturn k;',1);
+no('take-then-break-use',C+'let int k = 0;\nwhile k < 5 do set k <- k + 1; if k > 2 do set k <- k + eat(take! c); break; fi done\nreturn k + look(c);','move');
+no('take-then-break-for-use',C+'let int k = 0;\nfor (let int i = 0; i < 5; set i <- i + 1) { if (i == 2) { set k <- eat(take! c); break; } }\nreturn k + look(c);','move');
+no('take-then-continue',C+'let int k = 0;\nwhile k < 5 do set k <- k + 1; if k > 2 do set k <- k + eat(take! c); continue; fi done\nreturn k;','.c. was moved');
+no('take-then-inner-break',C+'let int k = 0;\nwhile k < 5 do while k < 9 do set k <- k + eat(take! c); break; done set k <- k + 1; done\nreturn k;','.c. was moved');
+ok('take-inner-loop','let int k = 0;\nfor (let int i = 0; i < 3; set i <- i + 1) { let mut C c = new C(); set k <- k + eatm(take! c); }\nreturn k;',33);
 no('take-incoming','return 0;','owner|borrow','fnc f(C c): int { return eat(take! c); }\n');
 ok('name-first',C+'return nf(take! c);',1,'fnc nf(rebind c: C): int { return c.x; }\n');
 // methods: the body decides whether the receiver is written
@@ -64,7 +64,7 @@ const Writers = `define class M as
   pub fnc get(): int { return self.x; }
   pub fnc inc(): int { self.x = self.x + 1; return self.x; }
   pub fnc twice(): int { self.inc(); return inc(); }
-  pub fnc thrice(): int { let int k = 0; if self.x > 0 then k = self.twice(); fi return k + self.inc(); }
+  pub fnc thrice(): int { let int k = 0; if self.x > 0 then set k <- self.twice(); fi return k + self.inc(); }
   pub fnc push(int n): int { self.a.add(n); return self.a.get(0) + self.x; }
   pub fnc spelled(mut self): int { self.x = self.x + 5; return self.x; }
   pub fnc calls_spelled(): int { return self.spelled(); }
@@ -76,7 +76,7 @@ ok('method-writes',m+'return m.inc() + m.x;',4,Writers);
 ok('method-writes-through-methods',m+'return m.thrice() + m.get();',11,Writers);
 ok('method-writes-array-field',m+'m.push(4);\nreturn m.push(5);',5,Writers);
 ok('method-calls-spelled-writer',m+'return m.calls_spelled();',6,Writers);
-ok('method-through-write-loan',m+'val w = borrow! mut m;\nlet int k = w.inc();\nk = k + w.inc();\nreturn k + m.get();',8,Writers);
+ok('method-through-write-loan',m+'val w = borrow! mut m;\nlet int k = w.inc();\nset k <- k + w.inc();\nreturn k + m.get();',8,Writers);
 ok('reading-method-through-read-loan',m+'val v = borrow! m;\nreturn v.get() + v.reads_self() + m.get();',3,Writers);
 ok('reading-method-of-let','let M m = new M();\nreturn m.get();',1,Writers);
 no('writing-method-of-let','let M m = new M();\nreturn m.inc();','mut|exclusive',Writers);
@@ -119,27 +119,27 @@ ok('param-write-loan',C+'let int k = p(borrow! mut c);\nreturn k + c.x;',16,'fnc
 no('param-escalate','return 0;','shared|mutabl','fnc p(C c): int { val w = borrow! mut c; w.x = 8; return 1; }\n');
 // flow
 const iff='if (c.y == 2)';
-ok('arm-own',C+'let int k = 0;\n'+iff+' { val w = borrow! mut c; w.x = 3; k = w.x; } else { c.x = 4; }\nreturn k + c.x;',6);
-ok('arm-last-use',C+'val v = borrow! c;\nlet int k = 0;\nif (k == 0) { k = v.x; c.x = 5; } else { c.x = 6; }\nreturn k + c.x;',6);
-ok('other-arm',C+'val v = borrow! c;\nlet int k = 0;\nif (k == 0) { k = v.x; } else { c.x = 6; }\nreturn k + c.x;',2);
+ok('arm-own',C+'let int k = 0;\n'+iff+' { val w = borrow! mut c; w.x = 3; set k <- w.x; } else { c.x = 4; }\nreturn k + c.x;',6);
+ok('arm-last-use',C+'val v = borrow! c;\nlet int k = 0;\nif (k == 0) { set k <- v.x; c.x = 5; } else { c.x = 6; }\nreturn k + c.x;',6);
+ok('other-arm',C+'val v = borrow! c;\nlet int k = 0;\nif (k == 0) { set k <- v.x; } else { c.x = 6; }\nreturn k + c.x;',2);
 no('arm-write-used-after',C+'val v = borrow! c;\nlet int k = 0;\nif (k == 0) { c.x = 5; }\nreturn k + v.x;','borrow');
 ok('return-arm',C+'val w = borrow! mut c;\nif (w.y == 2) { return c.x + 40; } else { w.x = 3; }\nreturn c.x;',41);
-ok('loop-inner',C+'let int k = 0;\nfor (let int i = 0; i < 3; i = i + 1) { val w = borrow! mut c; w.x = w.x + 1; k = k + c.x; }\nreturn k;',9);
-no('loop-outer',C+'let int k = 0;\nval v = borrow! c;\nfor (let int i = 0; i < 3; i = i + 1) { k = k + v.x; c.x = 2; }\nreturn k;','borrow');
-ok('loop-outer-read',C+'let int k = 0;\nval v = borrow! c;\nfor (let int i = 0; i < 3; i = i + 1) { k = k + v.x + c.y; }\nc.x = 5;\nreturn k + c.x;',14);
-ok('loop-break',C+'let int k = 0;\nwhile (true) { val w = borrow! mut c; w.x = w.x + 1; if (w.x > 4) { break; } k = k + w.x; }\nreturn k + c.x;',14);
-ok('loop-continue',C+'let int k = 0;\nfor (let int i = 0; i < 4; i = i + 1) { val w = borrow! mut c; if (i == 1) { continue; } w.x = w.x + 1; k = k + w.x; }\nreturn k + c.x;',13);
+ok('loop-inner',C+'let int k = 0;\nfor (let int i = 0; i < 3; set i <- i + 1) { val w = borrow! mut c; w.x = w.x + 1; set k <- k + c.x; }\nreturn k;',9);
+no('loop-outer',C+'let int k = 0;\nval v = borrow! c;\nfor (let int i = 0; i < 3; set i <- i + 1) { set k <- k + v.x; c.x = 2; }\nreturn k;','borrow');
+ok('loop-outer-read',C+'let int k = 0;\nval v = borrow! c;\nfor (let int i = 0; i < 3; set i <- i + 1) { set k <- k + v.x + c.y; }\nc.x = 5;\nreturn k + c.x;',14);
+ok('loop-break',C+'let int k = 0;\nwhile (true) { val w = borrow! mut c; w.x = w.x + 1; if (w.x > 4) { break; } set k <- k + w.x; }\nreturn k + c.x;',14);
+ok('loop-continue',C+'let int k = 0;\nfor (let int i = 0; i < 4; set i <- i + 1) { val w = borrow! mut c; if (i == 1) { continue; } w.x = w.x + 1; set k <- k + w.x; }\nreturn k + c.x;',13);
 // a jump still needs the loans of the code it leads to, and only those
 const W = C + 'let int k = 0;\nlet int n = 0;\nval w = borrow! mut c;\n';
-ok('continue-then-return',W+'while (n < 2) { n = n + 1; if (n == 1) { continue; } else { w.x = w.x + 2; } k = k + 1; return k + c.x; }\nreturn k;',4);
-ok('break-ends-loan',W+'while (n < 5) { n = n + 1; if (n == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nreturn c.x;',13);
-ok('index-break-ends-loan',W+'for (let int i = 0; i < 5; i = i + 1) { if (i == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nreturn c.x;',14);
-ok('index-loop-runs-out',W+'for (let int i = 0; i < 2; i = i + 1) { if (i == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nc.x = c.x + 1;\nreturn c.x;',4);
-no('continue-needs-loan',W+'while (n < 2) { n = n + 1; if (n == 1) { c.x = 5; continue; } w.x = w.x + 2; return w.x; }\nreturn k;','E_BORROW|loan');
-no('break-needs-loan',W+'while (n < 5) { n = n + 1; if (n == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nreturn w.x;','E_BORROW|loan');
-no('inner-break-needs-loan',W+'while (n < 2) { n = n + 1; for (let int i = 0; i < 3; i = i + 1) { if (i == 1) { c.x = 9; break; } w.x = w.x + 1; } }\nreturn c.x;','E_BORROW|loan');
-no('loop-held',C+'let int k = 0;\nfor (let int i = 0; i < 2; i = i + 1) { val v = borrow! c; c.x = 3; k = k + v.x; }\nreturn k;','borrow');
-ok('two-loops-same-name',C+'let int k = 0;\nfor (let int i = 0; i < 2; i = i + 1) { val v = borrow! c; k = k + v.x; }\nc.x = 5;\nfor (let int j = 0; j < 2; j = j + 1) { val v = borrow! c; k = k + v.x; }\nreturn k;',12);
+ok('continue-then-return',W+'while (n < 2) { set n <- n + 1; if (n == 1) { continue; } else { w.x = w.x + 2; } set k <- k + 1; return k + c.x; }\nreturn k;',4);
+ok('break-ends-loan',W+'while (n < 5) { set n <- n + 1; if (n == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nreturn c.x;',13);
+ok('index-break-ends-loan',W+'for (let int i = 0; i < 5; set i <- i + 1) { if (i == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nreturn c.x;',14);
+ok('index-loop-runs-out',W+'for (let int i = 0; i < 2; set i <- i + 1) { if (i == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nc.x = c.x + 1;\nreturn c.x;',4);
+no('continue-needs-loan',W+'while (n < 2) { set n <- n + 1; if (n == 1) { c.x = 5; continue; } w.x = w.x + 2; return w.x; }\nreturn k;','E_BORROW|loan');
+no('break-needs-loan',W+'while (n < 5) { set n <- n + 1; if (n == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nreturn w.x;','E_BORROW|loan');
+no('inner-break-needs-loan',W+'while (n < 2) { set n <- n + 1; for (let int i = 0; i < 3; set i <- i + 1) { if (i == 1) { c.x = 9; break; } w.x = w.x + 1; } }\nreturn c.x;','E_BORROW|loan');
+no('loop-held',C+'let int k = 0;\nfor (let int i = 0; i < 2; set i <- i + 1) { val v = borrow! c; c.x = 3; set k <- k + v.x; }\nreturn k;','borrow');
+ok('two-loops-same-name',C+'let int k = 0;\nfor (let int i = 0; i < 2; set i <- i + 1) { val v = borrow! c; set k <- k + v.x; }\nc.x = 5;\nfor (let int j = 0; j < 2; set j <- j + 1) { val v = borrow! c; set k <- k + v.x; }\nreturn k;',12);
 no('defer-holds',C+'val v = borrow! c;\ndefer look(v);\nc.x = 5;\nreturn c.x;','borrow|defer');
 // methods, nested values and arrays
 const M='define class B as\n  pub let int n = 1;\n  pub get(): int { return self.n; }\n  pub inc(mut self)(): int { self.n = self.n + 1; return self.n; }\nend\n';
@@ -151,7 +151,7 @@ const A='define class L as\n  pub let int n = 3;\n  pub let mut Array<int> xs = 
 ok('array-read','let mut L l = new L();\nl.xs.add(7);\nval v = borrow! l;\nreturn v.xs.size + v.xs.get(0) + size(v);',12,A);
 ok('array-write','let mut L l = new L();\nval w = borrow! mut l;\nw.xs.add(7);\nput(borrow! mut w, 8);\nreturn l.xs.size + l.xs.get(1);',10,A);
 ok('array-take','let mut L l = new L();\nl.xs.add(7);\nreturn gulp(take! l);',1,A);
-ok('array-take-loop','let int k = 0;\nfor (let int i = 0; i < 50; i = i + 1) { let mut L l = make(i); k = k + gulp(take! l); }\nreturn k;',50,A+'fnc make(int i): L { let mut L l = new L(); l.xs.add(i); return l; }\n');
+ok('array-take-loop','let int k = 0;\nfor (let int i = 0; i < 50; set i <- i + 1) { let mut L l = make(i); set k <- k + gulp(take! l); }\nreturn k;',50,A+'fnc make(int i): L { let mut L l = new L(); l.xs.add(i); return l; }\n');
 no('array-owner-under','let mut L l = new L();\nval v = borrow! l;\nl.xs.add(7);\nreturn v.xs.size;','loan|borrow',A);
 const N='define class I as\n  pub final int a = 5;\nend\ndefine class O as\n  pub val I i;\n  pub final int b = 6;\nend\n';
 // a class field that holds another class has no layout here, with or without a loan
@@ -164,7 +164,7 @@ const MAKE='fnc make(int n): C { let mut C c = new C(); c.x = n; return c; }\n',
 ok('eat-made','return eat(make(7));',7,MAKE);
 ok('eatm-made','return eatm(make(7));',17,MAKE);
 ok('keep-made','return keep(make(7)) + keep(make(4));',11,MAKE+KEEP);
-ok('keep-made-loop','let mut int s = 0;\nfor (let int i = 0; i < 5; i = i + 1) { s = s + keep(make(i)); }\nreturn s;',10,MAKE+KEEP);
+ok('keep-made-loop','let mut int s = 0;\nfor (let int i = 0; i < 5; set i <- i + 1) { set s <- s + keep(make(i)); }\nreturn s;',10,MAKE+KEEP);
 no('made-wrong-class','return keep(other());','.',KEEP+'define class Q as\n  pub let int x = 1;\nend\nfnc other(): Q { let mut Q q = new Q(); return q; }\n');
 const K='define class K as\n  pub let int n = 3;\n  pub eat(rebind C c): int { return c.x + self.n; }\n  pub keep(rebind C c): int { let mut C d = take! c; return d.x + d.y + self.n; }\nend\n', NK='let mut K k = new K();\n';
 ok('method-eat-fresh',NK+'return k.eat(new C());',4,K);

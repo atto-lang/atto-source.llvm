@@ -1,0 +1,48 @@
+// The running program of tests/waiting_request_upgrade_v1.mjs. main gives each
+// number to an asker, which asks the teller and prints the answer. 9 waits.
+define class Put implements UnaryRequest<int> as pub val int n; end
+define serial actor Teller receives Put sends int as
+  state { let int total = 0; }
+  susp receive(ActorMail<Put> mail): void using state.write {
+    val n = mail.value.n;
+    if n == 9 do await process.sleep_async(600); fi
+    if n == 13 do panic! new Error("refused"); fi
+    val total = self.handle_state(critical-write |s| -> { set s.total <- s.total + n; return s.total; });
+    mail.respond_with(total).unwrap();
+  }
+end
+define actor Asker as
+  state { val ActorRef<Teller> teller; }
+  on_start(ActorRef<Teller> teller): void using state.write { self.handle_state(critical-write |s| -> { s.teller = teller; }); }
+  susp receive(ActorMail<int> mail): void using state.read {
+    val n = mail.value;
+    val teller = self.handle_state(critical-read |s| -> s.teller);
+    val got = await teller.request(new Put(n));
+    do match got over
+      on Ok(total) -> { stdio.println(to_string(n) + " gives " + to_string(total)); }
+      on Err(e) -> { stdio.println(to_string(n) + " has no answer"); }
+    end
+  }
+end
+pub susp fnc main(): int {
+  val teller = await spawn Teller() under workers;
+  val asker = await spawn Asker(teller);
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    if text eq "9" do asker.send(9);
+    elif text eq "13" do asker.send(13);
+    elif text eq "2" do asker.send(2);
+    else asker.send(1); fi
+  }
+  stop! asker;
+  await asker.get_done();
+  stop! teller;
+  await teller.get_done();
+  return 0;
+}
