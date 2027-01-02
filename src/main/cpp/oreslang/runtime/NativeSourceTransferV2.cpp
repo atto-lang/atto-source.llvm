@@ -137,6 +137,7 @@ bool freeze_value(const OresSourceValueLayoutV2 &layout, uint64_t index,
             !budget.capabilities->channel(budget.capabilities->context, raw, child, false))
             return false;
         out.scalar = raw;
+        out.channel = true;
         return true;
     }
     case ORES_SOURCE_VALUE_FUTURE:

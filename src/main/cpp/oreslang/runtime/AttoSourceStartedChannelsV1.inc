@@ -50,7 +50,7 @@ bool serve_queue_locked(OresSourceRootContextV1 &context, int64_t id, LocalChann
         auto &operation = *context.tasks.at(queue.front());
         const bool fails = channel.closed && (kind == PendingKind::channel_write || channel.values.empty());
         if ((!fails && frame_before(context, id, kind, operation.pending.order)) ||
-            !move_through_channel(channel, operation.pending))
+            !move_through_channel(context, channel, operation.pending))
             break;
         queue.pop_front();
         settle_started_locked(context, operation);

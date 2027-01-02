@@ -108,6 +108,7 @@ constexpr bool has_mail_actors = false;
 constexpr size_t max_actor_slots = max_local_actors;
 #endif
 constexpr size_t max_channel_capacity = 16384;
+constexpr size_t max_channels = 65536; // of main and its tasks, at once; those of main live until it ends
 constexpr size_t max_initial_bytes = 32 * 1024 * 1024;
 constexpr size_t max_handles = 256;
 constexpr size_t max_threads = 1024;
@@ -850,6 +851,8 @@ struct LocalChannel {
     size_t capacity = 0;
     int64_t owner_task = 0;
     bool closed = false, owner_retired = false;
+    bool shared = false;     // somebody else than its owner may have it
+    bool main_holds = false; // main got it from a task, and may use it until the end
     bool once = false; // it was handed to a task for one value, and goes when that is read
     std::deque<ores::source_transfer::FrozenValue> values;
     std::deque<int64_t> started_reads, started_writes; // operations that `nb` started, in that order
@@ -1089,6 +1092,8 @@ struct OresSourceRootContextV1 {
     std::map<int64_t, std::unique_ptr<Request>> requests;
     std::map<int64_t, std::unique_ptr<OresSourceTaskContextV1>> tasks;
     std::map<int64_t, LocalChannel> channels;
+    std::set<int64_t> orphan_channels; // those whose owner has ended, and that somebody else may have
+    bool retired_channels = false; // whether one of them may be ready to go
     std::set<int64_t> started_channels; // those with started operations
     std::set<int64_t> watches;          // those that have not ended
     uint64_t channel_order = 0;
@@ -1565,9 +1570,16 @@ bool pending_channel_reference(const Pending &pending, int64_t channel) {
     });
 }
 void reap_retired_channels_locked(OresSourceRootContextV1 &context) {
+    if (!std::exchange(context.retired_channels, false))
+        return;
     for (auto it = context.channels.begin(); it != context.channels.end();) {
         const auto id = it->first;
-        if (!it->second.owner_retired || pending_channel_reference(context.pending, id)) {
+        if (!it->second.owner_retired) {
+            ++it;
+            continue;
+        }
+        if (pending_channel_reference(context.pending, id)) {
+            context.retired_channels = true;
             ++it;
             continue;
         }
@@ -1575,6 +1587,7 @@ void reap_retired_channels_locked(OresSourceRootContextV1 &context) {
             return pending_channel_reference(entry.second->pending, id);
         });
         if (pending) {
+            context.retired_channels = true;
             ++it;
             continue;
         }
@@ -1585,28 +1598,107 @@ void reap_retired_channels_locked(OresSourceRootContextV1 &context) {
         it = context.channels.erase(it);
     }
 }
+void retire_channel_locked(OresSourceRootContextV1 &context, LocalChannel &channel) {
+    channel.closed = true;
+    channel.owner_retired = context.retired_channels = true;
+    channel.values.clear();
+}
+// A channel whose owner has ended lives as long as a task that runs may use it, or
+// a value that somebody may still read has it inside.
+void free_orphan_channels_locked(OresSourceRootContextV1 &context) {
+    if (context.orphan_channels.empty())
+        return;
+    std::set<int64_t> lost = context.orphan_channels;
+    std::vector<int64_t> found;
+    const auto reach = [&](int64_t id) {
+        if (lost.erase(id))
+            found.push_back(id);
+    };
+    const auto look = [&](const auto &self, const ores::source_transfer::FrozenValue &value) -> void {
+        if (value.channel)
+            reach(value.scalar);
+        for (const auto &child : value.children)
+            self(self, child);
+    };
+    const auto look_at = [&](const std::optional<ores::source_transfer::FrozenValue> &value) {
+        if (value)
+            look(look, *value);
+    };
+    look_at(context.pending.value);
+    for (const auto &[id, task] : context.tasks) {
+        (void)id;
+        look_at(task->pending.value);
+        look_at(task->result_v2);
+        if (!task->completed)
+            for (const auto channel : task->channel_authority)
+                reach(channel);
+    }
+    for (const auto &[id, channel] : context.channels) {
+        if (channel.main_holds)
+            reach(id);
+        if (!context.orphan_channels.count(id))
+            for (const auto &value : channel.values)
+                look(look, value);
+    }
+    while (!found.empty()) {
+        const auto &channel = context.channels.at(found.back());
+        found.pop_back();
+        for (const auto &value : channel.values)
+            look(look, value);
+    }
+    for (const auto id : lost) {
+        context.orphan_channels.erase(id);
+        retire_channel_locked(context, context.channels.at(id));
+    }
+}
 void retire_scope_channels_locked(OresSourceRootContextV1 &context, int64_t owner) {
     for (auto &[id, channel] : context.channels) {
-        (void)id;
         if (channel.owner_task != owner)
             continue;
-        channel.closed = true;
-        channel.owner_retired = true;
-        channel.values.clear();
+        if (channel.shared) {
+            channel.owner_task = -1;
+            context.orphan_channels.insert(id);
+        } else
+            retire_channel_locked(context, channel);
     }
+    free_orphan_channels_locked(context);
     notify_local_waits(context);
     reap_retired_channels_locked(context);
 }
 // The same words as the other backends. The code stays for programs that read it.
 Failure channel_closed_failure() { return {EPIPE, "channel is closed"}; }
+// A channel without room hands a value only to somebody who waits for it. That
+// reader takes the value in its own turn, so until then it lies in the channel,
+// and the next write needs another reader. A `select` takes one value, so it does
+// not count while another of its channels has one for it.
+size_t waiting_readers(const OresSourceRootContextV1 &context, int64_t id, const LocalChannel &channel) {
+    const auto waits = [&](const Pending &pending) {
+        if (pending.completed || pending.kind == PendingKind::channel_write || !pending_channel_reference(pending, id))
+            return false;
+        return pending.kind != PendingKind::mixed_select ||
+            std::none_of(pending.mixed_arms.begin(), pending.mixed_arms.end(), [&](const auto &arm) {
+                return arm.kind == ORES_SOURCE_SELECT_CHANNEL && arm.capability != id &&
+                    !context.channels.at(arm.capability).values.empty();
+            });
+    };
+    size_t count = waits(context.pending) + channel.started_reads.size();
+    for (const auto &[task_id, task] : context.tasks) {
+        (void)task_id;
+        count += !task->operation && !task->cancelled && waits(task->pending);
+    }
+    return count;
+}
+bool has_room(const OresSourceRootContextV1 &context, int64_t id, const LocalChannel &channel) {
+    return channel.values.size() < (channel.capacity ? channel.capacity : waiting_readers(context, id, channel));
+}
 // Takes a value or hands one over, if that is possible now.
-bool move_through_channel(LocalChannel &channel, Pending &pending) {
+bool move_through_channel(const OresSourceRootContextV1 &context, LocalChannel &channel, Pending &pending) {
     if (pending.kind == PendingKind::channel_write) {
         if (channel.closed) {
             pending.value.reset();
             pending.write_error = channel_closed_failure();
         } else {
-            if (channel.values.size() == channel.capacity)
+            if (!has_room(context, pending.future, channel))
                 return false;
             require(pending.value.has_value());
             ATTO_SCHEDULE_RECORD("Q %lld w %lld", (long long)pending.owner_task, (long long)pending.future);
@@ -1629,7 +1721,7 @@ bool move_through_channel(LocalChannel &channel, Pending &pending) {
 #include "AttoSourceStartedChannelsV1.inc"
 bool complete_channel(OresSourceRootContextV1 &context, Pending &pending) {
     auto &channel = context.channels.at(pending.future);
-    if (started_before(context, channel, pending.kind, pending.order) || !move_through_channel(channel, pending))
+    if (started_before(context, channel, pending.kind, pending.order) || !move_through_channel(context, channel, pending))
         return false;
     pending.completed = true;
     notify_local_waits(context, &pending);
@@ -4212,9 +4304,11 @@ bool transfer_channel(const void *raw, int64_t handle, const OresSourceValueLayo
         return false;
     }
     if (!importing)
-        return owned_channel(caller, handle) != nullptr;
+        return owned_channel(caller, handle) && (found->second.shared = true);
     if (caller.task)
         active_task->channel_authority.insert(handle);
+    else
+        found->second.main_holds = true;
     return true;
 }
 } // namespace
@@ -5720,6 +5814,7 @@ extern "C" int32_t ores_source_cli_task_spawn_v3(OresSourceTaskPrepareV2 prepare
             if (!context->channels.count(capture.value) || (caller_id && !active_task->channel_authority.count(capture.value)))
                 return ORES_SOURCE_OP_DENIED;
             task->channel_authority.insert(capture.value);
+            context->channels.at(capture.value).shared = true;
         } else if ((connection_mask | reader_mask | writer_mask) & bit) {
             using ores::source_tcp::Kind;
             const Kind kind = (connection_mask & bit) ? Kind::connection
@@ -5838,13 +5933,13 @@ extern "C" int32_t ores_source_cli_task_scratch_end_v2(OresSourceTaskContextV1 *
 extern "C" int32_t ores_source_cli_channel_new_v2(uint64_t capacity, const OresSourceValueLayoutV2 *layout,
                                                    int64_t *out) {
     const auto caller = io_caller();
-    if (!caller || !layout || !out || !capacity || capacity > max_channel_capacity ||
+    if (!caller || !layout || !out || capacity > max_channel_capacity ||
         !ores::source_transfer::valid_layout(*layout))
         return ORES_SOURCE_OP_DENIED;
     auto &context = *caller.root;
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     reap_retired_channels_locked(context);
-    if (context.channels.size() >= max_handles)
+    if (context.channels.size() >= max_channels)
         return ORES_SOURCE_OP_DENIED;
     const auto id = context.new_handle();
     LocalChannel channel;
@@ -5922,7 +6017,7 @@ extern "C" int32_t ores_source_cli_channel_try_write_v2(int64_t channel, int64_t
         *outcome = ORES_SOURCE_TRY_WRITE_CLOSED;
         return ORES_SOURCE_OP_OK;
     }
-    if (owned->values.size() >= owned->capacity || !owned->started_writes.empty()) {
+    if (!has_room(context, channel, *owned) || !owned->started_writes.empty()) {
         *outcome = ORES_SOURCE_TRY_WRITE_FULL;
         return ORES_SOURCE_OP_OK;
     }
@@ -5966,7 +6061,7 @@ extern "C" int32_t ores_source_cli_channel_try_read_v2(int64_t channel, const Or
     ATTO_SCHEDULE_RECORD("Q %lld r %lld", (long long)caller.task, (long long)channel);
     owned->values.pop_front();
     if (owned->once)
-        owned->closed = owned->owner_retired = true;
+        owned->closed = owned->owner_retired = context.retired_channels = true;
     *ready = 1;
     notify_local_waits(context);
     return ORES_SOURCE_OP_OK;
@@ -6019,7 +6114,7 @@ extern "C" int32_t atto_source_channel_hand_over_v1(int64_t channel, int64_t fut
     owned->once = true;
     owned->owner_task = future;
     if (owned->values.empty() || task->second->completed)
-        owned->closed = owned->owner_retired = true;
+        owned->closed = owned->owner_retired = context.retired_channels = true;
     if (caller.task)
         active_task->channel_authority.erase(channel);
     return ORES_SOURCE_OP_OK;
@@ -6031,13 +6126,16 @@ extern "C" int32_t ores_source_cli_channel_read_v2(int64_t channel, int64_t pc) 
     auto &pending = *caller.pending;
     {
         std::lock_guard<std::mutex> guard(caller.root->mailbox_mutex);
-        if (!owned_channel(caller, channel))
+        const auto *const owned = owned_channel(caller, channel);
+        if (!owned)
             return ORES_SOURCE_AWAIT_DENIED;
         pending.kind = PendingKind::channel_read;
         pending.future = channel;
         pending.pc = pc;
         pending.owner_task = caller.task;
         pending.order = ++caller.root->channel_order;
+        if (!owned->capacity)
+            notify_local_waits(*caller.root, &pending); // a writer may have waited for this
     }
     return channel_await(*caller.root, pending);
 }
@@ -6164,6 +6262,10 @@ extern "C" int32_t ores_source_cli_select_mixed_v2(const OresSourceSelectArmV2 *
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         pending.order = ++context.channel_order;
+        if (std::any_of(pending.mixed_arms.begin(), pending.mixed_arms.end(), [&](const auto &arm) {
+                return arm.kind == ORES_SOURCE_SELECT_CHANNEL && !context.channels.at(arm.capability).capacity;
+            }))
+            notify_local_waits(context, &pending); // a writer may have waited for this
     }
     return complete_pending(context, pending) ? ORES_SOURCE_AWAIT_READY : ORES_SOURCE_AWAIT_PARKED;
 }

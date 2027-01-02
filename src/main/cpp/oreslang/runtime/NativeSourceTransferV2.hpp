@@ -12,6 +12,7 @@ struct FrozenValue {
     std::string text;
     source_bytes::Storage bytes;
     int64_t source_bytes_handle = 0;
+    bool channel = false; // `scalar` is the handle of a channel
     std::vector<FrozenValue> children;
 };
 /* Channel endpoints are scoped, typed shared capabilities. Only the host
