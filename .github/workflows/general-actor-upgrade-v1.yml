@@ -151,7 +151,7 @@ jobs:
       matrix:
         sanitize: ["0", "1"]
     env:
-      DEPLOY_COMMIT: aa3af2cc7cab3902e10904391ce449fa404eb529
+      DEPLOY_COMMIT: f83bc7f1c8c06377fa1e7043aaf1123ab4109a43
       # Also builds images for processes of this compiler, and says who sends what.
       CRANELIFT_COMMIT: 46da201a7ca0887798f8e765f659d308339c1fb5
       # The list of edits that must or may change an actor's code, the same for every compiler.
