@@ -43,6 +43,20 @@ impl NamedImport {
     fn built_in(&self) -> bool {
         self.library_source.is_some() || self.shared_unit.is_some()
     }
+    /// What no other import of the file may have as well: the local name. Two
+    /// extensions may share one, because the receiver of a call tells them apart.
+    fn binding(&self) -> String {
+        if self.kind == LinkedImportKind::Type("extension") {
+            let Self {
+                exported_name,
+                local_name,
+                specifier,
+                ..
+            } = self;
+            return format!("extension {exported_name} {local_name} {specifier}");
+        }
+        self.local_name.clone()
+    }
 }
 
 /// Exact compiler-owned policy sources from the shared stdlib lock. The two
@@ -60,7 +74,6 @@ fn library_source(specifier: &str) -> Option<&'static str> {
         "core/utf8_width_v1" => Some(include_str!("../../../stdlib/core/utf8_width_v1.atto")),
         // These compiler-owned namespace interfaces carry only a trusted
         // typed provider binding. Their operations require native admission.
-        "std/fs" => Some("define pub module fs as end"),
         "std/http" => Some("define pub module http as end"),
         "std/stream" => Some("define pub module stream as end"),
         "std/rx" => Some("define pub module rx as end"),
@@ -130,6 +143,8 @@ fn type_import(line: &str) -> Result<Option<(LinkedImportKind, &str)>, String> {
         "enum" | "enums" => "enum",
         "type" | "types" => "type",
         "const" | "consts" => "const",
+        // `import extension from "./x.atto";` was decided above.
+        "extension" => "extension",
         "trait" | "traits" | "impl" | "impls" => {
             return Err(format!(
                 "E_LINK_UNSUPPORTED_IMPORT_KIND: `import {word}` is not supported yet"
@@ -518,7 +533,7 @@ fn split_entry(header: ImportHeader<'_>) -> Result<(String, Vec<NamedImport>), S
             }
             for import in import_statement::split(&statement)? {
                 let item = parse_import_line(&import)?;
-                if !unique.insert(item.local_name.clone()) {
+                if !unique.insert(item.binding()) {
                     return Err("E_LINK_DUP_BINDING".into());
                 }
                 imports.push(item);
@@ -1266,6 +1281,14 @@ fn declares(source: &str, kind: LinkedImportKind, name: &str) -> Result<bool, St
     if keyword == "const" {
         return Ok(constants(&words).any(|constant| constant == name));
     }
+    if keyword == "extension" {
+        // The receiver is `T self`, `self: T` or `mut self: T`.
+        let mut declared = words.windows(2).enumerate().filter_map(|(at, pair)| {
+            let after = at + 4 + usize::from(words.get(at + 2) == Some(&"mut"));
+            (*pair == ["extension", "mtd"]).then(|| words.get(after))?
+        });
+        return Ok(declared.any(|word| *word == name));
+    }
     Ok(words.windows(2).any(|pair| *pair == [keyword, name]))
 }
 
@@ -1974,7 +1997,6 @@ impl SourceGraph<'_> {
                 if self.module_bytes == MAX_MODULE_BYTES
                     && (import.specifier.contains("alloc/string")
                         || import.specifier.contains("std/json_text_object")
-                        || import.specifier.ends_with("std/fs")
                         || import.specifier.ends_with("std/http")
                         || import.specifier.ends_with("std/db/sqlite")
                         || import.specifier.ends_with("std/stream")
