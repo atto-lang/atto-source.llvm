@@ -438,20 +438,39 @@ class Compiler {
     expect_type(from, type_of(e), Ty::Bool);
     return e;
   }
+  // A `do if` on one line, which opens its body with `then`.
+  bool prefixed() const { return is("do") && next_is(1, "if") && token().line == tokens_[at_ + 1].line; }
+  // Opens the body of an `if`. True for `do`, false for the older `then`.
+  bool opener(bool prefixed) {
+    if (prefixed) need("then");
+    else if (eat("do")) return true;
+    else if (!eat("then")) fail("SYNTAX", "expected do or then");
+    return false;
+  }
+  // The optional `do` of `else do`, which belongs to `if ... do` only.
+  void else_do(bool marked) {
+    if (!is("do") || prefixed()) return;
+    if (!marked) fail("SYNTAX", "else do needs if ... do");
+    if (token().line != tokens_[at_ - 1].line) fail("SYNTAX", "do after else belongs on the same line");
+    ++at_;
+  }
   Expr block() {
     enter();
     Expr e;
     if (eat("return") || eat("^")) {
       e = expr();
       need(";");
-    } else if (eat("if")) {
+    } else if (is("if") || prefixed()) {
+      const bool prefix = eat("do");
+      ++at_;
       const auto c = condition();
-      need("then");
+      const bool marked = opener(prefix);
       auto saved = assume(c, true);
       const auto a = block();
       restore(saved);
       const bool has_else = eat("else");
-      if (!has_else) need("fi");
+      if (has_else) else_do(marked);
+      else need("fi");
       saved = assume(c, false);
       const auto from = at_;
       const auto b = block();
@@ -1019,11 +1038,11 @@ class Compiler {
     if (any({"loop", "while", "for"})) { loop(); eat(";"); return Exit::None; }
     if (any({"break", "continue"})) return leave(true);
     if (is("if") || (is("do") && next_is(1, "if"))) {
-      eat("do");
+      const bool prefix = eat("do");
       const auto from = ++at_;
       const auto c = condition();
       const std::string close = eat("{") ? "}" : "fi";
-      if (close == "fi") need("then");
+      if (close == "fi") opener(prefix);
       if (!any({"break", "continue"})) fail("UNSUPPORTED", "a statement if can only break or continue in this profile");
       const auto exit = leave(decide(from, c) != 0);
       need(close);
