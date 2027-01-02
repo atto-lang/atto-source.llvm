@@ -7,14 +7,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <atomic>
+#include <chrono>
 #include <functional>
 #include <iostream>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 using namespace atto::saved_actor_v1;
 namespace {
-int checks = 0;
+std::atomic<int> checks = 0;
 void require(bool good, const std::string &what) {
     ++checks;
     if (!good) {
@@ -215,6 +218,82 @@ void a_turn_is_saved_as_one() {
     }); }, "not the one that was read");
     require(in(store, [&] { return store.activate(other); }).saved.version == 0, "neither was changed");
 }
+/// The first is alone in its transaction, and the others wait until it ends. Returns what each was refused for.
+std::vector<std::string> together(Store &store, sqlite3 *other, const std::vector<std::function<void()>> &runs) {
+    const auto sql = [&](const char *text) { require(sqlite3_exec(other, text, nullptr, nullptr, nullptr) == SQLITE_OK, text); };
+    std::vector<std::string> refusals(runs.size());
+    std::vector<std::thread> threads;
+    std::atomic<std::size_t> started{0};
+    sql("BEGIN IMMEDIATE"); // while another process writes, the first waits for it
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+        threads.emplace_back([&, i] {
+            ++started;
+            try {
+                store.save(runs[i]);
+            } catch (const Error &refusal) {
+                refusals[i] = refusal.what();
+            }
+        });
+        if (!i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    while (started != runs.size())
+        std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    sql("COMMIT");
+    for (auto &thread : threads)
+        thread.join();
+    return refusals;
+}
+void saves_that_wait_share_a_transaction() {
+    const File file;
+    const auto type = State::read("Ledger", ledger);
+    Store store(file.path);
+    sqlite3 *other = nullptr;
+    require(sqlite3_open(file.path.c_str(), &other) == SQLITE_OK, "another connection");
+    const auto key = [](std::size_t i) { return Address{"tenant", "test", "Ledger", "k" + std::to_string(i)}; };
+    in(store, [&] {
+        store.describe(type);
+        for (std::size_t i = 0; i < 20; ++i)
+            (void)store.bootstrap(key(i), type.schema, state_of(type, 0));
+        (void)store.enqueue(key(7), {"m1", {'I', 9}});
+    });
+    const auto tell = [&](const char *id) {
+        std::vector<std::function<void()>> runs;
+        for (std::size_t i = 0; i < 20; ++i)
+            runs.push_back([&, i, id] { require(store.enqueue(key(i), {id, {'I', 1}}), "a new message"); });
+        return runs;
+    };
+    const auto waiting = [&](std::size_t i) { return store.unread(key(i)).size(); };
+    auto refusals = together(store, other, tell("m1"));
+    for (std::size_t i = 0; i < 20; ++i) {
+        require(refusals[i].empty() != (i == 7), "only the same ID with other contents is refused: " + refusals[i]);
+        require(waiting(i) == 1, "one message");
+    }
+    // A failure that ends the transaction fails all that are in it, and none of them is saved.
+    require(sqlite3_exec(other, "CREATE TRIGGER ends BEFORE INSERT ON durable_inbox WHEN NEW.node='k9' BEGIN SELECT RAISE(ROLLBACK,'disk full'); END", nullptr, nullptr, nullptr) == SQLITE_OK, "trigger");
+    refusals = together(store, other, tell("m2"));
+    for (std::size_t i = 0; i < 20; ++i) {
+        require(i ? refusals[i].find("disk full") != std::string::npos : refusals[i].empty(), "all but the first fail: " + refusals[i]);
+        require(waiting(i) == (i ? 1u : 2u), "and only the first is saved");
+    }
+    require(sqlite3_exec(other, "DROP TRIGGER ends", nullptr, nullptr, nullptr) == SQLITE_OK, "no trigger");
+    for (const auto &refusal : together(store, other, tell("m3")))
+        require(refusal.empty(), "the store goes on: " + refusal);
+    sqlite3_close(other);
+
+    // Many at once, each several times.
+    std::vector<std::thread> threads;
+    for (std::size_t i = 0; i < 20; ++i)
+        threads.emplace_back([&, i] {
+            for (int n = 0; n < 50; ++n)
+                store.save([&] { (void)store.enqueue(key(i), {"n" + std::to_string(n), {'I', 1}}); });
+        });
+    for (auto &thread : threads)
+        thread.join();
+    for (std::size_t i = 0; i < 20; ++i)
+        require(waiting(i) == (i ? 52u : 53u), "all are saved");
+}
 void what_an_upgrade_asks_for() {
     const File file;
     const auto type = State::read("Ledger", ledger), newer = State::read("Ledger", ledger + "let tag:String;");
@@ -299,6 +378,7 @@ int main(int argc, char **argv) {
     what_cannot_be_saved_is_refused();
     damaged_state_is_not_read();
     a_turn_is_saved_as_one();
+    saves_that_wait_share_a_transaction();
     what_an_upgrade_asks_for();
     a_killed_owner_leaves_whole_turns(argc > 1 ? std::atoi(argv[1]) : 10);
     std::cout << "PASS saved actors, bytes and store: " << checks << " checks\n";

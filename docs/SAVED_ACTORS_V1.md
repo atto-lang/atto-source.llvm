@@ -28,6 +28,12 @@ Another version of the guest is an actor image, made by
 3. `atto_saved_finish` saves the new state and consumes the message in one
    transaction, once the receive and its tasks have ended.
 
+Each save waits for the drive. Saves that wait at the same moment share one SQLite
+transaction, up to 64 of them, so many keys at once are much faster than one key. A save
+holds its thread and its shard, so no more of them share than there are threads and shards:
+to profit, call these functions from several threads. If one save is refused, the others are
+still made. If the transaction itself fails, as with a full disk, all of them fail.
+
 If the receive fails, nothing is saved and the key stops, with the message still
 waiting. Other keys go on. The host then resumes the key, with or without that
 message.

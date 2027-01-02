@@ -278,6 +278,10 @@ struct AttoSavedTableV1 {
         bool unread = false; // no loaded version could say what its saved state means
     };
     struct Shard {
+        /// Whoever saves for a key of the shard has it, so that its messages have the same order in
+        /// memory as in the file. Taken before `mutex_` and after `first_mutex_`, and free while
+        /// the sink or a message runs.
+        std::unique_ptr<std::mutex> saving = std::make_unique<std::mutex>();
         LocalActor *lane = nullptr;
         SavedCodeRef code;
         SavedCodeRef next;    // it changes to this one when it is no longer busy
@@ -310,6 +314,18 @@ struct AttoSavedTableV1 {
             active.clear();
             stopped.clear();
             claim = taken = hold;
+        }
+    };
+    /// A shard's `saving` and the table's lock.
+    struct Hold {
+        std::unique_lock<std::mutex> saving, table;
+        void lock() {
+            saving.lock();
+            table.lock();
+        }
+        void unlock() {
+            table.unlock();
+            saving.unlock();
         }
     };
     // Keys without work that a shard keeps in memory. Loading one again costs a write.
@@ -374,6 +390,19 @@ struct AttoSavedTableV1 {
         share.process = std::string(name) + text;
         share.lease_ns = static_cast<uint64_t>(lease_ms ? lease_ms : 10'000) * 1'000'000;
         return share;
+    }
+    Hold hold(Shard &shard) { return {std::unique_lock<std::mutex>(*shard.saving), std::unique_lock<std::mutex>(mutex_)}; }
+    /// Without the table's lock, so that other shards can save in the same transaction. `run` may run
+    /// on another thread, and uses only the store and what nobody changes while the shard saves.
+    void save(Hold &hold, const std::function<void()> &run) {
+        hold.table.unlock();
+        try {
+            store_.save(run);
+        } catch (...) {
+            hold.table.lock();
+            throw;
+        }
+        hold.table.lock();
     }
     /// This process may run messages of the shard.
     bool here(const Shard &shard) const {
@@ -719,7 +748,7 @@ struct AttoSavedTableV1 {
     }
     /// Gives the sink outputs that are in the file. The shard is busy; the sink runs
     /// without the lock.
-    void deliver(std::unique_lock<std::mutex> &lock, const std::string &key, const Active &active, const std::vector<saved::Record> &outputs) {
+    void deliver(Hold &lock, const std::string &key, const Active &active, const std::vector<saved::Record> &outputs) {
         for (const auto &output : outputs) {
             const auto mail = saved::decode_mail(output.payload);
             if (mail.kind == saved::Mail::Kind::none)
@@ -732,22 +761,23 @@ struct AttoSavedTableV1 {
             lock.lock();
             if (!delivered)
                 throw saved::Error("an output was not delivered: " + output.id);
-            saved::Store::Transaction noting(store_);
-            store_.check_owner(at(key), active.epoch);
-            store_.acknowledge(at(key), output.id);
-            noting.commit();
+            save(lock, [&] {
+                store_.check_owner(at(key), active.epoch);
+                store_.acknowledge(at(key), output.id);
+            });
         }
     }
     /// Takes the key over in the store and sends what its last owner left unsent.
     /// The shard is busy; the sink runs without the lock.
-    Active &activate(std::unique_lock<std::mutex> &lock, Shard &shard, const std::string &key) {
+    Active &activate(Hold &lock, Shard &shard, const std::string &key) {
         if (const auto found = shard.active.find(key); found != shard.active.end())
             return found->second;
-        saved::Store::Transaction taking(store_);
-        if (share_ && !(shard.taken && store_.holds(type(), share_->process, {number(shard), *shard.taken})))
-            throw saved::Error("another process has shard " + std::to_string(number(shard)));
-        auto taken = store_.activate(at(key));
-        taking.commit();
+        decltype(store_.activate(at(key))) taken;
+        save(lock, [&] {
+            if (share_ && !(shard.taken && store_.holds(type(), share_->process, {number(shard), *shard.taken})))
+                throw saved::Error("another process has shard " + std::to_string(number(shard)));
+            taken = store_.activate(at(key));
+        });
         auto &active = shard.active[key]; // at once, so that it gets the messages that the sink sends
         active.epoch = taken.epoch;
         active.saved = std::move(taken.saved);
@@ -756,7 +786,7 @@ struct AttoSavedTableV1 {
         return active;
     }
     /// Returns the outputs, which are then in the file.
-    std::vector<saved::Record> save(Active &active, const SavedCode &code, const std::string &key, SavedTaken taken, bool with_message) {
+    std::vector<saved::Record> save(Hold &lock, Active &active, const SavedCode &code, const std::string &key, SavedTaken taken, bool with_message) {
         saved::Snapshot next{code.state.schema, active.saved.version + 1, std::move(taken.state)};
         std::vector<saved::Record> outputs;
         for (const auto &output : taken.outputs) {
@@ -765,18 +795,18 @@ struct AttoSavedTableV1 {
                                                                            : saved::Mail::Kind::text;
             outputs.push_back({active.waiting.front().id + "/" + std::to_string(outputs.size()), saved::encode(saved::Mail{kind, output.number, output.text})});
         }
-        saved::Store::Transaction saving(store_);
-        if (with_message)
-            store_.check_turn(at(key), active.epoch, active.waiting.front().id, next.version, active.saved.schema);
-        else
-            store_.check_owner(at(key), active.epoch);
-        if (next.schema != active.saved.schema)
-            store_.describe(code.state);
-        if (with_message)
-            store_.save_turn(at(key), active.waiting.front().id, next, active.saved.schema, outputs);
-        else
-            store_.convert(at(key), next, active.saved.schema);
-        saving.commit();
+        save(lock, [&] {
+            if (with_message)
+                store_.check_turn(at(key), active.epoch, active.waiting.front().id, next.version, active.saved.schema);
+            else
+                store_.check_owner(at(key), active.epoch);
+            if (next.schema != active.saved.schema)
+                store_.describe(code.state);
+            if (with_message)
+                store_.save_turn(at(key), active.waiting.front().id, next, active.saved.schema, outputs);
+            else
+                store_.convert(at(key), next, active.saved.schema);
+        });
         active.saved = std::move(next);
         if (with_message) {
             active.waiting.pop_front();
@@ -862,7 +892,7 @@ struct AttoSavedTableV1 {
         auto &shard = shards_[shard_of(key)];
         if (message.id.empty() || message.id.size() > 1024 || !saved::valid_utf8(message.id))
             throw saved::Error("a message ID has 1 to 1024 bytes of UTF-8");
-        std::unique_lock<std::mutex> lock(mutex_);
+        auto lock = hold(shard);
         if (!shard.code->ordinal(kind))
             throw saved::Error("actor " + actor_ + " does not receive a message of this type");
         SavedCodeRef code;
@@ -895,13 +925,14 @@ struct AttoSavedTableV1 {
                 }
             }
         }
-        saved::Store::Transaction accepting(store_);
-        if (first) {
-            store_.describe(code->state);
-            (void)store_.bootstrap(at(key), code->state.schema, *first);
-        }
-        const bool fresh = store_.enqueue(at(key), message);
-        accepting.commit();
+        bool fresh = false;
+        save(lock, [&] {
+            if (first) {
+                store_.describe(code->state);
+                (void)store_.bootstrap(at(key), code->state.schema, *first);
+            }
+            fresh = store_.enqueue(at(key), message);
+        });
         if (share_) {
             wake({key}); // and read it from the file: another process's may come before it
             return fresh ? ATTO_SAVED_OK : ATTO_SAVED_DUPLICATE;
@@ -913,8 +944,8 @@ struct AttoSavedTableV1 {
         return fresh ? ATTO_SAVED_OK : ATTO_SAVED_DUPLICATE;
     }
     AttoSavedStatusV1 start(uint32_t number) {
-        std::unique_lock<std::mutex> lock(mutex_);
         auto &shard = shard_at(number);
+        auto lock = hold(shard);
         if (shard.busy)
             return ATTO_SAVED_BUSY;
         if (!here(shard))
@@ -959,8 +990,8 @@ struct AttoSavedTableV1 {
         return ATTO_SAVED_IDLE;
     }
     AttoSavedStatusV1 finish(uint32_t number, std::optional<std::chrono::milliseconds> wait) {
-        std::unique_lock<std::mutex> lock(mutex_);
         auto &shard = shard_at(number);
+        auto lock = hold(shard);
         if (!shard.running)
             return shard.busy ? ATTO_SAVED_BUSY : ATTO_SAVED_IDLE;
         lock.unlock();
@@ -976,7 +1007,7 @@ struct AttoSavedTableV1 {
             auto left = saved_lane_take(host_.context, *shard.lane, *shard.code);
             if (shard.claim != shard.taken)
                 throw SavedTakenBack{};
-            deliver(lock, key, active, save(active, *shard.code, key, std::move(left), true));
+            deliver(lock, key, active, save(lock, active, *shard.code, key, std::move(left), true));
         } catch (const SavedTakenBack &) {
             if (shard.claim != shard.taken) {
                 release(shard);
@@ -1051,13 +1082,15 @@ struct AttoSavedTableV1 {
         return ATTO_SAVED_OK;
     }
     AttoSavedStatusV1 convert(const std::string &after, uint32_t limit, std::optional<std::string> &last, uint32_t &converted, uint32_t &failed) {
-        std::unique_lock<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> table(mutex_);
         const auto code = shards_[0].code;
         if (std::any_of(shards_.begin(), shards_.end(), [&](const auto &shard) { return shard.code != code; }))
             throw saved::Error("the shards run different versions");
         const auto keys = store_.saved_by_others(tenant_, domain_, actor_, code->state.schema, after, limit);
+        table.unlock();
         for (const auto &key : keys) {
             auto &shard = shards_[shard_of(key)];
+            auto lock = hold(shard);
             // One that has work is converted by it.
             if (shard.busy || shard.code != code || shard.queued.count(key) || !here(shard))
                 continue;
@@ -1077,7 +1110,7 @@ struct AttoSavedTableV1 {
                     lock.unlock();
                     (void)saved_lane_wait(host_.context, *shard.lane, std::nullopt); // a block never waits
                     lock.lock();
-                    (void)save(active, *code, key, saved_lane_take(host_.context, *shard.lane, *code), false);
+                    (void)save(lock, active, *code, key, saved_lane_take(host_.context, *shard.lane, *code), false);
                     ++converted;
                 }
                 release(shard);
