@@ -105,3 +105,22 @@
 -                Node::Code(Instruction::Protect(_, kind, value, _)) => {
 +                Node::Code(Instruction::Protect(_, kind, value, _, _)) => {
                      region.declared.extend([*kind, *value]);
+@@ -337,3 +425,6 @@
+         match value {
+-            Guest::New(..) | Guest::ArrayNew(_) | Guest::TextSplit(..) => true,
++            Guest::New(..)
++            | Guest::ArrayNew(_)
++            | Guest::TextSplit(..)
++            | Guest::TextCodepoints(_) => true,
+             Guest::Local(local) => self.fresh.contains(local),
+@@ -365,3 +456,2 @@
+             | Guest::TextLength(_)
+-            | Guest::TextCodepoints(_)
+             | Guest::TextFromCodepoints(..)
+@@ -503,3 +593,5 @@
+             Node::Code(_) => false,
+-            Node::Value(Guest::ArrayNew(_) | Guest::TextSplit(..)) => true,
++            Node::Value(Guest::ArrayNew(_) | Guest::TextSplit(..) | Guest::TextCodepoints(_)) => {
++                true
++            }
+             Node::Value(Guest::Call(function, _) | Guest::CallOrdered(function, ..)) => {
