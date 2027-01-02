@@ -153,9 +153,10 @@ export function lower(source) {
       declare(name);
       need('=');
       locals.set(name, scalar());
-    } else if (locals.has(tokens[i])) {
-      const name = tokens[i++];
-      need('=');
+    } else if (eat('set')) {
+      const name = id();
+      if (!locals.has(name)) fail('E_UNBOUND', name);
+      need('< -');
       locals.set(name, scalar());
     } else {
       if (!eat('val')) need('const');
