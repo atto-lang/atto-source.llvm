@@ -115,7 +115,8 @@ def main():
             path = f"src/frontend/nominal_{file}.rs"
             write(path, read(path).replace("pub(crate)", "pub"))
     if "mod messages;" in nominal:
-        write("src/frontend/nominal_messages_test.rs", read("src/frontend/nominal_messages_test.rs"))
+        write("src/frontend/nominal_messages_test.rs", read("src/frontend/nominal_messages_test.rs").replace(
+            "../../tests/fixtures/", "../../../../nominal-compiler/tests/fixtures/"))
     if "mod purity;" in nominal:
         purity = read("src/frontend/nominal_purity.rs")
         write("src/frontend/nominal_purity.rs", purity.replace("pub(crate)", "pub")

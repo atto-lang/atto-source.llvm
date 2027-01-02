@@ -53,7 +53,7 @@ pub susp fnc main(): int {
 /// The targets of a broadcast are only known when it runs.
 #[test]
 fn a_broadcast_can_reach_every_type_that_takes_the_message() {
-    let found = lines(include_str!("../../tests/fixtures/actor-sites/slots.atto"));
+    let found = lines(include_str!("../../../../nominal-compiler/tests/fixtures/actor-sites/slots.atto"));
     for line in [
         "sends Fan Sink int",
         "sends Fan Fan int",
