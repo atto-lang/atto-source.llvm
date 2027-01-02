@@ -106,6 +106,8 @@ pub enum CliOp {
     MailTargets,
     MailBroadcast(Option<u32>),
     MailReport,
+    /// An output of the message for the host: 1 int, 2 bool, 3 String.
+    MailOutput(i64),
     MailStateGet(usize),
     MailStateSet(usize),
     /// Array of the running actor by position, and how many arrays from there

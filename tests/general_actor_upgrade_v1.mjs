@@ -57,6 +57,10 @@ const refused = {
 const shelves = {
   'shelf-element': change(shelf, ['Array<bool>', 'Array<int>'], ['s.flags.add(n == 1)', 's.flags.add(n)']),
   'shelf-array-order': change(shelf, ['    let Array<int> log = new Array<int>();\n    let Array<bool> flags = new Array<bool>();\n', '    let Array<bool> flags = new Array<bool>();\n    let Array<int> log = new Array<int>();\n']),
+  // An array of text is another type, also when it is the last field.
+  'shelf-text-element': change(shelf, ['let Array<String> names = new Array<String>()', 'let Array<int> names = new Array<int>()'],
+    ['s.names.add("name " + to_string(s.flags.size))', 's.names.add(s.flags.size)'], ['s.names.set(0, "lost")', 's.names.set(0, 9)'],
+    ['if s.names[i] neq "name " + to_string(i + 1)', 'if s.names[i] neq i + 1']),
   'shelf-column-name': change(shelf, ['pub let int hits;', 'pub let int count;'], ['self.hits', 'self.count'], ['item.hits', 'item.count']),
   'shelf-column-order': change(shelf, ['  pub let int n;\n  pub let int hits;\n', '  pub let int hits;\n  pub let int n;\n']),
   'shelf-enum-order': change(shelf, ['{ Red, Blue }', '{ Blue, Red }']),

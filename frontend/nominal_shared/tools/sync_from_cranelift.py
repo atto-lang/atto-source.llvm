@@ -321,8 +321,8 @@ pub fn borrow_report_file(path: &Path, compiler_git_sha: &str, digest: impl Fn(&
             lib = lib.replace("ActorValueShape,", "ActorProtocol, ActorValueLayout, ActorValueShape,", 1)
         if "PIPE_ERROR_SCHEMA, PipeActorSignature" in nominal:
             lib = lib.replace("MAIL_SCHEMA,", "MAIL_SCHEMA, PIPE_ERROR_SCHEMA, PipeActorSignature,", 1)
-    if "pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA}" in nominal:
-        lib = lib.replace("Function,", "Function, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA,", 1)
+    if "pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY}" in nominal:
+        lib = lib.replace("Function,", "Function, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY,", 1)
     if "ERROR_HAS_FIELDS" in nominal:
         lib = lib.replace("ERROR_SCHEMA,", "ERROR_SCHEMA, ERROR_HAS_FIELDS,", 1)
     if "TrapLayers" in nominal:
