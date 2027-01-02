@@ -26,6 +26,11 @@ STUB
 cat > "$work/emit-partial-on-failure" <<'STUB'
 #!/usr/bin/env bash
 source="${@: -1}"
+case_dir="${source%/*}"
+if [[ "${case_dir##*/}" == legacy_only_canonical_rejection ]]; then
+  echo "synthetic rejected legacy-only canonical import" >&2
+  exit 9
+fi
 if [[ ! -f "$(dirname "$source")/math.atto" && ! -f "$(dirname "$source")/math.ores" ]]; then
   printf 'define i32 @main() {\nentry:\n  ret i32 42\n}\n'
   echo "synthetic rejected import with invalid IR leakage" >&2
@@ -60,7 +65,7 @@ must_reject() {
   passed=$((passed + 1))
   echo "HARNESS_SELFTEST_REJECTED=$label"
 }
-must_reject accepted_invalid 'missing_dependency: invalid imported .atto source compiled successfully' \
+must_reject accepted_invalid 'legacy_only_canonical_rejection: invalid imported .atto source compiled successfully' \
   "$work/accept-all" "$clang" "$fixtures"
 must_reject no_compiler_acceptance 'relative_main: compiler rejected canonical .atto source' \
   "$work/reject-all" "$clang" "$fixtures"

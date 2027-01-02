@@ -58,7 +58,12 @@ class Compiler {
             ++pos; lhs = make(Node::literal, std::to_string(value));
         } else {
             auto id = name(); lhs = make(Node::param, std::move(id));
-            if (eat("(")) {
+            if (lhs->value == "Integer" && eat(".")) {
+                // Integer.div_trunc(a, b): the truncating quotient, kept as a binary "/" node.
+                need("div_trunc"); need("("); lhs->kind = Node::binary; lhs->value = "/"; uses_division = true;
+                lhs->children.push_back(expression(depth + 1)); need(",");
+                lhs->children.push_back(expression(depth + 1)); need(")");
+            } else if (eat("(")) {
                 lhs->kind = Node::call;
                 if (!eat(")")) {
                     do { if (lhs->children.size() == 16) fail("arity budget"); lhs->children.push_back(expression(depth + 1)); } while (eat(","));
@@ -67,9 +72,9 @@ class Compiler {
             }
         }
         for (;;) {
-            auto op = peek(); int prec = op == "*" || op == "/" ? 2 : op == "+" || op == "-" ? 1 : 0;
+            auto op = peek(); int prec = op == "*" ? 2 : op == "+" || op == "-" ? 1 : 0;
+            if (op == "/") fail("E_INT_DIVISION: '/' on two integers gives a double, which this compiler does not support here; use Integer.div_trunc(a, b) for whole-number division");
             if (prec < min) break;
-            if (op == "/") uses_division = true;
             ++pos; auto n = make(Node::binary, std::string(op));
             n->children.push_back(std::move(lhs)); n->children.push_back(expression(depth + 1, prec + 1)); lhs = std::move(n);
         }
@@ -78,6 +83,10 @@ class Compiler {
     unsigned check_node(const Node& n, const Function& f, unsigned depth) {
         if (depth > 64) fail("tree depth");
         unsigned work = 1;
+        if (n.kind == Node::binary && n.value == "/") {
+            bool hidden = index.contains("Integer"); for (const auto& p : f.params) if (p == "Integer") hidden = true;
+            if (hidden) fail("Integer is shadowed");
+        }
         if (n.kind == Node::param) {
             bool found = false; for (const auto& p : f.params) if (p == n.value) found = true;
             if (!found) fail("unknown parameter");
@@ -138,7 +147,7 @@ public:
             auto start = i++;
             if (alpha(c)) { while (i < source.size() && (alpha(source[i]) || digit(source[i]))) ++i; }
             else if (digit(c)) { while (i < source.size() && digit(source[i])) ++i; }
-            else if (std::string_view("(){}:,;+-*/").find(c) == std::string_view::npos) fail("unsupported source byte");
+            else if (std::string_view("(){}:,;.+-*/").find(c) == std::string_view::npos) fail("unsupported source byte");
             tokens.push_back(source.substr(start, i - start));
             if (tokens.size() > 2048) fail("token budget");
         }

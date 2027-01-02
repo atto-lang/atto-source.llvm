@@ -43,10 +43,13 @@ static std::string read_fixture(const std::string& root, const std::string& file
         {"take-after-use-reject.atto", "7757036e704fc334842cac8254863139d85d2935"},
         {"take-after-use-spaced-reject.atto", "1891eff889230ed60ca4192fc90d2f9667b09c38"},
         {"borrow-escape-reject.atto", "0c5d993b9c95d586ac2cb4018ce0df24856a36ae"},
+        {"borrow-escape-reject-separated.atto", "80f73652483ab317d3ed271bcc5d7ddc5d318943"},
         {"share-class-reject.atto", "7dfd33777320170333551a6941ddff9828bfe349"},
+        {"share-class-reject-separated.atto", "27f4b834a51c781cf8310942273ed21325419b38"},
         {"copy-compact-native.atto", "7cb835795345423f606caeed9b8fd4beb1c0a976"},
         {"copy-spaced-native.atto", "911e84e65f1783e6ca61c544e3f5953d0deccd1a"},
         {"copy-deep-scalars-native.atto", "5209998955bc1b4fa7bd3ea21c4a708abde0f25f"},
+        {"copy-deep-scalars-native-separated.atto", "fb481b43c46e9bcec30eeb7d12e8eb07e48ab832"},
         {"copy-deep-string-reject.atto", "cf20161c12731e340b78bf94c90e1b77c21728ba"},
         {"take-native.atto", "c6983ffa37413732d359e87613a8ea79aa9dd591"},
         {"share-native.atto", "5a1ac6ab8a4c4cffba2e21eeff02f2dd75414c30"}
@@ -137,13 +140,22 @@ static void equivalent(std::string_view legacy, std::string_view spaced,
     const Expression& expected = parsed(legacy, expected_holder);
     if (expected.kind != kind || !expected.left)
         throw std::runtime_error("incorrect legacy ownership baseline");
-    for (const auto source : {spaced, compact}) {
+    for (const auto source : {spaced}) {
         oreslang::Program holder;
         const Expression& expr = parsed(source, holder);
         if (!same_operand_tree(&expected, &expr))
             throw std::runtime_error("ownership alias changed operand AST: " +
                                      std::string(source));
     }
+    try {
+        oreslang::Program holder;
+        (void)parsed(compact, holder);
+    } catch (const std::exception& error) {
+        if (std::string_view(error.what()).find("E_BANG_KEYWORD_WHITESPACE") != std::string_view::npos)
+            return;
+        throw;
+    }
+    throw std::runtime_error("compact ownership alias accepted: " + std::string(compact));
 }
 
 static void reject(std::string_view input) {
@@ -209,25 +221,25 @@ int main(int argc, char** argv) {
                              "rt-borrow-mut-native.atto",
                              "take-after-use-reject.atto",
                              "take-after-use-spaced-reject.atto",
-                             "borrow-escape-reject.atto",
-                             "share-class-reject.atto",
+                             "borrow-escape-reject-separated.atto",
+                             "share-class-reject-separated.atto",
                              "copy-compact-native.atto",
                              "copy-spaced-native.atto",
-                             "copy-deep-scalars-native.atto",
+                             "copy-deep-scalars-native-separated.atto",
                              "copy-deep-string-reject.atto",
                              "take-native.atto", "share-native.atto"}) {
         (void)read_fixture(root, name);
     }
     equivalent("rt copy foo", "copy! foo", "copy!foo", Expression::Kind::Copy);
     equivalent("rt copy eqfoo", "copy! eqfoo", "copy!eqfoo", Expression::Kind::Copy);
-    for (const auto source : {"copy!! flag", "copy!!flag", "copy!!/* operand */flag"}) {
+    for (const auto source : {"copy!! flag", "copy!! /* operand */flag"}) {
         oreslang::Program holder;
         const auto& expr = parsed(source, holder);
         if (expr.kind != Expression::Kind::DeepCopy || !expr.left ||
                 expr.left->kind != Expression::Kind::Variable || expr.left->name != "flag")
             throw std::runtime_error("adjacent bangs must form a single deep copy");
     }
-    for (const auto source : {"copy! !true", "copy!/* separator */!true"}) {
+    for (const auto source : {"copy! !true", "copy! /* separator */!true"}) {
         oreslang::Program holder;
         const auto& expr = parsed(source, holder);
         if (expr.kind != Expression::Kind::Copy || !expr.left ||
@@ -242,8 +254,8 @@ int main(int argc, char** argv) {
         if (expr.kind != Expression::Kind::NotEqual)
             throw std::runtime_error("atomic !eq inequality parsed as ownership");
     }
-    equivalent("rt take foo", "take! foo", "take!\tfoo", Expression::Kind::Take);
-    reject_with_diagnostic("take!foo", "E_BANG_KEYWORD_WHITESPACE");
+    equivalent("rt take foo", "take! foo", "take!foo", Expression::Kind::Take);
+    equivalent("rt take foo", "take!\tfoo", "take!foo", Expression::Kind::Take);
     reject_with_diagnostic("take!(foo)", "E_BANG_KEYWORD_WHITESPACE");
     equivalent("rt borrow foo", "borrow! foo", "borrow!foo", Expression::Kind::Borrow);
     // mutfoo is an identifier; only a standalone mut keyword grants an exclusive loan.
@@ -285,6 +297,8 @@ int main(int argc, char** argv) {
     for (const auto invalid : {"borrow! mut!foo", "borrow! mut!! foo",
                                "borrow! mut!/*gap*/ foo", "borrow! mut!"})
         reject_with_diagnostic(invalid, "E_BANG_KEYWORD_WHITESPACE");
+    for (const auto invalid : {"mut foo", "mut! foo", "mut foo.bar"})
+        reject_with_diagnostic(invalid, "E_CALLSITE_MUT_REQUIRES_BORROW");
     reject_with_diagnostic("borrow! mut! mut foo", "duplicate mutable borrow qualifier");
     reject_with_diagnostic("borrow! mut mut! foo", "duplicate mutable borrow qualifier");
     {
@@ -299,7 +313,7 @@ int main(int argc, char** argv) {
                                      "mut borrow! mut foo",
                                      "rt mut borrow mut foo",
                                      "rt borrow mut mut foo"}) {
-        reject_with_diagnostic(invalid, "duplicate mutable borrow qualifier");
+        reject_with_diagnostic(invalid, invalid.find("!mut") != std::string_view::npos ? "E_BANG_KEYWORD_WHITESPACE" : "duplicate mutable borrow qualifier");
     }
     // Keep mutfoo an ordinary identifier: a separate mut keyword is required.
     equivalent("rt borrow mutfoo", "borrow! mutfoo", "borrow!mutfoo",
@@ -326,7 +340,8 @@ int main(int argc, char** argv) {
             throw std::runtime_error("wrong native ownership denial: " +
                                      std::string(e.what()));
         }
-        throw std::runtime_error("native ownership violation accepted");
+        throw std::runtime_error("native ownership violation accepted; expected " +
+                                 std::string(expected) + ": " + std::string(source));
     };
     // Both syntaxes must reach the real ownership checker before native
     // Clang O0/O2 execution gates can claim a mutable loan contract.
@@ -337,15 +352,18 @@ int main(int argc, char** argv) {
     }
     semantic_reject(read_fixture(root, "take-after-use-reject.atto"), "E_BANG_KEYWORD_WHITESPACE");
     semantic_reject(read_fixture(root, "take-after-use-spaced-reject.atto"), "moved");
-    semantic_reject(read_fixture(root, "borrow-escape-reject.atto"), "borrowed reference");
-    semantic_reject(read_fixture(root, "share-class-reject.atto"), "non-Copy");
+    semantic_reject(read_fixture(root, "borrow-escape-reject-separated.atto"), "borrowed reference");
+    semantic_reject(read_fixture(root, "share-class-reject-separated.atto"), "non-Copy");
+    semantic_reject(read_fixture(root, "borrow-escape-reject.atto"), "E_BANG_KEYWORD_WHITESPACE");
+    semantic_reject(read_fixture(root, "share-class-reject.atto"), "E_BANG_KEYWORD_WHITESPACE");
+    semantic_reject(read_fixture(root, "copy-compact-native.atto"), "E_BANG_KEYWORD_WHITESPACE");
     semantic_reject(read_fixture(root, "copy-deep-string-reject.atto"), "E_COPY_GRAPH_UNPROVEN");
 
     // The native unary grammar is limited to 64 nested operands; aliases
     // must not bypass that pre-existing stack/complexity budget.
     {
         std::string deeply_nested;
-        for (int i = 0; i < 100; ++i) deeply_nested += "copy!";
+        for (int i = 0; i < 100; ++i) deeply_nested += "copy! ";
         deeply_nested += "41";
         try {
             oreslang::Program parsed_source;
@@ -362,7 +380,7 @@ int main(int argc, char** argv) {
     {
         oreslang::Program holder;
         const Expression& expr = parsed(
-            "/* outer /* take! foo */ tail /* share! foo */ */ copy!41", holder);
+            "/* outer /* take! foo */ tail /* share! foo */ */ copy! 41", holder);
         if (expr.kind != Expression::Kind::Copy)
             throw std::runtime_error("nested comment leaked an ownership token");
     }
@@ -374,20 +392,37 @@ int main(int argc, char** argv) {
         reject_with_diagnostic(excessive, "block comment nesting exceeds 128");
     }
 
+    for (std::string_view keyword : {"trap!","throw!","raise!","panic!","copy!","copy!!",
+            "take!","move!","borrow!","share!","pin!","drop!","pipe!","rpipe!","stop!","expand!","mut!",
+            "checkpoint!","fork!","migrate!","hibernate!","restore!","suspend!","resume!","terminate!"}) {
+        for (std::string_view tail : {"value","(42)","/*comment*/ value","","\xc2\xa0" "value"})
+            reject_with_diagnostic(std::string(keyword) + std::string(tail), "E_BANG_KEYWORD_WHITESPACE");
+    }
+    for (std::string_view gap : {" ","\t","\r","\n","\v","\f"}) {
+        oreslang::Program holder;
+        const auto& expr = parsed(std::string("copy!") + std::string(gap) + "41", holder);
+        if (expr.kind != Expression::Kind::Copy)
+            throw std::runtime_error("valid ASCII separator lost ownership AST");
+    }
     // A genuine native parser+ownership check, not a lexical-model-only test.
-    for (const auto source : {"copy!41", "copy! 41", "rt copy 41", "copy!! 41",
-                              "(copy!!true) ? 42 : 0"}) {
+    for (const auto source : {"copy! 41", "rt copy 41", "copy!! 41",
+                              "(copy!! true) ? 42 : 0"}) {
         const auto program = oreslang::parse_program(
             std::string("pub fnc main(): int { return ") + source + "; }");
         if (program.functions.empty() || !program.functions[0].result)
             throw std::runtime_error("compiler ownership admission missing");
     }
-    // Current-main reconciliation of the narrow #1121 literal transfer pilot.
-    // Actual native parser/type/ownership admission, not object execution.
+    // Native parser/type/ownership admission for literal bindings and
+    // explicit updates of verified intrinsic scalar slots.
     for (const auto* body : {"let a <- 42; return a;",
                              "let int a <- 42; return a;",
                              "let int a = 0; set a <- 42; return a;",
+                             "let a = 0; set a <- 21 + 21; return a;",
+                             "let a = 20; set a <- a * 2 + 2; return a;",
                              "let int a = 0; set a = 42; return a;",
+                             "let int a = 10; let int b = 16; set a <- a + b; return a + b;",
+                             "let int a = 84; set a <- Integer.div_trunc(a, 2); return a;",
+                             "let bool flag = false; set flag <- !flag; return flag ? 42 : 0;",
                              "let bool flag <- true; return flag ? 42 : 0;",
                              "let bool flag <- false; set flag <- true; return flag ? 42 : 0;"}) {
         const auto program = oreslang::parse_program(
@@ -413,19 +448,39 @@ int main(int argc, char** argv) {
         if (!rejected)
             throw std::runtime_error(std::string("native arrow unexpectedly admitted: ") + body);
     }
+    // Declaration transfer still has the bounded literal implementation
+    // profile. Checked reassignment now accepts a typed scalar expression.
     for (const auto* body : {"let b = 42; let a <- b; return a;",
-                             "let a <- 21 + 21; return a;",
-                             "let a = 0; set a <- 21 + 21; return a;"}) {
+                             "let a <- 21 + 21; return a;"}) {
         semantic_reject(std::string("pub fnc main(): int { ") + body + " }",
                         "E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
     }
     // Scoped arrows retain ordinary branch-local type and ownership checks.
     for (const auto* body : {
             "if true { let int a <- 42; return a; } else { return 0; } return 0;",
-            "if true { let int a <- 0; set a <- 42; return a; } else { return 0; } return 0;"}) {
+            "if true { let int a <- 0; set a <- 42; return a; } else { return 0; } return 0;",
+            "if true { let int a = 20; set a <- a * 2 + 2; return a; } else { return 0; } return 0;",
+            "if true { let int a = 21; set a <- a * 2; return a; } else { return 0; } return 0;",
+            "let int n = 0; for (let int i = 0; i < 7; set i <- i + 1) { set n <- n + 6; } return n;"}) {
         (void)oreslang::parse_program(std::string("pub fnc main(): int { ") + body + " }");
     }
     semantic_reject("pub fnc main(): int { if true { let int a <- 21 + 21; return a; } else { return 0; } return 0; }",
                     "E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
+    semantic_reject("pub fnc main(): int { const a = 0; set a <- 21+21; return a; }",
+                    "E_IMMUTABLE_REBIND");
+    semantic_reject("pub fnc main(): int { let a = 0; set a <- (1 eq 1); return a; }",
+                    "native scalar assignment requires int, got bool");
+    semantic_reject("pub fnc main(): int { let a=20; const b=take! a; set a <- a+22; return b; }",
+                    "E_MOVED: use of explicitly moved int");
+    // The source of an update may call; its result must still have the binding's type.
+    (void)oreslang::parse_program(
+        "fnc value(): int { return 42; } pub fnc main(): int { let int a = 0; set a <- value(); return a; }");
+    semantic_reject("fnc value(): bool { return true; } pub fnc main(): int { let int a = 0; set a <- value(); return a; }",
+                    "native scalar assignment");
+    // A String is an immutable value, so an update may read and replace it.
+    (void)oreslang::parse_program(
+        "pub fnc main(): int { let String a = \"te\"; set a <- a + \"xt\"; return 42; }");
+    semantic_reject("pub fnc main(): int { let String a = \"text\"; set a <- 42; return 42; }",
+                    "scalar assignment");
     return 0;
 }

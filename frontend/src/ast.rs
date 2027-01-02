@@ -99,8 +99,11 @@ pub enum FieldMode {
     /// Class `T name: e`, `mut T name = e`, `let T name = e`: the constructor
     /// may assign it; methods see a read-only `self` (Java ownership rule).
     Constructor,
-    /// Actor `let T name = e`: mailbox-owned state any actor method may assign.
+    /// Actor `let T name = e`: mailbox-owned state, assigned only inside `handle_state(critical-write ...)`.
     ActorState,
+    /// Actor `let T name;`: like `ActorState`, but `on_start` gives the first value.
+    /// The field's `init` holds the zero that the slot has until then.
+    ActorStart,
 }
 
 #[derive(Clone, Debug)]
@@ -177,6 +180,27 @@ pub enum ActorSendEffect {
 }
 
 /// `define actor Name as ... end` or `actor Name ... end` (Java Parser).
+/// `init { int a; }` and `on_start(): void { ... }` of an actor.
+#[derive(Clone, Debug)]
+pub struct Start {
+    pub pos: Pos,
+    /// Starting values that every spawn must supply, all of type int.
+    pub values: Vec<String>,
+    /// The name that `const name = self.take_init();` binds. Present when
+    /// `values` is not empty.
+    pub data: Option<String>,
+    /// What follows that statement.
+    pub body: Vec<Stmt>,
+}
+
+/// One `name = expr;` of `spawn A() with { init { ... } }`.
+#[derive(Clone, Debug)]
+pub struct StartValue {
+    pub name: String,
+    pub pos: Pos,
+    pub value: Expr,
+}
+
 #[derive(Clone, Debug)]
 pub struct ActorDecl {
     pub name: String,
@@ -187,6 +211,7 @@ pub struct ActorDecl {
     pub sends: Option<ActorSendEffect>,
     pub fields: Vec<Field>,
     pub receive: Option<Receive>,
+    pub start: Option<Start>,
     pub methods: Vec<Method>,
 }
 
@@ -235,9 +260,13 @@ pub enum Stmt {
     Assign {
         name: String,
         value: Expr,
+        /// Written `set name <- value`. The arrow transfers a named source,
+        /// so the checker must not lower one as an ordinary alias.
+        arrow: bool,
         pos: Pos,
     },
-    /// `target.field = value`; only `self.field` is admitted by the checker.
+    /// `target.field = value`: `self.field` in a class, `s.field` in an actor's
+    /// `critical-write` guard.
     FieldAssign {
         target: Expr,
         field: String,
@@ -305,6 +334,8 @@ pub enum Pattern {
     Bool(bool),
     /// lower-case name: binds the subject
     Bind(String),
+    /// Whole-subject alias for the copied-scalar match profile.
+    Alias { inner: Box<Pattern>, name: String, ty: Option<Type>, rebind: bool },
     /// `Enum.Variant` (oreslang-source.llvm v1 enum design spelling)
     Variant(String, String),
     /// Tagged built-in ADT variant, optionally binding the payload.
@@ -333,7 +364,10 @@ pub enum BinOp {
     Add,
     Sub,
     Mul,
+    /// `/`: always a `float`, even on two ints
     Div,
+    /// `Integer.div_trunc(a, b)`: whole-number division, truncating toward zero
+    DivTrunc,
     Eq,
     Ne,
     Lt,
@@ -353,6 +387,7 @@ impl BinOp {
             BinOp::Sub => "-",
             BinOp::Mul => "*",
             BinOp::Div => "/",
+            BinOp::DivTrunc => "Integer.div_trunc",
             BinOp::Eq => "eq",
             BinOp::Ne => "neq",
             BinOp::Lt => "<",
@@ -388,6 +423,16 @@ pub enum ExprKind {
         prelude: Vec<Stmt>,
         result: Option<Box<Expr>>,
     },
+    /// `self.handle_state(critical-read |s| -> s.f)`, or the same with
+    /// `critical-write` and a braced body: the only way an actor reaches its
+    /// fields. `state` names the loan inside the guard; a final `return v;`
+    /// or `^ v;` of a braced body becomes `result`.
+    HandleState {
+        write: bool,
+        state: String,
+        body: Vec<Stmt>,
+        result: Option<Box<Expr>>,
+    },
     /// Postfix `?`: unwrap Ok/Some or propagate Err/None from the caller.
     Propagate(Box<Expr>),
     /// `name(args)` or the qualified builtins `stdio.print` / `stdio.println`.
@@ -397,7 +442,8 @@ pub enum ExprKind {
     /// `new Class(args)`
     New(String, Vec<Expr>),
     /// `spawn Actor()`
-    Spawn(String),
+    /// The actor type and its starting values, in source order.
+    Spawn(String, Vec<StartValue>),
     /// `base.name`: field read, `Enum.Variant`, or `mail.value`.
     Member(Box<Expr>, String),
     /// `base.name(args)`: method, `Class.static(args)` or `ref.send(v)`.

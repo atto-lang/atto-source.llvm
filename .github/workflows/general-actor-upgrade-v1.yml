@@ -1,0 +1,106 @@
+name: General actor hot upgrade v1
+on:
+  pull_request:
+    paths:
+      - src/main/cpp/oreslang/runtime/**
+      - src/nominal_mail_native.rs
+      - src/nominal_array_lifetime.rs
+      - frontend/nominal_shared/**
+      - scripts/build-native-source-cli.sh
+      - scripts/build-actor-image.sh
+      - tests/general_actor_harness_v1.mjs
+      - tests/general_actor_upgrade_v1.mjs
+      - tests/general_actor_upgrade_trial_v1.mjs
+      - tests/general_actor_upgrade_rules_v1.mjs
+      - tests/fixtures/general-actor-upgrade-v1/**
+      - tests/schedule_control_v1.mjs
+      - tests/fixtures/schedule-control-v1/**
+      - tests/general_actor_heap_v1.mjs
+      - tests/loop_rounds_v1.mjs
+      - tests/general_actor_mailbox_v1.mjs
+      - tests/fixtures/loop-rounds-v1/**
+      - tests/fixtures/general-actor-mailbox-v1/**
+      - tests/fixtures/general-actor-heap-v1/**
+      - tests/actor_events_v1.mjs
+      - tests/actor_events_upgrade_v1.mjs
+      - tests/fixtures/actor-events-v1/**
+      - tests/actor_retirement_v1.mjs
+      - tests/fixtures/actor-retirement-v1/**
+      - tests/saved_actor_v1_test.cpp
+      - tests/saved_actor_host_v1_test.cpp
+      - tests/saved_actor_host_v1.mjs
+      - tests/fixtures/saved-actors-v1/**
+      - .github/workflows/general-actor-upgrade-v1.yml
+permissions:
+  contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: general-actor-upgrade-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitize: ["0", "1"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Shared upgrade rules (atto-common-source main)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          path: _common
+          persist-credentials: false
+      - name: Upgrade live actors
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y clang libsqlite3-dev
+          cargo build --release --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Go back to the code and state from before an upgrade
+        run: |
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_trial_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Compare waiting actors with the shared rules
+        run: |
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/general_actor_upgrade_rules_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --common _common --sanitize ${{ matrix.sanitize }}
+      - name: Run programs in chosen orders
+        if: matrix.sanitize == '0'
+        run: |
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/schedule_control_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm
+      - name: Keep actors in a file
+        run: |
+          clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -I src/main/cpp \
+            tests/saved_actor_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/saved-actor-v1-test"
+          "$RUNNER_TEMP/saved-actor-v1-test"
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/saved_actor_host_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Keep what a receive creates in its actor's heap
+        run: |
+          node tests/general_actor_heap_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Free what each round of a loop made
+        run: |
+          node tests/loop_rounds_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+          node tests/general_actor_mailbox_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Record what actors did
+        run: |
+          node tests/actor_events_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+          node tests/actor_events_upgrade_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Release what ended actors held
+        run: |
+          node tests/actor_retirement_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}

@@ -1,0 +1,91 @@
+// The running program of the scenarios about queued messages. Desk and Till
+// are serial, so what is sent while one of them waits stays in its mailbox.
+// main turns each input line into one message for the desk; "end" stops both.
+define enum Step { Wait { ms: int }, Add { by: int, note: String }, Old { text: String }, Quiet, Sale { ms: int, text: String } }
+define class Money as
+  pub val int amount;
+  pub val int scale;
+end
+define class Entry as
+  pub val int ms;
+  pub val String text;
+  pub val Money cost;
+end
+define serial actor Till as
+  susp receive(ActorMail<Entry> mail): void {
+    val ms = mail.value.ms;
+    val line = "till1 " + mail.value.text + " " + to_string(mail.value.cost.amount) + "/" + to_string(mail.value.cost.scale);
+    if ms > 0 do
+      stdio.println("till1 waits");
+      await process.sleep_async(ms);
+    fi
+    stdio.println(line);
+  }
+end
+define serial actor Desk as
+  val ActorRef<Till> till;
+  init(ActorRef<Till> till): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.till <- till; });
+  }
+  susp receive(ActorMail<Step> mail): void using state.read {
+    do match mail.value over
+      on Wait { ms } -> {
+        stdio.println("desk1 waits");
+        await process.sleep_async(ms);
+        stdio.println("desk1 wakes");
+      }
+      on Add { by, note } -> { stdio.println("desk1 add " + to_string(by) + note); }
+      on Old { text } -> { stdio.println("desk1 old " + text); }
+      on Quiet -> { stdio.println("desk1 quiet"); }
+      on Sale { ms, text } -> {
+        val till = self.handle_state(critical-read |s| -> s.till);
+        do match till.send(new Entry(ms, text, new Money(5, 2))) over
+          on Ok(ack) -> { }
+          on Err(err) -> { stdio.println("desk1 " + err.message); }
+        end
+        // The message leaves with the end of this turn, which takes a while.
+        if text eq "busy" do
+          stdio.println("desk1 is busy");
+          let int seed = 1;
+          let int i = 0;
+          while i < 150000000 do
+            seed = Integer.rem(seed * 48271, 2147483647);
+            i = i + 1;
+          done
+          stdio.println("desk1 is done " + to_string(seed));
+        fi
+      }
+    end
+  }
+end
+pub susp fnc main(): int {
+  val till = await spawn Till();
+  val desk = await spawn Desk(till);
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    if text eq "wait" do desk.send(Step.Wait { ms: 400 });
+    elif text eq "long" do desk.send(Step.Wait { ms: 1500 });
+    elif text eq "add" do desk.send(Step.Add { by: 7, note: "!" });
+    elif text eq "quiet" do desk.send(Step.Quiet);
+    elif text eq "sale" do desk.send(Step.Sale { ms: 0, text: "sale" });
+    elif text eq "busy sale" do desk.send(Step.Sale { ms: 0, text: "busy" });
+    elif text eq "slow sale" do desk.send(Step.Sale { ms: 400, text: "slow" });
+    else
+      do match desk.send(Step.Old { text: text }) over
+        on Ok(ack) -> { }
+        on Err(err) -> { stdio.println("main " + err.message); }
+      end
+    fi
+  }
+  stop! desk;
+  await desk.get_done();
+  stop! till;
+  await till.get_done();
+  return 0;
+}

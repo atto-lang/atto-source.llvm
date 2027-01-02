@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 const cli=resolve(process.env.ATTO_LLVM_COMPILER||'build/oreslang-llvmc');
 const dir=mkdtempSync(join(tmpdir(),'atto-llvm-durable-'));
-const source='define durable actor Counter as state count: int = 0; receive(ActorMail<int> mail) -> void { self.count = self.count + mail.value; } end';
+const source='define durable actor Counter as state count: int = 0; receive(ActorMail<int> mail) -> void { self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; }); } end';
 function run(bin,args,input){
   const r=spawnSync(bin,args,{cwd:dir,input,encoding:'utf8',timeout:60000,maxBuffer:1<<20});
   assert.equal(r.error,undefined);return r;
@@ -14,7 +14,7 @@ function emit(text,ok=true){
   writeFileSync(join(dir,'counter.atto'),text);
   const r=run(cli,['--durable-counter-actor-v1','counter.atto']);
   assert.equal(r.status,ok?0:2,r.stderr);
-  if(!ok){assert.equal(r.stdout,'');assert.match(r.stderr,/E_DURABLE_COUNTER_ACTOR_ABI/);}
+  if(!ok){assert.equal(r.stdout,'');assert.match(r.stderr,/E_DURABLE_COUNTER_ACTOR_ABI|E_SEALED/);return r.stderr;}
   return r.stdout;
 }
 try{
@@ -24,14 +24,23 @@ try{
   for(const bad of [
     source.replace('durable actor','actor'),source.replace('durable actor','persistent actor'),
     source.replace('= 0;','= 1;'),source.replace('state count','pub state count'),
-    source.replace('self.count + mail.value','self.count - mail.value'),
+    source.replace('s.count + mail.value','s.count - mail.value'),
     source.replace('mail.value','9'),source.replace('ActorMail<int>','ActorMail<bool>'),
-    source.replace('self.count =','self.unknown ='),source.replace('receive(','pub receive('),
-    source.replace('self.count = self.count + mail.value;','self.count = self.count + mail.value; self.count = 0;'),
+    source.replace('s.count =','s.unknown ='),source.replace('receive(','pub receive('),
+    source.replace('+ mail.value;','+ mail.value; s.count = 0;'),
     source+' pub fnc main()->int {return 0;}',source+'//\u0000',
+    source.replace('critical-write','critical-read'),source.replaceAll('s.count','mail.count'),
+    source.replace('|s|','|mail|'),source.replace('|s|','|other|'),
     source.replaceAll('count','self'),source.replace('durable','"durable"'),
     source+' /* comment */',source.replace('= 0;','= 00;')
   ])emit(bad,false);
+  // Every actor reaches its state through handle_state, durable ones included.
+  const guarded='self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });';
+  assert.ok(source.includes(guarded));
+  for(const direct of ['self.count = self.count + mail.value;',guarded+' self.count = 0;',
+    guarded.replace('= s.count','= self.count')])
+    assert.match(emit(source.replace(guarded,direct),false),/E_SEALED/);
+  assert.deepEqual(ir,emit(source.replace('self.handle_state','handle_state').replaceAll('s.count','state_.count').replace('|s|','|state_|')));
   writeFileSync(join(dir,'guest.ll'),ir);
   writeFileSync(join(dir,'driver.c'),`#include <stdint.h>
 #include <stdio.h>

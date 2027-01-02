@@ -47,13 +47,37 @@ block, including constructors reached from loops.
 
 Generated function boundaries validate descriptor generation, schema, exact
 field count, and tag range before user code. Member operations repeat these
-checks before inspecting an active payload. Allocation failure latches the
-root region's failure state; zero descriptors cannot become successful sum
-values. `ores_record_check_shape` also rejects stale, foreign-thread,
+checks before inspecting an active payload. A compiled program that cannot
+allocate a descriptor prints its queued output and the reason, then aborts.
+`ores_record_check_shape` also rejects stale, foreign-thread,
 wrong-schema and wrong-arity descriptors. This is an internal typed ABI,
 not an untrusted foreign-function interface accepting arbitrary payload bits.
 
-Descriptors and dynamic strings are released deterministically at root exit;
+### Loops
+
+The record region holds 65,536 Option, Result and class values. A loop frees
+the ones that each round made when the round ends, so it may create any number.
+`NativeRecordRoundsV1.hpp` decides this on the finished LLVM module:
+
+- A local variable that holds a value keeps it. The runtime moves that record
+  down and gives the variable its new handle.
+- The loop frees nothing if a round puts such a value in an array, in an object
+  that another function can reach, or passes one to a function that the compiler
+  does not know.
+- It also frees nothing if a variable outlives the round and the round puts one
+  such value inside another, for example in a class with an `Option` field. A
+  variable declared in the loop does not outlive the round.
+
+Without a loop, as in a recursive function, values stay until the enclosing loop
+round ends, or until `main` returns. A program that holds more than 65,536 stops
+with `atto: stopped: more than 65536 Option, Result or class values in memory`
+and SIGABRT. Before this, reads of a class value past the limit gave 0, and the
+program went on. Text payloads are not freed earlier by this; see the string
+limits in `NATIVE_CLASS_STRING_PARITY.md`.
+
+Test: `tests/native_record_rounds.sh`.
+
+Other descriptors and dynamic strings are released deterministically at root exit;
 there is no tracing GC, JIT, or source evaluation. This bounded synchronous
 region is **not** a request-scoped allocator for a long-running server.
 Actors, suspension and exception-frame integration remain rejected.

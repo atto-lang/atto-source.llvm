@@ -5,6 +5,7 @@
 #include "oreslang/backend/NativeSourceLogManifestV1.hpp"
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace oreslang {
@@ -23,9 +24,17 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target = fa
                                   const std::vector<CheckedLogSiteV1>& checked_sites = {},
                                   bool tenant_vm_guest = false,
                                   const char* hosted_linux_triple = nullptr,
-                                  bool atto_scalar_actor_abi = false, bool print_strict_i64 = false);
+                                  bool atto_scalar_actor_abi = false, bool print_strict_i64 = false,
+                                  std::string_view mcp_descriptor_payload = {});
 
 std::string emit_verified_scalar_cfg_v1(const Program&, std::string_view source, std::string_view unit);
+
+// The ordinary host IR plus one counter per atto.tool-hooks.v1 site, and the
+// atto-coverage v1 map naming them. Fails unless removing the counters gives
+// back exactly the ordinary IR.
+struct CoverageIr { std::string ir, map; };
+CoverageIr emit_coverage_ir_v1(std::string_view source, std::string_view unit,
+                               std::string_view compiler_sha256);
 
 // Host-owned, restricted interface-only consumer. The host independently
 // admits the release and chooses the namespace module and logical slot.

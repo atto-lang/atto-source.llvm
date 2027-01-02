@@ -88,6 +88,11 @@ void rx_text_equal(Frame* f, Slot dst, Slot src, const char* data, Slot size) {
 void choose_cell(Frame* f, Slot dst, Slot flag, Slot yes, Slot no) {
     assign(f, dst, read_slot(f, read_slot(f, flag) ? yes : no));
 }
+void rx_offset(Frame* f, Slot dst, Slot source, V amount) {
+    V result{};
+    if (__builtin_add_overflow(read_slot(f, source), amount, &result)) fail();
+    assign(f, dst, result);
+}
 void product(Frame* f, Slot dst, Slot source, V factor) {
     V result{};
     if (__builtin_mul_overflow(read_slot(f, source), factor, &result)) fail();

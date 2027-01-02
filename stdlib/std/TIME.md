@@ -66,7 +66,8 @@ Upstream context: atto-lang/atto-spec#47; atto-lang/atto-source.rs#226.
 
 The example now uses a single `import module time from "std/time"` and
 module-qualified `time.*` factories. Exact fixture Git blob
-`4937c0d975b4d87ea65cb93957175b6ba557b5c1` equals Java's.
+`f2a688f3b9c792d33855640df816304dc6e70d01`. Java's copy runs the same
+checks but passes borrowed arguments explicitly, so its blob differs.
 `ci/test_std_time_guest_admission.sh` builds the **real** checked native
 `atto-llvm` compiler and attempts a native executable of this module.
 It verifies an ELF, full 52-pass output and artifact SHA on success.

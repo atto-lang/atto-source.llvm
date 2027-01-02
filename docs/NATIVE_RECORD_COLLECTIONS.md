@@ -23,7 +23,9 @@ exist. This is not an implementation of mutable objects by copying them.
 
 The region holds at most 65,536 records with at most 16 scalar/String fields.
 It scrubs storage and frees it at root exit, including failed invocations. Root
-generation exhaustion never wraps or recycles. Allocation failure, invalid or
+generation exhaustion never wraps or recycles. Loops free the records that each
+round made if nothing keeps them, see `NATIVE_SCALAR_SUMS.md`; an array keeps its
+records. Allocation failure stops a compiled program with a message. Invalid or
 foreign handles, bounds and schema violations poison the invocation, producing
 a nonzero host exit rather than a forged value succeeding. This ABI does not
 yet expose recoverable guest Result errors. String bytes have the existing

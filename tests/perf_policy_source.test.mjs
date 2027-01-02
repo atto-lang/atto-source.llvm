@@ -5,18 +5,18 @@ const src=readFileSync(new URL('../core/perf_policy.atto',import.meta.url),'utf8
 const executable=src.replace(/\/\/[^\n]*/g,'');
 const body=(start,stop)=>executable.split('pub fnc '+start)[1]?.split('pub fnc '+stop)[0]??'';
 test('pure source contains the five required independently owned core functions',()=>{
- assert.match(executable,/define module core as/);
+ assert.match(executable,/define module perf_policy as/);
  for(const name of ['perf_valid_probe','perf_should_sample','perf_duration_ns','perf_can_record','perf_next_dropped'])
   assert.match(executable,new RegExp('pub fnc '+name+'\\('));
 });
 test('core admission has no runtime clocks, imports, heap, I/O or eval',()=>{
  assert.doesNotMatch(executable,/process\.|stdio\.|import |malloc|new Array|\bnew\b|eval\(|spawn|await |thread/);
 });
-test('sampling guards zero divisor before multiplication and never uses reserved percent',()=>{
+test('sampling guards zero divisor before the remainder and never uses reserved percent',()=>{
  const sample=body('perf_should_sample','perf_duration_ns');
  assert.match(sample,/every_n < 1 \|\| every_n > 65536/);
- assert.ok(sample.indexOf('every_n < 1')<sample.indexOf('sample_key / every_n'));
- assert.match(sample,/\(sample_key \/ every_n\) \* every_n == sample_key/);
+ assert.ok(sample.indexOf('every_n < 1')<sample.indexOf('Integer.rem(sample_key'));
+ assert.match(sample,/Integer\.rem\(sample_key, every_n > 0 \? every_n : 1\) == 0/);
  assert.doesNotMatch(sample,/%/);
 });
 test('finite owner capacity and disabled path are checked before occupation',()=>{

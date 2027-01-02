@@ -45,9 +45,11 @@ const overloadMain = `pub fnc main(): int {
     stdio.println(q.pick(p.sum()));
     return 0;
 }`;
-const branching = decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.x = 0 - x; } fi self.y = self.x + y;');
-const nestedBranching = decl.replace('self.x = x; self.y = y;', 'if x > 0 { if y > 0 { self.x = x; } else { self.x = y; } fi } else { self.x = 0; } fi self.y = self.x + y;');
-const skippedTrap = decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.x = 9223372036854775807 + (y + 1); } fi self.y = y;');
+const branching = decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.x = 0 - x; } self.y = self.x + y;');
+const nestedBranching = decl.replace('self.x = x; self.y = y;', 'if x > 0 { if y > 0 { self.x = x; } else { self.x = y; } } else { self.x = 0; } self.y = self.x + y;');
+const skippedTrap = decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.x = 9223372036854775807 + (y + 1); } self.y = y;');
+const keywordBranching = decl.replace('self.x = x; self.y = y;', 'if x > 0 then self.x = x; else self.x = 0 - x; fi self.y = self.x + y;');
+const mixedDelimiter = decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.x = 0 - x; } fi self.y = self.x + y;');
 const mutating = decl.replace('    mtd int • sum()', `    mut mtd shift(int n): void { self.x = self.x + n; self.y = self.y + n; }
     mut mtd swap(int old_x, int old_y): void { self.x = old_y; self.y = old_x; return; }
     mtd int • sum()`);
@@ -139,6 +141,7 @@ const positives = [
 
     ['constructor-branch-true', branching + '\n' + main, '40\n300\nfalse\n'],
     ['constructor-branch-false', branching + '\n' + main.replace('10, 20', '-10, 20'), '40\n300\nfalse\n'],
+    ['constructor-keyword-branch', keywordBranching + '\n' + main, '40\n300\nfalse\n'],
     ['constructor-nested-branch', nestedBranching + '\n' + main.replace('10, 20', '10, -2'), '-6\n8\nfalse\n'],
     ['constructor-untaken-trap', skippedTrap + '\n' + main.replace('10, 20', '10, 0'), '10\n0\nfalse\n'],
 
@@ -146,6 +149,7 @@ const positives = [
     ['exact-overload-expression-types', overloaded + '\n' + overloadMain.replace('Point(enabled, 20)', 'Point(1 == 1, 20)').replace('q.pick(p.sum())', 'q.pick(p.sum() + 1)'), '21\n10\n32\n'],
 
     ['type-first-binding', decl + '\n' + main.replace('let p =', 'let Point p ='), '30\n200\nfalse\n'],
+    ['runtime-const-struct', decl + '\n' + main.replace('let p =', 'const p ='), '30\n200\nfalse\n'],
     ['postfix-type-binding', decl + '\n' + main.replace('let p =', 'let p: Point ='), '30\n200\nfalse\n'],
     ['independent-scalar-copies', decl + '\n' + main.replace('    stdio.println(p.sum());', '    let Point q = p;\n    let r: Point = copy! q;\n    stdio.println(r.sum());'), '30\n200\nfalse\n'],
 
@@ -192,6 +196,7 @@ const negatives = [
     ['mut-no-callback', mutating.replace('self.x = old_y;', 'self.x = self.sum();') + '\n' + mutationMain],
     ['mut-duplicate-readonly-signature', mutating.replace('mut mtd shift', 'mtd int • shift(int n) { return n; } mut mtd shift') + '\n' + mutationMain],
 
+    ['mixed-brace-fi-delimiter', mixedDelimiter + '\n' + main, /E_SYNTAX/],
     ['constructor-missing-branch-field', branching.replace('else { self.x = 0 - x; }', 'else {}') + '\n' + main],
     ['constructor-branch-read-before-init', branching.replace('self.x = 0 - x;', 'self.x = self.y;') + '\n' + main],
     ['constructor-branch-double-init', branching.replace('self.y = self.x + y;', 'self.x = x; self.y = y;') + '\n' + main],
@@ -205,7 +210,7 @@ const negatives = [
 
     ['wrong-owner-annotation', decl + '\n' + main.replace('let p =', 'let Other p =')],
     ['scalar-annotation-on-struct', decl + '\n' + main.replace('let p =', 'let int p =')],
-    ['runtime-const-struct', decl + '\n' + main.replace('let p =', 'const p =')],
+    ['const-no-write', mutating + '\n' + mutationMain.replace('let mut p =', 'const p ='), /E_BORROW_MUT_REQUIRED/],
     ['wrong-copy-annotation', decl + '\n' + main.replace('    stdio.println(p.sum());', '    let Other q = copy! p;\n    stdio.println(q.sum());')],
     ['unsupported-deep-copy', decl + '\n' + main.replace('    stdio.println(p.sum());', '    let q = copy!! p;\n    stdio.println(q.sum());')],
 

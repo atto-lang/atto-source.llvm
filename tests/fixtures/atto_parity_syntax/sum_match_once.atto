@@ -1,0 +1,17 @@
+// A subject that is a call runs exactly once.
+fnc noisy(int n): Option<int> {
+  stdio.stdout.println("subject");
+  if n > 0 do return Some(n); fi
+  return None;
+}
+
+fnc pick(int n): int {
+  return match noisy(n) over
+    on Some(v) -> v + v,
+    on None -> 0
+  end;
+}
+
+pub fnc main(): int {
+  return pick(21) + pick(0);
+}

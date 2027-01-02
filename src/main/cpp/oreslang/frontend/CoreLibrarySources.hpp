@@ -209,6 +209,10 @@ inline const CoreLibrarySource* find_compiler_library_source(
         CompilerLibraryTier tier{};
         std::string_view unit;
         if (normalize_compiler_library_import(raw, tier, unit)) {
+            // Former layer aliases resolve to the same pure core unit.
+            if ((tier == CompilerLibraryTier::Alloc && unit == "budget_growth_v2") ||
+                    (tier == CompilerLibraryTier::Std && unit == "html_text_width_v1"))
+                tier = CompilerLibraryTier::Core;
             for (const auto& entry : kTable) {
                 if (entry.tier != tier || entry.module_name != unit) continue;
                 if (entry.os == LibraryOsFilter::Posix && target_os != LibraryTargetOs::Posix) continue;
@@ -312,8 +316,10 @@ inline CoreClosureRequirements infer_core_closure_requirements(
         add(CoreProviderRequirement::Executor);
         add(CoreProviderRequirement::Mailbox);
         add(CoreProviderRequirement::TrustedControl);
-        for (const auto& actor : program.actors)
+        for (const auto& actor : program.actors) {
             inspect_function(actor.on_message);
+            if (actor.on_start) inspect_function(*actor.on_start);
+        }
     }
 
     return requirements;

@@ -1,9 +1,9 @@
 // Five compiler-generated, independent actor heaps and native mailboxes.
-define actor Worker as {
+define serial actor Worker as {
   let total: int = 0;
   pub fnc on_message(int n): int {
-    total = total + n;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = s.total + n; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 pub fnc main(): int {
@@ -22,10 +22,10 @@ pub fnc main(): int {
   c.send(2);
   d.send(2);
   e.send(2);
-  stop a;
-  stop b;
-  stop c;
-  stop d;
-  stop e;
+  stop! a;
+  stop! b;
+  stop! c;
+  stop! d;
+  stop! e;
   return 43;
 }

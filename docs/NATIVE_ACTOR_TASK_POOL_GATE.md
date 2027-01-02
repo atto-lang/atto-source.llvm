@@ -37,8 +37,8 @@ native parser fixture; it is not an exact-HEAD LLVM parser or compiler proof.
 
 ## Compiler-negative gate
 
-`tests/fixtures/task-v1-negative/actor-task-no-pool.atto` must fail before
-an executable artifact is published. The existing
+Hosted targets compile `tests/fixtures/source-actor-task-await-staged.atto`.
+A target with no worker pool (wasm32) must refuse it without printing IR. The existing
 `scripts/test-source-task-atto-aot.sh` exact-source O0/O2 gate checks the
 expected precise diagnostic alongside other native Task negative cases.
 

@@ -30,9 +30,9 @@ All four local variants passed on 2026-11-12. This establishes native host-model
 
 ## Integration gates, not yet satisfied
 
-- Bind a mailbox descriptor to an authenticated actor incarnation, source-type Sendable, a supervisor-owned shared domain and an explicit rt share authority.
+- Bind a mailbox descriptor to an authenticated actor incarnation, source-type Sendable, a supervisor-owned shared domain and an explicit share! authority.
 - Integrate this descriptor with the existing native actor DATA mailbox and its CONTROL priority semantics; do not use a parallel guest mailbox or bypass admitted sends.
-- Compiler typecheck/lowering for Bytes, rt take and rt share, including rejection of mutable aliases, use-after-move, cross-isolate pointers, and borrowed values across await.
+- Compiler typecheck/lowering for Bytes, rt take and share!, including rejection of mutable aliases, use-after-move, cross-isolate pointers, and borrowed values across await.
 - Quota accounting per tenant/domain; cancellation and STOP races; deterministic destructor cleanup; ABA/generation rejection; post-close publication fencing.
 - Non-blocking TCP reactor integration with read-lifetime pins and scatter/gather writes. Completion must retain backing until I/O acknowledgment or cancellation.
 - Real .atto guest compiler + native AOT execution at O0/O2, ASan/UBSan, exact-head full tree CI, and Java/.NET/WASM/Forge conformance receipts.

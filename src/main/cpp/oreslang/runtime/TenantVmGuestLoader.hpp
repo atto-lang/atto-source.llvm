@@ -4,6 +4,7 @@
 // the bytes that were hashed. Tenants never supply these files.
 #include "oreslang/runtime/TenantVmGuestAbi.h"
 
+#include <array>
 #include <cstdint>
 #include <cstddef>
 #include <memory>
@@ -13,6 +14,7 @@ namespace oreslang::runtime::vm {
 
 struct LoadedGuest {
     const OresVmGuestModule* module = nullptr;
+    const AttoVmGuestContract* contract = nullptr; // null if the library has none, so it cannot take part in an upgrade
     // Put this in VmSpec::module_owner. The library stays mapped until the last VM using it retires.
     std::shared_ptr<const void> owner;
     std::string error; // empty on success
@@ -37,6 +39,17 @@ LoadedGuest load_guest_library_checked(const std::string& path,
                                         GuestPreloadVerifier verifier,
                                         void* context);
 
+
+// Names what a compiled AttoAssembly module was built from: the tenant's exact programs, the compiler,
+// the target and the memory layout. `tenant_artifact_key` in atto-assembly-aot.cranelift computes it.
+using GuestArtifactKey = std::array<std::uint8_t, 32>;
+
+// As load_guest_library, and the library must carry exactly this key. Work the key out from the
+// tenant's programs, never from the library. The check runs before any of the library's code is
+// mapped. It catches a stale or swapped library whose digest is genuine. It is not a signature: the
+// digest must still come from a record that only the host can write.
+LoadedGuest load_guest_library_with_key(const std::string& path, const std::string& sha256_hex,
+                                         const GuestArtifactKey& key);
 
 std::string sha256_hex(const void* data, std::size_t size);
 

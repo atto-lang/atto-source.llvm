@@ -2,6 +2,9 @@
 // Overapproximates conditional branches; no general LLVM parser or SSA verifier.
 // All fixture captures must initialize and retire on every reachable return.
 import fs from "node:fs";
+import {cleanupSteps,registration} from "./native-defer-cleanup-node.mjs";
+const PLAIN=["alloc","start","store","load","end"];
+const REGISTERED=["alloc","start","store","register","link","unlink","load","end"];
 function auditCfg(ir,expected=3){
   const capture=/%(?:"\$defer_capture_\d+\.arm\.stack"|\$defer_capture_\d+\.arm\.stack)(?![\w.$])/g;
   const functions=[];let fn=null,block=null;
@@ -28,18 +31,22 @@ function auditCfg(ir,expected=3){
     total+=slots.size;if(total>expected)throw Error("unexpected capture inventory");
     const ids=[...slots],entry=fn.blocks.keys().next().value;
     const compiled=new Map();
+    const body=[...fn.blocks].flatMap(([name,lines])=>lines.map((line,j)=>({name,j,line})));
+    const steps=new Map([...cleanupSteps(body.map(x=>x.line),capture.source)].map(([i,s])=>[body[i].name+":"+body[i].j,s]));
+    const registered=new Set([...steps.values()].map(s=>s.id)),order=ids.map(id=>registered.has(id)?REGISTERED:PLAIN);
     for(const [name,lines] of fn.blocks){
       const ops=[];let next=null;
       for(let j=0;j<lines.length;j++){
-        const line=lines[j],refs=[...line.matchAll(capture)].map(m=>m[0]);
-        if(refs.length){
+        const line=lines[j],refs=[...line.matchAll(capture)].map(m=>m[0]),step=steps.get(name+":"+j);
+        if(step)ops.push([ids.indexOf(step.id),step.op]);
+        else if(refs.length){
           if(refs.length!==1)throw Error("ambiguous reference");
-          const id=refs[0];let op=-1;
-          if(line.startsWith(id+" = alloca i64,")){op=0;if(name!==entry)throw Error("non-entry alloca");}
-          else if(/^call void @llvm\.lifetime\.start\.p0\(/.test(line)&&line.includes("ptr "+id+")"))op=1;
-          else if(/^store i64 .+, ptr /.test(line)&&line.includes("ptr "+id+","))op=2;
-          else if(/^\S+ = load i64, ptr /.test(line)&&line.includes("ptr "+id+","))op=3;
-          else if(/^call void @llvm\.lifetime\.end\.p0\(/.test(line)&&line.includes("ptr "+id+")"))op=4;
+          const id=refs[0];let op;
+          if(line.startsWith(id+" = alloca i64,")){op="alloc";if(name!==entry)throw Error("non-entry alloca");}
+          else if(/^call void @llvm\.lifetime\.start\.p0\(/.test(line)&&line.includes("ptr "+id+")"))op="start";
+          else if(/^store i64 .+, ptr /.test(line)&&line.includes("ptr "+id+","))op="store";
+          else if(/^\S+ = load i64, ptr /.test(line)&&line.includes("ptr "+id+","))op="load";
+          else if(/^call void @llvm\.lifetime\.end\.p0\(/.test(line)&&line.includes("ptr "+id+")"))op="end";
           else throw Error("unexpected capture use "+line);
           ops.push([ids.indexOf(id),op]);
         }
@@ -63,8 +70,8 @@ function auditCfg(ir,expected=3){
       seen.add(key);visited.add(name);states++;
       if(states>100000)throw Error("state budget exhausted");
       const after=before.slice(),{ops,next}=compiled.get(name);
-      for(const [id,op] of ops){if(after[id]!==op)throw Error("invalid lifetime path at "+name+" capture "+ids[id]);after[id]++;}
-      if(!next.length){if(after.some(x=>x!==5))throw Error("return with incomplete capture");returns++;localReturns++;}
+      for(const [id,op] of ops){if(order[id][after[id]]!==op)throw Error("invalid lifetime path at "+name+" capture "+ids[id]);after[id]++;}
+      if(!next.length){if(after.some((x,i)=>x!==order[i].length))throw Error("return with incomplete capture");returns++;localReturns++;}
       for(const successor of next){paths++;queue.push([successor,after.slice()]);}
     }
     if(!localReturns)throw Error("no reachable return");
@@ -95,7 +102,16 @@ function controls(){
   ];
   let denied=0;
   for(const x of mutants){try{auditCfg(x,1);}catch{denied++;continue;}throw Error("unsafe path accepted");}
-  if(denied!==8)throw Error("negative inventory");
+  const reg=registration(id,1);
+  const linked=valid.replace(store,store+"\n"+reg.link).replace(load,reg.unlink+"\n"+load);
+  auditCfg(linked,1);
+  for(const x of [
+    linked.replace(reg.unlink+"\n",""),
+    linked.replace(reg.unlink+"\n","").replace("left:\n","left:\n"+reg.unlink+"\n"),
+    linked.replace(reg.unlink+"\n"+load,load+"\n"+reg.unlink),
+    linked.replace("i32 0, i32 2","i32 0, i32 1"),
+  ]){if(x===linked)throw Error("cleanup mutation changed nothing");try{auditCfg(x,1);}catch{denied++;continue;}throw Error("unsafe cleanup path accepted");}
+  if(denied!==12)throw Error("negative inventory");
   return {denied,valid:report};
 }
 const result=controls();

@@ -4,16 +4,20 @@ on:
     paths:
       - 'core/slice.atto'
       - 'core/iter.atto'
-      - 'core/cmp.atto'
+      - 'stdlib/core/cmp.atto'
       - 'src/main/cpp/oreslang/frontend/CoreLibrarySources.hpp'
       - 'src/main/cpp/oreslang/frontend/Generated*Atto.inc'
-      - 'tests/check_atto_core_modules.py'
       - 'tests/core_library_sources_test.cpp'
       - 'tests/native_module_imports.py'
       - '.github/workflows/atto-core-slice-iter-cmp-llvm.yml'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-core-slice-iter-cmp-llvm-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   compiler-guest:
     runs-on: ubuntu-24.04
@@ -23,7 +27,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Verify exact Git HEAD and immutable compiler-owned snapshot
+      - name: Verify exact Git HEAD and a clean checkout
         shell: bash
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -33,7 +37,6 @@ jobs:
           git diff --quiet
           git diff --cached --quiet
           test -z "$(git ls-files --others --exclude-standard)"
-          python3 -I tests/check_atto_core_modules.py
       - name: Install toolchain and build actual native compiler
         shell: bash
         run: |

@@ -1,0 +1,14 @@
+guarded-negation-representable
+unsat
+guarded-magnitude-exact
+unsat
+failed-commit-zero
+unsat
+failed-output-preserved
+unsat
+success-commit-one
+unsat
+mutant-unguarded-negation
+sat
+mutant-first-only-commit
+sat

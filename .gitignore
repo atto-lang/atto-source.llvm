@@ -11,3 +11,5 @@
 tmp/
 
 temp/
+/target/
+__pycache__/

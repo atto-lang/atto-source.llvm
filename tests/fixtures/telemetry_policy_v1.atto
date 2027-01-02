@@ -1,6 +1,6 @@
 // Source fixture for a FUTURE compiler-backed Atto telemetry admission test.
 // Not a passing CI receipt: import/link and guest execution are not proven.
-import Telemetry from "../../stdlib/telemetry.atto";
+import Telemetry from "../../stdlib/std/telemetry.atto";
 
 pub fnc main(): int {
   // W3C v00 decoded field admission.

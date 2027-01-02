@@ -1,0 +1,10 @@
+define class C as
+  pub let int x = 1;
+  pub let int y = 2;
+end
+pub fnc main(): int {
+  let mut C c = new C();
+  val v = borrow! c;
+  let mut C d = take! c;
+  return v.x + d.x;
+}

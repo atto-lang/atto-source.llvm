@@ -82,6 +82,7 @@ pub enum Op {
     Sum(usize, usize, usize),
     Notify(usize, usize),
     Product(usize, usize, i64),
+    Offset(usize, usize, i64),
     Choose(usize, usize, usize, usize),
     Observe(usize, usize),
     Assign(usize, i64),
@@ -272,7 +273,7 @@ impl Schedule {
 
 fn dependencies(op: Op) -> (usize, usize, usize, usize) {
     match op {
-        Op::Product(d, a, _) | Op::Equal(d, a, _) => (d, a, a, a),
+        Op::Product(d, a, _) | Op::Offset(d, a, _) | Op::Equal(d, a, _) => (d, a, a, a),
         Op::Sum(d, a, b) => (d, a, b, b),
         Op::Choose(d, a, b, c) => (d, a, b, c),
         _ => unreachable!("only formulas have dependencies"),
@@ -521,6 +522,25 @@ pub fn parse_plan(source: &str) -> R<Plan> {
                         }
                         inputs.extend([flag, a, b]);
                         schedule.define(slot, Op::Choose(slot, flag, a, b));
+                    } else if p.tokens.as_slice().get(2) == Some(&id("with_read")) {
+                        let input = names.get(&p.name()?).ok_or("unknown projection input")?;
+                        if !input.read
+                            || input.payload != Payload::Int
+                            || derived.contains(&input.slot)
+                        {
+                            return Err("projection requires readable integer signal");
+                        }
+                        p.take(&[Dot, id("with_read"), LParen, Pipe])?;
+                        let parameter = p.name()?;
+                        p.take(&[Pipe, Arrow, id(&parameter)])?;
+                        let op = match p.next()? {
+                            Plus => Op::Offset(slot, input.slot, p.number()?),
+                            Star => Op::Product(slot, input.slot, p.number()?),
+                            _ => return Err("expected scoped sum or product"),
+                        };
+                        p.take(&[RParen])?;
+                        inputs.insert(input.slot);
+                        schedule.define(slot, op);
                     } else {
                         let input = p.read_slot(&names, Payload::Int)?;
                         match p.next()? {
@@ -661,6 +681,7 @@ pub fn scalar_body(source: &str) -> R<String> {
             }
             Op::If(s, v) => code += &format!("if rx{s} eq {} then\n", i32::from(v)),
             Op::EndIf => code += "fi\n",
+            Op::Offset(d, s, k) => code += &format!("rx{d} = rx{s} + {k};\n"),
             Op::Product(d, s, k) => code += &format!("rx{d} = rx{s} * {k};\n"),
             Op::Sum(d, a, b) => code += &format!("rx{d} = rx{a} + rx{b};\n"),
             Op::Choose(d, f, a, b) => {

@@ -41,7 +41,7 @@ Use compiler-generated typed accessors so source programs cannot forge
 heap pointers or mutate metadata.
 
 The ABI presently enforces **serial execution** only. An actor with
-`requestConcurrency > 1` or `messageConcurrency > 1` needs a documented
+`request_concurrency > 1` or `message_concurrency > 1` needs a documented
 execution barrier and ownership rules before using it; do not assume
 multiple handlers can read/write an individual native slot concurrently.
 A bounded native spinlock guards short ABI control-plane critical sections;

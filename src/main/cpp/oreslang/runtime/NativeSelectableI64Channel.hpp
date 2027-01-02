@@ -49,6 +49,13 @@ private:
     };
 
     struct State final {
+        // The storage ring always wraps at Capacity. The logical bound
+        // controls admission and writable edges independently per endpoint.
+        const std::size_t limit;
+        State() : limit(0) {}
+        explicit State(std::size_t n) : limit(n) {
+            if (!n || n>Capacity) throw std::invalid_argument("invalid channel capacity");
+        }
         mutable std::mutex mutex;
         std::array<std::int64_t, Capacity> values{};
         std::size_t head = 0;
@@ -195,8 +202,34 @@ public:
         Notify retired_;
     };
 
+    // Zero storage requires an explicit owner lane. Bare try_write/read
+    // have no peer arbiter and therefore cannot consume an offered value.
+    struct RendezvousDomain {};
+    explicit NativeSelectableI64Channel(std::shared_ptr<const RendezvousDomain> domain)
+        : domain_(std::move(domain)), state_(std::make_shared<State>()) {
+        if (!domain_) throw std::invalid_argument("missing rendezvous domain");
+    }
+    const RendezvousDomain* domain() const noexcept { return domain_.get(); }
+
+private:
+    template<std::size_t,std::size_t,std::size_t,std::size_t> friend class NativeDynamicI64ReadPlan;
+    // Called with both owner-only arbiters reserved. Serializes the pair
+    // against close without dispatching callbacks under any commit lock.
+    bool claim_pair(const Subscription& reader,const Subscription& writer) {
+        Notify read,write;
+        std::lock_guard guard(state_->mutex);
+        if (!domain_ || state_->closed || !matches_locked(reader,WaitKind::Read)
+            || !matches_locked(writer,WaitKind::Write)) return false;
+        read=close_locked(state_->readers[reader.index_]);
+        write=close_locked(state_->writers[writer.index_]);
+        return true;
+    }
+
+public:
     NativeSelectableI64Channel()
-        : state_(std::make_shared<State>()) {}
+        : NativeSelectableI64Channel(Capacity) {}
+    explicit NativeSelectableI64Channel(std::size_t limit)
+        : state_(std::make_shared<State>(limit)) {}
 
     NativeSelectableI64Channel(const NativeSelectableI64Channel&) = delete;
     NativeSelectableI64Channel& operator=(const NativeSelectableI64Channel&) = delete;
@@ -219,6 +252,11 @@ public:
     template <class Callback>
     Subscription subscribe_writable(Callback&& callback) {
         return subscribe(WaitKind::Write, std::forward<Callback>(callback));
+    }
+
+    template <class Callback>
+    Subscription subscribe_writable_advisory(Callback&& callback) {
+        return subscribe(WaitKind::Write, std::forward<Callback>(callback), true);
     }
 
     bool close() {
@@ -291,7 +329,7 @@ public:
             result = WriteStatus::Closed;
             return true;
         }
-        if (state_->count == Capacity) return false;
+        if (state_->count == state_->limit) return false;
 
         capture_locked(state_->readers, notifications);
         state_->values[state_->tail] = value;
@@ -320,7 +358,7 @@ public:
         {
             std::lock_guard<std::mutex> guard(state_->mutex);
             if (state_->closed) return WriteStatus::Closed;
-            if (N > Capacity - state_->count) return WriteStatus::WouldBlock;
+            if (N > state_->limit - state_->count) return WriteStatus::WouldBlock;
             if constexpr (N == 0) return WriteStatus::Written;
             capture_locked(state_->readers, notifications);
             for (const auto value : values) {
@@ -350,22 +388,55 @@ public:
             const std::array<NativeSelectableI64Channel*, N>& channels,
             std::size_t quorum, std::array<NotificationBatch, N>& notifications) {
         static_assert(N >= 2 && N <= 64, "bounded combination arity");
-        if (!quorum || quorum > N) throw std::invalid_argument("invalid read quorum");
-        std::array<State*, N> order{};
-        for (std::size_t i = 0; i < N; ++i) {
+        const auto r=try_read_group_deferred(channels,quorum,notifications);
+        CombinationReadResult<N> result;
+        result.status=r.status;
+        result.count=r.count;
+        std::copy_n(r.indices.begin(),r.count,result.indices.begin());
+        std::copy_n(r.values.begin(),r.count,result.values.begin());
+        return result;
+    }
+
+    // Borrowed range of caller-owned elements. The runtime builds as C++17,
+    // which has no std::span.
+    template <class T>
+    class Range {
+    public:
+        template <class Container>
+        Range(Container&& items) : data_(items.data()), size_(items.size()) {}
+        Range(T* data, std::size_t size) : data_(data), size_(size) {}
+        T* data() const { return data_; }
+        std::size_t size() const { return size_; }
+        T& operator[](std::size_t i) const { return data_[i]; }
+    private:
+        T* data_;
+        std::size_t size_;
+    };
+
+    // Only the supplied endpoints participate in validation, locking and cleanup.
+    static CombinationReadResult<64> try_read_group_deferred(
+            Range<NativeSelectableI64Channel* const> channels,
+            std::size_t quorum, Range<NotificationBatch> notifications) {
+        const auto width=channels.size();
+        if (width<2 || width>64 || notifications.size()!=width)
+            throw std::invalid_argument("invalid read width");
+        if (!quorum || quorum > width) throw std::invalid_argument("invalid read quorum");
+        std::array<State*, 64> order{};
+        for (std::size_t i = 0; i < width; ++i) {
             if (!channels[i]) throw std::invalid_argument("null read channel");
             require_empty_batch(notifications[i]);
             order[i] = channels[i]->state_.get();
         }
-        std::sort(order.begin(), order.end(), std::less<const void*>{});
-        if (std::adjacent_find(order.begin(), order.end()) != order.end())
+        const auto end=order.begin()+width;
+        std::sort(order.begin(), end, std::less<const void*>{});
+        if (std::adjacent_find(order.begin(), end) != end)
             throw std::invalid_argument("aliased combination channel");
-        std::array<std::unique_lock<std::mutex>, N> locks;
-        for (std::size_t i = 0; i < N; ++i)
+        std::array<std::unique_lock<std::mutex>, 64> locks;
+        for (std::size_t i = 0; i < width; ++i)
             locks[i] = std::unique_lock<std::mutex>(order[i]->mutex);
-        CombinationReadResult<N> result;
+        CombinationReadResult<64> result;
         std::size_t possible = 0;
-        for (std::size_t i = 0; i < N; ++i) {
+        for (std::size_t i = 0; i < width; ++i) {
             const auto& s = *channels[i]->state_;
             if (s.count || !s.closed) ++possible;
             if (s.count && result.count < quorum) {
@@ -389,7 +460,7 @@ public:
                 else c.capture_locked(s.writers, notifications[k]);
             }
         } catch (...) {
-            for (auto& batch : notifications) batch.reset();
+            for (std::size_t i=0;i<width;++i) notifications[i].reset();
             throw;
         }
         for (std::size_t k = 0; k < quorum; ++k) {
@@ -426,7 +497,7 @@ public:
         if (!s.count && s.closed) return TransferStatus::SourceEof;
         if (d.closed) return TransferStatus::DestinationClosed;
         if (!s.count) return TransferStatus::SourceEmpty;
-        if (d.count == DCapacity) return TransferStatus::DestinationFull;
+        if (d.count == d.limit) return TransferStatus::DestinationFull;
         try {
             if (s.closed && s.count == 1)
                 source.capture_locked(s.readers, source_notifications);
@@ -581,7 +652,7 @@ private:
 
             const bool ready = kind == WaitKind::Read
                     ? state_->count != 0 || state_->closed
-                    : state_->count != Capacity || state_->closed;
+                    : state_->count < state_->limit || state_->closed;
             if (ready) immediate = wrapped;
 
             auto& waiter = waiters[index];
@@ -663,6 +734,7 @@ private:
                 "channel notification batch must be empty");
     }
 
+    std::shared_ptr<const RendezvousDomain> domain_;
     std::shared_ptr<State> state_;
 };
 

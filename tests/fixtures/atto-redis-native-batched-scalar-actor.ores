@@ -5,7 +5,7 @@
 // 1353 => SET7 GET7 PING GET7 => digest 107207401207
 // 3435 => GET7 DEL1 GETnil PING => digest 207301200401
 // 2343 => SET9 GET9 DEL1 GETnil => digest 109209301200
-define actor NativeBatchedScalarRedis as {
+define serial actor NativeBatchedScalarRedis as {
   let stored: int = 0;
   let present: int = 0;
   let previously_present: int = 0;
@@ -14,57 +14,59 @@ define actor NativeBatchedScalarRedis as {
   let digit: int = 0;
 
   pub fnc on_message(int batch): int {
-    remaining = batch;
+    self.handle_state(critical-write |s| -> {
+      s.remaining = batch;
 
-    digit = (remaining >= 5000) ? 5 : ((remaining >= 4000) ? 4 : ((remaining >= 3000) ? 3 : ((remaining >= 2000) ? 2 : ((remaining >= 1000) ? 1 : 0))));
-    remaining = remaining - digit * 1000;
-    previously_present = present;
-    stored = (digit eq 1) ? 7 : ((digit eq 2) ? 9 : stored);
-    present = (digit eq 1) ? 1 :
-      ((digit eq 2) ? 1 : ((digit eq 4) ? 0 : present));
-    digest = ((digit eq 1) ? 107 :
-      ((digit eq 2) ? 109 :
-      ((digit eq 3) ? ((present eq 1) ? 200 + stored : 200) :
-      ((digit eq 4) ? 300 + previously_present :
-      ((digit eq 5) ? 401 : 0)))));
+      s.digit = (s.remaining >= 5000) ? 5 : ((s.remaining >= 4000) ? 4 : ((s.remaining >= 3000) ? 3 : ((s.remaining >= 2000) ? 2 : ((s.remaining >= 1000) ? 1 : 0))));
+      s.remaining = s.remaining - s.digit * 1000;
+      s.previously_present = s.present;
+      s.stored = (s.digit eq 1) ? 7 : ((s.digit eq 2) ? 9 : s.stored);
+      s.present = (s.digit eq 1) ? 1 :
+        ((s.digit eq 2) ? 1 : ((s.digit eq 4) ? 0 : s.present));
+      s.digest = ((s.digit eq 1) ? 107 :
+        ((s.digit eq 2) ? 109 :
+        ((s.digit eq 3) ? ((s.present eq 1) ? 200 + s.stored : 200) :
+        ((s.digit eq 4) ? 300 + s.previously_present :
+        ((s.digit eq 5) ? 401 : 0)))));
 
-    digit = (remaining >= 500) ? 5 : ((remaining >= 400) ? 4 : ((remaining >= 300) ? 3 : ((remaining >= 200) ? 2 : ((remaining >= 100) ? 1 : 0))));
-    remaining = remaining - digit * 100;
-    previously_present = present;
-    stored = (digit eq 1) ? 7 : ((digit eq 2) ? 9 : stored);
-    present = (digit eq 1) ? 1 :
-      ((digit eq 2) ? 1 : ((digit eq 4) ? 0 : present));
-    digest = digest * 1000 + ((digit eq 1) ? 107 :
-      ((digit eq 2) ? 109 :
-      ((digit eq 3) ? ((present eq 1) ? 200 + stored : 200) :
-      ((digit eq 4) ? 300 + previously_present :
-      ((digit eq 5) ? 401 : 0)))));
+      s.digit = (s.remaining >= 500) ? 5 : ((s.remaining >= 400) ? 4 : ((s.remaining >= 300) ? 3 : ((s.remaining >= 200) ? 2 : ((s.remaining >= 100) ? 1 : 0))));
+      s.remaining = s.remaining - s.digit * 100;
+      s.previously_present = s.present;
+      s.stored = (s.digit eq 1) ? 7 : ((s.digit eq 2) ? 9 : s.stored);
+      s.present = (s.digit eq 1) ? 1 :
+        ((s.digit eq 2) ? 1 : ((s.digit eq 4) ? 0 : s.present));
+      s.digest = s.digest * 1000 + ((s.digit eq 1) ? 107 :
+        ((s.digit eq 2) ? 109 :
+        ((s.digit eq 3) ? ((s.present eq 1) ? 200 + s.stored : 200) :
+        ((s.digit eq 4) ? 300 + s.previously_present :
+        ((s.digit eq 5) ? 401 : 0)))));
 
-    digit = (remaining >= 50) ? 5 : ((remaining >= 40) ? 4 : ((remaining >= 30) ? 3 : ((remaining >= 20) ? 2 : ((remaining >= 10) ? 1 : 0))));
-    remaining = remaining - digit * 10;
-    previously_present = present;
-    stored = (digit eq 1) ? 7 : ((digit eq 2) ? 9 : stored);
-    present = (digit eq 1) ? 1 :
-      ((digit eq 2) ? 1 : ((digit eq 4) ? 0 : present));
-    digest = digest * 1000 + ((digit eq 1) ? 107 :
-      ((digit eq 2) ? 109 :
-      ((digit eq 3) ? ((present eq 1) ? 200 + stored : 200) :
-      ((digit eq 4) ? 300 + previously_present :
-      ((digit eq 5) ? 401 : 0)))));
+      s.digit = (s.remaining >= 50) ? 5 : ((s.remaining >= 40) ? 4 : ((s.remaining >= 30) ? 3 : ((s.remaining >= 20) ? 2 : ((s.remaining >= 10) ? 1 : 0))));
+      s.remaining = s.remaining - s.digit * 10;
+      s.previously_present = s.present;
+      s.stored = (s.digit eq 1) ? 7 : ((s.digit eq 2) ? 9 : s.stored);
+      s.present = (s.digit eq 1) ? 1 :
+        ((s.digit eq 2) ? 1 : ((s.digit eq 4) ? 0 : s.present));
+      s.digest = s.digest * 1000 + ((s.digit eq 1) ? 107 :
+        ((s.digit eq 2) ? 109 :
+        ((s.digit eq 3) ? ((s.present eq 1) ? 200 + s.stored : 200) :
+        ((s.digit eq 4) ? 300 + s.previously_present :
+        ((s.digit eq 5) ? 401 : 0)))));
 
-    digit = (remaining >= 5) ? 5 : ((remaining >= 4) ? 4 : ((remaining >= 3) ? 3 : ((remaining >= 2) ? 2 : ((remaining >= 1) ? 1 : 0))));
-    remaining = remaining - digit * 1;
-    previously_present = present;
-    stored = (digit eq 1) ? 7 : ((digit eq 2) ? 9 : stored);
-    present = (digit eq 1) ? 1 :
-      ((digit eq 2) ? 1 : ((digit eq 4) ? 0 : present));
-    digest = digest * 1000 + ((digit eq 1) ? 107 :
-      ((digit eq 2) ? 109 :
-      ((digit eq 3) ? ((present eq 1) ? 200 + stored : 200) :
-      ((digit eq 4) ? 300 + previously_present :
-      ((digit eq 5) ? 401 : 0)))));
+      s.digit = (s.remaining >= 5) ? 5 : ((s.remaining >= 4) ? 4 : ((s.remaining >= 3) ? 3 : ((s.remaining >= 2) ? 2 : ((s.remaining >= 1) ? 1 : 0))));
+      s.remaining = s.remaining - s.digit * 1;
+      s.previously_present = s.present;
+      s.stored = (s.digit eq 1) ? 7 : ((s.digit eq 2) ? 9 : s.stored);
+      s.present = (s.digit eq 1) ? 1 :
+        ((s.digit eq 2) ? 1 : ((s.digit eq 4) ? 0 : s.present));
+      s.digest = s.digest * 1000 + ((s.digit eq 1) ? 107 :
+        ((s.digit eq 2) ? 109 :
+        ((s.digit eq 3) ? ((s.present eq 1) ? 200 + s.stored : 200) :
+        ((s.digit eq 4) ? 300 + s.previously_present :
+        ((s.digit eq 5) ? 401 : 0)))));
+    });
 
-    return digest;
+    return self.handle_state(critical-read |s| -> s.digest);
   }
 }
 
@@ -74,6 +76,6 @@ pub fnc main(): int {
   worker.send(1353);
   worker.send(3435);
   worker.send(2343);
-  stop worker;
+  worker.graceful_stop();
   return 43;
 }

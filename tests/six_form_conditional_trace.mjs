@@ -43,7 +43,7 @@ function run(command,args) {
 }
 const results=[];
 function attempt(id,source,fn){
-  const src=join(dir,id+'.ores');
+  const src=join(dir,id+'.atto');
   writeFileSync(src,source);
   const source_sha256=digest(source);
   try{results.push({id,source_sha256,...fn(src),status:'pass'});}
@@ -51,8 +51,13 @@ function attempt(id,source,fn){
 }
 try {
   for(const [id,expr,form] of forms) for(const p of [true,false]){
-    const body=form('predicate(rt mut borrow p, '+p+')',
+    const original=form('predicate(rt mut borrow p, '+p+')',
       'selected(rt mut borrow p, 7, 2)','selected(rt mut borrow p, 9, 3)');
+    // Keep the original mutating value forms as negative witnesses.
+    // In positive expressions the effects surround the pure choice.
+    const body=expr ? 'val bool gate = predicate(rt mut borrow p, '+p+'); '
+      +form('gate','7','9').replace('return v + 100;',
+        'val int digit = if gate then 2 else 3 fi; return selected(rt mut borrow p, v, digit) + 100;') : original;
     const value=(p?7:9)+(expr?100:0), trace=p?12:13;
     // Encode the exact observation into the real process exit. Any wrong result
     // or trace returns 1/2, which cannot alias the success exit 42.
@@ -61,6 +66,14 @@ try {
       +'val int result = choose(rt mut borrow p); '
       +'if result == '+value+' { if p.first == '+trace+' { return 42; } return 2; } return 1; }';
     attempt(id+'-'+p,source,src=>{
+      if(expr){
+        const bad=src+'.bad.atto';
+        writeFileSync(bad,source.replace(body,original));
+        const denied=run(compiler,['--tree-shake',bad]);
+        assert.equal(denied.status,1);
+        assert.match(denied.stderr,/E_IF_EFFECT/);
+        assert.equal(denied.stdout.trim(),'');
+      }
       const ir=run(compiler,['--tree-shake',src]);
       assert.equal(ir.status,0,ir.stderr);assert.ok(ir.stdout.trim(),'missing IR');
       const ll=src+'.ll',exe=src+'.bin';writeFileSync(ll,ir.stdout);

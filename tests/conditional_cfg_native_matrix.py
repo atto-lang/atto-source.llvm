@@ -83,9 +83,9 @@ pub fnc main(): int {
   let mut Pair p = new Pair();
   if (p.first eq 1) { p.first = rt take p.second; }
   else { p.first = 41; } fi
-  return p.first;
+  return p.second;
 }
-""", "ownership violation: conditional CFG predecessor ownership mismatch"),
+""", "ownership violation: use-after-move class field"),
     "divergent-ownership": ("""
 fnc consume(int n): void { return; }
 pub fnc main(): int {
@@ -94,13 +94,14 @@ pub fnc main(): int {
   else { consume(n); } fi
   return n;
 }
-""", "ownership violation: conditional CFG predecessor ownership mismatch"),
-    "branch-local-construction": (PAIR + """
+""", "use of explicitly moved int"),
+    "branch-local-alias": (PAIR + """
 pub fnc main(): int {
-  if (1 eq 1) { let mut Pair p = new Pair(); } else { } fi
+  let mut Pair p = new Pair();
+  if (1 eq 1) { let mut Pair q = p; } else { } fi
   return 42;
 }
-""", "native branch-local class owner requires destructor/drop lowering"),
+""", "native class move requires explicit take!"),
     "branch-local-defer": ("""
 fnc update(): void { return; }
 pub fnc main(): int {
@@ -119,16 +120,35 @@ pub fnc main(): int {
   return if (1 eq 1) { return 1; } else { return 2; } fi;
 }
 """, "expected 'then'"),
-    "branch-after-return-guard": (PAIR + """
+}
+
+
+# A return guard runs before the conditional after it, whatever came before the guard.
+POSITIVE["branch-after-return-guard"] = PAIR + """
 pub fnc main(): int {
   let mut Pair p = new Pair();
   if (0 eq 1) { return 0; } fi
   if (1 eq 1) { p.first = 4; } else { p.first = 5; } fi
-  return 42;
+  return p.first + 38;
 }
-""", "native conditional statements cannot follow return guards"),
+"""
+POSITIVE["guards-and-branches-in-source-order"] = PAIR + """
+fnc pick(int n): int {
+  let mut Pair p = new Pair();
+  if (n eq 1) { return p.first + 9; } fi
+  if (n eq 2) { p.first = 20; } else { p.second = 30; } fi
+  if (n eq 2) { return p.first; } fi
+  if (n eq 3) { p.first = p.second; } else { p.first = 7; } fi
+  return p.first;
 }
-
+pub fnc main(): int {
+  if (pick(1) neq 10) { return 1; } fi
+  if (pick(2) neq 20) { return 2; } fi
+  if (pick(3) neq 30) { return 3; } fi
+  if (pick(4) eq 7) { return 42; } else { return 4; } fi
+  return 5;
+}
+"""
 
 # Conditions execute once before splitting the affine ownership state.
 POSITIVE["side-effect-condition"] = '\nfnc one(): int { return 1; }\npub fnc main(): int {\n  if (one() eq 1) { one(); } else { one(); } fi\n  return 42;\n}\n'
@@ -254,18 +274,23 @@ pub fnc main(): int {
 }
 """, "native scalar local requires int, bool or checked scalar alias")
 
-NEGATIVE["guard-class-return-denied"] = ("""
+POSITIVE["guard-class-return"] = """
 define class Crate as
   pub let int value = 42;
 end
 fnc create(int n): Crate {
   guard n > 0 { return new Crate(); }
-  return new Crate();
+  let mut Crate other = new Crate();
+  other.value = 7;
+  return other;
 }
 pub fnc main(): int {
-  return 42;
+  val Crate guarded = create(0);
+  val Crate fallthrough = create(1);
+  if (1 eq 1) { let mut Crate local = create(1); local.value = 9; } else { } fi
+  return guarded.value + fallthrough.value * 6 - 42;
 }
-""", "structured class return requires ownership-aware exit lowering")
+"""
 
 
 # Execute the same Git-blob-identical canonical .atto files registered in all

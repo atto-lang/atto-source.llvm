@@ -55,24 +55,30 @@ for opt in 0 2; do
   test "$rc" = 42
   test ! -s "$tmp/run.err"
 done
-# A plain argument may not acquire exclusive authority, and a plain owner
-# must not silently opt into the broader borrow-default migration.
-for kind in escalation owner spaced; do
-  case "$kind" in
-    escalation)
-      sed 's/fnc calculate(borrow! Data/fnc calculate(borrow! mut Data/' "$root/fixtures/ownership-bang-v1/borrow-class-forward.atto" > "$tmp/$kind.atto" ;;
-    owner)
-      sed 's/process(borrow! data)/process(data)/' "$root/fixtures/ownership-bang-v1/borrow-class-forward.atto" > "$tmp/$kind.atto" ;;
-    spaced)
-      sed 's/borrow! Data/borrow ! Data/' "$root/fixtures/ownership-bang-v1/borrow-class-forward.atto" > "$tmp/$kind.atto" ;;
-  esac
+# An ordinary argument is a read-only loan, also when it is the owner itself.
+source="$root/fixtures/ownership-bang-v1/borrow-class-forward.atto"
+change() { # NAME SED-PROGRAM: one line of the fixture must really change
+  sed "$2" "$source" > "$tmp/$1.atto"
+  test "$(diff "$source" "$tmp/$1.atto" | grep -c '^>')" = 1
+}
+change owner 's/process(borrow! data)/process(data)/'
+timeout 60s "$compiler" "$tmp/owner.atto" > "$tmp/owner.ll" 2> "$tmp/compile.err"
+test ! -s "$tmp/compile.err"
+timeout 60s "$clang" -O2 -x ir "$tmp/owner.ll" -o "$tmp/owner-2"
+rc=0
+timeout 10s "$tmp/owner-2" || rc=$?
+test "$rc" = 42
+# It may not acquire exclusive authority. Ownership operators belong at the
+# call, never on a parameter, and are written without a space.
+refuse() { # NAME MESSAGE SED-PROGRAM
+  change "$1" "$3"
   rc=0
-  timeout 60s "$compiler" "$tmp/$kind.atto" > "$tmp/negative.ll" 2> "$tmp/negative.err" || rc=$?
+  timeout 60s "$compiler" "$tmp/$1.atto" > "$tmp/negative.ll" 2> "$tmp/negative.err" || rc=$?
   test "$rc" = 1
   test ! -s "$tmp/negative.ll"
-  test -s "$tmp/negative.err"
-  if [[ "$kind" != spaced ]]; then
-    grep -F 'borrowed argument requires explicit' "$tmp/negative.err"
-  fi
-done
-echo 'PASS canonical class formal forwarding; implicit/explicit IR equal; O0/O2 exit 42; 3 rejection controls'
+  grep -F "$2" "$tmp/negative.err"
+}
+refuse escalation 'borrowed argument requires explicit' 's/fnc calculate(Data data)/fnc calculate(mut Data data)/'
+refuse signature 'E_SIGNATURE: borrow! belongs at the call' 's/fnc calculate(Data data)/fnc calculate(borrow! Data data)/'
+refuse spaced 'NATIVE_MACRO_EXPANDER_REQUIRED' 's/calculate(borrow! data)/calculate(borrow ! data)/'
+echo 'PASS canonical class formal forwarding; implicit/explicit IR equal; O0/O2 exit 42; plain owner lent; 3 rejection controls'

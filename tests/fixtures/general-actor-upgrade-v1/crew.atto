@@ -1,0 +1,53 @@
+// A program for atto deploy. Eight workers live as long as it runs, and "all"
+// gives each of them a job. "new" makes one more worker, "late" the first actor
+// of another type, and "end" returns.
+define actor Worker as
+  let int jobs = 0;
+  receive(ActorMail<int> mail): void using state.write {
+    val int jobs = self.handle_state(critical-write |s| -> { set s.jobs <- s.jobs + 1; return s.jobs; });
+    stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));
+  }
+end
+define actor Late as
+  receive(ActorMail<int> mail): void { stdio.println("v1 late " + to_string(mail.value)); }
+end
+pub susp fnc main(): int {
+  val a = spawn Worker();
+  val b = spawn Worker();
+  val c = spawn Worker();
+  val d = spawn Worker();
+  val e = spawn Worker();
+  val f = spawn Worker();
+  val g = spawn Worker();
+  val h = spawn Worker();
+  let int made = 8;
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val order = line.unwrap();
+    if order eq "end" do break; fi
+    if order eq "all" do
+      a.send(0);
+      b.send(1);
+      c.send(2);
+      d.send(3);
+      e.send(4);
+      f.send(5);
+      g.send(6);
+      h.send(7);
+    fi
+    if order eq "new" do
+      val worker = spawn Worker();
+      worker.send(made);
+      set made <- made + 1;
+    fi
+    if order eq "late" do
+      val late = spawn Late();
+      late.send(made);
+    fi
+  }
+  return 0;
+}

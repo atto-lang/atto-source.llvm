@@ -1,0 +1,53 @@
+// Run with --actor-mailbox-bytes 4096. A text of n bytes counts n + 8, and an
+// object 8 more for itself and for each field.
+define class Job as
+  pub int number;
+  pub String name;
+  constructor(int number, String name) { self.number = number; self.name = name; }
+end
+define actor Texts as
+  susp receive(ActorMail<String> mail): void { }
+end
+define actor Jobs as
+  susp receive(ActorMail<Job> mail): void { }
+end
+fnc text(int size): String {
+  let String all = "";
+  for (let int i = 0; i < size; i++) { set all <- all + "x"; }
+  return all;
+}
+// Sends of one turn reserve their room at once and are delivered together.
+fnc fill(ActorRef<Texts> texts, String each): int {
+  let int accepted = 0;
+  for (let int i = 0; i < 20; i++) { if texts.send(each).is_ok() { accepted++; } }
+  return accepted;
+}
+define serial actor Filler as
+  let ActorRef<Texts> texts;
+  init(ActorRef<Texts> texts): void using state.write { self.handle_state(critical-write |s| -> { set s.texts <- texts; }); }
+  susp receive(ActorMail<int> mail): void using state.read {
+    val texts = self.handle_state(critical-read |s| -> s.texts);
+    val long = text(1000);
+    stdio.println("texts " + to_string(fill(texts, long)) + " then empty " + to_string(fill(texts, "")));
+    if mail.value == 1 { panic! new Error("the room comes back"); }
+    await process.sleep_async(1);
+    // The turn is committed, and Texts takes what waits.
+    while texts.send(long).is_err() do await process.sleep_async(1); done
+    stdio.println("room again");
+    val jobs = spawn Jobs(); let int accepted = 0;
+    for (let int i = 0; i < 20; i++) { if jobs.send(new Job(i, long)).is_ok() { accepted++; } }
+    stdio.println("jobs " + to_string(accepted));
+    do match texts.send(text(4089)) over
+      on Ok(_) -> { stdio.println("took too much"); }
+      on Err(e) -> { stdio.println(e.message); }
+    end
+    while texts.send(text(4088)).is_err() do await process.sleep_async(1); done
+    stdio.println("largest");
+  }
+end
+pub fnc main(): int {
+  val texts = spawn Texts(); val filler = spawn Filler(texts);
+  filler.send(1);
+  filler.send(2);
+  return 0;
+}

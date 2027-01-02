@@ -1,0 +1,75 @@
+--- a/src/nominal_mail_native.rs
++++ b/src/nominal_mail_native.rs
+@@ -2,5 +2,6 @@
+ //! (NativeSourceMailActorsV1.h).
+-use super::actor_v2::{LayoutData, data, fill_layout, put32, put64, reloc_layout};
++use super::actor_code::{ActorCode, Recorder};
++use super::actor_v2::{data, fill_layout, put32, put64, reloc_layout, LayoutData};
+ use super::*;
+-use crate::nominal_frontend::{CliOp, MailActorProgram, SEND_ERROR_SCHEMA, SupervisorSelection};
++use crate::nominal_frontend::{CliOp, MailActorProgram, SupervisorSelection, SEND_ERROR_SCHEMA};
+ use cranelift_module::DataId;
+@@ -39,3 +40,3 @@
+ impl MailImports<FuncId> {
+-    pub(super) fn declare(module: &mut ObjectModule, program: &Program) -> Result<Self, String> {
++    pub(super) fn declare(module: &mut IrModule, program: &Program) -> Result<Self, String> {
+         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
+@@ -71,3 +72,3 @@
+     /// Lets spawns, sends and failures say which statement they are.
+-    pub(super) fn declare_sites(&mut self, module: &mut ObjectModule) -> Result<(), String> {
++    pub(super) fn declare_sites(&mut self, module: &mut IrModule) -> Result<(), String> {
+         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[]);
+@@ -79,3 +80,3 @@
+         self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         ctx: &mut cranelift_codegen::Context,
+@@ -306,3 +307,3 @@
+ fn layout_array(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     graph: &FunctionGraph<'_>,
+@@ -329,3 +330,3 @@
+ pub(super) fn export(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     name: &str,
+@@ -340,2 +341,23 @@
+ 
++/// AttoSourceMailCodeV1: what the code of each actor type is. Written last,
++/// because it covers everything else.
++pub(super) fn emit_code(
++    module: &mut IrModule,
++    recorder: &Recorder,
++    program: &Program,
++) -> Result<ActorCode, String> {
++    let actors = program.mail_actors.iter();
++    let names: Vec<_> = actors.map(|actor| actor.name.clone()).collect();
++    let code = recorder.finish(module.declarations(), &names)?;
++    let mut bytes = vec![0; 8];
++    put32(&mut bytes, 0, 1);
++    put32(&mut bytes, 4, names.len() as u32);
++    bytes.extend(code.main);
++    bytes.extend(code.actors.iter().flat_map(|(_, digest)| digest));
++    let mut table = DataDescription::new();
++    table.define(bytes.into_boxed_slice());
++    export(module, "atto_source_mail_code_v1", &mut table)?;
++    Ok(code)
++}
++
+ /// AttoSourceMailArgumentsV1: one text.
+@@ -346,3 +368,3 @@
+ /// only renames an argument still fits.
+-fn emit_arguments(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
++fn emit_arguments(module: &mut IrModule, program: &Program) -> Result<(), String> {
+     let actors = &program.mail_actors;
+@@ -369,3 +391,3 @@
+ /// accepts new actor code while it runs reads this table.
+-fn emit_contracts(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
++fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
+     let actors = &program.mail_actors;
+@@ -402,3 +424,3 @@
+ pub(super) fn emit_descriptors(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     graph: &FunctionGraph<'_>,

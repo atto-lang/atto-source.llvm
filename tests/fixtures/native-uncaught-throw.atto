@@ -1,0 +1,65 @@
+// `throw!` with no handler runs the pending defers, innermost first, reports
+// the message on stderr and ends the program. `selected` picks one case.
+fnc say(int n): void {
+    stdio.println(n);
+    return;
+}
+fnc check(int n): int {
+    if n < 0 do throw! new Error("negative"); fi
+    return n * 2;
+}
+fnc always(int n): int {
+    defer 1 |> (|int x| -> || -> { say(x); });
+    throw! new Error("always");
+}
+fnc in_loop(int n): int {
+    defer 2 |> (|int x| -> || -> { say(x); });
+    defer 3 |> (|int x| -> || -> { say(x); });
+    let int i = 0;
+    loop {
+        if i == n do throw! new Error("reached"); fi
+        set i <- i + 1;
+    }
+    return i;
+}
+define pub class Positive as
+    final int value;
+    pub constructor(int value) {
+        if value < 1 do throw! new Error("positive: too small"); fi
+        self.value = value;
+    }
+    pub get(): int { return self.value; }
+end
+fnc build(int n): int {
+    defer 4 |> (|int x| -> || -> { say(x); });
+    val Positive made = new Positive(n);
+    return made.get();
+}
+// The message of these two is a String value, not a literal.
+fnc require_that(bool condition, String message): void {
+    if condition do return; fi
+    throw! new Error(message);
+}
+fnc checked(int n): int {
+    defer 6 |> (|int x| -> || -> { say(x); });
+    require_that(n > 1, "not allowed");
+    return n;
+}
+fnc reject(String name): int {
+    defer 5 |> (|int x| -> || -> { say(x); });
+    throw! new Error("no such case: " + name);
+}
+fnc selected(): int { return SELECTED; }
+pub fnc main(): int {
+    defer 100 |> (|int x| -> || -> { say(x); });
+    const which = selected();
+    stdio.println(check(4));
+    if (which eq 1) { return check(0 - 1); }
+    if (which eq 2) { return always(1); }
+    if (which eq 3) { return in_loop(5); }
+    if (which eq 4) { return build(0); }
+    if (which eq 5) { return checked(1); }
+    if (which eq 6) { return reject("six"); }
+    require_that(true, "never printed");
+    return 39 + build(3);
+}

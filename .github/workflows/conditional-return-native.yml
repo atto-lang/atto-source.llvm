@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'src/main/cpp/oreslang/frontend/Parser.cpp'
+      - 'tests/pure_conditionals_native.py'
+      - 'tests/fixtures/pure-conditionals-scalar-v1.json'
+      - 'tests/six_form_conditional_trace.mjs'
       - 'tests/keyword_elif_native.py'
       - 'tests/conditional_return_native.sh'
       - 'tests/conditional_return_canonical.py'
@@ -12,6 +15,11 @@ on:
       - '.github/workflows/conditional-return-native.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: conditional-return-native-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -33,6 +41,8 @@ jobs:
           git rev-parse HEAD 'HEAD^{tree}'
           cmake -S . -B build-return -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_BUILD_TYPE=Release
           cmake --build build-return --target oreslang-llvmc --parallel 2
+          python3 tests/pure_conditionals_native.py build-return/oreslang-llvmc clang
+          node tests/six_form_conditional_trace.mjs build-return/oreslang-llvmc "$(command -v clang)"
           python3 tests/keyword_elif_native.py build-return/oreslang-llvmc clang
           bash tests/conditional_return_native.sh build-return/oreslang-llvmc clang
           python3 tests/conditional_return_canonical.py build-return/oreslang-llvmc clang

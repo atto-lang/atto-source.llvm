@@ -1,4 +1,5 @@
 #pragma once
+#include "PrimitiveSpelling.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
 #include "../../../../../native-deps/handle_plan.hpp"
 #include <charconv>
@@ -47,6 +48,13 @@ class Parser {
     }
     void take(std::string_view word) {
         skip();
+        if (word == "int") {
+            std::size_t n = 0;
+            while (n < rest.size() && (letter(rest[n]) || digit(rest[n]))) ++n;
+            if (oreslang::frontend::canonical_primitive(rest.substr(0, n)) != word) reject();
+            rest.remove_prefix(n);
+            return;
+        }
         if (rest.substr(0, word.size()) != word) reject();
         rest.remove_prefix(word.size());
         if (letter(word.back()) && !rest.empty() && (letter(rest.front()) || digit(rest.front())))
@@ -62,7 +70,7 @@ class Parser {
         rest.remove_prefix(n);
         for (auto keyword : {"unsafe","mut","susp","suspends","main","int","pub","fnc","import",
                              "from","return","const","let","val"})
-            if (id == keyword) reject();
+            if (oreslang::frontend::canonical_primitive(id) == keyword) reject();
         return id;
     }
     std::int64_t scalar() {

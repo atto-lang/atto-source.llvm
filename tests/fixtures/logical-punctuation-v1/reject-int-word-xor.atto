@@ -1,0 +1,1 @@
+pub fnc main(): int { return (12 xor 10) eq 6 ? 42 : 7; }

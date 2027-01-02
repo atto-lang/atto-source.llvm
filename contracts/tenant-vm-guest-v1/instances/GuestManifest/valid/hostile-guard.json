@@ -1,0 +1,15 @@
+{
+  "schema": "ores-tenant-vm-guest-v1",
+  "library": "guest.dylib",
+  "sha256": "cd7e24694accbacdf2196930915a07a849a3bdcd621c1c937a27713150451821",
+  "input": "hostile.wat",
+  "input_sha256": "8275bbda96a06ede8fee7574bdce64a3491c61d8f59cf417c180b2ea946112e5",
+  "wasm_sha256": "d52da8a099e125ddca9b8c2b4bee1b8ff5281ef42a8808ffb1cccf47d253eb27",
+  "mode": "guard",
+  "test_defines": [],
+  "memory_bytes": 131072,
+  "scratch_bytes": 4096,
+  "admission": {"table_slots": 1, "functions": 3, "exports": ["turn"]},
+  "kinds": {"actors": 0, "main": null},
+  "tools": {"clang": "Homebrew clang version 23.1.7", "wasm2c": "1.0.42"}
+}

@@ -3,23 +3,55 @@ on:
   pull_request:
     paths:
       - 'src/main/cpp/oreslang/runtime/AttoActorDeployV1.*'
+      - 'src/main/cpp/oreslang/runtime/AttoDeployControlV1.*'
+      - 'src/main/cpp/oreslang/runtime/AttoDeployStoreV1.*'
+      - 'src/main/cpp/oreslang/runtime/AttoDeployRulesV1.*'
+      - 'src/main/cpp/oreslang/runtime/AttoDeploySignatureV1.*'
+      - 'src/main/cpp/oreslang/runtime/AttoSha256V1.inc'
+      - 'src/main/cpp/oreslang/runtime/micro-ecc/**'
+      - 'tests/atto_deploy_signature_v1_test.c'
+      - 'scripts/test-atto-deploy-signature-v1.sh'
+      - 'tests/atto_deploy_control_v1_test.c'
+      - 'scripts/test-atto-deploy-control-v1.sh'
       - 'src/main/cpp/oreslang/runtime/AttoImageIdentityV1.h'
+      - 'src/main/cpp/oreslang/runtime/AttoElfWholeV1.h'
       - 'tests/atto_image_identity_v1_test.c'
       - 'src/main/cpp/oreslang/runtime/SourceActorBootstrap.*'
       - 'src/main/cpp/oreslang/backend/AttoActorCodeImageV1.hpp'
       - 'src/main/cpp/oreslang/backend/AttoActorStateManifestV1.hpp'
+      - 'src/main/cpp/oreslang/backend/AttoActorInterfaceV1.hpp'
       - 'src/main/cpp/oreslang/main.cpp'
       - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
       - 'tests/atto_actor_hot_deploy_v1_test.c'
+      - 'tests/atto_canary_controller_v1_test.c'
+      - 'tests/atto_deploy_receipts_v1_test.c'
+      - 'tests/atto_image_digest_v1_test.c'
       - 'tests/atto_stdlib_deploy_route_guest.c'
+      - 'tests/atto_stdlib_deploy_upgrade_guest.c'
+      - 'scripts/test-atto-stdlib-deploy-upgrade-v1.sh'
       - 'tests/fixtures/atto-hot-deploy/**'
+      - 'tests/fixtures/atto-hot-deploy-receive/**'
+      - 'tests/fixtures/atto-hot-deploy-on-start/**'
+      - 'tests/fixtures/atto-actor-migration/**'
+      - 'tests/atto_actor_migration_v1_test.c'
+      - 'scripts/test-atto-actor-migration-v1.sh'
+      - 'src/main/cpp/oreslang/frontend/Parser.*'
+      - 'scripts/test-atto-receive-actormail-v1.sh'
       - 'scripts/test-atto-actor-upgrade-check-v1.sh'
       - 'tests/atto_actor_state_manifest_v1_test.cpp'
+      - 'scripts/test-atto-actor-interface-v1.sh'
+      - 'tests/atto_actor_interface_v1_test.c'
+      - 'tests/fixtures/atto-actor-interface/**'
       - 'scripts/test-atto-actor-hot-deploy-v1.sh'
       - '.github/workflows/atto-actor-hot-deploy-v1.yml'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-actor-hot-deploy-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -34,6 +66,13 @@ jobs:
         with:
           repository: atto-lang/atto-common-source
           path: _common
+          persist-credentials: false
+      - name: Deploy CLI
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-deploy.rs
+          ref: 82973d3dfa7a4e026a81b0b87ca8d9fa13374339
+          path: _deploy
           persist-credentials: false
       - name: Build compiler and run the hot deploy gate
         env:
@@ -53,6 +92,7 @@ jobs:
           cmake --build build --target oreslang-llvmc --parallel 2
           common=""
           if [ -f _common/stdlib/core/deploy_route.atto ]; then common="$PWD/_common"; fi
+          ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" scripts/test-atto-receive-actormail-v1.sh
           ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang ATTO_COMMON_SOURCE="$common" \
             timeout 1200 scripts/test-atto-actor-hot-deploy-v1.sh
       - name: Compile-time actor upgrade check
@@ -60,3 +100,30 @@ jobs:
           set -euo pipefail
           ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CC=clang CXX=clang++ \
             timeout 600 scripts/test-atto-actor-upgrade-check-v1.sh
+      - name: Shared upgrade rules
+        run: |
+          set -euo pipefail
+          ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang ATTO_COMMON_SOURCE="$PWD/_common" \
+            timeout 300 scripts/test-atto-stdlib-deploy-upgrade-v1.sh
+      - name: Migration blocks
+        run: |
+          set -euo pipefail
+          ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang \
+            timeout 600 scripts/test-atto-actor-migration-v1.sh
+      - name: Generated actor interface files
+        run: |
+          set -euo pipefail
+          ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang \
+            timeout 300 scripts/test-atto-actor-interface-v1.sh
+      - name: Signed images
+        run: |
+          set -euo pipefail
+          CC=clang ATTO_COMMON_SOURCE="$PWD/_common" scripts/test-atto-deploy-signature-v1.sh
+          CC=gcc scripts/test-atto-deploy-signature-v1.sh
+      - name: Deploy to a running process with the atto-deploy CLI
+        run: |
+          set -euo pipefail
+          cargo build --locked --workspace --manifest-path _deploy/Cargo.toml --target-dir "$RUNNER_TEMP/deploy"
+          ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang ATTO_DEPLOY_CLI="$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            ATTO_DEPLOY_CRASH="$RUNNER_TEMP/deploy/debug/atto-deploy-crash" timeout 600 scripts/test-atto-deploy-control-v1.sh | tee "$RUNNER_TEMP/control.log"
+          grep -q '^ATTO_DEPLOY_CONTROL_V1_GATE_PASS .* cli=executed crash=executed ssh=executed$' "$RUNNER_TEMP/control.log"

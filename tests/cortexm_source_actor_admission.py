@@ -22,13 +22,13 @@ def main():
     a=p.parse_args()
     with tempfile.TemporaryDirectory(prefix="ores-cortexm-actors-") as d:
         source=pathlib.Path(d)/"actors.ores"
-        actor=lambda name: (f"define actor {name} as {{\n"
+        actor=lambda name: (f"define serial actor {name} as {{\n"
           "let total: int = 0;\n"
-          "pub fnc on_message(int n): int { total = total + n; return total; }\n"
+          "pub fnc on_message(int n): int { self.handle_state(critical-write |s| -> { s.total = s.total + n; }); return self.handle_state(critical-read |s| -> s.total); }\n"
           "}\n")
         bootstrap=("pub fnc main(): int {\n"
           "const a = spawn Producer();\nconst b = spawn Consumer();\n"
-          "a.send(1);\nb.send(2);\nstop a;\nstop b;\nreturn 43;\n}\n")
+          "a.send(1);\nb.send(2);\nstop! a;\nstop! b;\nreturn 43;\n}\n")
         source.write_text(actor("Producer")+actor("Consumer")+bootstrap)
         good=compile_guest(a.compiler,source)
         verify(good.returncode==0,good.stderr)
@@ -49,14 +49,14 @@ def main():
                "too many Cortex-M actor definitions admitted")
         source.write_text(actor("Producer")+
              "pub fnc main(): int { const a = spawn Producer(); "
-             "a.send(1); stop a; return 43; }\n")
+             "a.send(1); stop! a; return 43; }\n")
         good=compile_guest(a.compiler,source)
         verify(good.returncode==0,good.stderr)
         # Exact runtime queue capacity: reject before emitting IR.
         for count, admitted in ((16, True), (17, False)):
             source.write_text(actor("Producer")+
                 "pub fnc main(): int { const a = spawn Producer(); "+
-                "a.send(1); "*count+" stop a; return 43; }\n")
+                "a.send(1); "*count+" stop! a; return 43; }\n")
             outcome=compile_guest(a.compiler,source)
             if admitted:
                 verify(outcome.returncode==0 and "oreslang_source_actor_send" in outcome.stdout,
@@ -68,18 +68,18 @@ def main():
         # Separate static queues each admit sixteen messages, in total 32.
         source.write_text(actor("Producer")+actor("Consumer")+
             "pub fnc main(): int { const a = spawn Producer(); const b = spawn Consumer(); "+
-            "a.send(1); "*16+"b.send(2); "*16+"stop a; stop b; return 43; }\n")
+            "a.send(1); "*16+"b.send(2); "*16+"stop! a; stop! b; return 43; }\n")
         balanced=compile_guest(a.compiler,source)
         verify(balanced.returncode==0,balanced.stderr)
         # All actor actions must fail closed before native IR is emitted.
         # Reordered effects, missing cleanup, and unknown/stale references
         # must not silently compile to an unsafe runtime call.
         unsafe_actions = {
-            "send-after-stop": "stop a; a.send(1);",
-            "double-stop": "stop a; stop a;",
+            "send-after-stop": "stop! a; a.send(1);",
+            "double-stop": "stop! a; stop! a;",
             "missing-stop": "a.send(1);",
-            "unknown-ref": "unknown.send(1); stop a;",
-            "nonliteral-payload": "a.send(1+1); stop a;",
+            "unknown-ref": "unknown.send(1); stop! a;",
+            "nonliteral-payload": "a.send(1+1); stop! a;",
         }
         for scenario, actions in unsafe_actions.items():
             source.write_text(
@@ -91,9 +91,9 @@ def main():
                    scenario + " incorrectly emitted Cortex-M IR: " +
                    denied.stdout[:120] + " " + denied.stderr)
         source.write_text(actor("Producer").replace(
-            "return total;", "return total + unsupported(1);")+
+            "-> s.total);", "-> s.total + unsupported(1));")+
              "pub fnc main(): int { const a = spawn Producer(); "
-             "a.send(1); stop a; return 43; }\n")
+             "a.send(1); stop! a; return 43; }\n")
         bad=compile_guest(a.compiler,source)
         verify(bad.returncode!=0 and not bad.stdout,
                "unsafe actor handler call accepted")

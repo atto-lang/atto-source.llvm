@@ -1,0 +1,24 @@
+// What a loop stores in something older must still be there after its rounds.
+define class Box as
+  pub let String text;
+  pub let int n;
+  constructor(String text, int n) { self.text = text; self.n = n; }
+  pub put(mut self)(String text): void { self.text = text; }
+end
+define actor Work as
+  susp receive(ActorMail<int> mail): void {
+    let mut Box box = new Box("none", 0); val all = new Array<String>(); let int i = 0;
+    while i < mail.value do
+      if i == 7 { box.put("kept" + to_string(i)); }
+      val noise = "noise" + to_string(i);
+      i++;
+    done
+    i = 0;
+    while i < 1000 do all.add("item" + to_string(i)); val noise = "noise" + to_string(i); i++; done
+    stdio.println(box.text + " " + all.get(0) + " " + all.get(500) + " " + all.get(999));
+    val parts = "x,y,z".split_literal(","); let String joined = "";
+    for (val part of parts) do set joined <- part + joined; done
+    stdio.println(joined);
+  }
+end
+pub fnc main(): int { val work = spawn Work(); work.send(1000); return 0; }

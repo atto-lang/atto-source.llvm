@@ -58,7 +58,7 @@ fn selected_callable_identity_preserves_authority_under_reordering() {
     let defs = "define class Scores as pub let int n = 20; end\ndefine class Person as pub let mut Scores scores = new Scores(); end\n";
     let exclusive = "fnc adjust(mut Scores s): void { s.n = 22; }\n";
     let ordinary = "fnc adjust(int x, int y): int { return x+y; }\n";
-    let body = "pub fnc main(): int { let mut Person a = new Person(); let mut Person b = copy! a; b.scores = new Scores(); adjust(mut b.scores); return adjust(a.scores.n,b.scores.n); }";
+    let body = "pub fnc main(): int { let mut Person a = new Person(); let mut Person b = copy! a; b.scores = new Scores(); adjust(borrow! b.scores); return adjust(a.scores.n,b.scores.n); }";
     for pair in [format!("{exclusive}{ordinary}"), format!("{ordinary}{exclusive}")] {
         let source = format!("{defs}{pair}{body}");
         let bytes = atto_compiler::compile(&source).expect("resolved exclusive and ordinary calls");
@@ -66,9 +66,13 @@ fn selected_callable_identity_preserves_authority_under_reordering() {
         assert_eq!(atto_compiler::compile(&source).unwrap(), bytes);
         let shared = source.replace("b.scores = new Scores(); ", "");
         assert_eq!(atto_compiler::compile(&shared).unwrap_err().code, "E_COPY_READONLY");
-        let missing = source.replace("adjust(mut b.scores)", "adjust(b.scores)");
+        let missing = source.replace("adjust(borrow! b.scores)", "adjust(b.scores)");
         assert_eq!(atto_compiler::compile(&missing).unwrap_err().code, "E_BORROW");
-        let wrong = source.replace("adjust(a.scores.n,b.scores.n)", "adjust(mut a.scores.n,b.scores.n)");
+        let old = source.replace("adjust(borrow! b.scores)", "adjust(mut b.scores)");
+        assert_eq!(atto_compiler::compile(&old).unwrap_err().code, "E_CALLSITE_MUT_REQUIRES_BORROW");
+        let long = source.replace("adjust(borrow! b.scores)", "adjust(borrow! mut b.scores)");
+        assert_eq!(atto_compiler::compile(&long).unwrap(), bytes);
+        let wrong = source.replace("adjust(a.scores.n,b.scores.n)", "adjust(borrow! a.scores.n,b.scores.n)");
         assert!(atto_compiler::compile(&wrong).is_err());
     }
 }

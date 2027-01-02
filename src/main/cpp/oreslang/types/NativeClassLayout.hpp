@@ -12,7 +12,8 @@ namespace oreslang {
 inline std::pair<std::string, std::string> native_place(const Expression& expression) {
     if (expression.kind == Expression::Kind::Variable) return {expression.name, {}};
     if (expression.kind != Expression::Kind::Field || !expression.left)
-        throw std::runtime_error("native projection requires a named owner");
+        throw std::runtime_error("native projection requires a named owner at byte " +
+            std::to_string(expression.offset) + " expression '" + expression.name + "'");
     auto place = native_place(*expression.left);
     place.second += (place.second.empty() ? "" : ".") + expression.name;
     return place;
@@ -86,6 +87,13 @@ public:
         if (found == layouts_.end())
             throw std::runtime_error("unknown native class type '" + name + "'");
         return found->second;
+    }
+    // Mutable identity-bearing values must return into an exclusive caller
+    // destination. Immutable leaf records may retain the existing snapshot ABI.
+    bool requires_owned_result(const std::string& name) const {
+        const auto& layout = at(name);
+        return layout.owns_arrays || std::any_of(layout.leaves.begin(), layout.leaves.end(),
+            [](const NativeClassLeaf& leaf) { return !leaf.field->final_field; });
     }
     const ClassDecl& source(const std::string& name) const { return *classes_.at(name); }
     std::unordered_set<std::string> mutable_paths(const std::string& name) const {

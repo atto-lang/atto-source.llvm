@@ -9,6 +9,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+#include <sys/socket.h>
+#define ORES_SOURCE_HOST_SOCKET 1
+#endif
 #include <time.h>
 
 #define SOURCE_ACTOR_MAGIC UINT64_C(0x4f52455353504157)
@@ -39,6 +43,11 @@ typedef struct {
 } SourceActorAwait;
 
 #include "oreslang/runtime/SourceActorProtocol.h"
+
+typedef struct {
+    int fd;
+    uint64_t timeout_ns;
+} SourceActorHostRead;
 
 typedef struct {
     uint64_t magic;
@@ -83,8 +92,14 @@ typedef struct {
     uint64_t published_slots;
     atomic_int route_pending;
     atomic_uint_fast64_t adopted_generation;
+    /* Turn counters when the current image was adopted: later turns, and only
+     * those, were run by it. Written on the actor lane before
+     * adopted_generation is published. */
+    atomic_uint_fast64_t adopted_successful;
+    atomic_uint_fast64_t adopted_failed;
     /* Heap status of the last failed migrating adoption (0 = none). */
     atomic_int route_failure;
+    int failure_settled;             /* group.mutex: the publisher knows the old schema is live */
     /* Old-heap field values around the last migrating adoption (evidence for
      * atto-cbc21 HU07/HU14): `before` is what the migrator was given,
      * `after` is re-read from the old heap after a refusal. Owned here,
@@ -97,8 +112,10 @@ typedef struct {
     OresSourceActorTaskResume task_resume;
     const OresSourceActorTaskStep* task_steps;
     size_t task_step_count;
+    SourceActorHostRead host_read;
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
     atomic_uint_fast64_t test_timer_arms;
+    atomic_uint_fast64_t test_io_arms;
 #endif
     /* Accessed only under this actor's authenticated physical lease. */
     SourceActorAwait awaiting;
@@ -152,6 +169,7 @@ typedef struct {
     pthread_cond_t startup_changed;
     pthread_cond_t protocol_receipt_ready;
     OresNativeVM* vm;
+    int io_enabled;
     OresNativeActorRef root_ref;
     OresNativeExecutionContextStore* executions;
     OresNativeContinuationStore* continuations;
@@ -193,12 +211,15 @@ static void group_unlock(void);
  * This first scalar source profile does not suspend or migrate in a handler.
  */
 static _Thread_local SourceActor* frame_actor;
+static _Thread_local OresNativeActorLogicalFramesV1* frame_store;
 static _Thread_local OresLogicalTurnV1 frame_turn;
 static _Thread_local OresLogicalFrameV1 frame_handle;
 static _Thread_local int frame_active;
 static _Thread_local int frame_faulted;
 /* First failure of the current turn; later ones are consequences of it. */
 static _Thread_local uint64_t frame_failure_code;
+static _Thread_local int64_t frame_string_handle;
+static _Thread_local int frame_string_loaded;
 
 static void fail_compiled_turn(uint64_t code) {
     if (!frame_faulted) {
@@ -295,33 +316,137 @@ static int push_receiver_frame(SourceActor* actor, OresLogicalTurnV1 turn,
 }
 
 int oreslang_source_actor_frame_push(void) {
-    if (!frame_actor || frame_faulted || frame_active) return reject_compiled_frame();
-    if (!push_receiver_frame(frame_actor, frame_turn, &frame_handle))
+    if (!frame_store || frame_faulted || frame_active) return reject_compiled_frame();
+    const int admitted = frame_actor
+        ? push_receiver_frame(frame_actor, frame_turn, &frame_handle)
+        : ores_logical_frames_v1_push(frame_store, frame_turn, &frame_handle);
+    if (!admitted)
         return reject_compiled_frame();
     frame_active = 1;
     return 1;
 }
-int oreslang_source_actor_frame_store_i64(int64_t value) {
-    if (!frame_actor || !frame_active || frame_faulted ||
-        !ores_logical_frames_v1_write(frame_actor->logical_frames,
-                                     frame_handle, 0, &value, sizeof(value)))
+static int store_frame_payload(int64_t value) {
+    if (!frame_store || !frame_active || frame_faulted ||
+        !ores_logical_frames_v1_write(frame_store, frame_handle, 0, &value, sizeof(value)))
         return reject_compiled_frame();
     return 1;
 }
-int oreslang_source_actor_frame_load_i64(int64_t* out) {
-    if (!frame_actor || !frame_active || frame_faulted || !out ||
-        !ores_logical_frames_v1_read(frame_actor->logical_frames,
-                                    frame_handle, 0, out, sizeof(*out)))
+static int load_frame_payload(int64_t* out) {
+    if (!frame_store || !frame_active || frame_faulted || !out ||
+        !ores_logical_frames_v1_read(frame_store, frame_handle, 0, out, sizeof(*out)))
         return reject_compiled_frame();
+    return 1;
+}
+int oreslang_source_actor_frame_store_i64(int64_t value) {
+    if (frame_string_handle) return reject_compiled_frame();
+    return store_frame_payload(value);
+}
+int oreslang_source_actor_frame_load_i64(int64_t* out) {
+    if (frame_string_handle) return reject_compiled_frame();
+    return load_frame_payload(out);
+}
+int oreslang_source_actor_frame_store_string(int64_t value) {
+    if (!frame_string_handle || value != frame_string_handle) return reject_compiled_frame();
+    return store_frame_payload(value);
+}
+int oreslang_source_actor_frame_load_string(int64_t* out) {
+    int64_t handle = 0;
+    if (!frame_string_handle || !out || !load_frame_payload(&handle) ||
+        handle != frame_string_handle) return reject_compiled_frame();
+    frame_string_loaded = 1;
+    *out = handle;
     return 1;
 }
 int oreslang_source_actor_frame_pop(void) {
-    if (!frame_actor || !frame_active || frame_faulted ||
-        !ores_logical_frames_v1_pop(frame_actor->logical_frames, frame_handle))
+    if (!frame_store || !frame_active || frame_faulted ||
+        !ores_logical_frames_v1_pop(frame_store, frame_handle))
         return reject_compiled_frame();
     frame_active = 0;
     frame_handle = (OresLogicalFrameV1){0};
     return 1;
+}
+
+static int invoke_frame(
+        SourceActor* instance, OresNativeActorLogicalFramesV1* store,
+        uint64_t owner, uint64_t incarnation, OresActorI64Heap* heap,
+        OresActorTurn turn, OresSourceActorMessage receive, int64_t payload,
+        int is_string, int64_t* out) {
+    OresLogicalTurnV1 logical = {0};
+    if (frame_store || !store || !heap || !receive || !out ||
+        !ores_logical_frames_v1_begin(store, owner, incarnation, &logical)) return 0;
+    frame_actor = instance;
+    frame_store = store;
+    frame_turn = logical;
+    frame_handle = (OresLogicalFrameV1){0};
+    frame_active = 0;
+    frame_faulted = 0;
+    frame_failure_code = 0;
+    frame_string_handle = is_string ? payload : 0;
+    frame_string_loaded = 0;
+
+    int64_t result = receive(heap, turn.domain, turn.epoch, payload);
+    int succeeded = !frame_faulted && !frame_active && (!is_string || frame_string_loaded) &&
+                    ores_logical_frames_v1_end(store, logical);
+    if (succeeded) {
+        *out = result;
+    } else {
+        /* Cancel scrubs a dirty frame when a callback fails or misses pop. */
+        (void)ores_logical_frames_v1_cancel(store, logical);
+    }
+    frame_actor = NULL;
+    frame_store = NULL;
+    frame_turn = (OresLogicalTurnV1){0};
+    frame_handle = (OresLogicalFrameV1){0};
+    frame_active = 0;
+    frame_faulted = 0;
+    frame_string_handle = 0;
+    frame_string_loaded = 0;
+    return succeeded;
+}
+
+static int invoke_scalar_frame(
+        SourceActor* instance, OresNativeActorLogicalFramesV1* store,
+        uint64_t owner, uint64_t incarnation, OresActorI64Heap* heap,
+        OresActorTurn turn, OresSourceActorMessage receive, int64_t payload, int64_t* out) {
+    return invoke_frame(instance, store, owner, incarnation, heap, turn, receive, payload, 0, out);
+}
+
+int oreslang_source_actor_frame_invoke_scalar(
+        OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+        OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
+        OresActorTurn turn, OresSourceActorMessage receive, int64_t payload, int64_t* out) {
+    uint64_t mail_sequence = 0;
+    if (!ores_native_actor_scheduler_current_data_mail_sequence(scheduler, actor, &mail_sequence)) return 0;
+    return invoke_scalar_frame(NULL, frames, actor.actor_slot + 1, actor.generation,
+                               heap, turn, receive, payload, out);
+}
+
+int oreslang_source_actor_frame_invoke_string_handle(
+        OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+        OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
+        OresActorTurn turn, OresSourceActorMessage receive, int64_t handle, int64_t* out) {
+    uint64_t mail_sequence = 0;
+    if (handle <= 0 ||
+        !ores_native_actor_scheduler_current_data_mail_sequence(scheduler, actor, &mail_sequence) ||
+        !ores_actor_i64_heap_matches_turn(heap, turn, actor.actor_slot + 1, actor.generation)) return 0;
+    return invoke_frame(NULL, frames, actor.actor_slot + 1, actor.generation, heap,
+                        turn, receive, handle, 1, out);
+}
+
+int oreslang_source_actor_frame_invoke_http_resume(
+        OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+        OresNativeWakeTicket wake, OresNativeRetainedDataTicket retained,
+        OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
+        OresActorTurn turn, OresSourceActorMessage resume, int64_t pc, int64_t* out) {
+    if (pc <= 0 || retained.actor.scheduler_domain != actor.scheduler_domain
+            || retained.actor.actor_slot != actor.actor_slot
+            || retained.actor.generation != actor.generation
+            || !ores_native_actor_scheduler_is_current_wake(scheduler, wake)
+            || !ores_native_actor_scheduler_is_current_retained_data(scheduler, retained)
+            || !ores_actor_i64_heap_matches_turn(heap, turn, actor.actor_slot + 1, actor.generation))
+        return 0;
+    return invoke_frame(NULL, frames, actor.actor_slot + 1, actor.generation,
+                        heap, turn, resume, pc, 0, out);
 }
 
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
@@ -934,7 +1059,7 @@ static void suspend_for_child(SourceActor* actor) {
     pending.route = (AttoActorTaskRouteV1){actor->task_body, actor->task_resume,
         actor->task_steps, actor->task_step_count};
     pending.code_generation = atomic_load_explicit(&actor->adopted_generation, memory_order_acquire);
-    ensure(pending.route.body && pending.route.resume && pending.code_generation);
+    ensure((pending.route.body || actor->host_read.fd >= 0) && pending.route.resume && pending.code_generation);
     if (ores_logical_frames_v1_begin(actor->logical_frames, actor->id, 1, &logical)
         && push_receiver_frame(actor, logical, &pending.frame)
         && ores_logical_frames_v1_retain(actor->logical_frames, pending.frame,
@@ -1008,6 +1133,18 @@ static void run_child_task(void* raw, size_t slot, uint64_t generation) {
     SourceActorAwait* pending = &actor->awaiting;
     if (!pending->data.execution_id || generation != pending->frame.turn.generation) return;
     ensure(pending->code_generation == atomic_load_explicit(&actor->adopted_generation, memory_order_acquire));
+    if (actor->host_read.fd >= 0) {
+        if (!ores_native_vm_actor_transfer_wake(group.vm, ORES_NATIVE_VM_MAIN, pending->wake))
+            return;
+        const int armed = ores_native_vm_actor_arm_wake_io_with_deadline(
+            group.vm, ORES_NATIVE_VM_MAIN, pending->wake, actor->host_read.fd,
+            ORES_NATIVE_IO_READABLE, actor->host_read.timeout_ns);
+        if (!armed) publish_child_result(actor, 0);
+#ifdef ORESLANG_SOURCE_ACTOR_TESTING
+        else atomic_fetch_add_explicit(&actor->test_io_arms, 1, memory_order_release);
+#endif
+        return;
+    }
     if (pending->next_step < pending->route.step_count) {
         const OresSourceActorTaskStep step = pending->route.steps[pending->next_step++];
         const int admitted = step.kind == ORES_SOURCE_ACTOR_TASK_SLEEP
@@ -1057,6 +1194,25 @@ static void cancel_child_task(void* raw, size_t slot, uint64_t generation) {
     ensure(raw == &group && slot != SOURCE_GROUP_ROOT_SLOT && generation);
 }
 
+static int read_host_socket(SourceActor* actor, OresNativeWakeTicket wake, int64_t* result) {
+#if defined(ORES_SOURCE_HOST_SOCKET)
+    const uint32_t events = ores_native_vm_actor_current_wake_io_events(
+        group.vm, ORES_NATIVE_VM_MAIN, wake);
+    if (!events) {
+        *result = -1;
+        return 1;
+    }
+    unsigned char byte = 0;
+    const ssize_t received = recv(actor->host_read.fd, &byte, sizeof(byte), MSG_DONTWAIT);
+    if (received < 0) return 0;
+    *result = received == 0 ? -2 : (int64_t)byte;
+    return 1;
+#else
+    (void)actor; (void)wake; (void)result;
+    return 0;
+#endif
+}
+
 static void resume_child_wait(void* raw, size_t slot,
         OresNativeWakeTicket wake, OresNativeWakeOutcome outcome) {
     ensure(raw == &group && slot != SOURCE_GROUP_ROOT_SLOT);
@@ -1087,13 +1243,20 @@ static void resume_child_wait(void* raw, size_t slot,
     uint64_t failure = ORES_SOURCE_ACTOR_FAILURE_TASK;
     int64_t value = 0;
     if (outcome == ORES_NATIVE_WAKE_READY) {
-        ensure(ores_logical_frames_v1_read(
-            actor->logical_frames, pending.frame, 0, &value, sizeof(value)));
-        SourceCallback scope;
-        enter_callback(&scope, actor, 0);
-        value = pending.route.resume(value);
-        current_callback = NULL;
-        failure = scope.panicked ? ORES_SOURCE_ACTOR_FAILURE_PANIC : 0;
+        int ready = 1;
+        if (actor->host_read.fd >= 0) {
+            ready = read_host_socket(actor, wake, &value);
+        } else {
+            ensure(ores_logical_frames_v1_read(
+                actor->logical_frames, pending.frame, 0, &value, sizeof(value)));
+        }
+        if (ready) {
+            SourceCallback scope;
+            enter_callback(&scope, actor, 0);
+            value = pending.route.resume(value);
+            current_callback = NULL;
+            failure = scope.panicked ? ORES_SOURCE_ACTOR_FAILURE_PANIC : 0;
+        }
     }
     /* The scalar continuation has returned; no capture destructor is implied. */
     ensure(ores_logical_frames_v1_release(actor->logical_frames, pending.continuation_pin));
@@ -1112,6 +1275,9 @@ static int cleanup_child_wait(void* raw, size_t slot, OresNativeRetainedDataTick
         || pending.data.slot_generation != ticket.slot_generation
         || pending.data.slot != ticket.slot) return 0;
     (void)ores_native_vm_actor_cancel_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.wake);
+    if (actor->host_read.fd >= 0)
+        (void)ores_native_vm_actor_abort_transferred_wake(
+            group.vm, ORES_NATIVE_VM_MAIN, pending.wake);
     if (pending.timer.slot_generation)
         (void)ores_native_vm_actor_abort_transferred_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.timer);
     claim_child_frame(actor, &pending);
@@ -1168,6 +1334,14 @@ static void capture_evidence(SourceActor* instance, EvidenceMigrate* w, int stat
     group_unlock();
 }
 
+static void publish_adopted(SourceActor* instance, uint64_t generation) {
+    atomic_store_explicit(&instance->adopted_successful,
+        atomic_load_explicit(&instance->successful, memory_order_relaxed), memory_order_relaxed);
+    atomic_store_explicit(&instance->adopted_failed,
+        atomic_load_explicit(&instance->failed, memory_order_relaxed), memory_order_relaxed);
+    atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
+}
+
 static void adopt_pending_code(SourceActor* instance) {
     if (!atomic_load_explicit(&instance->route_pending, memory_order_acquire)) return;
     group_lock();
@@ -1203,7 +1377,8 @@ static void adopt_pending_code(SourceActor* instance) {
     if (!migrate) {
         if (!instance->task_body) instance->on_message = handler;
         instance->code_lease = lease;
-        atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
+        publish_adopted(instance, generation);
+        atomic_store_explicit(&instance->route_failure, 0, memory_order_release);
         group_unlock();
         if (previous) previous->release(previous);
         return;
@@ -1238,13 +1413,14 @@ static void adopt_pending_code(SourceActor* instance) {
         instance->fields = new_slots;
         instance->on_message = handler;
         instance->code_lease = lease;
-        atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
+        publish_adopted(instance, generation);
         atomic_store_explicit(&instance->route_failure, 0, memory_order_release);
         lease = NULL;
     } else {
         /* Old heap and old route stay live and admissible. A route published
          * after this one assumed the migrated layout, so it is dropped too. */
         atomic_store_explicit(&instance->route_failure, status, memory_order_release);
+        instance->failure_settled = 0;
         superseded = instance->pending_lease;
         instance->pending_on_message = NULL;
         instance->pending_lease = NULL;
@@ -1310,14 +1486,13 @@ static void deliver(void* raw, size_t slot, uint64_t payload) {
         return;
     }
     adopt_pending_code(instance);
-    if (instance->task_body) {
+    if (instance->task_resume) {
         suspend_for_child(instance);
         return;
     }
     ensure(instance->on_message != NULL);
     OresActorTurn turn =
         ores_actor_i64_heap_enter(instance->heap, instance->id, 1);
-    OresLogicalTurnV1 logical = {0};
     int64_t result = 0;
     int succeeded = 0;
     uint64_t failure = ORES_SOURCE_ACTOR_FAILURE_FRAME;
@@ -1325,34 +1500,12 @@ static void deliver(void* raw, size_t slot, uint64_t payload) {
     /* This scalar ABI serializes source receiver turns on the scheduler lane.
      * A successful native callback can return zero; zero is never our
      * failure sentinel. Admission and frame drop status decide success. */
-    if (!atomic_load_explicit(&instance->logical_frame_failed, memory_order_acquire)
-        && ores_logical_frames_v1_begin(instance->logical_frames, instance->id, 1, &logical)) {
-        frame_actor = instance;
-        frame_turn = logical;
-        frame_handle = (OresLogicalFrameV1){0};
-        frame_active = 0;
-        frame_faulted = 0;
-
-        result = instance->on_message(
-            instance->heap, turn.domain, turn.epoch, (int64_t)payload);
-
-        if (!frame_faulted && !frame_active
-            && ores_logical_frames_v1_end(instance->logical_frames, logical)) {
-            succeeded = 1;
-        } else {
-            if (frame_faulted) failure = frame_failure_code;
-            /* Cancel owns scrubbing even when the generated receiver forgot
-             * to pop or a frame read/write failed. No output from this
-             * callback is treated as a successful guest result. */
-            atomic_store_explicit(&instance->logical_frame_failed, 1, memory_order_release);
-            (void)ores_logical_frames_v1_cancel(instance->logical_frames, logical);
-        }
-        frame_actor = NULL;
-        frame_turn = (OresLogicalTurnV1){0};
-        frame_handle = (OresLogicalFrameV1){0};
-        frame_active = 0;
-        frame_faulted = 0;
-    } else {
+    frame_failure_code = 0;
+    succeeded = !atomic_load_explicit(&instance->logical_frame_failed, memory_order_acquire)
+        && invoke_scalar_frame(instance, instance->logical_frames, instance->id, 1,
+                               instance->heap, turn, instance->on_message, (int64_t)payload, &result);
+    if (!succeeded) {
+        if (frame_failure_code) failure = frame_failure_code;
         atomic_store_explicit(&instance->logical_frame_failed, 1, memory_order_release);
     }
     ores_actor_i64_heap_leave(instance->heap, turn);
@@ -1386,7 +1539,18 @@ static void source_supervisor_notice(
     atomic_fetch_add_explicit(&group.terminal_notices, 1, memory_order_release);
 }
 
-static void open_group_locked(void) {
+static void close_group_storage_locked(void) {
+    ensure(ores_native_vm_close(group.vm));
+    group.vm = NULL;
+    group.io_enabled = 0;
+    group.root_ref = (OresNativeActorRef){0, 0, 0};
+    ensure(ores_native_continuation_store_close(group.continuations));
+    group.continuations = NULL;
+    ensure(ores_native_execution_context_store_close(group.executions));
+    group.executions = NULL;
+}
+
+static int open_group_locked(int require_io) {
     ensure(!group.vm && !group.executions && !group.continuations);
     ensure(group.live == 0 && group.next_slot == 0 && group.peak == 0);
     ensure(group.pending_ready == NULL && group.pending_done == NULL);
@@ -1432,6 +1596,12 @@ static void open_group_locked(void) {
     ensure(group.vm != NULL);
     /* A retained receive has at most one armed child timer. */
     ensure(ores_native_vm_configure_timers(group.vm, ORES_NATIVE_VM_MAIN, SOURCE_GROUP_ROOT_SLOT));
+    group.io_enabled = ores_native_vm_configure_io(
+        group.vm, ORES_NATIVE_VM_MAIN, SOURCE_GROUP_ROOT_SLOT);
+    if (require_io && !group.io_enabled) {
+        close_group_storage_locked();
+        return 0;
+    }
     ensure(ores_native_vm_configure_retained_cleanup(
         group.vm, ORES_NATIVE_VM_MAIN, cleanup_child_wait));
     /* Match the Java VM CONTROL bootstrap barrier: one native master loop is
@@ -1456,16 +1626,30 @@ static void open_group_locked(void) {
         "SOURCE_ACTOR_VM_ROUTING_VERIFIED domains=4 main=1 cold_carriers=0 root_slot=%u\n",
         SOURCE_GROUP_ROOT_SLOT);
 #endif
+    return 1;
 }
 
 static SourceActor* spawn_with_protocol(
         OresSourceActorInit constructor,
         OresSourceActorMessage on_message,
         OresSourceActorTaskBody task_body, OresSourceActorTaskResume task_resume,
-        uint64_t fields, const OresSourceActorTaskStep* steps, size_t step_count, SourceProtocol* protocol) {
+        uint64_t fields, const OresSourceActorTaskStep* steps, size_t step_count,
+        const SourceActorHostRead* host_read, SourceProtocol* protocol) {
     ensure(constructor != NULL && fields >= 1 && fields <= 4096);
     group_lock();
-    if (!group.vm) open_group_locked();
+    if ((!group.vm && !open_group_locked(host_read != NULL)) ||
+            (host_read && !group.io_enabled)) {
+        group_unlock();
+        return NULL;
+    }
+    if (host_read) {
+        for (size_t i = 0; i < group.next_slot; ++i) {
+            if (group.actors[i] && group.actors[i]->host_read.fd == host_read->fd) {
+                group_unlock();
+                return NULL;
+            }
+        }
+    }
 
     ensure(group.next_slot < SOURCE_GROUP_ROOT_SLOT);
     const size_t slot = group.next_slot++;
@@ -1510,12 +1694,16 @@ static SourceActor* spawn_with_protocol(
     instance->pending_generation = 0;
     atomic_init(&instance->route_pending, 0);
     atomic_init(&instance->adopted_generation, SOURCE_ACTOR_BOOTSTRAP_CODE_GENERATION);
+    atomic_init(&instance->adopted_successful, 0);
+    atomic_init(&instance->adopted_failed, 0);
     instance->task_body = task_body;
     instance->task_resume = task_resume;
     instance->task_steps = steps;
     instance->task_step_count = step_count;
+    instance->host_read = host_read ? *host_read : (SourceActorHostRead){.fd = -1};
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
     atomic_init(&instance->test_timer_arms, 0);
+    atomic_init(&instance->test_io_arms, 0);
 #endif
     instance->protocol = protocol;
 
@@ -1581,13 +1769,14 @@ static SourceActor* spawn_with_protocol(
 static SourceActor* spawn_actor(OresSourceActorInit constructor,
         OresSourceActorMessage on_message,
         OresSourceActorTaskBody task_body, OresSourceActorTaskResume task_resume,
-        uint64_t fields, const OresSourceActorTaskStep* steps, size_t step_count) {
-    return spawn_with_protocol(constructor,on_message,task_body,task_resume,fields,steps,step_count,NULL);
+        uint64_t fields, const OresSourceActorTaskStep* steps, size_t step_count,
+        const SourceActorHostRead* host_read) {
+    return spawn_with_protocol(constructor,on_message,task_body,task_resume,fields,steps,step_count,host_read,NULL);
 }
 
 void* oreslang_source_actor_spawn(OresSourceActorInit constructor,
         OresSourceActorMessage on_message, uint64_t fields) {
-    return spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0);
+    return spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0, NULL);
 }
 
 static void init_protocol(OresActorI64Heap* heap, uint64_t domain, uint64_t epoch) {
@@ -1600,7 +1789,7 @@ OresSourceActorId oreslang_source_actor_spawn_protocol_id(
         const uint8_t* plan, uint64_t length) {
     if (length > SIZE_MAX) return 0;
     SourceProtocol* protocol = protocol_open(plan, (size_t)length);
-    return protocol ? spawn_with_protocol(init_protocol, NULL, NULL, NULL, 1, NULL, 0, protocol)->id : 0;
+    return protocol ? spawn_with_protocol(init_protocol, NULL, NULL, NULL, 1, NULL, 0, NULL, protocol)->id : 0;
 }
 
 uint64_t oreslang_source_actor_encode_protocol_data(const uint8_t* digest,
@@ -1704,13 +1893,13 @@ static OresSourceActorId checked_actor_id(SourceActor* actor) {
 
 OresSourceActorId oreslang_source_actor_spawn_id(OresSourceActorInit constructor,
         OresSourceActorMessage on_message, uint64_t fields) {
-    return checked_actor_id(spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0));
+    return checked_actor_id(spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0, NULL));
 }
 
 OresSourceActorId atto_source_actor_spawn_leased_v1(OresSourceActorInit constructor,
         OresSourceActorMessage on_message, uint64_t fields, AttoActorCodeLeaseV1* lease) {
     ensure(!lease || lease->release);
-    SourceActor* actor = spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0);
+    SourceActor* actor = spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0, NULL);
     /* No one else holds this ID yet, so the incarnation cannot be stopped or
      * republished before the lease is attached; its init turn never adopts. */
     group_lock();
@@ -1720,6 +1909,23 @@ OresSourceActorId atto_source_actor_spawn_leased_v1(OresSourceActorInit construc
     ensure(lookup_actor_id_locked(identity) == actor);
     group_unlock();
     return identity;
+}
+
+/* The latest published migration failed, so the actor runs what it ran before. */
+static int failed_migration_locked(SourceActor* actor) {
+    return atomic_load_explicit(&actor->route_failure, memory_order_acquire) != 0
+        && !actor->pending_on_message
+        && atomic_load_explicit(&actor->adopted_generation, memory_order_acquire)
+            != actor->published_generation;
+}
+
+int atto_source_actor_settle_failed_migration_v1(OresSourceActorId identity) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    const int failed = actor && failed_migration_locked(actor);
+    if (failed) actor->failure_settled = 1;
+    group_unlock();
+    return failed;
 }
 
 /* Shared publication. `slots` is the layout the route RUNS on: for a
@@ -1749,6 +1955,8 @@ static int publish_route(
         /* Never drop an unadopted schema migration: later routes were
          * validated against its layout. Retry after the actor's next turn. */
         status = ATTO_ACTOR_CODE_MIGRATION_PENDING;
+    } else if (failed_migration_locked(actor) && !actor->failure_settled) {
+        status = ATTO_ACTOR_CODE_MIGRATION_FAILED;
     } else if (old_slots != actor->published_slots ||
         (lease && (lease == actor->code_lease || lease == actor->pending_lease))) {
         /* Each admitted route owns a distinct one-shot lease. Reusing the
@@ -1773,6 +1981,7 @@ static int publish_route(
         actor->pending_old_fields = old_fields;
         actor->published_slots = slots;
         actor->published_generation = next;
+        actor->failure_settled = 0;
         atomic_store_explicit(&actor->route_pending, 1, memory_order_release);
         *out_generation = next;
     }
@@ -1826,6 +2035,28 @@ uint64_t atto_source_actor_migration_staged_bytes_v1(
     return bytes;
 }
 
+int atto_source_actor_code_evidence_v1(
+        OresSourceActorId identity, AttoActorCodeEvidenceV1* out) {
+    if (!out) return 0;
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    if (actor) {
+        /* Adoption happens under group.mutex, so the generation and its
+         * counter bases are one consistent snapshot. */
+        out->published = actor->published_generation;
+        out->adopted = atomic_load_explicit(&actor->adopted_generation, memory_order_acquire);
+        out->succeeded = atomic_load_explicit(&actor->successful, memory_order_acquire)
+            - atomic_load_explicit(&actor->adopted_successful, memory_order_relaxed);
+        out->failed = atomic_load_explicit(&actor->failed, memory_order_acquire)
+            - atomic_load_explicit(&actor->adopted_failed, memory_order_relaxed);
+        out->route_failure = atomic_load_explicit(&actor->route_failure, memory_order_acquire);
+        out->stopped = atomic_load_explicit(&actor->stop_requested, memory_order_acquire)
+            || atomic_load_explicit(&actor->join_started, memory_order_acquire);
+    }
+    group_unlock();
+    return actor != NULL;
+}
+
 int atto_source_actor_route_failure_v1(OresSourceActorId identity) {
     group_lock();
     SourceActor* actor = lookup_actor_id_locked(identity);
@@ -1851,7 +2082,7 @@ OresSourceActorId atto_source_actor_spawn_task_leased_v1(
         AttoActorTaskRouteV1 route, AttoActorCodeLeaseV1* lease) {
     ensure(task_route_valid(route) && (!lease || lease->release));
     SourceActor* actor = spawn_actor(initializer, NULL, route.body, route.resume,
-        fields, route.steps, (size_t)route.step_count);
+        fields, route.steps, (size_t)route.step_count, NULL);
     /* Caller pin protects initialization until transferred. No DATA can be
      * admitted by a caller before this identity is returned. */
     group_lock();
@@ -1932,7 +2163,7 @@ int oreslang_source_actor_test_fail_frame_admission(OresSourceActorId identity) 
 OresSourceActorId oreslang_source_actor_spawn_task_id(OresSourceActorInit constructor,
         OresSourceActorTaskBody body, OresSourceActorTaskResume resume, uint64_t fields) {
     ensure(body && resume);
-    return checked_actor_id(spawn_actor(constructor, NULL, body, resume, fields, NULL, 0));
+    return checked_actor_id(spawn_actor(constructor, NULL, body, resume, fields, NULL, 0, NULL));
 }
 OresSourceActorId oreslang_source_actor_spawn_planned_task_id(OresSourceActorInit constructor,
         OresSourceActorTaskBody body, OresSourceActorTaskResume resume, uint64_t fields,
@@ -1941,7 +2172,28 @@ OresSourceActorId oreslang_source_actor_spawn_planned_task_id(OresSourceActorIni
     for (size_t i = 0; i < step_count; ++i)
         ensure(steps[i].kind == ORES_SOURCE_ACTOR_TASK_SLEEP ||
             (steps[i].kind == ORES_SOURCE_ACTOR_TASK_COOPERATE && !steps[i].delay_ns));
-    return checked_actor_id(spawn_actor(constructor, NULL, body, resume, fields, steps, (size_t)step_count));
+    return checked_actor_id(spawn_actor(
+        constructor, NULL, body, resume, fields, steps, (size_t)step_count, NULL));
+}
+
+OresSourceActorId oreslang_source_actor_spawn_host_read_id(OresSourceActorInit constructor,
+        OresSourceActorTaskResume resume, uint64_t fields, int fd, uint64_t timeout_ns) {
+#if defined(ORES_SOURCE_HOST_SOCKET)
+    struct sockaddr_storage address;
+    socklen_t len = sizeof(address);
+    int type = 0;
+    socklen_t type_len = sizeof(type);
+    if (!constructor || !resume || fields < 1 || fields > 4096 || timeout_ns == UINT64_MAX
+            || fd < 0 || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len) != 0
+            || type != SOCK_STREAM || getpeername(fd, (struct sockaddr*)&address, &len) != 0)
+        return 0;
+    const SourceActorHostRead host_read = {fd, timeout_ns};
+    SourceActor* actor = spawn_actor(constructor, NULL, NULL, resume, fields, NULL, 0, &host_read);
+    return actor ? checked_actor_id(actor) : 0;
+#else
+    (void)constructor; (void)resume; (void)fields; (void)fd; (void)timeout_ns;
+    return 0;
+#endif
 }
 
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
@@ -1953,13 +2205,21 @@ uint64_t oreslang_source_actor_test_timer_arms(OresSourceActorId identity) {
     group_unlock();
     return arms;
 }
+uint64_t oreslang_source_actor_test_io_arms(OresSourceActorId identity) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    const uint64_t arms = actor
+        ? atomic_load_explicit(&actor->test_io_arms, memory_order_acquire) : 0;
+    group_unlock();
+    return arms;
+}
 #endif
 
 OresNativeSendStatus oreslang_source_actor_send_status_id(
         OresSourceActorId identity, int64_t payload) {
     group_lock();
     SourceActor* actor = lookup_actor_id_locked(identity);
-    const OresNativeSendStatus status = actor && (actor->on_message || actor->task_body) ?
+    const OresNativeSendStatus status = actor && (actor->on_message || actor->task_resume) ?
         ores_native_vm_try_send(
             group.vm, ORES_NATIVE_VM_MAIN, actor->ref, (uint64_t)payload)
         : ORES_NATIVE_SEND_INVALID_REF;
@@ -2509,14 +2769,7 @@ static void source_actor_join_claimed(
         ensure(ores_native_execution_context_store_live(group.executions) == 0);
         ensure(ores_native_continuation_store_live(group.continuations) == 0);
 
-        ensure(ores_native_vm_close(group.vm));
-        group.vm = NULL;
-        group.root_ref = (OresNativeActorRef){0, 0, 0};
-
-        ensure(ores_native_continuation_store_close(group.continuations));
-        group.continuations = NULL;
-        ensure(ores_native_execution_context_store_close(group.executions));
-        group.executions = NULL;
+        close_group_storage_locked();
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
         fprintf(stderr,
             "SOURCE_ACTOR_GROUP_VERIFIED active=0 slots=%zu peak=%zu carriers=%u\n",
@@ -2564,6 +2817,30 @@ void oreslang_source_actor_join_done_id(OresSourceActorId identity) {
 void oreslang_source_actor_stop_id(OresSourceActorId identity) {
     oreslang_source_actor_request_stop_id(identity);
     oreslang_source_actor_join_done_id(identity);
+}
+
+void oreslang_source_actor_graceful_stop_id(OresSourceActorId identity) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    ensure(actor && actor->magic == SOURCE_ACTOR_MAGIC && !actor->task_resume && !actor->protocol);
+    OresNativeExecutionContext carrier = {0};
+    for (int domain = 0; domain < ORES_NATIVE_VM_DOMAIN_COUNT; ++domain)
+        ensure(!ores_native_vm_current_execution_context(group.vm, (enum OresNativeVMDomain)domain, &carrier));
+    ensure(atomic_load_explicit(&actor->startup_state, memory_order_acquire) == ORES_SOURCE_ACTOR_STARTUP_READY);
+    if (!atomic_load_explicit(&actor->stop_requested, memory_order_acquire)) {
+        // Scheduler seals new sends while retaining queued synchronous DATA.
+        ensure(ores_native_vm_stop(group.vm, ORES_NATIVE_VM_MAIN, actor->ref));
+        atomic_store_explicit(&actor->stop_requested, 1, memory_order_release);
+    } else {
+        // A prior actor-origin panic already sealed this incarnation. Join
+        // the failure rather than fabricate a successful graceful request.
+        ensure(atomic_load_explicit(&actor->failure_code, memory_order_acquire));
+    }
+    claim_actor_join_locked(actor);
+    OresNativeVM* vm = group.vm;
+    const OresNativeActorRef target = actor->ref;
+    group_unlock();
+    source_actor_join_claimed(actor, vm, target);
 }
 
 /* Compatibility ABI: pointer membership avoids some stale dereferences,

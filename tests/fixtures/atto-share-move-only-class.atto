@@ -1,0 +1,8 @@
+// EXPECT_COMPILE_ERROR: class is non-Copy
+define class Cache as
+  let int value: 42;
+end
+pub fnc main(): int {
+  let mut Cache cache = new Cache();
+  return share! cache;
+}

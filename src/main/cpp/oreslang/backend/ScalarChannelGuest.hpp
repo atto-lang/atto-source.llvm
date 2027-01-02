@@ -1,6 +1,7 @@
 #pragma once
 // Experimental closed-world local scalar channel AOT profile. No scheduler,
 // actor transport, arbitrary effects, or general Channel<T> ABI certification.
+#include "oreslang/frontend/PrimitiveSpelling.hpp"
 #include <charconv>
 #include <cstdint>
 #include <map>
@@ -211,7 +212,8 @@ public:
             else if((c=='<'||c=='>'||c=='=')&&i<src.size()&&src[i]==c)++i;
             else if(std::string_view("<>(){};:=.,?").find(c)==std::string_view::npos)bad("unsupported token");
             if(i-start>128||tokens.size()>=4096)bad("token budget");
-            tokens.emplace_back(src.substr(start,i-start));
+            tokens.emplace_back(oreslang::frontend::canonical_primitive_after(
+                tokens.empty()?std::string_view{}:std::string_view(tokens.back()),src.substr(start,i-start)));
         }tokens.emplace_back("<eof>");
     }
     std::string parse() {

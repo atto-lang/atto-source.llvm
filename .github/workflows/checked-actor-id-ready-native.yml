@@ -1,13 +1,21 @@
 name: Checked actor ID READY barrier native
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'src/main/cpp/oreslang/runtime/**'
-      - 'tests/source_actor_checked_identity_*.c'
-      - '.github/workflows/checked-actor-id-ready-native.yml'
+      - tests/source_actor_checked_identity_*.c
+      - .github/workflows/checked-actor-id-ready-native.yml
+  schedule:
+    - cron: 48 0 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: checked-actor-id-ready-native-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   checked-ready:
     runs-on: ubuntu-latest

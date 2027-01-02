@@ -6,6 +6,8 @@ inline std::unique_ptr<Expression> clone_native_expression(const Expression* sou
     auto target = std::make_unique<Expression>();
     target->kind = source->kind; target->offset = source->offset;
     target->integer = source->integer; target->boolean = source->boolean;
+    target->identity_comparison = source->identity_comparison;
+    target->string_length_access = source->string_length_access;
     target->resolved_type = source->resolved_type; target->resolved_class = source->resolved_class;
     target->sum_type = source->sum_type;
     target->name = source->name; target->argument_names = source->argument_names;
@@ -26,6 +28,7 @@ inline ClassDecl native_flat_class(const ClassDecl& source, const NativeClassLay
         ClassField field;
         const auto& original = *leaf.field;
         field.sum_type = leaf.field->sum_type;
+        field.shared_class = leaf.field->shared_class;
         field.name = leaf.path; field.initial = original.initial;
         field.public_member = original.public_member; field.scalar_type = original.scalar_type;
         field.int_array = original.int_array; field.final_field = original.final_field;

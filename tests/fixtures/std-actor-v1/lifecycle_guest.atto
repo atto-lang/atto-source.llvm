@@ -17,7 +17,7 @@ pub async routine main(): void {
   child.send(40);
   val reply = (await child.outputs.next()).value.unwrap();
   if reply.value != 42 then
-    rt fail("std.actor guest response mismatch");
+    throw! new Error("std.actor guest response mismatch");
   fi
   await child.get_done();
   return;

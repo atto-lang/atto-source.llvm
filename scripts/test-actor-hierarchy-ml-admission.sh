@@ -15,7 +15,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 # Verify the exact reviewed bytes before touching any compiler. A local
 # fixture with the same result but different syntax is NOT source parity.
 cp -- "$root/tests/fixtures/actor-ml-scalar-step.ores" "$tmp/linear_update.ores"
-chmod 0400 -- "$tmp/linear_update.ores"
+chmod 0400 "$tmp/linear_update.ores"
 printf '%s\n' 'pub fnc main(): int { return 2 - 1 * (2 * 1 - 42) * 1; }' |
   cmp -s - "$tmp/linear_update.ores" || {
     echo "shared scalar guest fixture differs from reviewed byte sequence" >&2

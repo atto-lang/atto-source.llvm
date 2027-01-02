@@ -19,6 +19,29 @@ except ImportError:  # Windows has no RLIMIT_CORE
 
 
 POSITIVE = {
+    "canonical-iterable-factory-and-set-arrow": ("""pub fnc main(): int {
+  let int total = 0;
+  for (const element of Array.of(10, 20, 10)) {
+    set total <- total + element;
+  }
+  for (let int index = 0; index < 2; set index++) {
+    set total <- total + 1;
+  }
+  return total;
+}
+""", 42, 1),
+    "explicit-iterable-factory-and-index-arrow": ("""fnc inc(int value): int { return value + 1; }
+pub fnc main(): int {
+  let int total = 0;
+  for (const element of Array.of<int>(inc(19), 21)) {
+    set total <- total + element;
+  }
+  for (let int index = 0; index < 1; set index <- index + 1) {
+    set total <- total + 1;
+  }
+  return total;
+}
+""", 42, 1),
     "add-get-set-size": ("""pub fnc main(): int {
   let mut Array<int> numbers = new Array<int>();
   numbers.add(4);
@@ -104,6 +127,16 @@ NATIVE_ABORT = {
 
 
 NEGATIVE = {
+    "empty-untyped-iterable-factory": ("""pub fnc main(): int {
+  for (const element of Array.of()) { }
+  return 0;
+}
+""", "E_TYPE_INFERENCE"),
+    "heterogeneous-iterable-factory": ("""pub fnc main(): int {
+  for (const element of Array.of(1, true)) { }
+  return 0;
+}
+""", "native Array<int> arguments require int"),
     "reserved-abi-symbol": ("""fnc oreslang_int_array_get(int x): int {
   return x;
 }
@@ -151,7 +184,7 @@ pub fnc main(): int {
  a.remove(1);
  return 0;
 }
-""", "supports only add(value) or set(index,value)"),
+""", "supports only add(value), set(index,value), clear() or reserve(capacity)"),
     "bad-receiver": ("""pub fnc main(): int {
  const a: int = 5;
  a.add(1);
@@ -174,7 +207,7 @@ pub fnc main(): int {
  a.get(1);
  return 0;
 }
-""", "effect supports only add(value) or set(index,value)"),
+""", "effect supports only add(value), set(index,value), clear() or reserve(capacity)"),
     "add-as-value": ("""pub fnc main(): int {
  let mut Array<int> a = new Array<int>();
  return a.add(2);
@@ -185,7 +218,7 @@ pub fnc main(): int {
  a.set(0);
  return 0;
 }
-""", "effect supports only add(value) or set(index,value)"),
+""", "effect supports only add(value), set(index,value), clear() or reserve(capacity)"),
 }
 
 

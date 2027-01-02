@@ -1,0 +1,9 @@
+// exit 42
+susp fnc fails(int code): int {
+  await process.sleep_async(5);
+  throw! Error("no");
+}
+pub susp fnc main(): int {
+  val r = trap! await fails(1);
+  return r.is_err() ? 42 : 1;
+}

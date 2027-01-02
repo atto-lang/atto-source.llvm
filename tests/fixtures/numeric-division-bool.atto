@@ -1,1 +1,1 @@
-pub fnc main(): int { return true / 2; }
+pub fnc main(): int { return Integer.div_trunc(true, 2); }

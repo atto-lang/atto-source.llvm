@@ -6,11 +6,11 @@ import {lstatSync, readFileSync} from "node:fs";
 const expected = {
   "schemaVersion": 1,
   "protocol": "oreslang-ecosystem-integration",
-  "repository": "ores-truffle-oreslang/oreslang-source.llvm",
+  "repository": "atto-lang/atto-source.llvm",
   "role": "compiler",
   "upstreams": [
-    "oreslang-common-source",
-    "oreslang-target-profiles"
+    "atto-common-source",
+    "atto-target-profiles"
   ],
   "evidence": "not-attested",
   "note": "Declared integration touchpoints only; no CI or runtime parity is asserted."

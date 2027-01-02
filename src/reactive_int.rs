@@ -25,6 +25,7 @@ declare void @rx_text_equal(ptr,i32,i32,ptr,i32)
 declare void @cell(ptr,i32,i64)
 declare void @rx_sum(ptr,i32,i32,i32)
 declare void @rx_notify(ptr,i32,i32)
+declare void @rx_offset(ptr,i32,i32,i64)
 declare void @product(ptr,i32,i32,i64)
 declare void @choose_cell(ptr,i32,i32,i32,i32)
 declare void @observe(ptr,i32,i32)
@@ -59,6 +60,9 @@ define i64 @atto_guest(ptr %g) {
             }
             Op::Sum(d, a, b) => format!("  call void @rx_sum(ptr %g,i32 {d},i32 {a},i32 {b})\n"),
             Op::Notify(s, d) => format!("  call void @rx_notify(ptr %g,i32 {s},i32 {d})\n"),
+            Op::Offset(d, s, k) => {
+                format!("  call void @rx_offset(ptr %g,i32 {d},i32 {s},i64 {k})\n")
+            }
             Op::Product(d, s, k) => {
                 format!("  call void @product(ptr %g,i32 {d},i32 {s},i64 {k})\n")
             }

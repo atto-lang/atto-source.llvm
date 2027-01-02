@@ -4,7 +4,7 @@
 import module range from "core/range";
 import module num from "core/num";
 import module cell from "core/cell";
-import module contracts from "core/contracts";
+import module contracts from "alloc/contracts";
 pub fnc main(): int {
   if !range.contains(1, 5, 4) || range.contains(1, 5, 5); do
     return 1;

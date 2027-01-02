@@ -8,7 +8,7 @@ prototypes, NOT complete Oreslang guest protocol or LLVM source parity.**
 | Surface | Caller | Guarantees |
 |---|---|---|
 | `@Implements on_start()` | Runtime on actor's exclusive logical turn | Once per actor generation, after field initializers, before READY and any receive |
-| `@Implements receive(Message m)` | Runtime upon typed, serializable `ActorRef<T>.send` | Only inbound user-data entrypoint |
+| `@Implements receive(ActorMail<Message> m)` | Runtime upon typed, serializable `ActorRef<T>.send` | Only inbound user-data entrypoint |
 | `@Implements on_throw(...)` | Actor's own runtime after unhandled ordinary `throw` | Optional, once for an escaping invocation, no resume of failed instruction |
 | `@Implements on_raise(...)` | Actor's own runtime after unrecovered `raise` | Optional; not an implicit catch/recover for PANIC |
 | `@Implements tear_down(...)` | Runtime special cleanup CONTROL turn | Optional; at most once, bounded, only when state is safe |
@@ -111,8 +111,8 @@ define actor PageWorker<messages=PageRequest> as
     }
 
     @Implements
-    async receive(Message m): void {
-        match m {
+    async receive(ActorMail<Message> m): void {
+        match m.value {
             PageRequest.Home(req) => {
                 // output is request-scoped; direct writer on trusted actors,
                 // serialized supervisor relay on untrusted actors.

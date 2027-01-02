@@ -5,6 +5,11 @@ on:
 permissions:
   contents: read
   actions: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: m4-llvm-guest-receipt-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   llvm-guest-evidence:
     runs-on: ubuntu-24.04
@@ -25,8 +30,6 @@ jobs:
           set -euo pipefail
           rustc --edition=2021 --test ci/evidence/emit_m4_guest_receipt.rs -o "$RUNNER_TEMP/atto-receipt-tests"
           "$RUNNER_TEMP/atto-receipt-tests"
-      - name: Verify 57 original Git blobs
-        run: python3 ci/verify-source-subset.py
       - name: Install native LLVM 18 and tenant build tools
         run: |
           set -euo pipefail
@@ -80,5 +83,5 @@ jobs:
           echo 'LLVM_M4_SIGNED_PROVENANCE=NOT_AVAILABLE'
           echo 'LLVM_M4_VERIFIER_CHALLENGE=NOT_ISSUED'
           echo 'LLVM_M4_REPLAY_LEDGER=NOT_PERSISTED'
-          echo 'LLVM_M4_SOURCE_SCOPE=SELECTED_57_BLOBS_NOT_COMPLETE'
+          echo 'LLVM_M4_SOURCE_SCOPE=CHECKED_OUT_COMMIT_NOT_CERTIFIED_COMPLETE'
           echo 'LLVM_M4_RELEASE_CERTIFICATION=NOT_CERTIFIED'

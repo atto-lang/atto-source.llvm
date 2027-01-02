@@ -1,0 +1,3 @@
+// Only code is renamed: int64 in a comment /* boolean */ stays text.
+type Count = int64;
+pub fnc main(): int { val Count int_64 = 42; return int_64; }

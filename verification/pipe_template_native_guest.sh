@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exact generated native guests; regular files are intentionally not NIO sinks.
+# Exact generated native guests.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -30,8 +30,6 @@ for profile in O0 O2 sanitize; do
       "$compiler" "$work/template.ores" > "$work/template.ll"
       test -s "$work/template.ll"
       "$clang" "${flags[@]}" -x ir "$work/template.ll" -x c -std=c11 -I src/main/cpp "$rt/NativeStringRegion.c" "$rt/NativeIntArrayRegion.c" "$rt/NativeStringSplit.c" "$rt/NativeRecordRegion.c" -pthread -o "$work/template"
-      # The runtime admits FIFO/socket/TTY only. Do not change the runtime to
-      # satisfy a harness that incorrectly redirects directly to a file.
       set +e
       ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$work/template" 2>"$work/stderr" | cat > "$work/output"
       statuses=("${PIPESTATUS[@]}")
@@ -45,15 +43,12 @@ for profile in O0 O2 sanitize; do
       cmp "$work/expected" "$work/output"
       passed=$((passed+1))
       if test "$kind" = output; then
-        # The same executable must fail closed on a regular file, with zero
-        # guest output. This deliberately retains the rejected sink witness.
-        set +e
-        "$work/template" > "$work/denied" 2>"$work/denied.stderr"
-        rc=$?
-        set -e
-        test "$rc" = 1
-        test ! -s "$work/denied"
-        test ! -s "$work/denied.stderr"
+        # The same executable writes the same bytes straight to a regular file.
+        rc=0
+        "$work/template" > "$work/direct" 2>"$work/direct.stderr" || rc=$?
+        test "$rc" = "$want"
+        cmp "$work/expected" "$work/direct"
+        test ! -s "$work/direct.stderr"
         passed=$((passed+1))
       fi
     done

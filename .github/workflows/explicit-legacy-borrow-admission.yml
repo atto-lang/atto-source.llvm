@@ -1,11 +1,27 @@
 name: Explicit legacy borrow compiler contract
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches:
+      - main
+    paths:
+      - .github/workflows/explicit-legacy-borrow-admission.yml
+      - tests/borrow-admission-executable-v1.mjs
+  pull_request:
+    paths:
+      - .github/workflows/explicit-legacy-borrow-admission.yml
+      - tests/borrow-admission-executable-v1.mjs
+  schedule:
+    - cron: 33 1 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: explicit-legacy-borrow-admission-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   llvm:
     runs-on: ubuntu-24.04
@@ -22,7 +38,7 @@ jobs:
           set -euo pipefail
           export PYTHONDONTWRITEBYTECODE=1
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = dbcb74497e35cc77e1a5841404eb0a6a311edeb6
+          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = 9c774c8a40d397ef761a324e92c15dd21adf76dc
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           sudo apt-get update -qq
@@ -58,8 +74,8 @@ jobs:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          export PYTHONDONTWRITEBYTECODE=1
-          python3 -m pip install --break-system-packages 'jsonschema>=4.20,<5'
-          python3 contracts/v1/semantics/test_runner.py -v
-          python3 contracts/v1/semantics/run.py --validate
-          python3 contracts/v1/semantics/run.py --backend llvm --command "$RUNNER_TEMP/build/oreslang-llvmc {source}" --clang clang --revision "$SOURCE_SHA" --report "$RUNNER_TEMP/semantics-llvm.json"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/conformance"
+          cargo test --release --locked --manifest-path tools/conformance/Cargo.toml
+          cargo build --release --locked --manifest-path tools/conformance/Cargo.toml
+          "$CARGO_TARGET_DIR/release/atto-conformance" semantics --validate
+          "$CARGO_TARGET_DIR/release/atto-conformance" semantics --backend llvm --command "$RUNNER_TEMP/build/oreslang-llvmc {source}" --clang clang --revision "$SOURCE_SHA" --report "$RUNNER_TEMP/semantics-llvm.json"

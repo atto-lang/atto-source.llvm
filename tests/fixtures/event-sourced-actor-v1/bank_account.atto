@@ -1,0 +1,68 @@
+// A bank account that survives crashes. Amounts are in cents.
+use namespace demo.bank;
+
+define record Account as
+  string owner;
+  int balance;
+  bool closed;
+end
+
+define enum AccountCommand {
+  Open { owner: string },
+  Deposit { amount: int },
+  Withdraw { amount: int },
+  Close
+}
+
+// Stored forever. Add new cases at the end, and never change the ones here.
+define enum AccountEvent {
+  Opened { owner: string },
+  Deposited { amount: int },
+  Withdrawn { amount: int },
+  Closed
+}
+
+define durable actor BankAccount implements EventSourced<Account, AccountCommand, AccountEvent> as
+  state { let Account account = Account { owner: "", balance: 0, closed: false }; }
+
+  // Turns a command into events, or refuses it.
+  pure decide(Account account, AccountCommand command): Result<Array<AccountEvent>, string> {
+    if (account.closed) { return Err("the account is closed"); }
+    do match command over
+      on AccountCommand.Open { owner } -> {
+        if (account.owner != "") { return Err("the account is already open"); }
+        return Ok([AccountEvent.Opened({ owner: owner })]);
+      }
+      on AccountCommand.Deposit { amount } -> {
+        if (amount <= 0) { return Err("the amount must be positive"); }
+        return Ok([AccountEvent.Deposited({ amount: amount })]);
+      }
+      on AccountCommand.Withdraw { amount } -> {
+        if (amount <= 0) { return Err("the amount must be positive"); }
+        if (amount > account.balance) { return Err("insufficient funds"); }
+        return Ok([AccountEvent.Withdrawn({ amount: amount })]);
+      }
+      on AccountCommand.Close -> {
+        // Pays out what is left, then closes. Both events are stored, or neither.
+        if (account.balance > 0) {
+          return Ok([AccountEvent.Withdrawn({ amount: account.balance }), AccountEvent.Closed]);
+        }
+        return Ok([AccountEvent.Closed]);
+      }
+    end
+  }
+
+  // Used for new events and for replay, so both give the same account.
+  pure apply_event(Account account, AccountEvent event): Account {
+    return match event over
+      on AccountEvent.Opened { owner } ->
+        Account { owner: owner, balance: account.balance, closed: account.closed };
+      on AccountEvent.Deposited { amount } ->
+        Account { owner: account.owner, balance: account.balance + amount, closed: account.closed };
+      on AccountEvent.Withdrawn { amount } ->
+        Account { owner: account.owner, balance: account.balance - amount, closed: account.closed };
+      on AccountEvent.Closed ->
+        Account { owner: account.owner, balance: account.balance, closed: true };
+    end;
+  }
+end

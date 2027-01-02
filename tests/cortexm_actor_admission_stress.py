@@ -14,9 +14,9 @@ import tempfile
 
 
 def actor(name):
-    return (f"define actor {name} as {{\n"
+    return (f"define serial actor {name} as {{\n"
             "let total: int = 0;\n"
-            "pub fnc on_message(int n): int { total = total + n; return total; }\n"
+            "pub fnc on_message(int n): int { self.handle_state(critical-write |s| -> { s.total = s.total + n; }); return self.handle_state(critical-read |s| -> s.total); }\n"
             "}\n")
 
 
@@ -52,7 +52,7 @@ def source_for_counts(a, b, pattern):
                 actions.append("a.send(1);")
             if k < b:
                 actions.append("b.send(2);")
-    actions += ["stop a;", "stop b;"]
+    actions += ["stop! a;", "stop! b;"]
     return program(actions)
 
 
@@ -78,13 +78,13 @@ def main():
             a, b = rng.randrange(17), rng.randrange(17)
             actions = ["a.send(1);"] * a + ["b.send(2);"] * b
             rng.shuffle(actions)
-            actions.extend(("stop a;", "stop b;") if k % 2 else ("stop b;", "stop a;"))
+            actions.extend(("stop! a;", "stop! b;") if k % 2 else ("stop! b;", "stop! a;"))
             total += run(args.compiler, path, program(actions), True, f"shuffle-{k}")
         for n in (0, 1, 15, 16):
             for name, actions in (
-                ("double-stop", ["a.send(1);"] * n + ["stop a;", "stop a;", "stop b;"]),
-                ("use-after-stop", ["a.send(1);"] * n + ["stop a;", "a.send(2);", "stop b;"]),
-                ("missing-stop", ["a.send(1);"] * n + ["stop b;"])):
+                ("double-stop", ["a.send(1);"] * n + ["stop! a;", "stop! a;", "stop! b;"]),
+                ("use-after-stop", ["a.send(1);"] * n + ["stop! a;", "a.send(2);", "stop! b;"]),
+                ("missing-stop", ["a.send(1);"] * n + ["stop! b;"])):
                 total += run(args.compiler, path, program(actions), False, f"{name}-{n}")
         # Compiler's 32-message global limit remains independent of each
         # individual 16-entry queue.
@@ -92,7 +92,7 @@ def main():
             actions = []
             for idx, n in enumerate(distribution):
                 actions.extend([f"{chr(97+idx)}.send(1);"] * n)
-            actions.extend(["stop a;", "stop b;", "stop c;"])
+            actions.extend(["stop! a;", "stop! b;", "stop! c;"])
             total += run(args.compiler, path,
                          program(actions, ("Producer", "Consumer", "Worker")),
                          False, f"global-33-{distribution}")

@@ -1,0 +1,13 @@
+// `mut name: Type` is the name-first form of `mut Type name`.
+define class Cell as
+  pub let int n = 1;
+  pub set_to(mut self, int value): void { set self.n <- value; }
+end
+
+fnc fill(mut c: Cell, value: int): void { c.set_to(value); }
+
+pub fnc main(): int {
+  let mut Cell cell = new Cell();
+  fill(borrow! mut cell, 42);
+  return cell.n;
+}

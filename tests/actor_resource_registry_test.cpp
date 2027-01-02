@@ -409,6 +409,44 @@ int main() {
     assert(parentCalled == 1 && childCalled == 1);
     assert(childCascade.try_reclaim().status == Reclaim::complete);
 
+    // Resource lifetime authority is the opaque actor ticket, not a
+    // forgeable/reusable (runtime, actor_id, generation) numeric tuple.
+    oreslang::runtime::NativeActorGroup identityGroup(641, 2);
+    auto owner = identityGroup.adopt(641, 9620, 1, [] {});
+    auto foreignRef = identityGroup.adopt(641, 9621, 1, [] {});
+    assert(identityGroup.mark_ready(owner));
+    assert(identityGroup.mark_ready(foreignRef));
+
+    ActorResourceRegistry ownerBound(9620, 1);
+    assert(!ownerBound.has_bound_owner());
+    bool foreignBindingRejected = false;
+    try { ownerBound.bind_owner(foreignRef); }
+    catch (const std::invalid_argument&) { foreignBindingRejected = true; }
+    assert(foreignBindingRejected && !ownerBound.has_bound_owner());
+    ownerBound.bind_owner(owner);
+    assert(ownerBound.has_bound_owner());
+    assert(ownerBound.matches_finalizer(identityGroup.runtime_finalizer(owner)));
+    assert(!ownerBound.matches_finalizer(identityGroup.runtime_finalizer(foreignRef)));
+
+    bool duplicateOwnerRejected = false;
+    try { ownerBound.bind_owner(owner); }
+    catch (const std::logic_error&) { duplicateOwnerRejected = true; }
+    assert(duplicateOwnerRejected);
+    ownerBound.retire();
+    bool postRetirementRebindRejected = false;
+    try { ownerBound.bind_owner(owner); }
+    catch (const std::logic_error&) { postRetirementRebindRejected = true; }
+    assert(postRetirementRebindRejected);
+    assert(ownerBound.try_reclaim().status == Reclaim::complete);
+    // Finalizer authority must be captured before the group closes.
+    auto ownerFinalizer = identityGroup.runtime_finalizer(owner);
+    auto foreignFinalizer = identityGroup.runtime_finalizer(foreignRef);
+    identityGroup.close();
+    assert(ownerFinalizer.finalized());
+    assert(foreignFinalizer.finalized());
+    owner.get_done().get();
+    foreignRef.get_done().get();
+
     ActorResourceRegistry tokenBound(18, 1, 1);
     std::vector<ActorResourceRegistry::Ticket> outstanding;
     outstanding.reserve(4096);

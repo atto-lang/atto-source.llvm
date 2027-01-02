@@ -11,6 +11,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: typed-overflow-source-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -38,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           git init "$RUNNER_TEMP/conformance"
-          git -C "$RUNNER_TEMP/conformance" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
+          git -C "$RUNNER_TEMP/conformance" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git b4c05c08ef246a6ff7e3d2407cc84a997a09add0
           git -C "$RUNNER_TEMP/conformance" checkout --detach FETCH_HEAD
       - name: Compile unchanged sources to verified IR and execute native objects
         run: |

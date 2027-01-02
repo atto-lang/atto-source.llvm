@@ -142,7 +142,8 @@ class Checker {
             accepts({number});
         else if (member == "set_parallelism")
             accepts({Type::Int});
-        else if (member == "load_shard") {
+        else if (member == "load_shard" || member == "load_cell") {
+            member = "load_shard";
             accepts({Type::Int});
             output = number;
         } else if (member == "retained_shards") {

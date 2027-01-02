@@ -7,6 +7,11 @@ on:
       - '.github/workflows/structural-projection-metadata-reconcile.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: structural-projection-metadata-reconcile-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   schema:
     runs-on: ubuntu-24.04
@@ -22,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.hpp)" = 42880582609616a15d5566cc973ba1b0eb2841d1
+          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.hpp)" = 5d5ce611078545ece44912793c53cd54786c3288
           test "$(git hash-object tests/structural_projection_metadata_reconcile.cpp)" = deea3a35056e2f1576fba462558da94ba3703637
           for cc in g++ clang++; do
             "$cc" -std=c++20 -Wall -Wextra -Werror -pedantic -I src/main/cpp tests/structural_projection_metadata_reconcile.cpp -o /tmp/projection-metadata

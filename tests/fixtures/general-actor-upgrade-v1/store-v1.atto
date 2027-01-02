@@ -1,0 +1,70 @@
+// The running program of the migration scenarios. main turns each input line
+// into one message for the store; "end" stops the store and returns.
+define enum Step { Add { by: int }, Slow { ms: int }, Fail, Show, Label { text: String } }
+define enum Level { Low, High { by: int, why: String } }
+define actor Log as
+  receive(ActorMail<String> mail): void { stdio.println(mail.value); }
+end
+define actor Store as
+  val ActorRef<Log> log;
+  let String title = "none";
+  let int count = 0;
+  let bool open = true;
+  let Level level = Level.Low;
+  init(ActorRef<Log> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- log; });
+  }
+  on_start(): void { stdio.println("on_start v1"); }
+  susp receive(ActorMail<Step> mail): void using state.read, state.write {
+    do match mail.value over
+      on Add { by } -> {
+        self.handle_state(critical-write |s| -> {
+          set s.count <- s.count + by;
+          set s.open <- not s.open;
+          set s.level <- Level.High { by: by, why: "added" };
+        });
+      }
+      on Slow { ms } -> {
+        stdio.println("v1 waits");
+        await process.sleep_async(ms);
+        self.handle_state(critical-write |s| -> { set s.count <- s.count + 100; });
+        stdio.println("v1 wakes");
+      }
+      on Fail -> { panic! new Error("asked to fail"); }
+      on Show -> { }
+      on Label { text } -> { self.handle_state(critical-write |s| -> { set s.title <- text; }); }
+    end
+    val log = self.handle_state(critical-read |s| -> s.log);
+    val title = self.handle_state(critical-read |s| -> s.title);
+    val count = self.handle_state(critical-read |s| -> s.count);
+    val open = self.handle_state(critical-read |s| -> s.open);
+    val level = self.handle_state(critical-read |s| -> s.level);
+    val door = open ? "open" : "shut";
+    val high = match level over on Level.Low -> "low", on Level.High { by, why } -> why + to_string(by) end;
+    log.send("v1 " + title + " " + to_string(count) + " " + door + " " + high);
+  }
+  tear_down(): void { stdio.println("tear_down v1"); }
+end
+pub susp fnc main(): int {
+  val log = await spawn Log();
+  val store = await spawn Store(log);
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    if text eq "add" do store.send(Step.Add { by: 1 });
+    elif text eq "add13" do store.send(Step.Add { by: 13 });
+    elif text eq "slow" do store.send(Step.Slow { ms: 400 });
+    elif text eq "long" do store.send(Step.Slow { ms: 3000 });
+    elif text eq "fail" do store.send(Step.Fail);
+    elif text eq "show" do store.send(Step.Show);
+    else store.send(Step.Label { text: text }); fi
+  }
+  stop! store;
+  await store.get_done();
+  return 0;
+}

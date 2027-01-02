@@ -23,6 +23,9 @@ public:
             return {"x86_64-unknown-linux-gnu", 64, "little", "sysv", "experimental-hosted-linux-ir"};
         if (triple == "aarch64-unknown-linux-gnu")
             return {"aarch64-unknown-linux-gnu", 64, "little", "aapcs64", "experimental-hosted-linux-ir"};
+        if (triple == "aarch64-unknown-linux-android24")
+            return {"aarch64-unknown-linux-android24", 64, "little", "aapcs64",
+                    "experimental-android-aarch64-scalar-ir"};
         if (triple == "i686-unknown-linux-gnu")
             return {"i686-unknown-linux-gnu", 32, "little", "sysv", "experimental-hosted-linux-ir"};
         if (triple == "armv7-unknown-linux-gnueabihf")
@@ -42,6 +45,11 @@ public:
         return emission_ == "experimental-wasm32-ir";
     }
 
+    // Import-free int functions only: no main, runtime, heap or actors.
+    bool experimental_android_aarch64_scalar_ir() const noexcept {
+        return emission_ == "experimental-android-aarch64-scalar-ir";
+    }
+
     // Hosted Linux cross target: same IR as --target=host, but with an explicit
     // triple and DataLayout so it can be compiled for another machine.
     bool experimental_hosted_linux_ir() const noexcept {
@@ -52,7 +60,7 @@ public:
     std::string_view data_layout() const noexcept {
         if (triple_ == "x86_64-unknown-linux-gnu")
             return "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
-        if (triple_ == "aarch64-unknown-linux-gnu")
+        if (triple_ == "aarch64-unknown-linux-gnu" || triple_ == "aarch64-unknown-linux-android24")
             return "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32";
         if (triple_ == "i686-unknown-linux-gnu")
             return "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128";

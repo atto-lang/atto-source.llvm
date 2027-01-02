@@ -6,7 +6,7 @@ the full Java/Graal ownership model.
 
 ## Implemented scalar ownership and scoped loans
 
-- Primitive `rt copy`, `rt share` and `rt take` preserve source-order
+- Primitive `rt copy`, `share!` and `rt take` preserve source-order
   value semantics; explicit takes invalidate named owned i64 parameters.
 - `borrow int x` and `borrow mut int x` are typed function parameters.
   They pass an i64 pointer to a caller-owned stack slot, not an i64 value.

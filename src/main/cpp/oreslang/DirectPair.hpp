@@ -3,7 +3,7 @@
 #include <string>
 
 // Experimental, deliberately narrow. Input is an already checked read loan
-// of two to eight consecutive u64 leaves, aligned to 8, with a scalar return.
+// of two to eight complete integer eightbytes, aligned to 8, with a scalar return.
 // Only a prefix of u64 operands and one or two final Pairs are representable here.
 namespace atto::direct_pair {
 enum class Target { sysv64, ms64, unknown };

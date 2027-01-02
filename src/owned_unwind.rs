@@ -51,12 +51,8 @@ impl Parser {
         loop {
             if self.formals.len()>=MAX{return Err(self.err("E_PENDING_UNWIND_PROFILE","formal quota exceeded"))}
             let p=self.pos();
-            if !self.eat(Tok::Ident("take".into())){return Err(self.err("E_OWNERSHIP","sealed Future requires take! formal"))}
-            let bang=self.pos();
-            if p.line!=bang.line||p.col.checked_add(4)!=Some(bang.col){return Err(self.err("E_OWNERSHIP","take! must be contiguous"))}
-            self.need(Tok::Bang)?;
-            let after=self.source.split('\n').nth(bang.line as usize-1).and_then(|s|s.chars().nth(bang.col as usize));
-            if !after.is_some_and(|c|matches!(c,' '|'\t'|'\r'|'\n'|'\x0b'|'\x0c')) && !(after.is_none() && self.pos().line>bang.line) {return Err(self.err("E_OWNERSHIP","whitespace required after take!"))}
+            if self.eat(Tok::Ident("take".into())){return Err(Diagnostic::new(p,"E_SIGNATURE","take! belongs at the call, not on a parameter; write 'rebind T x'"))}
+            if !self.eat(Tok::Ident("rebind".into())){return Err(self.err("E_OWNERSHIP","sealed Future requires rebind formal"))}
             self.word("Future")?;self.need(Tok::Lt)?;self.word("int")?;self.need(Tok::Gt)?;
             let n=self.ident()?;let slot=self.formals.len() as u32+1;
             if self.formals.insert(n,slot).is_some(){return Err(self.err("E_DUPLICATE","duplicate Future formal"))}

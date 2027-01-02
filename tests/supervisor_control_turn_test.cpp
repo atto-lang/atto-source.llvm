@@ -162,18 +162,23 @@ int main() {
     CHECK(lane.admit_turn(hooks, true) == SupervisorControlTurn::Admitted::Control);
     CHECK(!lane.urgent());
 
-    // A forged decision must escalate once rather than silently
-    // acknowledge or loop indefinitely on an unrecognizable host enum.
-    Key invalid_decision{"invalid-decision", 5};
-    lane.reserve_child(invalid_decision);
-    CHECK(lane.publish_child(invalid_decision, Kind::Panic, "panic"));
-    hooks.next = static_cast<SupervisorControlTurn::Decision>(0xff);
-    const auto events_before = hooks.order.size();
-    CHECK(lane.admit_turn(hooks, true) == SupervisorControlTurn::Admitted::Control);
-    CHECK(hooks.order.size() == events_before + 2);
-    CHECK(hooks.order.back() == "escalate");
-    CHECK(!lane.urgent());
-    CHECK(lane.reserved_count() == 0);
+    // Every unassigned one-byte decision tag must escalate exactly once: never
+    // acknowledged silently, looped on, or charged to the restart budget.
+    const auto restart_count = lane.restarts_used();
+    for (unsigned raw = 4; raw < 256; ++raw) {
+        const Key forged_decision{"invalid-decision-" + std::to_string(raw), 5};
+        lane.reserve_child(forged_decision);
+        CHECK(lane.publish_child(forged_decision, Kind::Panic, "panic"));
+        hooks.next = static_cast<SupervisorControlTurn::Decision>(raw);
+        const auto events_before = hooks.order.size();
+        CHECK(lane.admit_turn(hooks, true) == SupervisorControlTurn::Admitted::Control);
+        CHECK(hooks.order.size() == events_before + 2);
+        CHECK(hooks.order[events_before] == "panic");
+        CHECK(hooks.order.back() == "escalate");
+        CHECK(lane.restarts_used() == restart_count);
+        CHECK(!lane.urgent());
+        CHECK(lane.reserved_count() == 0);
+    }
 
     // #175 restart intensity: two attempts may occur inside a 10-tick
     // window, the third must escalate, and capacity returns only after the

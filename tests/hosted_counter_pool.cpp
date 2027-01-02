@@ -113,4 +113,27 @@ int main() {
     atto_counter_drop_i64(count);
     atto_counter_drop_f64(weight);
     require(atto_counter_set_worker_count(1));
+
+    // Both captures borrow the same handles. Joining the fast task must
+    // leave the slow writer and its retired shard alive until its last use.
+    count = atto_counter_automatic_i64();
+    weight = atto_counter_automatic_f64();
+    Probe slow{count, weight}, fast{count, weight};
+    require(atto_counter_set_worker_count(2));
+    auto* pending = atto_counter_spawn(hold, &slow, 2);
+    while (!slow.started.load()) std::this_thread::yield();
+    atto_counter_join(atto_counter_spawn(record, &fast, 1));
+    require(atto_counter_load_shard_i64(count, 1) == 1);
+    require(atto_counter_load_shard_i64(count, 2) == 1);
+    require(atto_counter_set_worker_count(1));
+    slow.release.store(true);
+    atto_counter_join(pending);
+    require(atto_counter_retained_shards_i64(count) == 3);
+    require(atto_counter_retained_shards_f64(weight) == 3);
+    for (int slot = 0; slot < 3; ++slot) {
+        require(atto_counter_load_shard_i64(count, slot) == 1);
+        require(atto_counter_load_shard_f64(weight, slot) == 0.5);
+    }
+    atto_counter_drop_i64(count);
+    atto_counter_drop_f64(weight);
 }

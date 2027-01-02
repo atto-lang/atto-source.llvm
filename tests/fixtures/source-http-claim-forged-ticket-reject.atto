@@ -1,0 +1,6 @@
+define actor Worker as
+  susp receive(ActorMail<String> mail) -> void {
+    val request = http.claim("not this delivery");
+    return;
+  }
+end

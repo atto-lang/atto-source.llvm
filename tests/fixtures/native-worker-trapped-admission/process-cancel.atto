@@ -1,0 +1,21 @@
+define serial actor Sink receives String emits String as
+  susp receive(ActorMail<String> mail): void {
+    await emit(mail.value);
+  }
+end
+
+pub susp fnc main(): int {
+  val Channel<bool> admitted = Channel<bool>.bounded(1);
+  val child = task<Array<String>> {
+    val stage = spawn Sink() under workers;
+    val rows = Array.of("owned", "pending external cancellation");
+    writech admitted, true;
+    await process.sleep_async(10000);
+    return take! rows;
+  };
+  val ready = readch admitted;
+  if !ready do return 1; fi
+  stdio.out.write_line("ready");
+  val result = await child.get_ready();
+  return result.size;
+}

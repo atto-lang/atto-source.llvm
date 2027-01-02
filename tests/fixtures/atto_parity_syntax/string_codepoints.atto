@@ -1,0 +1,25 @@
+fnc points(String text): Array<int> { return text.codepoints(); }
+fnc sum(Array<int> xs): int {
+  let int total = 0;
+  for (let i = 0; i < xs.size; i++) do set total <- total + xs.get(i); done
+  return total;
+}
+pub fnc main(): int {
+  // One, two, three and four bytes in UTF-8.
+  val p = "aé€😀".codepoints();
+  if p.size != 4 || p.get(0) != 97 || p.get(1) != 233 || p.get(2) != 8364 || p.get(3) != 128512 do return 1; fi
+  if "".codepoints().size != 0 do return 2; fi
+  if points("a").get(0) != 97 || sum("ab".codepoints()) != 195 do return 3; fi
+  let String made = "";
+  for (let i = 3; i > 0; i--) do set made <- made + "é"; done
+  let int length = 0;
+  for (let i = 0; i < 2; i++) do
+    val twice = made.codepoints();
+    twice.add(0);
+    set length <- length + twice.size;
+  done
+  if length != 8 do return 4; fi
+  let int six = -7;
+  if ~six != 6 || ~~5 != 5 || -(~(six + 7)) != 1 do return 5; fi
+  return 42;
+}

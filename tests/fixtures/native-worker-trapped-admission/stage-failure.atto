@@ -1,0 +1,23 @@
+define serial actor Decoder receives String emits String as
+  susp receive(ActorMail<String> mail): void {
+    if mail.value eq "throw" do throw! new Error("handled graph failure"); fi
+    if mail.value eq "panic" do panic new Error("terminal actor failure"); fi
+    await emit(mail.value + "\n");
+  }
+end
+
+pub susp fnc main(): int {
+  val decoder = spawn Decoder() under workers;
+  val setup = stdio.in.stream() pipe decoder pipe stdio.out;
+  if setup.is_err() do
+    stop! decoder;
+    await decoder.get_done();
+    return 1;
+  fi
+  val graph = (take! setup).unwrap();
+  val completion = await graph.get_done();
+  stop! decoder;
+  await decoder.get_done();
+  if !completion.is_err() do return 2; fi
+  return 0;
+}

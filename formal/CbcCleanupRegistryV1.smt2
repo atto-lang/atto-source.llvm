@@ -1,0 +1,50 @@
+; Abstract serialized slot lifecycle and bounded nonwrapping generation.
+; A handle is valid only during the lifetime of its registry.
+(set-logic QF_LIA)
+(declare-const maximum Int)
+(declare-const generation Int)
+(declare-const successor Int)
+(declare-const handle Int)
+(declare-const sameRegistry Bool)
+(declare-const occupied Bool)
+(declare-const busy Bool)
+(assert (and (> maximum 1) (<= 1 generation) (<= generation maximum)))
+(define-fun admits () Bool (and (not busy) (not occupied) (< generation maximum)))
+(define-fun valid () Bool (and (not busy) occupied sameRegistry (= handle generation)))
+; Retired incarnation never authenticates against any later incarnation.
+(push)
+(assert (and (< generation maximum) (= handle generation) (= successor (+ generation 1))))
+(assert (= successor handle))
+(check-sat)
+(pop)
+; Retirement step cannot exceed representable generation bound.
+(push)
+(assert (and (< generation maximum) (= successor (+ generation 1))))
+(assert (or (> successor maximum) (<= successor generation)))
+(check-sat)
+(pop)
+; Exhausted slot cannot admit work.
+(push)
+(assert (and (= generation maximum) admits))
+(check-sat)
+(pop)
+; Foreign and reentrant requests cannot authenticate.
+(push)
+(assert (and valid (or (not sameRegistry) busy)))
+(check-sat)
+(pop)
+; Busy or occupied registry slot cannot admit new work.
+(push)
+(assert (and admits (or busy occupied)))
+(check-sat)
+(pop)
+; Omitting generation equality permits a stale handle.
+(push)
+(assert (and (> generation 1) (= handle (- generation 1)) sameRegistry occupied (not busy)))
+(check-sat)
+(pop)
+; Saturation instead of wrap makes exhaustion reachable.
+(push)
+(assert (and (< generation maximum) (= successor (+ generation 1)) (= successor maximum)))
+(check-sat)
+(pop)

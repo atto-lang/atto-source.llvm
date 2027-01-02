@@ -11,23 +11,23 @@ define class PathPattern as
       for (let int index = 0; index < self.segments_value.size; index = index + 1) {
         val PathSegment segment = self.segments_value.get(index);
 
-        if segment.kind < 0 || segment.kind > 2; then
+        if segment.kind < 0 || segment.kind > 2 do
           return false;
         fi
 
-        if segment.kind == 1 || segment.kind == 2; then
-          if segment.value == ""; then
+        if segment.kind == 1 || segment.kind == 2 do
+          if segment.value == "" do
             return false;
           fi
 
           for (let int earlier = 0; earlier < index; earlier = earlier + 1) {
             val PathSegment previous = self.segments_value.get(earlier);
-            if (previous.kind == 1 || previous.kind == 2) && previous.value == segment.value; then
+            if (previous.kind == 1 || previous.kind == 2) && previous.value == segment.value do
               return false;
             fi
           }
 
-          if segment.kind == 2 && index != self.segments_value.size - 1; then
+          if segment.kind == 2 && index != self.segments_value.size - 1 do
             return false;
           fi
         fi
@@ -73,5 +73,9 @@ pub routine main(): int {
   val PathPattern bad_wildcard = new PathPattern("bad", misplaced);
   val Array<PathSegment> repeated = new Array<PathSegment>();repeated.add(new PathSegment(0, "same"));repeated.add(new PathSegment(0, "same"));
   val PathPattern good_repeated = new PathPattern("/same/same", repeated);
-  return empty_path.is_valid() && good.is_valid() && !bad_kind.is_valid() && !bad_negative.is_valid() && !bad_name.is_valid() && !bad_duplicate.is_valid() && !bad_wildcard.is_valid() && good_repeated.is_valid() ? 0 : 1;
+  if empty_path.is_valid() && good.is_valid() && !bad_kind.is_valid() && !bad_negative.is_valid() && !bad_name.is_valid() && !bad_duplicate.is_valid() && !bad_wildcard.is_valid() && good_repeated.is_valid() do
+    return 0;
+  else
+    return 1;
+  fi
 }

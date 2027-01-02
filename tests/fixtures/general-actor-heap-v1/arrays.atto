@@ -1,0 +1,60 @@
+// Arrays in the state are in the actor's own heap. A child keeps its arrays
+// when the heap of the actor that spawned it is replaced, and a receive that
+// fills the heap gives the elements back to the next incarnation.
+define inverted class Item as
+  pub let int n;
+  pub let bool seen;
+  pub constructor(int n) { self.n = n; self.seen = false; }
+end
+define actor Child as
+  state {
+    let Array<int> log = new Array<int>();
+    let InvertedArray<Item> items = new InvertedArray<Item>();
+  }
+  susp receive(ActorMail<int> mail): void using state.read, state.write {
+    await process.sleep_async(mail.value * 10);
+    self.handle_state(critical-write |s| -> {
+      let int i = 0;
+      while i < 1000 do s.log.add(i); s.items.push(new Item(i)); i++; done
+    });
+    val int size = self.handle_state(critical-read |s| -> s.log.size + s.items.size);
+    if size == 20000 do stdio.println("child " + to_string(size)); fi
+  }
+end
+define actor Parent as
+  susp receive(ActorMail<int> mail): void {
+    if mail.value == 2 do panic! new Error("asked to fail"); fi
+    val child = spawn Child();
+    let int i = 1;
+    while i <= 10 do child.send(i); i++; done
+  }
+end
+define actor Keeper as
+  state {
+    let Array<int> log = new Array<int>();
+    let InvertedArray<Item> items = new InvertedArray<Item>();
+  }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.log.add(mail.value); s.items.push(new Item(mail.value)); });
+    if mail.value == 2 do
+      self.handle_state(critical-write |s| -> { set s.log <- new Array<int>(); });
+      let String text = "0123456789abcdef";
+      let int i = 0;
+      while i < 23 do set text <- text + text; i++; done // 64 MB and more
+      stdio.println("no room " + to_string(text.length));
+    fi
+    val int sum = self.handle_state(critical-read |s| -> {
+      let int sum = s.log.size * 1000;
+      for (const item of s.items) { sum = sum + item.n; }
+      return sum;
+    });
+    stdio.println("kept " + to_string(sum));
+  }
+end
+pub fnc main(): int {
+  val parent = spawn Parent();
+  val keeper = spawn Keeper();
+  parent.send(1); parent.send(2);
+  keeper.send(1); keeper.send(2); keeper.send(3);
+  return 0;
+}

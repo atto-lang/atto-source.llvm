@@ -57,6 +57,11 @@ typedef struct {
 
 typedef struct OresNativeVM OresNativeVM;
 OresNativeVM* ores_native_vm_open(const OresNativeVMConfig* config);
+/* Trusted native adapter view of a VM-owned scheduler. Borrowed pointer;
+ * the VM remains the sole lifetime owner and closes every domain. This does
+ * not grant guest authority or start a CONTROL or reactor thread. */
+OresNativeActorScheduler* ores_native_vm_host_scheduler(
+    OresNativeVM* vm, enum OresNativeVMDomain domain);
 /* Opt-in wake-capable VM construction for continuation/NIO runtimes. Existing
  * ores_native_vm_open() remains wake-free and ABI-compatible. */
 OresNativeVM* ores_native_vm_open_with_wakes(
@@ -243,6 +248,14 @@ int ores_native_vm_configure_timers(OresNativeVM* vm, enum OresNativeVMDomain do
     uint32_t capacity);
 int ores_native_vm_actor_arm_wake_timer(OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeWakeTicket ticket, uint64_t delay_ns);
+/* Trusted readiness/deadline bridge. The descriptor remains host-owned. */
+int ores_native_vm_configure_io(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t capacity);
+int ores_native_vm_actor_arm_wake_io_with_deadline(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket,
+    int fd, uint32_t events, uint64_t delay_ns);
+uint32_t ores_native_vm_actor_current_wake_io_events(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket);
 /* Channel slots are bound to one VM scheduling domain at bootstrap. */
 int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
     uint32_t channels, uint32_t capacity_per_channel);

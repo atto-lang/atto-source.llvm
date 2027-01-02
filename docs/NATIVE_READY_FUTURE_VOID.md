@@ -7,7 +7,7 @@ one real source-level Future<void> readiness token, and one readiness await.**
 const worker: ActorRef<Worker> = spawn Worker();
 await worker; // HasFuture.get_ready(), not get_done()
 worker.send(1);
-stop worker;
+stop! worker;
 return 43;
 ```
 

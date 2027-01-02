@@ -1,0 +1,18 @@
+define actor Counter as
+  init { int seed; }
+  let int total;
+  on_start(): void {
+    const data = self.take_init();
+    self.handle_state(critical-write |s| -> { s.total = data.seed; });
+    return;
+  }
+  receive(ActorMail<int> mail): void {
+    if mail.value == 0; do
+      self.handle_state(critical-write |s| -> { s.total = Integer.div_trunc(s.total, mail.value); });
+    fi
+    self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
+    self.send(self.handle_state(critical-read |s| -> s.total));
+    return;
+  }
+end
+pub routine main(): void { return; }

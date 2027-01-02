@@ -14,6 +14,11 @@ inline std::string native_function_slot(const std::string& name, std::size_t val
     return name + "$arity" + std::to_string(value_arity);
 }
 
+// Distinct source call categories retain separate native selectors.
+inline std::string native_static_member_name(const std::string& owner, const std::string& member) {
+    return owner + ".$static$" + member;
+}
+
 /** Subtract the compiler-injected receiver from source-visible method arity. */
 inline std::size_t native_source_value_arity(
         std::size_t lowered_arity, bool has_hidden_receiver) {

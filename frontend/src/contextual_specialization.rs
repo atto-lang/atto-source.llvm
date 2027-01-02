@@ -205,7 +205,9 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
         }
         if boundary && w(&t,i)==Some("set") {
             let name=w(&t,i+1).ok_or_else(|| bad(i,"set target required"))?;
-            if main_return_seen || !writable.contains(name) || aliases.contains_key(name) || !is(&t,i+2,Tok::Assign) {
+            let arrow = is(&t,i+2,Tok::Lt) && is(&t,i+3,Tok::Minus);
+            if main_return_seen || !writable.contains(name) || aliases.contains_key(name)
+                || !(arrow || is(&t,i+2,Tok::Assign)) {
                 return Err(bad(i,"set requires an existing writable scalar binding"));
             }
             i+=1; continue;
@@ -362,7 +364,7 @@ fn contextual_expr(e: &crate::check::TE, caller: usize) -> bool {
                 BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge |
                 BinOp::And | BinOp::Or)
                 && contextual_expr(a, caller) && contextual_expr(b, caller),
-        TExpr::Builtin(_, a, b) =>
+        TExpr::Xor(a, b) =>
             contextual_expr(a, caller) && contextual_expr(b, caller),
         TExpr::Ternary(c, a, b) => contextual_expr(c, caller)
             && contextual_expr(a, caller) && contextual_expr(b, caller),
@@ -633,7 +635,7 @@ mod tests {
         let nested = TE { e: TExpr::Bin(BinOp::Add,
             Box::new(integer()), Box::new(task)), ty: Type::Int };
         assert!(!contextual_expr(&nested, 2));
-        let div = TE { e: TExpr::Bin(BinOp::Div,
+        let div = TE { e: TExpr::Bin(BinOp::DivTrunc,
             Box::new(integer()), Box::new(integer())), ty: Type::Int };
         assert!(!contextual_expr(&div, 2));
         let invalid_loop = TStmt::Loop { cond: None, body: vec![TStmt::Break], update: vec![] };

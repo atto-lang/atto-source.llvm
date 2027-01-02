@@ -1,0 +1,41 @@
+name: Foreign sequence LLVM IR reference
+on:
+  pull_request:
+    paths:
+      - 'verification/foreign-sequence-ir/**'
+      - '.github/workflows/foreign-sequence-ir.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y clang lld z3
+      - name: Replay proof and native/Wasm LLVM IR
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cd verification/foreign-sequence-ir
+          clang --version
+          z3 --version
+          z3 guard.smt2 > "$RUNNER_TEMP/guard.txt"
+          diff -u expected.txt "$RUNNER_TEMP/guard.txt"
+          for opt in 0 2; do
+            clang -O"$opt" -Wno-override-module -shared -fPIC foreign_sequence.ll -o "$RUNNER_TEMP/native$opt.so"
+            python3 check_native.py "$RUNNER_TEMP/native$opt.so" > "$RUNNER_TEMP/native$opt.csv"
+            clang --target=wasm32 -O"$opt" -Wno-override-module -nostdlib -Wl,--no-entry -Wl,--export=run_sequence -Wl,--export=sequence_output -Wl,--export=sequence_trace -Wl,--export=sequence_commits foreign_sequence.ll -o "$RUNNER_TEMP/sequence$opt.wasm"
+            node check_wasm.mjs "$RUNNER_TEMP/sequence$opt.wasm" > "$RUNNER_TEMP/wasm$opt.csv"
+            cmp "$RUNNER_TEMP/native$opt.csv" "$RUNNER_TEMP/wasm$opt.csv"
+          done
+          cmp "$RUNNER_TEMP/native0.csv" "$RUNNER_TEMP/native2.csv"
+          test "$(wc -l < "$RUNNER_TEMP/native0.csv")" -eq 363
+          printf '%s  %s\n' '616ae9840c1e1970f21f1937b75a5a31ebcb5798b9da2071ce56021e7ce13b46' "$RUNNER_TEMP/native0.csv" | sha256sum -c -

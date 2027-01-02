@@ -1,0 +1,7 @@
+// The request is typed, and one response is returned on successful receive.
+define unary http actor HttpWorker receives HttpRequest sends HttpResponse as
+  susp receive(ActorMail<HttpRequest> mail): HttpResponse {
+    val body = await mail.value.body_text();
+    return http.response(200, "text/plain; charset=utf-8", body);
+  }
+end

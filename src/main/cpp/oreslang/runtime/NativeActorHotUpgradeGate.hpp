@@ -301,9 +301,12 @@ public:
             // either code or cleanup: argument evaluation order is not a
             // portable ownership protocol.
             auto abi = fingerprint(candidate_shape);
+            // A moved-from std::function may still be callable (e.g. a
+            // small lambda on libc++). Disarm the rejection guard explicitly
+            // at the noexcept handoff or it can reclaim the live image.
             published = state->code->activate(
                 ticket.expected_revision_, std::move(abi),
-                std::move(candidate.code), std::move(candidate.cleanup.callback));
+                std::move(candidate.code), std::exchange(candidate.cleanup.callback, nullptr));
         } catch (...) {
             bool close_slot;
             {

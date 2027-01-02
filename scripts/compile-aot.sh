@@ -121,11 +121,22 @@ fi
 if grep -Eq 'declare .*@oreslang_int_array_' "$work/program.ll"; then
   runtime_sources+=("$root/src/main/cpp/oreslang/runtime/NativeIntArrayRegion.c")
 fi
+if grep -Eq 'declare .*@ores_owned_sum_' "$work/program.ll"; then
+  runtime_sources+=("$root/src/main/cpp/oreslang/runtime/NativeOwnedNominalSum.c")
+  # A class containing only fixed scalar leaves still links this bridge's
+  # shared array transfer and cleanup authorities.
+  if ! grep -Eq 'declare .*@oreslang_int_array_' "$work/program.ll"; then
+    runtime_sources+=("$root/src/main/cpp/oreslang/runtime/NativeIntArrayRegion.c")
+  fi
+fi
 if grep -Eq 'declare .*@ores_string_split_literal' "$work/program.ll"; then
   # Compiler-generated String.split_literal owns a checked Array<String>.
   # Keep the cross-region helper separate from the basic String runtime
   # so existing String-only and Array-only link targets remain independent.
   runtime_sources+=("$root/src/main/cpp/oreslang/runtime/NativeStringSplit.c")
+fi
+if grep -Eq 'declare .*@atto_string_add_codepoints' "$work/program.ll"; then
+  runtime_sources+=("$root/src/main/cpp/oreslang/runtime/NativeStringCodepoints.c")
 fi
 if grep -Eq 'declare .*@(oreslang_source_actor_|ores_actor_)' "$work/program.ll"; then
   # Source actors: the native scheduler, VM and actor-owned i64 heap. Same
@@ -188,10 +199,10 @@ fi
 if [[ "$object_pipeline" == separate ]]; then
   bash "$root/scripts/link-scalar-object.sh" "$clang" "$opt_level" "$work/program.ll" "$work/program.o" "$work/program"
 elif (( $# )); then
-  "$clang" "-O${opt_level}" ${lto_flags[@]+"${lto_flags[@]}"} -x ir "$work/program.ll" -x c -std=c11 \
+  "$clang" "-O${opt_level}" -Wno-override-module ${lto_flags[@]+"${lto_flags[@]}"} -x ir "$work/program.ll" -x c -std=c11 \
     -I "$root/src/main/cpp" "$@" -pthread -o "$work/program"
 else
-  "$clang" "-O${opt_level}" ${lto_flags[@]+"${lto_flags[@]}"} -x ir "$work/program.ll" -o "$work/program"
+  "$clang" "-O${opt_level}" -Wno-override-module ${lto_flags[@]+"${lto_flags[@]}"} -x ir "$work/program.ll" -o "$work/program"
 fi
 # This is a Linux ELF *known collector/linkage* screen, not a proof of
 # process-wide zero GC. It must run before publishing the executable so

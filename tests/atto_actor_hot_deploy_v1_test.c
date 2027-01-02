@@ -160,10 +160,41 @@ static void check_bucket_vectors(const char* path) {
     printf("ATTO_DEPLOY_BUCKET_VECTORS_PASS vectors=%d one_percent_of_100000=%u\n", vectors, hit);
 }
 
+static void check_key_vectors(const char* path) {
+    FILE* f = fopen(path, "r");
+    CHECK(f);
+    char line[1024], kind[8], value[512];
+    int vectors = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        unsigned long long key; unsigned bucket;
+        CHECK(sscanf(line, "%7s %511s %llx %u", kind, value, &key, &bucket) == 4);
+        uint64_t got;
+        if (strcmp(kind, "int") == 0) got = (uint64_t)strtoll(value, NULL, 10);
+        else {
+            char text[256];
+            size_t bytes = strcmp(value, "-") == 0 ? 0 : strlen(value) / 2;
+            for (size_t i = 0; i < bytes; ++i) {
+                unsigned byte;
+                CHECK(sscanf(value + 2 * i, "%2x", &byte) == 1);
+                text[i] = (char)byte;
+            }
+            got = atto_deploy_text_key_v1(bytes ? text : NULL, bytes);
+        }
+        CHECK(got == key);
+        CHECK(atto_deploy_bucket_v1(UINT64_C(0xa770de9107), got) == bucket);
+        ++vectors;
+    }
+    fclose(f);
+    CHECK(vectors >= 24);
+    printf("ATTO_DEPLOY_KEY_VECTORS_PASS vectors=%d\n", vectors);
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    CHECK(argc == 7);
+    CHECK(argc == 8);
     check_bucket_vectors(argv[6]);
+    check_key_vectors(argv[7]);
     const pid_t pid = getpid();
 
     AttoActorImageV1 *v1 = NULL, *v2 = NULL, *v3 = NULL, *v4 = NULL, *v5 = NULL, *v7 = NULL;

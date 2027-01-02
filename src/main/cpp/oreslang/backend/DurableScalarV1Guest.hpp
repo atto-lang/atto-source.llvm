@@ -1,4 +1,5 @@
 #pragma once
+#include "oreslang/frontend/PrimitiveSpelling.hpp"
 #include <charconv>
 #include <cstdint>
 #include <stdexcept>
@@ -23,7 +24,7 @@ inline std::string emit_durable_scalar_v1_ir(std::string_view source) {
         else if(digit(c)){while(i<source.size()&&digit(source[i]))++i;}
         else if(std::string_view(":;=-").find(c)==std::string_view::npos)deny();
         if(ts.size()>=4096)deny();
-        ts.push_back(source.substr(start,i-start));
+        ts.push_back(oreslang::frontend::canonical_primitive(source.substr(start,i-start)));
     }
     std::size_t i=0;
     auto peek=[&](){return i<ts.size()?ts[i]:std::string_view{};};

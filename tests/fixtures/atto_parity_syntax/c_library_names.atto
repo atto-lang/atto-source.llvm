@@ -1,0 +1,15 @@
+// These functions have the names of C library functions that the runtime calls.
+fnc read(int a): int { return a + 1; }
+fnc close(int a): int { return a + 2; }
+fnc poll(int a): int { return a + 3; }
+fnc malloc(int a): int { return a + 4; }
+fnc free(int a): int { return a + 5; }
+fnc strlen(int a): int { return a + 6; }
+fnc pipe(int a): int { return a + 7; }
+
+fnc main(): int {
+  for (let int i = 0; i < 50; set i <- i + 1) { stdio.stdout.println(read(i) + close(i)); }
+  let mut Array<int> v = new Array<int>();
+  v.add(poll(1)); v.add(malloc(1)); v.add(free(1)); v.add(strlen(1)); v.add(pipe(1));
+  return v.get(0) + v.get(1) + v.get(2) + v.get(3) + v.get(4) + 12;
+}

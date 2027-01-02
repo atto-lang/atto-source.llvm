@@ -1,0 +1,25 @@
+// The text of a double is freed after its round, also when the round keeps the
+// number in an object, an array or a variable from before the loop.
+define class Mean as
+  pub let double sum;
+  pub let int count;
+  constructor(double sum) { self.sum = sum; self.count = 0; }
+  pub add(mut self)(double value): void { self.sum = self.sum + value; self.count = self.count + 1; return; }
+end
+define actor Last as
+  receive(ActorMail<int> mail): void { stdio.println("letters " + to_string(mail.value)); }
+end
+pub fnc main(): int {
+  const mut mean = new Mean(0.0);
+  const mut last = new Array<double>(); last.add(0.0);
+  let double x = 0.0; let int letters = 0;
+  for (let int i = 0; i < 150000; i++) do
+    val half = i / 2;
+    val line = "v" + to_string(half);
+    letters = letters + line.length;
+    mean.add(half); last.set(0, half); x = half * 2;
+  done
+  stdio.println("mean " + to_string(mean.sum / mean.count) + " last " + to_string(last[0]) + " x " + to_string(x));
+  val printer = spawn Last(); printer.send(letters);
+  return 0;
+}

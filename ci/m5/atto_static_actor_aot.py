@@ -18,7 +18,7 @@ import os
 import subprocess
 import tempfile
 
-TOKEN = re.compile(r"\s+|//[^\n]*|-?[0-9]+|[A-Za-z_][A-Za-z_0-9]*|[{}():;.=+]", re.ASCII)
+TOKEN = re.compile(r"\s+|//[^\n]*|-?[0-9]+|[A-Za-z_][A-Za-z_0-9]*|[{}():;.=+^]", re.ASCII)
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*\Z", re.ASCII)
 MAX_SOURCE = 32768
 MAX_ACTORS = 16
@@ -30,10 +30,19 @@ class CompileError(ValueError):
     pass
 
 
-def source_tokens(source):
+def source_tokens(source, *, actor_mail=False):
     pos = 0
     tokens = []
     while pos < len(source):
+        if actor_mail and source.startswith(("critical-write", "->"), pos):
+            symbol = "->" if source[pos] == "-" else "critical-write"
+            tokens.append(symbol)
+            pos += len(symbol)
+            continue
+        if actor_mail and source[pos] in "<>|":
+            tokens.append(source[pos])
+            pos += 1
+            continue
         found = TOKEN.match(source, pos)
         if not found:
             raise CompileError("unsupported AttoLang token at byte/character position " + str(pos))
@@ -41,6 +50,11 @@ def source_tokens(source):
         pos = found.end()
         if value.isspace() or value.startswith("//"):
             continue
+        if value == "stop" and source.startswith("!", pos):
+            pos += 1
+            if pos >= len(source) or source[pos] not in " \t\r\n\v\f":
+                raise CompileError("E_BANG_KEYWORD_WHITESPACE: whitespace required after 'stop!'")
+            value = "stop!"
         tokens.append(value)
         if len(tokens) > 50000:
             raise CompileError("source token limit")
@@ -68,6 +82,8 @@ class Parser:
         x = self.take()
         if not NAME.fullmatch(x):
             raise CompileError("expected an identifier")
+        if x == "guard":
+            raise CompileError("reserved AttoLang guard keyword cannot be an identifier")
         return x
 
     def integer(self):
@@ -79,8 +95,20 @@ class Parser:
             raise CompileError("integer exceeds the AttoLang native i64 range")
         return result
 
+    def return_marker(self):
+        # ^ is a lexical return statement, never an arithmetic operator.
+        marker = self.take()
+        if marker not in ("return", "^"):
+            raise CompileError("expected 'return' or '^'")
+        return marker
+
     def actor(self):
         self.take("define")
+        # The handler names its field directly, which only an actor that handles
+        # one message at a time may do.
+        if self.peek() == "actor":
+            raise CompileError("E_SEALED: this actor uses its field directly and must be a 'define serial actor'")
+        self.take("serial")
         self.take("actor")
         name = self.identifier()
         self.take("as")
@@ -108,7 +136,7 @@ class Parser:
         self.take("+")
         self.take(parameter)
         self.take(";")
-        self.take("return")
+        self.return_marker()
         self.take(field)
         self.take(";")
         self.take("}")
@@ -131,6 +159,7 @@ class Parser:
         actions = []
         sends = 0
         instances = 0
+        guards = 0
         while True:
             token = self.peek()
             if token is None:
@@ -154,16 +183,41 @@ class Parser:
                 seen.add(variable)
                 live[variable] = actor_name
                 actions.append(("spawn", variable, actor_name))
-            elif token == "stop":
-                self.take("stop")
+            elif token == "stop" and self.tokens[self.pos + 1:self.pos + 2] != ["."]:
+                # `stop` is an ordinary name, so `stop.send(1);` is a message.
+                raise CompileError("E_STOP_REQUIRES_BANG: write 'stop! handle;' to stop an actor")
+            elif token == "stop!":
+                self.take("stop!")
                 variable = self.identifier()
                 self.take(";")
                 if variable not in live:
                     raise CompileError("invalid or already retired actor handle: " + variable)
                 del live[variable]
                 actions.append(("stop", variable, None))
-            elif token == "return":
-                self.take("return")
+            elif token == "guard":
+                # Experimental fail-on-false guard, restricted to the literal
+                # bool subset. Do not allow a path to return while any
+                # arena-backed actor remains alive: that would skip stop.
+                if live:
+                    raise CompileError("guard may exit only after all actor handles are stopped")
+                guards += 1
+                if guards > 8:
+                    raise CompileError("guard v1 limit exceeded (8)")
+                self.take("guard")
+                condition = self.take()
+                if condition not in ("true", "false"):
+                    raise CompileError("guard condition must be a bool literal in the NativeAOT pilot")
+                self.take("{")
+                self.return_marker()
+                early_value = self.integer()
+                self.take(";")
+                self.take("}")
+                if self.peek() == "else":
+                    raise CompileError(
+                        "E_GUARD_ELSE_NOT_REQUIRED: Atto guard has no else arm")
+                actions.append(("guard", condition == "true", early_value))
+            elif token in ("return", "^"):
+                self.return_marker()
                 result = self.integer()
                 self.take(";")
                 self.take("}")
@@ -263,6 +317,11 @@ def generate(kinds, actions, result):
             out.append("        " + aliases[arg] + " " + variable + " = new " + aliases[arg] + "();")
         elif kind == "send":
             out.append("        " + variables[name] + ".send(" + long_literal(arg) + ");")
+        elif kind == "guard":
+            # A real generated Java conditional/return, folded only by
+            # GraalVM's native compiler. No runtime source interpreter.
+            out.append("        if (!" + ("true" if name else "false") + ") return " +
+                       long_literal(arg) + ";")
         else:
             out.append("        " + variables[name] + ".close();")
     out += [
@@ -464,6 +523,67 @@ def main(argv=None):
         if result.exists() or result.is_symlink():
             raise CompileError("output path exists; refusing to replace artifacts")
         java = generate(kinds, actions, guest_result)
+        # The exact closed graph comes from parser-validated declarations,
+        # not regex guesses over arbitrary user text. This application-specific
+        # pilot has no generic, typeclass, dynamic-module or FFI source syntax.
+        # A native Image can still include host-library internals: this is
+        # NOT a full linked-binary reachability or zero-GC certificate.
+        spawned_actor_types = {
+            actor_type for kind, _, actor_type in actions if kind == "spawn"
+        }
+        declared_actor_nodes = [
+            {"source_actor": name, "generated_type": "AttoGeneratedMain.Actor_" + str(index)}
+            for index, name in enumerate(kinds)
+        ]
+        actor_roots = [
+            {
+                "source_actor": name,
+                "generated_type": "AttoGeneratedMain.Actor_" + str(index),
+                "handler": "AttoGeneratedMain.Actor_" + str(index) + ".send",
+                "retirement": "AttoGeneratedMain.Actor_" + str(index) + ".close",
+            }
+            for index, name in enumerate(kinds) if name in spawned_actor_types
+        ]
+        for index in range(len(declared_actor_nodes)):
+            if ("private static final class Actor_" + str(index)) not in java:
+                raise CompileError("generated actor type missing from closed-world profile")
+        if "private static long guest_main()" not in java:
+            raise CompileError("generated entrypoint missing from closed-world profile")
+        forbidden_static_java = (
+            "Class.forName(", "java.lang.reflect.", "MethodHandles.lookup(",
+            "Proxy.newProxyInstance(", "Runtime.getRuntime(", "ProcessBuilder(",
+            "javax.script.", "Unsafe.allocateInstance(", "System.loadLibrary(",
+        )
+        if any(word in java for word in forbidden_static_java):
+            raise CompileError("unapproved dynamic Java API in static actor lowering")
+        closed_world = {
+            "schema": "atto.static-actor.closed-world.pilot.v1",
+            "status": "COMPILER_GENERATED_RESTRICTED_GRAPH_NOT_CERTIFIED",
+            "single_source_sha256": exact,
+            "entry_roots": ["AttoGeneratedMain.guest_main"],
+            "declared_actor_nodes": declared_actor_nodes,
+            "actor_roots": actor_roots,
+            "actor_instance_spawns": sum(kind == "spawn" for kind, _, _ in actions),
+            "action_count": len(actions),
+            "action_kinds": sorted({kind for kind, _, _ in actions}),
+            "generic_specializations": [],
+            "typeclass_witnesses": [],
+            "guest_dynamic_imports": [],
+            "guest_dynamic_loading": False,
+            "guest_runtime_reflection": False,
+            "guest_runtime_codegen": False,
+            "host_primitives": [
+                "ffm.confined_actor_arena", "java.checked_arithmetic",
+                "java.gc_metrics", "java.stdout_observation",
+            ],
+            "actor_storage_mode": "CONFINED_OFFHEAP_ARENA_WITH_EXPLICIT_RETIREMENT",
+            "native_aot_artifact_verified": False,
+            "authenticated_execution_receipt": False,
+        }
+        # Predict the expected exit from the already-validated literal
+        # guards, but do not claim success until the native binary runs.
+        expected_result = next((value for kind, condition, value in actions
+                                if kind == "guard" and not condition), guest_result)
         manifest = {
             "schema": "atto.static-actor-graal-aot-pilot.v1",
             "input": path.name,
@@ -475,7 +595,8 @@ def main(argv=None):
             "compiler_authority": "CANONICAL_LLVM_AST" if args.checked_exporter else "RESTRICTED_PYTHON_PILOT",
             "canonical_exporter_sha256": args.checked_exporter_sha256 if args.checked_exporter else None,
             "actor_instances": sum(1 for kind, _, _ in actions if kind == "spawn"),
-            "expected_guest_result": guest_result,
+            "closed_world": closed_world,
+            "expected_guest_result": expected_result,
             "status": "GENERATED_SOURCE_NOT_YET_EXECUTED",
             "scope": "single-threaded static actor syntax subset, no tenant sandbox or full AttoLang compiler",
         }

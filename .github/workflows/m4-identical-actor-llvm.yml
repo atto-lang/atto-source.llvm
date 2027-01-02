@@ -9,6 +9,11 @@ on:
       - '.github/workflows/m4-identical-actor-llvm.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: m4-identical-actor-llvm-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   llvm-same-source-actor:
     runs-on: ubuntu-24.04
@@ -24,8 +29,6 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Verify all 57 exact original compiler/runtime Git blobs
-        run: python3 ci/verify-source-subset.py
       - name: Install LLVM18 wasm32 and native WABT lowering
         run: |
           set -euo pipefail

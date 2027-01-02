@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory() as temp:
     # Never accept missing CFG obligations as evidence of division safety.
     for args in ("84, 2", "42, 0"):
         src = root / "division.atto"
-        src.write_text("fnc calculate(int a, int b): int { return a / b; }\n"
+        src.write_text("fnc calculate(int a, int b): int { return Integer.div_trunc(a, b); }\n"
                        "pub fnc main(): int { return calculate(" + args + "); }\n",
                        encoding="utf-8")
         rejected = run(compiler, "--index-cfg-v1", str(src), "src/division.atto")

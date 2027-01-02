@@ -29,7 +29,7 @@ endif()
 add_test(NAME proxy_receipt_host_gate COMMAND atto_proxy_receipt_gate_v1_test)
 
 # Trusted Linux host-side scoped filesystem broker. This is not an Atto guest
-# or secure TenantVM runtime. openat2 is deliberately NOT emulated on other OSes.
+# or secure TenantVM runtime. Its test needs Linux. On macOS tests/tenant-vm/files_test.cpp covers it.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_library(atto_host_fs_broker STATIC src/host_fs_broker.c)
   target_include_directories(atto_host_fs_broker PUBLIC include)

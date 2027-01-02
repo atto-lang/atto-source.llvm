@@ -1,146 +1,183 @@
-// LLVM-owned atto.alloc/linked_list source candidate.
-// A private doubly linked index graph avoids raw pointers and cycles of
-// owning heap references; removed nodes are reset and recycled explicitly.
+// atto.alloc/linked_list: deterministic, owned doubly linked list of int.
+// Links are indices into owned arrays, not unsafe pointers. Recycled slots
+// remain private so there are no external stale handles or escaping borrows.
+// Allocation is on append; remove/pop reuse nodes without allocating.
+import module collection from "atto.core/collection";
+
 define module linked_list as
-  pub define class IntLinkedList as
-    let mut Array<int> items = new Array<int>();
-    let mut Array<int> forward = new Array<int>();
-    let mut Array<int> backward = new Array<int>();
-    let mut int first = -1;
-    let mut int last = -1;
-    let mut int reclaimed = -1;
-    let mut int entries = 0;
+  pub define class IntLinkedList implements collection.Clearable,
+      collection.Front<int>, collection.Back<int> as
+    let mut Array<int> values = new Array<int>();
+    let mut Array<int> next = new Array<int>();
+    let mut Array<int> prev = new Array<int>();
+    let mut int head = -1;
+    let mut int tail = -1;
+    let mut int free_head = -1;
+    let mut int length = 0;
 
     pub constructor() {}
 
-    allocate_node(mut self)(int value): int {
-      if self.reclaimed >= 0; do
-        let int recycled = self.reclaimed;
-        self.reclaimed = self.forward.get(recycled);
-        self.items.set(recycled, value);
-        self.forward.set(recycled, -1);
-        self.backward.set(recycled, -1);
-        return recycled;
+    pub len(): int { return self.length; }
+    pub is_empty(): bool { return self.length == 0; }
+    pub allocated_slots(): int { return self.values.size; }
+
+    // No live node is reachable via free_head. All references are indices.
+    acquire_slot(mut self)(int value): int {
+      if self.free_head != -1 do
+        let int index = self.free_head;
+        self.free_head = self.next.get(index);
+        self.values.set(index, value);
+        self.next.set(index, -1);
+        self.prev.set(index, -1);
+        return index;
       fi
-      if self.items.size >= 1048576; do
-        rt fail("linked_list: capacity exceeded");
+      if self.values.size >= 1048576 do
+        throw! new Error("linked_list: node quota exceeded");
       fi
-      let int index = self.items.size;
-      self.items.add(value);
-      self.forward.add(-1);
-      self.backward.add(-1);
+      let int index = self.values.size;
+      self.values.add(value);
+      self.next.add(-1);
+      self.prev.add(-1);
       return index;
     }
 
-    unlink_node(mut self)(int index): int {
-      let int before = self.backward.get(index);
-      let int after = self.forward.get(index);
-      if before >= 0; do
-        self.forward.set(before, after);
+    unlink(mut self)(int index): int {
+      let int before = self.prev.get(index);
+      let int after = self.next.get(index);
+      if before == -1 do
+        self.head = after;
       else
-        self.first = after;
+        self.next.set(before, after);
       fi
-      if after >= 0; do
-        self.backward.set(after, before);
+      if after == -1 do
+        self.tail = before;
       else
-        self.last = before;
+        self.prev.set(after, before);
       fi
-      let int old = self.items.get(index);
-      self.items.set(index, 0);
-      self.backward.set(index, -1);
-      self.forward.set(index, self.reclaimed);
-      self.reclaimed = index;
-      self.entries = self.entries - 1;
-      return old;
+      let int value = self.values.get(index);
+      self.values.set(index, 0);
+      self.prev.set(index, -1);
+      self.next.set(index, self.free_head);
+      self.free_head = index;
+      self.length = self.length - 1;
+      return value;
     }
 
-    pub len(): int { return self.entries; }
-    pub is_empty(): bool { return self.entries == 0; }
-    pub allocated_slots(): int { return self.items.size; }
-
     pub push_front(mut self)(int value): void {
-      let int index = self.allocate_node(value);
-      self.forward.set(index, self.first);
-      if self.first >= 0; do
-        self.backward.set(self.first, index);
+      let int index = self.acquire_slot(value);
+      self.next.set(index, self.head);
+      if self.head == -1 do
+        self.tail = index;
       else
-        self.last = index;
+        self.prev.set(self.head, index);
       fi
-      self.first = index;
-      self.entries = self.entries + 1;
+      self.head = index;
+      self.length = self.length + 1;
       return;
     }
 
     pub push_back(mut self)(int value): void {
-      let int index = self.allocate_node(value);
-      self.backward.set(index, self.last);
-      if self.last >= 0; do
-        self.forward.set(self.last, index);
+      let int index = self.acquire_slot(value);
+      self.prev.set(index, self.tail);
+      if self.tail == -1 do
+        self.head = index;
       else
-        self.first = index;
+        self.next.set(self.tail, index);
       fi
-      self.last = index;
-      self.entries = self.entries + 1;
+      self.tail = index;
+      self.length = self.length + 1;
       return;
+    }
+
+    // Checks logical quota before mutation. This does not claim recovery
+    // from a physical allocation-provider failure.
+    pub try_push_front(mut self)(int value): Result<int, String> {
+      if self.free_head == -1 && self.values.size >= 1048576 do
+        return Err("CapacityExceeded");
+      fi
+      self.push_front(value);
+      return Ok(self.length);
+    }
+
+    pub try_push_back(mut self)(int value): Result<int, String> {
+      if self.free_head == -1 && self.values.size >= 1048576 do
+        return Err("CapacityExceeded");
+      fi
+      self.push_back(value);
+      return Ok(self.length);
     }
 
     pub front(): Option<int> {
-      if self.first == -1; do return None; fi
-      return Some(self.items.get(self.first));
+      if self.head == -1 do
+        return None;
+      fi
+      return Some(self.values.get(self.head));
     }
 
     pub back(): Option<int> {
-      if self.last == -1; do return None; fi
-      return Some(self.items.get(self.last));
+      if self.tail == -1 do
+        return None;
+      fi
+      return Some(self.values.get(self.tail));
     }
 
     pub pop_front(mut self)(): Option<int> {
-      if self.first == -1; do return None; fi
-      return Some(self.unlink_node(self.first));
+      if self.head == -1 do
+        return None;
+      fi
+      val int index = self.head;
+      return Some(self.unlink(index));
     }
 
     pub pop_back(mut self)(): Option<int> {
-      if self.last == -1; do return None; fi
-      return Some(self.unlink_node(self.last));
+      if self.tail == -1 do
+        return None;
+      fi
+      val int index = self.tail;
+      return Some(self.unlink(index));
+    }
+
+    // Deletes first matching node; stable for all other list entries.
+    pub remove_first(mut self)(int value): bool {
+      let mut int index = self.head;
+      for (let int step = 0; step < self.length; set step <- step + 1) {
+        if self.values.get(index) == value do
+          self.unlink(index);
+          return true;
+        fi
+        set index <- self.next.get(index);
+      }
+      return false;
     }
 
     pub contains(int value): bool {
-      let mut int node = self.first;
-      for (let int i = 0; i < self.entries; i = i + 1) {
-        if self.items.get(node) == value; do return true; fi
-        node = self.forward.get(node);
-      }
-      return false;
-    }
-
-    pub remove_first(mut self)(int value): bool {
-      let mut int node = self.first;
-      for (let int i = 0; i < self.entries; i = i + 1) {
-        if self.items.get(node) == value; do
-          self.unlink_node(node);
+      let mut int index = self.head;
+      for (let int step = 0; step < self.length; set step <- step + 1) {
+        if self.values.get(index) == value do
           return true;
         fi
-        node = self.forward.get(node);
+        set index <- self.next.get(index);
       }
       return false;
-    }
-
-    pub to_array(): Array<int> {
-      let mut Array<int> snapshot = new Array<int>();
-      let mut int node = self.first;
-      for (let int i = 0; i < self.entries; i = i + 1) {
-        snapshot.add(self.items.get(node));
-        node = self.forward.get(node);
-      }
-      return snapshot;
     }
 
     pub clear(mut self)(): void {
-      let int count = self.entries;
-      for (let int i = 0; i < count; i = i + 1) {
+      let int n = self.length;
+      for (let int i = 0; i < n; set i <- i + 1) {
         self.pop_front();
       }
       return;
+    }
+
+    // Produces a copy: the returned Array<int> never aliases link storage.
+    pub to_array(): Array<int> {
+      let mut Array<int> result = new Array<int>();
+      let mut int index = self.head;
+      for (let int step = 0; step < self.length; set step <- step + 1) {
+        result.add(self.values.get(index));
+        set index <- self.next.get(index);
+      }
+      return take! result;
     }
   end
 

@@ -1,10 +1,35 @@
 name: LLVM PostgreSQL durable actor claim (HOST ONLY)
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  pull_request:
   push:
-    branches: [feat/agent-dispatch-host-gate-parity-20261029]
+    branches:
+      - feat/agent-dispatch-host-gate-parity-20261029
+    paths:
+      - .github/workflows/agent-postgres-transactional.yml
+      - contracts/v1/agent-dispatch/agent_pg_connection_timeout_test.cpp
+      - contracts/v1/agent-dispatch/agent_pg_parameterized_claim_test.cpp
+      - contracts/v1/agent-dispatch/pg_dispatch_integration_test.cpp
+      - contracts/v1/agent-dispatch/postgresql/001_actor_dispatch_v1.sql
+      - contracts/v1/agent-dispatch/postgresql/002_test_fixture.sql
+  pull_request:
+    paths:
+      - .github/workflows/agent-postgres-transactional.yml
+      - contracts/v1/agent-dispatch/agent_pg_connection_timeout_test.cpp
+      - contracts/v1/agent-dispatch/agent_pg_parameterized_claim_test.cpp
+      - contracts/v1/agent-dispatch/pg_dispatch_integration_test.cpp
+      - contracts/v1/agent-dispatch/postgresql/001_actor_dispatch_v1.sql
+      - contracts/v1/agent-dispatch/postgresql/002_test_fixture.sql
+  schedule:
+    - cron: 24 0 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: agent-postgres-transactional-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   native-pg-claim:
     runs-on: ubuntu-24.04

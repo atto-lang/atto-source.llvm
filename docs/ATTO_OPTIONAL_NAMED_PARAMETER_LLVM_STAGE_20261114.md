@@ -2,6 +2,11 @@
 
 **Status: executable compiler rejection gate authored, not stepfully verified.**
 
+**Update 2026-12-31:** required scalar `T?` parameters and results are now
+lowered through the existing `Option<T>` representation; see
+[the option suffix page](NATIVE_OPTION_SUFFIX_PARITY_V1.md). Omittable `name?`
+formals and defaults are still rejected as described below.
+
 AttoLang distinguishes `T? name` (a **required** `Option<T>` value) from
 `T name?` (an **omittable formal**). `T? name?` combines them, and a default
 without `name?` is malformed. Native LLVM's scalar compiler currently

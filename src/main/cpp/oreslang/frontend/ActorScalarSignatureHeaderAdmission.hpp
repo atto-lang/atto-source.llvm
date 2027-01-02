@@ -36,9 +36,9 @@ inline std::string scalar_header_name(ActorHeaderTokens& t) {
     // This is a restricted header grammar, not the general language lexer.
     static const std::set<std::string> denied{
         "_","declare","define","actor","contract","namespace","use","pub","private",
-        "implements","for","as","mtd","end","int","bool","boolean","void","mut",
+        "implements","for","as","mtd","end","int","bool","void","mut",
         "return","true","false","external","async","routine","take","borrow",
-        "init","receive","send","endWithCleanup","tear_down","handle_state",
+        "init","receive","send","end_with_cleanup","tear_down","handle_state",
         "on_panic","on_throw","on_throws","on_raise","on_recover","on_start",
         "on_stop","on_restart"};
     if (denied.count(name)) scalar_header_reject("reserved identifier");
@@ -53,7 +53,7 @@ inline std::string scalar_header_namespace(ActorHeaderTokens& t) {
 }
 inline HeaderScalar scalar_header_type(ActorHeaderTokens& t, bool allow_void) {
     if (t.consume("int")) return HeaderScalar::Int;
-    if (t.consume("bool") || t.consume("boolean")) return HeaderScalar::Bool;
+    if (t.consume("bool")) return HeaderScalar::Bool;
     if (allow_void && t.consume("void")) return HeaderScalar::Void;
     scalar_header_reject("unsupported scalar type");
     throw std::logic_error("unreachable");

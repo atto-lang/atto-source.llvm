@@ -5,10 +5,16 @@ on:
       - 'src/main.rs'
       - 'frontend/src/**'
       - 'tests/native_scalar_loop_cfg.sh'
+      - 'ci/test_vrtl_dsp_v2.sh'
       - 'tests/formal/scalar-loop-cfg.smt2'
       - '.github/workflows/native-scalar-loop-cfg.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-scalar-loop-cfg-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   scalar:
     runs-on: ubuntu-24.04

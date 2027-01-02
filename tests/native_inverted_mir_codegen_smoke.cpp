@@ -32,21 +32,21 @@ int main(int argc, char** argv) {
     source.capacity = 3;
     using Kind = InvertedSourceOperation::Kind;
     source.operations = {
-        InvertedSourceOperation{Kind::Push, 0, "", {{11, 100}}, 0},
-        InvertedSourceOperation{Kind::Push, 0, "", {{20, 101}}, 0},
-        InvertedSourceOperation{Kind::WriteField, 1, "x", {}, 42},
-        InvertedSourceOperation{Kind::EraseSwap, 0, "", {}, 0},
-        InvertedSourceOperation{Kind::ReturnRead, 0, "x", {}, 0}
+        InvertedSourceOperation{Kind::Push, 0, "", {{11, 100}}, 0, {}, {}},
+        InvertedSourceOperation{Kind::Push, 0, "", {{20, 101}}, 0, {}, {}},
+        InvertedSourceOperation{Kind::WriteField, 1, "x", {}, 42, {}, {}},
+        InvertedSourceOperation{Kind::EraseSwap, 0, "", {}, 0, {}, {}},
+        InvertedSourceOperation{Kind::ReturnRead, 0, "x", {}, 0, {}, {}}
     };
     if (negative) {
         // Deleting dense row 0 from two rows moves row 1 to position 0.
         // The old dense position 1 must TRAP at runtime, not return 42 or
         // be resurrected as a generation-checked object handle.
         source.operations = {
-            InvertedSourceOperation{Kind::Push, 0, "", {{11, 100}}, 0},
-            InvertedSourceOperation{Kind::Push, 0, "", {{20, 101}}, 0},
-            InvertedSourceOperation{Kind::EraseSwap, 0, "", {}, 0},
-            InvertedSourceOperation{Kind::ReturnRead, 1, "x", {}, 0}
+            InvertedSourceOperation{Kind::Push, 0, "", {{11, 100}}, 0, {}, {}},
+            InvertedSourceOperation{Kind::Push, 0, "", {{20, 101}}, 0, {}, {}},
+            InvertedSourceOperation{Kind::EraseSwap, 0, "", {}, 0, {}, {}},
+            InvertedSourceOperation{Kind::ReturnRead, 1, "x", {}, 0, {}, {}}
         };
     }
     if (mode == "--bulk-reuse") {
@@ -56,26 +56,26 @@ int main(int argc, char** argv) {
         source.operations.clear();
         for (std::int64_t i = 0; i < 64; ++i)
             source.operations.push_back(
-                InvertedSourceOperation{Kind::Push, 0, "", {{i, i + 1000}}, 0});
+                InvertedSourceOperation{Kind::Push, 0, "", {{i, i + 1000}}, 0, {}, {}});
         for (std::size_t i = 0; i < 32; ++i)
             source.operations.push_back(
-                InvertedSourceOperation{Kind::EraseSwap, 0, "", {}, 0});
+                InvertedSourceOperation{Kind::EraseSwap, 0, "", {}, 0, {}, {}});
         source.operations.push_back(
-            InvertedSourceOperation{Kind::Push, 0, "", {{42, 4242}}, 0});
+            InvertedSourceOperation{Kind::Push, 0, "", {{42, 4242}}, 0, {}, {}});
         source.operations.push_back(
-            InvertedSourceOperation{Kind::ReturnRead, 32, "x", {}, 0});
+            InvertedSourceOperation{Kind::ReturnRead, 32, "x", {}, 0, {}, {}});
     } else if (mode == "--tail-delete") {
         source.operations = {
-            InvertedSourceOperation{Kind::Push, 0, "", {{42, 111}}, 0},
-            InvertedSourceOperation{Kind::Push, 0, "", {{25, 222}}, 0},
-            InvertedSourceOperation{Kind::EraseSwap, 1, "", {}, 0},
-            InvertedSourceOperation{Kind::ReturnRead, 0, "x", {}, 0}
+            InvertedSourceOperation{Kind::Push, 0, "", {{42, 111}}, 0, {}, {}},
+            InvertedSourceOperation{Kind::Push, 0, "", {{25, 222}}, 0, {}, {}},
+            InvertedSourceOperation{Kind::EraseSwap, 1, "", {}, 0, {}, {}},
+            InvertedSourceOperation{Kind::ReturnRead, 0, "x", {}, 0, {}, {}}
         };
     } else if (mode == "--overwrite") {
         source.operations = {
-            InvertedSourceOperation{Kind::Push, 0, "", {{0, 88}}, 0},
-            InvertedSourceOperation{Kind::WriteField, 0, "x", {}, 42},
-            InvertedSourceOperation{Kind::ReturnRead, 0, "x", {}, 0}
+            InvertedSourceOperation{Kind::Push, 0, "", {{0, 88}}, 0, {}, {}},
+            InvertedSourceOperation{Kind::WriteField, 0, "x", {}, 42, {}, {}},
+            InvertedSourceOperation{Kind::ReturnRead, 0, "x", {}, 0, {}, {}}
         };
     }
     program.inverted_main = source;

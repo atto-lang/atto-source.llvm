@@ -6,12 +6,18 @@ on:
       - 'tests/formal-policy-atto/negative/**'
       - 'tests/atto_negative_semantic_gate.rs'
       - 'scripts/verify-atto-negative-aot-artifacts.sh'
+      - 'scripts/audit_no_gc_ir.rs'
       - '.github/workflows/atto-eight-negative-llvm.yml'
       - 'src/main/cpp/oreslang/**'
       - 'CMakeLists.txt'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-eight-negative-llvm-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   llvm-compiler-negatives:
     runs-on: ubuntu-24.04
@@ -49,7 +55,8 @@ jobs:
         run: |
           set -euo pipefail
           cmake -G Ninja -S . -B "$RUNNER_TEMP/atto-negative-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/atto-negative-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
+          cmake --build "$RUNNER_TEMP/atto-negative-build" --target oreslang-llvmc --parallel 2
+          rustc --edition=2021 -D warnings scripts/audit_no_gc_ir.rs -o "$RUNNER_TEMP/atto-negative-build/oreslang-no-gc-ir-audit"
           test -x "$RUNNER_TEMP/atto-negative-build/oreslang-no-gc-ir-audit"
           test -x "$RUNNER_TEMP/atto-negative-build/oreslang-llvmc"
           sha256sum "$RUNNER_TEMP/atto-negative-build/oreslang-llvmc"

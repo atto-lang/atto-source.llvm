@@ -1,0 +1,2 @@
+fnc half(int a): int { return a / 2; }
+pub fnc main(): int { return half(7); }

@@ -1,0 +1,55 @@
+name: Shared library on the nominal compiler
+on:
+  pull_request:
+    paths:
+      - 'nominal-compiler/**'
+      - 'frontend/nominal_shared/**'
+      - 'src/**/*.rs'
+      - 'src/main/cpp/oreslang/runtime/Native*'
+      - 'scripts/compile-nominal-aot.sh'
+      - '.github/workflows/nominal-shared-library.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'nominal-compiler/**'
+      - 'frontend/nominal_shared/**'
+      - 'src/**/*.rs'
+      - 'src/main/cpp/oreslang/runtime/Native*'
+      - 'scripts/compile-nominal-aot.sh'
+      - '.github/workflows/nominal-shared-library.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: nominal-shared-library-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  shared-library:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run the shared library's guest programs and compare with the recorded results
+        env:
+          # A commit of atto-common-source. Move it when
+          # contracts/stdlib-guests-v1/results/llvm-nominal.tsv is recorded again.
+          COMMON_COMMIT: 60b0b163f4fcf3e950bee3526b5dec3dc937e8b9
+        run: |
+          set -euo pipefail
+          common="$RUNNER_TEMP/common"
+          git init -q "$common"
+          GIT_TERMINAL_PROMPT=0 git -C "$common" -c credential.helper= fetch --depth=1 --no-tags https://github.com/atto-lang/atto-common-source.git "$COMMON_COMMIT"
+          test "$(git -C "$common" rev-parse FETCH_HEAD)" = "$COMMON_COMMIT"
+          git -C "$common" checkout -q FETCH_HEAD
+          rustup toolchain install 1.97.0 --profile minimal --no-self-update
+          cargo +1.97.0 build --release --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
+          compiler="env CC=clang ATTO_RUNTIME_OBJECTS=$RUNNER_TEMP/runtime sh $PWD/scripts/compile-nominal-aot.sh $PWD/nominal-compiler/target/release/atto-llvm"
+          cd "$common"
+          cargo +1.97.0 build --release --locked --manifest-path tools/atto-guests/Cargo.toml --target-dir "$RUNNER_TEMP/guests"
+          guests="$RUNNER_TEMP/guests/release/atto-guests"
+          "$guests" run --backend cranelift --compiler "$compiler" --revision "$GITHUB_SHA" --jobs 4 --timeout 120 --out "$RUNNER_TEMP/llvm-nominal.tsv"
+          "$guests" gate --baseline contracts/stdlib-guests-v1/results/llvm-nominal.tsv --results "$RUNNER_TEMP/llvm-nominal.tsv"

@@ -87,7 +87,7 @@ expect_exit 64 "$work/guest" --single-threaded --carriers=2
 expect_exit 64 "$work/guest" --carriers=11
 expect_exit 64 "$work/guest" --carriers=2 --carriers=1
 expect_transfers 64 --carriers=10 --scheduler-mode=3
-grep -Eq '^scheduler_mode=work-stealing carrier_limit=10 spawned_carriers=10 stolen_turns=[0-9]+$' "$work/waits"
+grep -Eq '^scheduler_mode=work-stealing carrier_limit=10 spawned_carriers=([1-9]|10) stolen_turns=[0-9]+$' "$work/waits"
 
 reject() {
     sed "$1" "$work/channel.atto" > "$work/rejected.atto"

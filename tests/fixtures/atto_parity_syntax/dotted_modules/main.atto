@@ -1,0 +1,12 @@
+import module foo.bar.baz from "./baz.atto";
+import module foo.bar from "./bar.atto";
+import module foo from "./foo.atto";
+
+// `bar` is an ordinary name: only a first component can clash with a path.
+fnc shadow(int bar): int { return bar + foo.one(); }
+
+fnc main(): int {
+  val int total = foo.bar.baz.twice(10) + foo . bar . four(5);
+  stdio.stdout.println(total + shadow(1));
+  return total + shadow(1);
+}

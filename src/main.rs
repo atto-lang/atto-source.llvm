@@ -4,10 +4,20 @@ use std::fmt::Write as _;
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::process::{Command, Stdio};
 
+mod actor_init;
 mod target_native;
+#[cfg(atto_nominal_graph)]
+mod nominal_llvm_ir;
+#[cfg(atto_nominal_graph)]
+use atto_nominal_source as nominal_frontend;
+#[cfg(atto_nominal_graph)]
+mod nominal_native;
+#[cfg(atto_nominal_graph)]
+#[path = "nominal_http_descriptor.rs"]
+mod http_actor_native;
 mod portable_diagnostics_v1;
 mod launcher_check;
-mod closed_module;
+mod namespace_provider;
 /// Experimental compiler metadata identity, not resolver or cache authority.
 pub mod incremental_declaration_id;
 mod owned_unwind;
@@ -17,8 +27,12 @@ mod native_readonly;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod incremental_objects;
 mod sequence_index_guest;
+mod bounded_fp64;
 mod regex_guest;
 mod reactive_int;
+mod supervised_actor;
+mod event_sourced_native;
+mod select_arms_v1;
 use atto_compiler::reactive_plan;
 // Explicit host-side experimental API; no default CLI activation.
 pub mod incremental_core;
@@ -32,6 +46,8 @@ mod compiler_cache_key_policy;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod compiler_cache_ledger;
 mod qualified_provider;
+mod debug_probes_v1;
+mod qualified_consumer;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
@@ -93,6 +109,7 @@ struct FunctionEmitter<'a> {
     block_name: String,
     slots: Vec<Type>,
     // Explicitly scoped hosted scalar FP64; actor/core/cache profiles unchanged.
+    initialized_actor: bool,
     allow_float: bool,
     // Only copied scalar parameters whose slots are never written use incoming SSA.
     direct_params: Vec<bool>,
@@ -100,6 +117,10 @@ struct FunctionEmitter<'a> {
     direct_callees: std::collections::BTreeSet<String>,
     // Innermost scalar loop's (break, continue) targets.
     loop_targets: Vec<(String, String)>,
+    // Explicit `--emit-debug-probes` opt-in; false emits zero probe IR.
+    emit_debug_probes: bool,
+    // Only the validated closed portable provider uses status/out returns.
+    portable_provider: bool,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -121,9 +142,18 @@ impl<'a> FunctionEmitter<'a> {
         Self::scan_parameter_writes(&func.body, &mut direct_params);
         Ok(Self {
             program, func, out: String::new(), counter: 0,
-            terminated: false, block_name: String::new(), slots, allow_float, direct_params, stable_symbols: None, direct_callees: Default::default(),
+            initialized_actor: false, terminated: false, block_name: String::new(), slots, allow_float, direct_params, stable_symbols: None, direct_callees: Default::default(),
             loop_targets: Vec::new(),
+            emit_debug_probes: false,
+            portable_provider: false,
         })
+    }
+
+    /// An actor's code is only in its own functions, named `Actor.function`,
+    /// and no other function can have such a name.
+    fn in_actor(&self) -> bool {
+        self.func.name.split_once('.')
+            .is_some_and(|(owner, _)| self.program.actors.iter().any(|a| a.name == owner))
     }
 
     // Audit every statement in lexical/branch bodies. Unknown IR is
@@ -194,8 +224,11 @@ impl<'a> FunctionEmitter<'a> {
         self.instr(format!("br i1 %{overflow}, label %{trap}, label %{okay}"));
         self.terminated = true;
         self.label(&trap);
-        self.instr("call void @llvm.trap()");
-        self.instr("unreachable");
+        if self.portable_provider { self.instr("ret i32 1"); }
+        else {
+            self.instr(if self.initialized_actor { "call void @atto_actor_overflow()" } else { "call void @llvm.trap()" });
+            self.instr("unreachable");
+        }
         self.terminated = true;
         self.label(&okay);
         self.instr(format!("%{result} = extractvalue {{ i64, i1 }} %{pair}, 0"));
@@ -272,10 +305,11 @@ impl<'a> FunctionEmitter<'a> {
                     // with unordered not-equal matching the existing Wasm scalar semantics.
                     let operation = match op {
                         BinOp::Add => "fadd", BinOp::Sub => "fsub", BinOp::Mul => "fmul",
+                        BinOp::Div => "fdiv",
                         BinOp::Eq => "fcmp oeq", BinOp::Ne => "fcmp une",
                         BinOp::Lt => "fcmp olt", BinOp::Le => "fcmp ole",
                         BinOp::Gt => "fcmp ogt", BinOp::Ge => "fcmp oge",
-                        _ => return Err("E_UNSUPPORTED_NATIVE_FLOAT_OP: only add/sub/mul and comparisons".into()),
+                        _ => return Err("E_UNSUPPORTED_NATIVE_FLOAT_OP: only add/sub/mul/div and comparisons".into()),
                     };
                     let tmp = self.id("v");
                     self.instr(format!("%{tmp} = {operation} double {a}, {b}"));
@@ -293,7 +327,8 @@ impl<'a> FunctionEmitter<'a> {
                         };
                         Ok(self.checked_math(op_name, &a, &b))
                     }
-                    BinOp::Div => {
+                    BinOp::Div => Err("E_UNSUPPORTED_NATIVE_DIV: '/' is a float operation".into()),
+                    BinOp::DivTrunc => {
                         if ty != "i64" {
                             return Err("E_UNSUPPORTED_NATIVE_DIV: expected int".into());
                         }
@@ -315,8 +350,11 @@ impl<'a> FunctionEmitter<'a> {
                         self.instr(format!("br i1 %{bad}, label %{trap}, label %{okay}"));
                         self.terminated = true;
                         self.label(&trap);
-                        self.instr("call void @llvm.trap()");
-                        self.instr("unreachable");
+                        if self.portable_provider {
+                            let status = self.id("division_status");
+                            self.instr(format!("%{status} = select i1 %{zero}, i32 2, i32 1"));
+                            self.instr(format!("ret i32 %{status}"));
+                        } else { self.instr("call void @llvm.trap()"); self.instr("unreachable"); }
                         self.terminated = true;
                         self.label(&okay);
                         self.instr(format!("%{result} = sdiv i64 {a}, {b}"));
@@ -367,7 +405,12 @@ impl<'a> FunctionEmitter<'a> {
                     Ok(format!("%{tmp}"))
                 }
             }
-            TExpr::Spawn(actor_type) => {
+            // The runtime refuses a spawn or send once `main` has finished, even
+            // from a turn that is still running, so these would depend on timing.
+            TExpr::Spawn(..) | TExpr::Send { .. } if self.in_actor() => {
+                Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor that starts actors or sends messages".into())
+            }
+            TExpr::Spawn(actor_type, _) => {
                 if self.program.actors.is_empty() {
                     return Err("E_UNSUPPORTED_NATIVE_ACTOR: no actor table".into());
                 }
@@ -556,7 +599,10 @@ impl<'a> FunctionEmitter<'a> {
                     return Err("E_INTERNAL: return void value".into());
                 }
                 let x = self.expr(expr)?;
-                self.instr(format!("ret {ty} {x}"));
+                if self.portable_provider {
+                    self.instr(format!("store i64 {x}, ptr %portable_out, align 8"));
+                    self.instr("ret i32 0");
+                } else { self.instr(format!("ret {ty} {x}")); }
                 self.terminated = true;
             }
             TStmt::Return(None) => {
@@ -659,13 +705,19 @@ impl<'a> FunctionEmitter<'a> {
     }
 
     fn emit_with_callees(mut self, index: usize) -> Result<(String, std::collections::BTreeSet<String>), String> {
-        let return_ty = scalar_type(self.func.ret)?;
+        let return_ty = if self.portable_provider { "i32" } else { scalar_type(self.func.ret)? };
         let mut args = Vec::new();
         for (i, t) in self.func.params.iter().enumerate() {
             args.push(format!("{} %arg{i}", scalar_type(*t)?));
         }
         let symbol = self.symbol(index)?;
-        let linkage = if self.stable_symbols.is_some() { "hidden" } else { "internal" };
+        let linkage = if self.portable_provider {
+            if !args.is_empty() || self.func.ret != Type::Int || !self.func.locals.is_empty() {
+                return Err("E_PORTABLE_PROVIDER: unexpected ABI".into());
+            }
+            args.extend(["i64 %unused0","i64 %unused1","i64 %unused2","i64 %unused3","ptr %portable_out"].map(str::to_owned));
+            ""
+        } else if self.stable_symbols.is_some() { "hidden" } else { "internal" };
         let _ = writeln!(self.out, "define {linkage} {return_ty} @{symbol}({}) {{", args.join(", "));
         self.label("entry");
         let all_slots = self.slots.clone();
@@ -681,6 +733,9 @@ impl<'a> FunctionEmitter<'a> {
                 let zero = match ty { Type::Bool => "false", Type::Float => "0x0000000000000000", _ => "0" };
                 self.instr(format!("store {llty} {zero}, ptr %local{idx}"));
             }
+        }
+        if self.emit_debug_probes {
+            self.instr(debug_probes_v1::safepoint_call((index as u32) + 1));
         }
         self.block(&self.func.body)?;
         if !self.terminated {
@@ -903,6 +958,139 @@ fn link_registered_http_import(
     Ok((application_tokens, Some(library)))
 }
 
+/// Closed Spin scalar policy imports. Only three compiler-owned immutable
+/// sources are registered. No filesystem lookup, arbitrary package loading,
+/// legacy namespace rewrite, or relaxation of the normal typed checker.
+fn link_spin_policy_imports(
+    tokens: Vec<atto_compiler::lexer::Token>,
+    profile: LibraryProfile,
+) -> Result<(Vec<atto_compiler::lexer::Token>, Option<atto_compiler::ast::Program>), String> {
+    use atto_compiler::lexer::{Tok, Token};
+    use std::collections::{BTreeMap, BTreeSet};
+    const PREFIX: &str = "atto_spin_policy_v1_";
+    fn word(t: &[Token], i: usize, expected: &str) -> bool {
+        matches!(t.get(i).map(|x| &x.tok), Some(Tok::Ident(s)) if s == expected)
+    }
+    fn registered(path: &str) -> Option<(&'static str, &'static str, &'static [&'static str])> {
+        match path {
+            "atto.core/utf8_width_v1" => Some(("utf8_width_v1", include_str!("../stdlib/core/utf8_width_v1.atto"), &["scalar_width", "is_octet"])),
+            "atto.alloc/budget_growth_v2" => Some(("budget_growth_v2", include_str!("../stdlib/core/budget_growth_v2.atto"), &["plan"])),
+            "atto.std/html_text_width_v1" => Some(("html_text_width_v1", include_str!("../stdlib/core/html_text_width_v1.atto"), &["octet_width", "checked_step"])),
+            _ => None,
+        }
+    }
+    // Preserve historical std.http behavior and its negative controls.
+    if !word(&tokens, 0, "import") || !word(&tokens, 1, "module")
+        || !matches!(tokens.get(4).map(|t| &t.tok), Some(Tok::Str(p)) if registered(p).is_some()) {
+        return link_registered_http_import(tokens, profile);
+    }
+    if profile != LibraryProfile::Hosted {
+        return Err("E_FREESTANDING_FORBIDDEN_IMPORT: Spin policy profile requires hosted compilation".into());
+    }
+    let mut linked = atto_compiler::ast::Program::default();
+    let mut modules: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut i = 0usize;
+    while word(&tokens, i, "import") {
+        if modules.len() >= 3 || !word(&tokens, i+1, "module")
+            || !word(&tokens, i+3, "from")
+            || !matches!(tokens.get(i+5).map(|t| &t.tok), Some(Tok::Semi)) {
+            return Err("E_NATIVE_SPIN_IMPORT: expected bounded leading module imports".into());
+        }
+        let Some(Tok::Str(path)) = tokens.get(i+4).map(|t| &t.tok) else {
+            return Err("E_NATIVE_SPIN_IMPORT: expected registered identity".into());
+        };
+        let (name, source, exports) = registered(path)
+            .ok_or("E_NATIVE_SPIN_IMPORT: unregistered identity")?;
+        if !word(&tokens, i+2, name) || modules.contains_key(name) {
+            return Err("E_NATIVE_SPIN_IMPORT: wrong or duplicate declared module name".into());
+        }
+        if source.len() > atto_compiler::SOURCE_CAP {
+            return Err("E_NATIVE_SPIN_IMPORT: library exceeds source limit".into());
+        }
+        let lib = atto_compiler::lexer::lex(source).map_err(|e| e.to_string())?;
+        if lib.len() < 7 || !word(&lib, 0, "define") || !word(&lib, 1, "module")
+            || !word(&lib, 2, name) || !word(&lib, 3, "as")
+            || !word(&lib, lib.len()-2, "end")
+            || !matches!(lib.last().map(|t| &t.tok), Some(Tok::Eof)) {
+            return Err("E_NATIVE_SPIN_IMPORT: malformed packaged module".into());
+        }
+        // Only the independently parsed packaged scalar declarations are
+        // flattened. The explicitly enumerated exports must be exact.
+        let mut body = lib[4..lib.len()-2].to_vec();
+        body.push(lib.last().unwrap().clone());
+        let original = atto_compiler::parser::Parser::new(body.clone()).parse_program()
+            .map_err(|e| e.to_string())?;
+        validate_http_core_copy_boundary(&original)?;
+        let expected: BTreeSet<String> = exports.iter().map(|x| x.to_string()).collect();
+        let actual: BTreeSet<String> = original.funcs.iter().map(|x| x.name.clone()).collect();
+        if actual != expected || original.funcs.len() != expected.len() {
+            return Err("E_NATIVE_SPIN_IMPORT: packaged export set mismatch".into());
+        }
+        let mut public = BTreeSet::new();
+        let mut depth = 0usize;
+        for (j, token) in body.iter().enumerate() {
+            if depth == 0 && word(&body,j,"pub") && word(&body,j+1,"fnc") {
+                if let Some(Tok::Ident(export)) = body.get(j+2).map(|t| &t.tok) {
+                    public.insert(export.clone());
+                }
+            }
+            match &token.tok {
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => depth = depth.checked_sub(1).ok_or("E_NATIVE_SPIN_IMPORT: unmatched brace")?,
+                _ => {}
+            }
+        }
+        if public != expected || depth != 0 {
+            return Err("E_NATIVE_SPIN_IMPORT: packaged public exports mismatch".into());
+        }
+        // The three fixed modules use unqualified internal scalar calls.
+        // Rewrite only their known function names; reject any future use as
+        // a noncall value or local binder rather than guessing its meaning.
+        for j in 0..body.len() {
+            let rename = match &body[j].tok {
+                Tok::Ident(s) if expected.contains(s) => Some(s.clone()),
+                _ => None,
+            };
+            if let Some(s) = rename {
+                if !matches!(body.get(j+1).map(|t| &t.tok), Some(Tok::LParen)) {
+                    return Err("E_NATIVE_SPIN_IMPORT: unsupported internal function reference".into());
+                }
+                body[j].tok = Tok::Ident(format!("{PREFIX}{name}_{s}"));
+            }
+        }
+        let renamed = atto_compiler::parser::Parser::new(body).parse_program()
+            .map_err(|e| e.to_string())?;
+        validate_http_core_copy_boundary(&renamed)?;
+        linked.funcs.extend(renamed.funcs);
+        modules.insert(name.to_string(), expected);
+        i += 6;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    while i < tokens.len() {
+        if let Tok::Ident(s) = &tokens[i].tok {
+            if s.starts_with(PREFIX) || s == "import" {
+                return Err("E_NATIVE_SPIN_IMPORT: reserved internal name or late import".into());
+            }
+            if let Some(exports) = modules.get(s) {
+                let member = match tokens.get(i+2).map(|x| &x.tok) {
+                    Some(Tok::Ident(m)) if exports.contains(m) => m,
+                    _ => return Err("E_NATIVE_SPIN_IMPORT: unknown public member".into()),
+                };
+                if !matches!(tokens.get(i+1).map(|x| &x.tok), Some(Tok::Dot))
+                    || !matches!(tokens.get(i+3).map(|x| &x.tok), Some(Tok::LParen)) {
+                    return Err("E_NATIVE_SPIN_IMPORT: module may only qualify a call".into());
+                }
+                out.push(Token { tok: Tok::Ident(format!("{PREFIX}{s}_{member}")), pos: tokens[i].pos });
+                i += 3;
+                continue;
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    Ok((out, Some(linked)))
+}
+
 pub fn compile_ir(source: &str) -> Result<String, String> {
     compile_ir_with_profile(source, LibraryProfile::Hosted)
 }
@@ -937,6 +1125,14 @@ fn compile_hosted_ir(
     compile_ir_impl(source, profile, effect_profile, None)
 }
 
+fn compile_ir_with_debug_probes(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    emit_debug_probes: bool,
+) -> Result<String, String> {
+    compile_ir_impl_with_probes(source, profile, effect_profile, None, None, emit_debug_probes)
+}
+
 fn compile_ir_impl(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
@@ -948,13 +1144,78 @@ fn compile_ir_impl(
 fn compile_ir_impl_export(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
-    mut partitions: Option<&mut Vec<String>>,
+    partitions: Option<&mut Vec<String>>,
     qualified_export: Option<&str>,
 ) -> Result<String, String> {
-    if qualified_export.is_some() && (partitions.is_some() || profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
+    compile_ir_impl_with_probes(source, profile, effect_profile, partitions, qualified_export, false)
+}
+
+fn compile_ir_impl_with_probes(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    partitions: Option<&mut Vec<String>>,
+    qualified_export: Option<&str>,
+    emit_debug_probes: bool,
+) -> Result<String, String> {
+    match admit_ir_impl(source, profile, effect_profile, partitions.is_some(), qualified_export.is_some())? {
+        AdmittedIr::Direct(ir) => Ok(ir),
+        AdmittedIr::Typed(typed, startup) => {
+            let float_allowed = profile == LibraryProfile::Hosted && effect_profile.is_none();
+            let entry = match qualified_export {
+                Some(export) => NativeEntry::Qualified(export),
+                None => NativeEntry::Process,
+            };
+            emit_admitted_ir(&typed, startup.as_ref(), float_allowed, partitions, entry, emit_debug_probes)
+        }
+    }
+}
+
+/// Source that passed every frontend and profile gate. `Direct` profiles lower
+/// themselves; `Typed` still needs LLVM emission.
+enum AdmittedIr {
+    Direct(String),
+    Typed(atto_compiler::check::TProgram, Option<actor_init::Plan>),
+}
+
+/// The single externally visible entry of an emitted module.
+#[derive(Clone, Copy)]
+enum NativeEntry<'a> {
+    Process,
+    Qualified(&'a str),
+    /// A checked `int` function with this name and arity, exported full width.
+    #[allow(dead_code)] // only the linux x86-64 session and tests select it
+    Provider(&'a str, usize),
+}
+
+/// Names the collection feature behind a parse failure. Used only once parsing
+/// has failed, so it never refuses source this compiler can lower, such as a
+/// user type called Map. Strings and comments are not tokens and cannot match.
+fn unlowered_collection(toks: &[atto_compiler::lexer::Token]) -> Option<&'static str> {
+    use atto_compiler::lexer::Tok;
+    let word = |i: usize| match toks.get(i).map(|t| &t.tok) { Some(Tok::Ident(w)) => w.as_str(), _ => "" };
+    let is = |i: usize, tok: Tok| toks.get(i).is_some_and(|t| t.tok == tok);
+    if (0..toks.len()).any(|i| matches!(word(i), "Map" | "Entry") && is(i + 1, Tok::Lt)) {
+        return Some("E_UNSUPPORTED_MAP_ENTRY: native Map/Entry ownership, allocation and typed lowering are not implemented");
+    }
+    if (0..toks.len()).any(|i| word(i) == "Record" && !word(i + 1).is_empty()) {
+        return Some("E_UNSUPPORTED_RECORD: native closed Record field typing and mutable slot lowering are not implemented");
+    }
+    if (0..toks.len()).any(|i| is(i + 1, Tok::LBracket)
+        && matches!(toks.get(i + 2).map(|t| &t.tok), Some(Tok::Str(_))) && !word(i).is_empty()) {
+        return Some("E_UNSUPPORTED_INDEX_WRITE: string keys need a typed Map or closed Record; a nominal struct has no bracket index");
+    }
+    None
+}
+
+fn admit_ir_impl(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    partitioned: bool, exported: bool,
+) -> Result<AdmittedIr, String> {
+    if exported && (partitioned || profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
         return Err("E_QUALIFIED_PROVIDER: closed core export required".into());
     }
-    if partitions.is_some() && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
+    if partitioned && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
         return Err("E_INCREMENTAL_OBJECT: closed core profile required".into());
     }
     if source.len() > atto_compiler::SOURCE_CAP {
@@ -987,21 +1248,24 @@ fn compile_ir_impl_export(
     }
     if reactive_plan::uses_signals(&toks) {
         if profile != LibraryProfile::Hosted || effect_profile.is_some()
-            || partitions.is_some() || qualified_export.is_some()
+            || partitioned || exported
             || source.lines().next() == Some("// atto-ownership: borrow-default-v1") {
             return Err("E_REACTIVE_INT: incompatible compilation profile".into());
         }
-        return reactive_int::compile(source).map_err(|e| format!("E_REACTIVE_INT: {e}"));
+        return reactive_int::compile(source).map_err(|e| format!("E_REACTIVE_INT: {e}")).map(AdmittedIr::Direct);
     }
     // The closed hosted sequence profile must never bypass strict effect or
     // freestanding/partition gates. Other source retains the normal path.
-    if profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none()
+    if profile == LibraryProfile::Hosted && effect_profile.is_none() && !partitioned
         && source.lines().next() != Some("// atto-ownership: borrow-default-v1") {
+        if let Some(ir) = bounded_fp64::try_lower(&toks)? {
+            return Ok(AdmittedIr::Direct(ir));
+        }
         if let Some(ir) = sequence_index_guest::try_lower(&toks).map_err(|e| e.to_string())? {
-            return Ok(ir);
+            return Ok(AdmittedIr::Direct(ir));
         }
     }
-    let (toks, linked_http) = link_registered_http_import(toks, profile)?;
+    let (toks, linked_http) = link_spin_policy_imports(toks, profile)?;
     // The explicit source profile selects a separate closed native proof.
     // Never alter the legacy checker or freestanding/effect admission.
     if source.lines().next() == Some("// atto-ownership: borrow-default-v1") {
@@ -1016,21 +1280,24 @@ fn compile_ir_impl_export(
             .map_err(|e| e.to_string())?;
         native_readonly::admit_source(&program)?;
         let candidate = check::check_native_readonly_candidate(&program).map_err(|e| e.to_string())?;
-        return native_readonly::emit(&program, &candidate);
+        return native_readonly::emit(&program, &candidate).map(AdmittedIr::Direct);
     }
-    let mut program = if closed_module::present(&toks) {
-        if profile != LibraryProfile::Hosted || effect_profile.is_some() || linked_http.is_some() || partitions.is_some() {
-            return Err("E_UNSUPPORTED_NATIVE_MODULE: incompatible profile".into());
-        }
-        closed_module::lower(&toks)?
-    } else if target_native::requires_target_link(&toks) {
+    let mut toks = atto_compiler::module_lower::lower(toks).map_err(|e| e.to_string())?;
+    let startup = actor_init::lower(&mut toks).map_err(|d| d.to_string())?;
+    if startup.is_some() && (profile != LibraryProfile::Hosted || effect_profile.is_some()
+        || linked_http.is_some() || partitioned || exported || target_native::requires_target_link(&toks)) {
+        return Err("E_INIT_PROFILE: plain hosted actors required".into());
+    }
+    let mut program = if target_native::requires_target_link(&toks) {
         target_native::lower(&toks)?
     } else if profile == LibraryProfile::FreestandingCore && effect_profile.is_none() {
+        let missing = unlowered_collection(&toks);
         atto_compiler::parser::Parser::parse_freestanding_named_literals(toks)
-            .map_err(|e|e.to_string())?
+            .map_err(|e| missing.map_or_else(|| e.to_string(), str::to_owned))?
     } else {
+        let missing = unlowered_collection(&toks);
         atto_compiler::parser::Parser::new(toks).parse_program()
-            .map_err(|e|e.to_string())?
+            .map_err(|e| missing.map_or_else(|| e.to_string(), str::to_owned))?
     };
     if let Some(library) = linked_http {
         // Merge independently checked source units at the AST boundary, not
@@ -1067,6 +1334,12 @@ fn compile_ir_impl_export(
     if !native_actor_mode && (!typed.imports.is_empty() || !typed.globals.is_empty()) {
         return Err("E_UNSUPPORTED_NATIVE_RUNTIME: standalone I/O and actor state require actor runtime".into());
     }
+    // This compiler lowers starting values itself, for one shape of actor
+    // (src/actor_init.rs). Without this check, other actors would compile
+    // to a program that never runs on_start.
+    if typed.actors.iter().any(|a| a.start.is_some()) {
+        return Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start outside the integer startup profile".into());
+    }
     for import in &typed.imports {
         if !native_actor_mode || !matches!(import,
             Import::ActorSpawn | Import::ActorSend | Import::PrintI64 |
@@ -1085,11 +1358,51 @@ fn compile_ir_impl_export(
             return Err("E_UNSUPPORTED_NATIVE_ACTOR: every actor requires receive".into());
         }
     }
+    if startup.is_some() && (typed.actors.len() != 1 || typed.actors[0].inits.len() != 1) {
+        return Err("E_INIT_PROFILE: expected one initialized actor and one field".into());
+    }
     let main = typed.funcs.get(typed.main as usize)
         .ok_or("E_INTERNAL: main index not found")?;
     if !main.params.is_empty() || main.ret != Type::Int {
         return Err("E_UNSUPPORTED_NATIVE_MAIN: requires main(): int".into());
     }
+    Ok(AdmittedIr::Typed(typed, startup))
+}
+
+fn provider_index(typed: &atto_compiler::check::TProgram, symbol: &str, arity: usize) -> Result<usize, String> {
+    let (index, provider) = typed.funcs.iter().enumerate().find(|(_, f)| f.name == symbol)
+        .ok_or("E_NAMESPACE_SYMBOL: checked provider missing")?;
+    if provider.ret != Type::Int || provider.params.len() != arity
+        || provider.params.iter().any(|t| *t != Type::Int) {
+        return Err("E_NAMESPACE_ARITY: checked provider ABI mismatch".into());
+    }
+    Ok(index)
+}
+
+/// Checks a closed freestanding provider without emitting any IR.
+fn admit_provider_source(source: &str, symbol: &str, arity: usize)
+    -> Result<atto_compiler::check::TProgram, String> {
+    match admit_ir_impl(source, LibraryProfile::FreestandingCore, None, false, true)? {
+        AdmittedIr::Typed(typed, _) => {
+            provider_index(&typed, symbol, arity)?;
+            Ok(typed)
+        }
+        AdmittedIr::Direct(_) => Err("E_NAMESPACE_PROFILE: alternate lowering denied".into()),
+    }
+}
+
+fn emit_provider_ir(typed: &atto_compiler::check::TProgram, symbol: &str, arity: usize) -> Result<String, String> {
+    emit_admitted_ir(typed, None, false, None, NativeEntry::Provider(symbol, arity), false)
+}
+
+fn emit_admitted_ir(
+    typed: &atto_compiler::check::TProgram, startup: Option<&actor_init::Plan>, float_allowed: bool,
+    mut partitions: Option<&mut Vec<String>>,
+    entry: NativeEntry<'_>, emit_debug_probes: bool,
+) -> Result<String, String> {
+    let native_actor_mode = !typed.actors.is_empty();
+    let startup_fn = startup.map(|plan| typed.funcs.iter().position(|f| f.name == plan.start())
+        .ok_or("E_INIT_PROFILE: missing startup")).transpose()?;
     let mut out = String::from(
         "; Atto scalar native AOT: checked typed frontend, direct LLVM IR, no guest interpreter\n\
          declare void @llvm.trap()\n\
@@ -1106,6 +1419,9 @@ fn compile_ir_impl_export(
              declare void @atto_actor_print_i64(i64, i32)\n\
              declare void @atto_actor_finish()\n\n"
         );
+    }
+    if emit_debug_probes {
+        out.push_str(debug_probes_v1::llvm_ir_prelude());
     }
     let core_prelude = if partitions.is_some() { out.clone() } else { String::new() };
     let mut declarations = std::collections::BTreeMap::new();
@@ -1129,9 +1445,24 @@ fn compile_ir_impl_export(
             symbols.push(symbol);
         }
     }
+    if startup.is_some() {
+        out.push_str("declare void @atto_actor_overflow()\ndeclare i32 @atto_actor_spawn_init(i32, ptr, i32)\ndeclare i64 @atto_actor_input(i32)\n");
+    }
     for (idx, func) in typed.funcs.iter().enumerate() {
-        let allow_float = profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none() && !native_actor_mode && qualified_export.is_none();
-        let mut emitter = FunctionEmitter::new(&typed, func, allow_float)?;
+        if let Some(order)=startup.and_then(|p|p.site(&func.name)) {
+            let params=(0..order.len()).map(|i|format!("i64 %arg{i}")).collect::<Vec<_>>().join(", ");
+            let _=writeln!(out,"define internal i32 @atto_func_{idx}({params}) {{\nentry:\n  %inputs = alloca i64, i32 {}",order.len());
+            for (i,slot) in order.iter().enumerate(){
+                let _=writeln!(out,"  %p{i} = getelementptr i64, ptr %inputs, i32 {slot}\n  store i64 %arg{i}, ptr %p{i}");
+            }
+            let _=writeln!(out,"  %child = call i32 @atto_actor_spawn_init(i32 0, ptr %inputs, i32 {})",order.len());
+            out.push_str("  %bad = icmp eq i32 %child, 0\n  br i1 %bad, label %fail, label %ok\nfail:\n  call void @llvm.trap()\n  unreachable\nok:\n  ret i32 %child\n}\n");
+            continue;
+        }
+        let allow_float = float_allowed && partitions.is_none() && !native_actor_mode && matches!(entry, NativeEntry::Process);
+        let mut emitter = FunctionEmitter::new(typed, func, allow_float)?;
+        emitter.emit_debug_probes = emit_debug_probes;
+        emitter.initialized_actor = startup.is_some();
         if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
         let (body, direct_callees) = emitter.emit_with_callees(idx)?;
         if let Some(parts) = partitions.as_deref_mut() {
@@ -1155,6 +1486,17 @@ fn compile_ir_impl_export(
         // Each actor receives a fresh instance arena and its state initializers
         // run on its own pthread stack. No static LLVM global stores exist.
         for (idx, actor) in typed.actors.iter().enumerate() {
+            if let (Some(plan),Some(start))=(startup,startup_fn) {
+                let _=writeln!(out,"define internal void @atto_func_{}() {{\nentry:",typed.funcs.len()+idx);
+                let mut args=Vec::new();
+                for slot in 0..plan.slots {
+                    let _=writeln!(out,"  %v{slot} = call i64 @atto_actor_input(i32 {slot})");
+                    args.push(format!("i64 %v{slot}"));
+                }
+                let _=writeln!(out,"  %initial = call i64 @atto_func_{start}({})",args.join(", "));
+                let _=writeln!(out,"  call void @atto_actor_state_store(i32 {}, i64 %initial)\n  ret void\n}}",actor.inits[0].0);
+                continue;
+            }
             let mut init = TFunc {
                 name: format!("$actor_init_{idx}"),
                 params: Vec::new(), ret: Type::Void, locals: Vec::new(),
@@ -1162,7 +1504,7 @@ fn compile_ir_impl_export(
                     TStmt::GlobalSet(*slot, value.clone())).collect(),
             };
             init.body.push(TStmt::Return(None));
-            out.push_str(&FunctionEmitter::new(&typed, &init, false)?
+            out.push_str(&FunctionEmitter::new(typed, &init, false)?
                 .emit(typed.funcs.len() + idx)?);
             out.push('\n');
         }
@@ -1180,6 +1522,10 @@ fn compile_ir_impl_export(
         }
         out.push_str("init_invalid:\n  call void @llvm.trap()\n  unreachable\n}\n");
         out.push_str("define void @atto_actor_receive(i32 %kind, i64 %value, i64 %sequence) {\nentry:\n");
+        if emit_debug_probes {
+            out.push_str("  %dbg_actor_id = zext i32 %kind to i64\n");
+            let _ = writeln!(out, "  {}", debug_probes_v1::actor_enter_call("%dbg_actor_id", "0"));
+        }
         out.push_str("  switch i32 %kind, label %recv_invalid [\n");
         for ai in 0..typed.actors.len() {
             let _ = writeln!(out, "    i32 {ai}, label %recv_{ai}");
@@ -1205,13 +1551,21 @@ fn compile_ir_impl_export(
     let entry_symbol = if partitions.is_some() {
         symbols.get(typed.main as usize).cloned().ok_or("E_INCREMENTAL_OBJECT: missing entry symbol")?
     } else { format!("atto_func_{}",typed.main) };
-    if let Some(export) = qualified_export {
-        let _ = writeln!(out, "define i64 @{export}() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n  ret i64 %answer\n}}\n");
-    } else {
-        let _ = writeln!(out,
-            "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
-            finish
-        );
+    match entry {
+        NativeEntry::Provider(symbol, arity) => {
+            let index = provider_index(typed, symbol, arity)?;
+            let args = (0..arity).map(|i| format!("i64 %p{i}")).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(out, "define i64 @atto_namespace_provider({args}) {{\nentry:\n  %answer = call i64 @atto_func_{index}({args})\n  ret i64 %answer\n}}\n");
+        }
+        NativeEntry::Qualified(export) => {
+            let _ = writeln!(out, "define i64 @{export}() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n  ret i64 %answer\n}}\n");
+        }
+        NativeEntry::Process => {
+            let _ = writeln!(out,
+                "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
+                finish
+            );
+        }
     }
     if let Some(parts) = partitions {
         let mut wrapper = core_prelude;
@@ -1341,8 +1695,46 @@ fn cli() -> Result<(), String> {
         return result.map_err(|e| e.to_string());
     }
 
+    // Explicit closed consumer bindings supplied by trusted orchestration.
+    if args.first().is_some_and(|v| v == "--emit-qualified-consumer-ir-v1") {
+        if let [_, src, flag, out, bindings @ ..] = args.as_slice() {
+            if flag != "-o" || !src.ends_with(".atto") {
+                return Err("E_QUALIFIED_CONSUMER: expected source.atto -o output.ll bindings".into());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(src).map_err(|e|e.to_string())?
+                .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_CONSUMER: invalid UTF-8")?;
+            let ir = qualified_consumer::compile(source, bindings)?;
+            let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
+            file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
+            file.flush().map_err(|e|e.to_string())?;
+            drop(file);
+            return stage.publish();
+        }
+        return Err("E_QUALIFIED_CONSUMER: expected explicit binding arguments".into());
+    }
+
+    // Full-width scalar provider over stdin; explicit IR only.
+    if args.first().is_some_and(|mode| mode == "--emit-namespace-provider-ir") {
+        let (namespace, symbol, arity) = match args.as_slice() {
+            [_, namespace, symbol] => (namespace, symbol, 0),
+            [_, namespace, symbol, count] => (namespace, symbol, match count.as_str() {
+                "0" => 0, "1" => 1, "2" => 2, "3" => 3, "4" => 4,
+                _ => return Err("E_NAMESPACE_ARITY: invalid expected arity".into()),
+            }),
+            _ => return Err("E_NAMESPACE_PROFILE: provider arguments".into()),
+        };
+        let mut bytes = Vec::new();
+        std::io::stdin().lock().take(4097).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes.len() > 4096 { return Err("E_NAMESPACE_PROFILE: source budget".into()); }
+        let source = std::str::from_utf8(&bytes).map_err(|_| "E_NAMESPACE_PROFILE: invalid UTF-8")?;
+        let ir = namespace_provider::compile_arity(source, namespace, symbol, arity)?;
+        return std::io::stdout().lock().write_all(ir.as_bytes()).map_err(|e| e.to_string());
+    }
+
     // Restricted trusted-host provider export. Explicit IR only, no executable main.
-    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1") {
+    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1" || v == "--emit-portable-provider-ir-v1") {
         if let [_, package, version, namespace, symbol, src, flag, out] = args.as_slice() {
             if flag != "-o" || !src.ends_with(".atto") {
                 return Err("E_QUALIFIED_PROVIDER: expected source.atto -o output.ll".into());
@@ -1351,7 +1743,9 @@ fn cli() -> Result<(), String> {
             std::fs::File::open(src).map_err(|e|e.to_string())?
                 .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
             let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_PROVIDER: invalid UTF-8")?;
-            let ir = qualified_provider::compile(source, package, version, namespace, symbol)?;
+            let ir = if args[0] == "--emit-portable-provider-ir-v1" {
+                qualified_provider::compile_portable(source, package, version, namespace, symbol)?
+            } else { qualified_provider::compile(source, package, version, namespace, symbol)? };
             let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
             file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
             file.flush().map_err(|e|e.to_string())?;
@@ -1359,6 +1753,115 @@ fn cli() -> Result<(), String> {
             return stage.publish();
         }
         return Err("E_QUALIFIED_PROVIDER: expected package version namespace symbol source.atto -o output.ll".into());
+    }
+
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|mode| mode == "--emit-borrow-report") {
+        if let [_, source, out_flag, output, sha_flag, commit] = args.as_slice() {
+            if out_flag == "--out" && sha_flag == "--compiler-git-sha" {
+                let report = nominal_frontend::borrow_report_file(
+                    std::path::Path::new(source), commit, sha256::hex_digest)?;
+                std::fs::File::create_new(output)
+                    .and_then(|mut file| file.write_all(report.as_bytes()))
+                    .map_err(|error| error.to_string())?;
+                return Ok(());
+            }
+        }
+        return Err("--emit-borrow-report SOURCE.atto --out REPORT --compiler-git-sha SHA".into());
+    }
+
+    // An event-sourced durable actor as LLVM IR. A host links it and runs it with
+    // src/main/cpp/oreslang/runtime/EventSourcedActorV1.hpp.
+    if args.first().is_some_and(|mode| mode == "--event-sourced-actor-v1") {
+        let [_, src, flag, out] = args.as_slice() else {
+            return Err("E_ARGS: --event-sourced-actor-v1 source.atto -o output.ll".into());
+        };
+        if flag != "-o" || !src.ends_with(".atto") {
+            return Err("E_ARGS: --event-sourced-actor-v1 source.atto -o output.ll".into());
+        }
+        let mut source = String::new();
+        std::fs::File::open(src).map_err(|e| format!("E_INPUT: {e}"))?
+            .take(65537).read_to_string(&mut source).map_err(|e| format!("E_INPUT: {e}"))?;
+        let ir = event_sourced_native::compile(&source)?;
+        let (stage, mut file) = OutputStage::create(std::path::Path::new(src), std::path::Path::new(out))?;
+        file.write_all(ir.as_bytes()).map_err(|e| format!("E_OUTPUT: {e}"))?;
+        file.flush().map_err(|e| format!("E_OUTPUT: {e}"))?;
+        drop(file);
+        return stage.publish();
+    }
+
+    // Native nominal source graph, with explicit independently lowered LLVM IR.
+    // The trusted runtime links this IR as an ordinary AOT object.
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--emit-nominal-llvm-v1" || a == "--check-nominal-source-v1") {
+        match args.as_slice() {
+            [mode, src] if mode == "--check-nominal-source-v1" => {
+                nominal_frontend::check_file(std::path::Path::new(src))?;
+                return Ok(());
+            }
+            [mode, src, flag, out, options @ ..] if mode == "--emit-nominal-llvm-v1" && flag == "-o" => {
+                let sanitize_address = match options {
+                    [] => false,
+                    [option] if option == "--sanitize-address" => true,
+                    _ => return Err("E_ARGS: unknown nominal LLVM emission option".into()),
+                };
+                let program = nominal_frontend::parse_file(std::path::Path::new(src))?;
+                let ir = if sanitize_address {
+                    nominal_native::emit_with_address_sanitizer(&program, true)?
+                } else { nominal_native::emit(&program)? };
+                let (stage, mut file) = OutputStage::create(std::path::Path::new(src), std::path::Path::new(out))?;
+                file.write_all(ir.as_bytes()).map_err(|e| format!("E_OUTPUT: {e}"))?;
+                file.flush().map_err(|e| format!("E_OUTPUT: {e}"))?;
+                drop(file);
+                return stage.publish();
+            }
+            _ => return Err("E_ARGS: --emit-nominal-llvm-v1 source.atto -o output.ll [--sanitize-address] or --check-nominal-source-v1 source.atto".into()),
+        }
+    }
+
+    // What the code of each actor type is, for `atto deploy changed`.
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--print-actor-code-v1") {
+        let [_, src] = args.as_slice() else {
+            return Err("E_ARGS: --print-actor-code-v1 source.atto".into());
+        };
+        let program = nominal_frontend::parse_file(std::path::Path::new(src))?;
+        print!("{}", nominal_native::actor_code(&program)?);
+        return Ok(());
+    }
+
+    // The same program for atto-debugger: spawns and sends name their statement.
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--emit-debug-nominal-object-v1") {
+        let [_, src, unit, map, flag, out] = args.as_slice() else {
+            return Err("E_ARGS: --emit-debug-nominal-object-v1 source.atto UNIT new-map.json -o output.o".into());
+        };
+        if flag != "-o" {
+            return Err("E_ARGS: --emit-debug-nominal-object-v1 source.atto UNIT new-map.json -o output.o".into());
+        }
+        let path = std::path::Path::new(src);
+        let source = nominal_frontend::read_single_file(path)?;
+        let (stage, file) = OutputStage::create(path, std::path::Path::new(out))?;
+        drop(file);
+        let text = nominal_native::actor_sites::compile(&source, unit, &stage.temp)?;
+        // Never overwrite: a map belongs to exactly one object.
+        std::fs::File::create_new(map)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .map_err(|e| format!("E_OUTPUT: {map}: {e}"))?;
+        return stage.publish();
+    }
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--instrument-capabilities") {
+        if args.len() != 1 {
+            return Err("E_ARGS: --instrument-capabilities".into());
+        }
+        print!("{}", nominal_native::actor_sites::capabilities());
+        return Ok(());
+    }
+
+    #[cfg(not(atto_nominal_graph))]
+    if args.first().is_some_and(|a| a == "--emit-nominal-llvm-v1" || a == "--check-nominal-source-v1") {
+        return Err("E_NOMINAL_BUILD: build atto-llvm using nominal-compiler/Cargo.toml to enable native nominal source graphs".into());
     }
 
     // Isolated library ABI: explicit IR only, never an executable main.
@@ -1381,15 +1884,21 @@ fn cli() -> Result<(), String> {
         [src, flag, out, options @ ..] if flag == "-o" =>
             (src, out, options),
         _ => return Err(
-            "usage: atto-llvm input.atto -o output [--emit-llvm] [--freestanding-core] [--effect-check=pure|deterministic|no-alloc]".into()
+            "usage: atto-llvm input.atto -o output [--emit-llvm] [--freestanding-core] [--effect-check=pure|deterministic|no-alloc] [--emit-debug-probes] [--select-arms-v1]".into()
         ),
     };
+    let mut supervised = false;
+    let mut select_arms = false;
     let mut emit_only = false;
+    let mut emit_debug_probes = false;
     let mut profile = LibraryProfile::Hosted;
     let mut effect_profile = None;
     for option in options {
         match option.as_str() {
             "--emit-llvm" if !emit_only => emit_only = true,
+            "--supervised-actor-v1" if !supervised => supervised = true,
+            "--select-arms-v1" if !select_arms => select_arms = true,
+            "--emit-debug-probes" if !emit_debug_probes => emit_debug_probes = true,
             "--freestanding-core" if profile == LibraryProfile::Hosted =>
                 profile = LibraryProfile::FreestandingCore,
             x if x.starts_with("--effect-check=") && effect_profile.is_none() => {
@@ -1406,8 +1915,33 @@ fn cli() -> Result<(), String> {
     if !src.ends_with(".atto") {
         return Err("E_SOURCE: input must have the .atto extension".into());
     }
-    let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
-    let ir = compile_hosted_ir(&content, profile, effect_profile, !emit_only)?;
+    if supervised && select_arms {
+        return Err("E_ARGS: --select-arms-v1 cannot be combined with supervised actors".into());
+    }
+    let ir = if supervised {
+        if profile != LibraryProfile::Hosted || effect_profile.is_some() {
+            return Err("E_ARGS: supervised actors require the hosted profile without effect flags".into());
+        }
+        if emit_debug_probes {
+            return Err("E_ARGS: --emit-debug-probes has no hooks in the supervised actor profile".into());
+        }
+        let mut content = String::new();
+        std::fs::File::open(src).map_err(|e| format!("E_INPUT: {e}"))?
+            .take(65537).read_to_string(&mut content).map_err(|e| format!("E_INPUT: {e}"))?;
+        supervised_actor::compile(&content)?
+    } else {
+        let mut content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
+        if select_arms {
+            content = select_arms_v1::lower(&content)?;
+        }
+        if emit_debug_probes {
+            // Probe safepoints instrument ordinary functions; the specialized
+            // regex lane has none, so probed builds use the general emitter.
+            compile_ir_with_debug_probes(&content, profile, effect_profile, true)?
+        } else {
+            compile_hosted_ir(&content, profile, effect_profile, !emit_only)?
+        }
+    };
     let (staged, mut stage_file) = OutputStage::create(
         std::path::Path::new(src), std::path::Path::new(out)
     )?;
@@ -1428,18 +1962,30 @@ fn cli() -> Result<(), String> {
         .arg(&staged.temp)
         .arg("-");
     if reactive {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = std::path::Path::new(option_env!("ATTO_LLVM_REPO_ROOT").unwrap_or(env!("CARGO_MANIFEST_DIR")));
         compiler.args(["-x", "c++", "-std=c++17", "-I"])
             .arg(root.join("src/main/cpp"))
             .arg(root.join("runtime/reactive_guest.cpp"));
     }
-    if native_actor_mode {
-        let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("runtime/actor_runtime.c");
+    if supervised { compiler.arg("-Wno-override-module"); }
+    if native_actor_mode || supervised {
+        let runtime = std::path::Path::new(option_env!("ATTO_LLVM_REPO_ROOT").unwrap_or(env!("CARGO_MANIFEST_DIR")))
+            .join(if supervised { "runtime/supervised_actor_v1.c" } else { "runtime/actor_runtime.c" });
         if !runtime.is_file() {
             return Err("E_NATIVE_ACTOR_RUNTIME: native C actor runtime missing".into());
         }
         compiler.args(["-x", "c"]).arg(runtime).arg("-pthread");
+    }
+    if emit_debug_probes {
+        let probes = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("runtime/debug_probes_v1.c");
+        if !probes.is_file() {
+            return Err("E_DEBUG_PROBES_RUNTIME: native C debug probe runtime missing".into());
+        }
+        compiler.args(["-x", "c"]).arg(probes);
+        if !native_actor_mode {
+            compiler.arg("-pthread");
+        }
     }
     let mut child = compiler.stdin(Stdio::piped()).spawn()
         .map_err(|e|format!("E_CLANG: {e}"))?;
@@ -1486,6 +2032,72 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_local_modules_lower_to_plain_native_functions() {
+        for (open, close) in [("as", "end"), ("{", "}")] {
+            for name in ["foo", "foo.bar.baz"] {
+                let source = format!(
+                    "define module {name} {open} fnc one(): int {{ return 1; }}
+                       pub fnc add(int n): int {{ if n > 0 {{ return n + one(); }} return 0; }} {close}
+                     pub fnc main(): int {{ return {name}.add(41); }}");
+                for profile in [LibraryProfile::Hosted, LibraryProfile::FreestandingCore] {
+                    let ir = compile_ir_with_profile(&source, profile).unwrap_or_else(|e| panic!("{source}: {e}"));
+                    assert_eq!(ir.matches("define internal i64 @atto_func_").count(), 3, "{ir}");
+                }
+                assert!(compile_ir(&source.replace(".add(41)", ".one()")).unwrap_err().contains("E_PRIVATE"));
+            }
+        }
+    }
+
+    #[test]
+    fn only_main_and_its_functions_may_start_and_message_actors() {
+        let program = |turn: &str| format!("define actor Child as
+              receive(ActorMail<int> mail): void {{ stdio.println(mail.value); return; }}
+            end
+            define actor Parent as
+              fnc help(): int {{ {turn} return 0; }}
+              receive(ActorMail<int> mail): void {{ self.help(); return; }}
+            end
+            fnc start(): int {{ val p = spawn Parent(); p.send(1); return 0; }}
+            pub fnc main(): int {{ return start(); }}");
+        assert!(compile_ir(&program("")).unwrap().contains("call i32 @atto_actor_send("));
+        for turn in ["val c = spawn Child();", "val c = spawn Child(); c.send(1);"] {
+            let error = compile_ir(&program(turn)).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor that"), "{error}");
+        }
+    }
+
+    #[test]
+    fn on_start_outside_the_startup_profile_is_refused_not_skipped() {
+        let program = |init: &str, take: &str, with: &str| format!("define actor First as
+              receive(ActorMail<int> mail): void {{ return; }}
+            end
+            define actor Worker as
+              {init}
+              let int count;
+              on_start(): void {{ {take} self.handle_state(critical-write |s| -> {{ s.count = 7; }}); return; }}
+              receive(ActorMail<int> mail): void {{ stdio.println(self.handle_state(critical-read |s| -> s.count)); return; }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(){with}; w.send(1); return 0; }}");
+        for source in [program("", "", ""),
+            program("init { int seed; }", "const data = self.take_init();", " with { init { seed = 1; } }")] {
+            let error = compile_ir(&source).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start"), "{error}");
+        }
+    }
+
+    #[test]
+    fn module_symbols_never_collide() {
+        // Every module, dotted or not, keeps its own member of the same name.
+        let names = ["A", "A_B", "B", "B_C", "A.B", "A.B_C", "A_B.C", "A.B.C"];
+        let modules: String = names.iter().enumerate().map(|(value, name)|
+            format!("define module {name} {{ pub fnc f(): int {{ return {value}; }} }} ")).collect();
+        for (value, name) in names.iter().enumerate() {
+            let ir = compile_ir(&format!("{modules} pub fnc main(): int {{ return {name}.f(); }}")).unwrap();
+            assert!(ir.contains(&format!("call i64 @atto_func_{value}(")), "{name}: {ir}");
+        }
+    }
 
     #[test]
     fn compiled_http_namespace_imports_real_backend_owned_ast() {
@@ -1558,6 +2170,35 @@ mod tests {
             let err = compile_ir(source).expect_err("invalid import must emit NO LLVM IR");
             assert!(err.contains(code), "expected {code}, got: {err}");
         }
+    }
+
+
+    #[test]
+    fn spin_registered_policy_source_guests_compile() {
+        for source in [
+            include_str!("../tests/fixtures/alloc-budget-growth-v2.atto"),
+            include_str!("../tests/fixtures/alloc-budget-growth-monotonic-v6.atto"),
+            include_str!("../tests/fixtures/html-text-width-v1.atto"),
+            include_str!("../tests/fixtures/escape-reserve-composition-v7.atto"),
+        ] {
+            assert!(compile_ir(source).is_ok(), "{:?}", compile_ir(source).err());
+        }
+    }
+
+    #[test]
+    fn spin_registered_policy_import_boundaries_reject() {
+        let prefix = "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; ";
+        for body in [
+            "pub fnc main(): int { return budget_growth_v2.missing(); }",
+            "pub fnc main(): int { return atto_spin_policy_v1_budget_growth_v2_plan(0,0,0,0,0); }",
+            "pub fnc main(): int { let int budget_growth_v2 = 0; return 42; }",
+            "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; pub fnc main(): int { return 42; }",
+            "import module unknown from \"atto.alloc/unknown\"; pub fnc main(): int { return 42; }",
+        ] {
+            assert!(compile_ir(&format!("{prefix}{body}")).is_err(), "{body}");
+        }
+        assert!(compile_ir("import module wrong from \"atto.alloc/budget_growth_v2\"; pub fnc main(): int { return 42; }").is_err());
+        assert!(compile_ir_with_profile(&format!("{prefix}pub fnc main(): int {{ return 42; }}"), LibraryProfile::FreestandingCore).is_err());
     }
 
     #[test]
@@ -1767,7 +2408,7 @@ pub fnc main(): int {
         let first = ir.find("call i64 @atto_ro_add(i64 98, i64 1)").unwrap();
         assert!(first < ir.find("call i64 @atto_ro_mul(i64 4, i64 10)").unwrap());
         assert!(ir.contains("call i64 @atto_ro_mul(i64 3, i64 2)"));
-        for invalid in ["x", "self.value", "get(self)", "true", "3 / 2"] {
+        for invalid in ["x", "self.value", "get(self)", "true", "3 / 2", "Integer.div_trunc(3, 2)"] {
             assert!(compile_ir(&source.replace("98 + 1", invalid)).is_err(), "{invalid}");
         }
         assert!(compile_ir(&source.replace("let int value", "val int value")).is_err());
@@ -1967,6 +2608,7 @@ pub fnc main(): int { let r=Rectangle::new(6,7); return r.area; }";
             SOURCE.replace("return p.value;", "p.value = 42; return p.value;"),
             SOURCE.replace("return forward(p) + get(p);", "return forward(new Parcel());"),
             SOURCE.replace("int padding = 99", "int padding = 198 / 2"),
+            SOURCE.replace("int padding = 99", "int padding = Integer.div_trunc(198, 2)"),
         ] {
             assert!(compile_ir(&s).is_err(), "{s}");
         }
@@ -2016,8 +2658,122 @@ mod hosted_fp64_tests {
         assert!(compile_ir_with_profile(source, LibraryProfile::FreestandingCore).is_err());
     }
     #[test]
-    fn unsupported_float_division_and_immutable_write_remain_rejected() {
-        assert!(compile_ir("pub fnc main(): int { val float a = 1.0 / 2.0; return 42; }").is_err());
+    fn slash_is_ieee_division_and_never_an_int() {
+        let ir = compile_ir("fnc q(int a, int b): float { return a / b; } pub fnc main(): int { if q(1, 0) > 1.0 then return 42; fi return 1; }")
+            .expect("int / int is a float");
+        assert_eq!(ir.matches("sitofp i64").count(), 2, "{ir}");
+        assert!(ir.contains("fdiv double"), "{ir}");
+        assert!(!ir.contains("sdiv"), "{ir}");
+        assert!(compile_ir("pub fnc main(): int { val int n = 4 / 2; return n; }").is_err());
+        // Two ints reach a float without any float in the source.
+        assert!(compile_ir_with_profile("pub fnc main(): int { if 1 / 2 < 1 / 1 then return 42; fi return 1; }",
+            LibraryProfile::FreestandingCore).is_err());
+        let ir = compile_ir("pub fnc main(): int { return Integer.div_trunc(85, 2); }").expect("whole-number division");
+        assert!(ir.contains("sdiv i64 85, 2") && !ir.contains("fdiv"), "{ir}");
+    }
+    #[test]
+    fn immutable_float_write_remains_rejected() {
         assert!(compile_ir("pub fnc main(): int { val float a = 1.0; set a <- 2.0; return 42; }").is_err());
+    }
+}
+
+#[cfg(test)]
+mod debug_probes_v1_tests {
+    use super::*;
+
+    #[test]
+    fn default_compile_emits_zero_debug_probes() {
+        let ir = compile_ir("pub fnc main(): int { return 42; }").expect("default compile");
+        assert!(!ir.contains("__atto_dbg_"), "default IR must not contain debug probes: {ir}");
+        assert!(!ir.contains("%AttoDbgAllocEvent"), "default IR must not declare probe types: {ir}");
+    }
+
+    #[test]
+    fn emit_debug_probes_declares_c_abi_hooks_and_safepoints() {
+        let source = "fnc helper(int x): int { return x + 1; } pub fnc main(): int { return helper(41); }";
+        let ir = compile_ir_with_debug_probes(source, LibraryProfile::Hosted, None, true)
+            .expect("debug probes compile");
+        for expected in [
+            "%AttoDbgAllocEvent = type { i64, i64, i64, i32, i64, i64 }",
+            "declare void @__atto_dbg_on_alloc(ptr)",
+            "declare void @__atto_dbg_on_reclaim(i64, i32)",
+            "declare void @__atto_dbg_on_actor_enter(i64, i64)",
+            "declare void @__atto_dbg_safepoint(i32)",
+            "call void @__atto_dbg_safepoint(i32 1)",
+            "call void @__atto_dbg_safepoint(i32 2)",
+        ] {
+            assert!(ir.contains(expected), "missing `{expected}` in IR:\n{ir}");
+        }
+    }
+
+    #[test]
+    fn actor_receive_emits_actor_enter_probe_only_when_enabled() {
+        let source = r#"
+            define actor Ping as
+                receive(ActorMail<int> message): void { stdio.println(message.value); return; }
+            end
+            pub fnc main(): int {
+                val p = spawn Ping();
+                p.send(42);
+                return 0;
+            }
+        "#;
+        let default_ir = compile_ir(source).expect("default actor compile");
+        assert!(!default_ir.contains("__atto_dbg_"), "default actor IR must omit probes");
+
+        let probed_ir = compile_ir_with_debug_probes(source, LibraryProfile::Hosted, None, true)
+            .expect("probed actor compile");
+        assert!(probed_ir.contains("define void @atto_actor_receive"));
+        assert!(probed_ir.contains("call void @__atto_dbg_on_actor_enter(i64 %dbg_actor_id, i64 0)"), "{probed_ir}");
+    }
+}
+
+#[cfg(test)]
+mod map_entry_feature_admission_tests {
+    use super::compile_ir;
+
+    #[test]
+    fn first_class_dual_ascriptions_fail_closed_until_real_guest_lowering() {
+        let source = include_str!("../tests/fixtures/map-entry/dual-entry-add.atto");
+        let error = compile_ir(source).expect_err("no native Map/Entry guest lowering exists");
+        assert!(error.contains("E_UNSUPPORTED_MAP_ENTRY"), "{error}");
+    }
+
+    #[test]
+    fn empty_typed_map_fails_closed_instead_of_emitting_scalar_stub() {
+        let source = include_str!("../tests/fixtures/map-entry/empty-map.atto");
+        let error = compile_ir(source).expect_err("typed Map cannot be lowered as scalar");
+        assert!(error.contains("E_UNSUPPORTED_MAP_ENTRY"), "{error}");
+    }
+
+    #[test]
+    fn quoted_operator_text_does_not_impersonate_entry_tokens() {
+        let source = include_str!("../tests/fixtures/map-entry/string-pseudocode.atto");
+        let error = compile_ir(source).expect_err("string guest runtime is unsupported here");
+        assert!(!error.contains("E_UNSUPPORTED_MAP_ENTRY"), "{error}");
+    }
+
+    #[test]
+    fn comments_do_not_impersonate_map_or_entry_tokens() {
+        let source = include_str!("../tests/fixtures/map-entry/comment-pseudocode.atto");
+        let ir = compile_ir(source).expect("ordinary scalar guest should remain executable");
+        assert!(ir.contains("define i32 @main"), "{ir}");
+    }
+
+    #[test]
+    fn record_and_struct_string_indexes_name_the_missing_feature() {
+        for (source, expected) in [
+            (include_str!("../tests/fixtures/map-entry/record-static-write.atto"), "E_UNSUPPORTED_RECORD"),
+            (include_str!("../tests/fixtures/map-entry/struct-bracket-denied.atto"), "E_UNSUPPORTED_INDEX_WRITE"),
+        ] {
+            let error = compile_ir(source).expect_err("index write is not lowered");
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn unrelated_syntax_errors_keep_their_own_diagnostic() {
+        let error = compile_ir("pub fnc main(): int { return (42; }").unwrap_err();
+        assert!(!error.contains("E_UNSUPPORTED_"), "{error}");
     }
 }

@@ -9,8 +9,10 @@ nested literal expressions at depth 64.
 
 The compiler must **reject** namespace variables, function calls,
 additional functions, actors, declared actors, runtime-only
-`external mtd receive`, imports, source effects and any other runtime
-shape before IR emission. This change grants no manifest/linking,
+`external mtd receive`, source effects and any other runtime
+shape before IR emission. One exception: a namespaced entry file that declares
+an extension method or has file imports may hold plain functions beside its
+public `main()`. This change grants no manifest/linking,
 `critical-read`/`critical-write`, actor state, mailbox, Task/await or
 Java guest actor execution.
 

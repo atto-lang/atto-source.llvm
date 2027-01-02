@@ -1,0 +1,5 @@
+fnc decide(flag: bool?): int { return flag.unwrap_or(false) ? 42 : 1; }
+pub fnc main(): int {
+  val bool? flag = Some(true);
+  return decide(flag);
+}

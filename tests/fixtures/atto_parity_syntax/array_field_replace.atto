@@ -1,0 +1,77 @@
+// Replacing an array field with a local array. main returns 42.
+fnc push(mut Array<int> values, int value): void { values.add(value); }
+fnc one(int value): Array<int> { let mut Array<int> made = new Array<int>(); made.add(value); return made; }
+
+define class Shelf as
+  pub let mut Array<int> items = new Array<int>();
+  let mut Array<int> spare = new Array<int>();
+
+  pub sum(): int {
+    let int total = 0;
+    for (const value of self.items) { set total <- total + value; }
+    return total;
+  }
+
+  // The new array is also lent to a function first.
+  pub fill(mut self)(int first, int second): void {
+    let mut Array<int> staged = new Array<int>();
+    push(borrow! mut staged, first);
+    push(borrow! mut staged, second);
+    self.items = take! staged;
+  }
+
+  pub from_result(mut self)(int value): void {
+    let made = one(value);
+    self.items = take! made;
+  }
+
+  // Only one side of the branch replaces the array.
+  pub maybe(mut self)(bool replace): void {
+    if replace do
+      let mut Array<int> staged = new Array<int>();
+      staged.add(7);
+      self.items = take! staged;
+    else
+      self.items.add(1);
+    fi
+  }
+
+  pub rebuild(mut self)(int times): void {
+    for (let int i = 0; i < times; set i <- i + 1) do
+      let mut Array<int> staged = new Array<int>();
+      for (const value of self.items) { staged.add(value); }
+      staged.add(i);
+      self.items = take! staged;
+    done
+  }
+end
+
+fnc twice(mut Shelf shelf): void { shelf.fill(1, 2); shelf.fill(3, 4); shelf.items.add(5); }
+
+pub fnc main(): int {
+  let mut Shelf shelf = new Shelf();
+  shelf.items.add(100);
+  shelf.fill(4, 8);
+  if shelf.sum() != 12 do return 1; fi
+  shelf.from_result(9);
+  if shelf.sum() != 9 || shelf.items.size != 1 do return 2; fi
+  shelf.maybe(false);
+  if shelf.sum() != 10 do return 3; fi
+  shelf.maybe(true);
+  if shelf.sum() != 7 || shelf.items.size != 1 do return 4; fi
+  shelf.rebuild(100);
+  if shelf.sum() != 4957 || shelf.items.size != 101 do return 5; fi
+  twice(borrow! mut shelf);
+  if shelf.sum() != 12 || shelf.items.size != 3 do return 6; fi
+
+  // The object belongs to this function.
+  for (let int i = 0; i < 100; set i <- i + 1) do
+    let mut Array<int> staged = new Array<int>();
+    staged.add(i);
+    shelf.items = take! staged;
+  done
+  if shelf.sum() != 99 do return 7; fi
+  let mut Array<int> after = new Array<int>();
+  after.add(42);
+  return after.get(0);
+}

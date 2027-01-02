@@ -137,6 +137,11 @@ failed:
     return NULL;
 }
 
+OresNativeActorScheduler* ores_native_vm_host_scheduler(
+        OresNativeVM* vm, enum OresNativeVMDomain domain) {
+    return vm && valid_domain(domain) ? vm->schedulers[domain] : NULL;
+}
+
 OresNativeVM* ores_native_vm_open(const OresNativeVMConfig* config) {
     return open_vm_internal(config, NULL, NULL);
 }
@@ -660,6 +665,23 @@ int ores_native_vm_actor_arm_wake_timer(OresNativeVM* vm, enum OresNativeVMDomai
         OresNativeWakeTicket ticket, uint64_t delay_ns) {
     return vm && valid_domain(domain)
         && ores_native_actor_scheduler_arm_wake_timer(vm->schedulers[domain], ticket, delay_ns);
+}
+int ores_native_vm_configure_io(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t capacity) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_configure_io(vm->schedulers[domain], capacity);
+}
+int ores_native_vm_actor_arm_wake_io_with_deadline(
+        OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket,
+        int fd, uint32_t events, uint64_t delay_ns) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_arm_wake_io_timeout(
+            vm->schedulers[domain], ticket, fd, events, delay_ns);
+}
+uint32_t ores_native_vm_actor_current_wake_io_events(
+        OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket) {
+    return vm && valid_domain(domain)
+        ? ores_native_actor_scheduler_current_wake_io_events(vm->schedulers[domain], ticket) : 0;
 }
 int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
         uint32_t count, uint32_t capacity) {

@@ -398,14 +398,21 @@ inline void validate_native_aot_global_symbol(const std::string& symbol) {
         "ores_browser_close",
         "ores_string_panic_flush", "ores_string_literal",
         "ores_string_from_i64", "ores_string_from_bool",
-        "ores_string_print", "ores_string_concat", "ores_string_equal",
+        "ores_string_static_literal", "ores_string_print_i64",
+        "ores_string_print_bool", "ores_string_print_values",
+        "ores_string_print", "ores_string_report_uncaught", "ores_string_concat", "ores_string_equal",
+        "ores_string_replace_literal",
         "ores_string_region_begin", "ores_string_region_end",
         "ores_record_new", "ores_record_get", "ores_record_check_shape",
         "ores_record_check", "ores_record_region_begin",
+        "ores_record_region_begin_guest", "ores_record_round_begin",
+        "ores_record_round_end",
         "ores_record_region_end", "oreslang_source_actor_send",
         "oreslang_source_actor_spawn", "oreslang_source_actor_stop"
     };
-    if (reserved.find(symbol) != reserved.end())
+    if (reserved.find(symbol) != reserved.end() ||
+            symbol.rfind("ores_owned_sum_", 0) == 0 ||
+            symbol.rfind("ores_record_resource_", 0) == 0)
         throw std::runtime_error("reserved native AOT runtime symbol collision");
 }
 
@@ -423,7 +430,7 @@ inline std::string plan_native_aot_function_symbol(
     const auto* target = image.find_direct(native_function_slot(fn.name, fn.parameters.size()));
     if (target) verify_native_i64_direct_target(fn, *target);
     const std::size_t source_arity =
-        native_source_value_arity(fn.parameters.size(), !fn.method_owner.empty());
+        native_source_value_arity(fn.parameters.size(), !fn.method_owner.empty() && !fn.static_member);
     const std::string symbol = (family_size > 1
         ? native_function_slot(base, source_arity) : base) +
         (target ? target->emitted_suffix : std::string{});

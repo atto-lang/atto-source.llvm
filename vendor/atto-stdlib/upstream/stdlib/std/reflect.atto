@@ -45,7 +45,7 @@ define module reflect as
       self.kind = kind;
     }
 
-    pub add_field(mut self)(FieldInfo field): bool {
+    pub add_field(mut self)(rebind FieldInfo field): bool {
       if self.sealed || self.fields.size >= 128; do
         return false;
       fi
@@ -54,9 +54,9 @@ define module reflect as
         if self.fields.get(i).name == field.name; do
           return false;
         fi
-        i = i + 1;
+        set i <- i + 1;
       done
-      self.fields.add(field);
+      self.fields.add(take! field);
       return true;
     }
 
@@ -86,7 +86,7 @@ define module reflect as
         if self.fields.get(i).name == name; do
           return i;
         fi
-        i = i + 1;
+        set i <- i + 1;
       done
       return -1;
     }
@@ -111,22 +111,22 @@ define module reflect as
   // Only a trusted compiler-generated closed-world manifest can claim to
   // correspond to executable Atto types; arbitrary callers merely own data.
   pub define class Catalog as
-    let mut Array<TypeInfo> types = new Array<TypeInfo>();
+    let mut Array<TypeInfo> known = new Array<TypeInfo>();
     let mut bool sealed = false;
 
-    pub add_type(mut self)(TypeInfo info): bool {
-      if self.sealed || !info.is_sealed() || self.types.size >= 256; do
+    pub add_type(mut self)(rebind TypeInfo info): bool {
+      if self.sealed || !info.is_sealed() || self.known.size >= 256; do
         return false;
       fi
       let mut int i = 0;
-      while i < self.types.size do
-        if self.types.get(i).type_id == info.type_id ||
-           self.types.get(i).name == info.name; do
+      while i < self.known.size do
+        if self.known.get(i).type_id == info.type_id ||
+           self.known.get(i).name == info.name; do
           return false;
         fi
-        i = i + 1;
+        set i <- i + 1;
       done
-      self.types.add(info);
+      self.known.add(take! info);
       return true;
     }
 
@@ -143,7 +143,7 @@ define module reflect as
     }
 
     pub type_count(): int {
-      return self.types.size;
+      return self.known.size;
     }
 
     pub find_type(String name): int {
@@ -151,11 +151,11 @@ define module reflect as
         return -1;
       fi
       let mut int i = 0;
-      while i < self.types.size do
-        if self.types.get(i).name == name; do
+      while i < self.known.size do
+        if self.known.get(i).name == name; do
           return i;
         fi
-        i = i + 1;
+        set i <- i + 1;
       done
       return -1;
     }
@@ -165,55 +165,55 @@ define module reflect as
         return -1;
       fi
       let mut int i = 0;
-      while i < self.types.size do
-        if self.types.get(i).type_id == type_id; do
+      while i < self.known.size do
+        if self.known.get(i).type_id == type_id; do
           return i;
         fi
-        i = i + 1;
+        set i <- i + 1;
       done
       return -1;
     }
 
     pub type_name_at(int index): String {
-      if index < 0 || index >= self.types.size; do
+      if index < 0 || index >= self.known.size; do
         return "";
       fi
-      return self.types.get(index).name;
+      return self.known.get(index).name;
     }
 
     pub type_id_at(int index): int {
-      if index < 0 || index >= self.types.size; do
+      if index < 0 || index >= self.known.size; do
         return 0;
       fi
-      return self.types.get(index).type_id;
+      return self.known.get(index).type_id;
     }
 
     pub type_kind_at(int index): int {
-      if index < 0 || index >= self.types.size; do
+      if index < 0 || index >= self.known.size; do
         return 0;
       fi
-      return self.types.get(index).kind;
+      return self.known.get(index).kind;
     }
 
     pub type_field_count_at(int index): int {
-      if index < 0 || index >= self.types.size; do
+      if index < 0 || index >= self.known.size; do
         return 0;
       fi
-      return self.types.get(index).field_count();
+      return self.known.get(index).field_count();
     }
 
     pub type_field_name_at(int type_index, int field_index): String {
-      if type_index < 0 || type_index >= self.types.size; do
+      if type_index < 0 || type_index >= self.known.size; do
         return "";
       fi
-      return self.types.get(type_index).field_name_at(field_index);
+      return self.known.get(type_index).field_name_at(field_index);
     }
 
     pub type_field_type_id_at(int type_index, int field_index): int {
-      if type_index < 0 || type_index >= self.types.size; do
+      if type_index < 0 || type_index >= self.known.size; do
         return 0;
       fi
-      return self.types.get(type_index).field_type_id_at(field_index);
+      return self.known.get(type_index).field_type_id_at(field_index);
     }
   end
 

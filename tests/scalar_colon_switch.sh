@@ -72,6 +72,8 @@ if [[ ${3:-} == --binding-arrow-only ]]; then
     positive arrow-let 42 'pub fnc main(): int { let a <- 42; return a; }'
     positive arrow-typed 42 'pub fnc main(): int { let int a <- 42; return a; }'
     positive arrow-set 42 'pub fnc main(): int { let a = 0; set a <- 42; return a; }'
+    positive arrow-set-expression 42 'pub fnc main(): int { let a = 0; set a <- 21 + 21; return a; }'
+    positive arrow-set-read-expression 42 'pub fnc main(): int { let a = 20; set a <- a * 2 + 2; return a; }'
     positive arrow-bool 42 'pub fnc main(): int { let bool a <- true; return a ? 42 : 0; }'
     positive arrow-bool-set 42 'pub fnc main(): int { let bool a <- false; set a <- true; return a ? 42 : 0; }'
     negative arrow-named 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { let b = 42; let a <- b; return a; }'
@@ -79,11 +81,28 @@ if [[ ${3:-} == --binding-arrow-only ]]; then
     negative arrow-missing "unknown field receiver 'missing'" 'pub fnc main(): int { set missing <- 42; return 0; }'
     negative arrow-immutable 'E_IMMUTABLE_REBIND' 'pub fnc main(): int { const a = 0; set a <- 42; return a; }'
     negative arrow-type 'native scalar assignment' 'pub fnc main(): int { let a = 0; set a <- true; return a; }'
+    negative arrow-set-immutable-expression 'E_IMMUTABLE_REBIND' 'pub fnc main(): int { const a = 0; set a <- 21+21; return a; }'
+    negative arrow-set-type-expression 'native scalar assignment requires int, got bool' 'pub fnc main(): int { let a = 0; set a <- (1 eq 1); return a; }'
+    negative arrow-set-moved-read 'E_MOVED: use of explicitly moved int' 'pub fnc main(): int { let a=20; const b=take! a; set a <- a+22; return b; }'
     positive arrow-scoped 42 'pub fnc main(): int { if true { let int a <- 42; return a; } else { return 0; } return 0; }'
     positive arrow-scoped-set 42 'pub fnc main(): int { if true { let int a <- 0; set a <- 42; return a; } else { return 0; } return 0; }'
+    positive arrow-scoped-set-expression 42 'pub fnc main(): int { if true { let int a = 20; set a <- a*2+2; return a; } else { return 0; } return 0; }'
+    positive arrow-copy-source 42 'pub fnc main(): int { let int a = 10; let int b = 16; set a <- a + b; return a + b; }'
+    positive arrow-checked-division 42 'pub fnc main(): int { let int a = 84; set a <- Integer.div_trunc(a, 2); return a; }'
+    positive arrow-boolean-expression 42 'pub fnc main(): int { let bool a = false; set a <- !a; return a ? 42 : 0; }'
+    positive arrow-scoped-expression 42 'pub fnc main(): int { if true { let int a = 21; set a <- a * 2; return a; } else { return 0; } return 0; }'
+    positive arrow-loop 42 'pub fnc main(): int { let int i = 0; loop { if i >= 7 do break; fi set i <- i + 1; } return i * 6; }'
+    positive arrow-for-update 42 'pub fnc main(): int { let int n = 0; for (let int i = 0; i < 7; set i <- i + 1) { set n <- n + 6; } return n; }'
     negative arrow-scoped-compound 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { if true { let int a <- 21 + 21; return a; } else { return 0; } return 0; }'
-    test "$ok" -eq 14
-    test "$reject" -eq 6
+    positive arrow-call 42 'fnc value(): int { return 42; } pub fnc main(): int { let int a = 0; set a <- value(); return a; }'
+    negative arrow-call-type 'native scalar assignment' 'fnc value(): bool { return true; } pub fnc main(): int { let int a = 0; set a <- value(); return a; }'
+    negative arrow-call-nominal 'scalar assignment type' 'fnc value(): Option<int> { return Some(1); } pub fnc main(): int { let int a = 0; set a <- value(); return a; }'
+    negative arrow-string-type 'scalar assignment' 'pub fnc main(): int { let String a = "text"; set a <- 42; return 42; }'
+    negative arrow-nominal-source 'E_OWNERSHIP: native update arrow requires an int, bool or String binding' 'pub fnc main(): int { let Option<int> a = Some(1); let int b = 0; set b <- a; return b; }'
+    negative arrow-nominal-target 'E_OWNERSHIP: native update arrow requires an int, bool or String binding' 'pub fnc main(): int { let Option<int> a = Some(1); set a <- 42; return 42; }'
+    negative arrow-for-wrong-counter 'native index loop must update its own counter' 'pub fnc main(): int { let int n = 0; for (let int i = 0; i < 7; set n <- n + 1) { } return n; }'
+    test "$ok" -eq 34
+    test "$reject" -eq 15
     echo "NATIVE_LITERAL_BINDING_ARROW positive_guest_runs=$ok diagnostic_rejections=$reject"
     exit 0
 fi

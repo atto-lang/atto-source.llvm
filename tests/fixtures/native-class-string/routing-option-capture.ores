@@ -27,14 +27,14 @@
     }
 
     pub at(int offset) -> Option<String> {
-      if offset < 0 || offset >= self.count_value; then
+      if offset < 0 || offset >= self.count_value do
         return None;
       fi
       return Some(self.path_value.segment_at(self.start_index + offset));
     }
 
     pub one() -> Option<String> {
-      if self.count_value != 1; then
+      if self.count_value != 1 do
         return None;
       fi
       return Some(self.path_value.segment_at(self.start_index));
@@ -55,7 +55,8 @@ pub routine main():int {
   val Option<String> selected=across_frame();
   val Result<bool,String> ok=checked(true);
   val Result<bool,String> err=checked(false);
-  return capture.at(-1).is_none()&&capture.at(1).is_none()&&capture.at(0).unwrap()=="id"&&
+  if capture.at(-1).is_none()&&capture.at(1).is_none()&&capture.at(0).unwrap()=="id"&&
     empty.one().is_none()&&empty.at(0).is_none()&&selected.is_some()&&selected.unwrap()=="id"&&
-    ok.is_ok()&&ok.unwrap()&&err.is_err()&&!err.unwrap_or(false)?0:1;
+    ok.is_ok()&&ok.unwrap()&&err.is_err()&&!err.unwrap_or(false) do return 0; fi
+  return 1;
 }

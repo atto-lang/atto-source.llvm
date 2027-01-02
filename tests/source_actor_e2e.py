@@ -8,9 +8,10 @@ import subprocess
 import tempfile
 import sys
 
-# Every safety assertion below is part of the CI gate: never silently remove it.
+# All compiler, IR and guest-execution assertions below are conformance gates.
+# Python -O / PYTHONOPTIMIZE strips assertions and would falsely report PASS.
 if not __debug__:
-    raise SystemExit("source actor execution gate forbids optimized Python (-O)")
+    raise SystemExit("source actor parity validation refuses optimized Python: assertions are required")
 
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=90, **kw)
@@ -45,6 +46,9 @@ def expected_prefix_last(name, actor_index, processed):
     if name == "source-actor-counter-four-mailbox.ores":
         sequences = ([1, 2, 3, 4], [7, 8])
         return sum(sequences[actor_index][:processed])
+    if name == "source-actor-checked-id-v1/stateless.atto":
+        # No state: the last result is the last processed message plus one.
+        return [1, 2][processed - 1] + 1
     return sum([1, 2][:processed])
 
 def parse_native_decimal(value, *, signed=False):
@@ -228,14 +232,33 @@ def verify_native_owned_ir(ir, name):
             name, "panic exit must return right after reporting", body)
 
     assert allocation_denials == 2, (name, "missing allocation failure exits")
+    # The result of each allocation must decide, at once, between going on and
+    # its failure exit.
+    allocated = re.compile(r"^\s*(%[\w.$-]+) = call i32 @ores_actor_i64_heap_scoped_try_new\(")
+    denied_exits = []
+    for number, line in enumerate(original_lines):
+        matched = allocated.match(line)
+        if matched is None:
+            continue
+        test, branch = (original_lines[number + 1:] + ["", ""])[:2]
+        compared = re.fullmatch(
+            r"\s*(%[\w.$-]+) = icmp ne i32 " + re.escape(matched.group(1)) + r", 0", test)
+        target = compared and re.fullmatch(
+            r"\s*br i1 " + re.escape(compared.group(1))
+            + r", label %(?!alloc\.denied)[\w.$-]+, label %(alloc\.denied[\w.$-]*)", branch)
+        assert target, (name, "allocation result must select its failure exit", line, test, branch)
+        denied_exits.append(target.group(1))
+    assert denied_exits == [label for label in (
+        original_lines[start].split(":")[0] for start, _ in panic_exits)
+        if label.startswith("alloc.denied")], (name, "wrong allocation failure exit", denied_exits)
 
 # Canonical source bytes are also pinned in oreslang-platform-conformance
 # fixtures/mailbox-linearizability-v1/manifest.json. This pins the actual
 # guest fixture being compiled; do not replace it with a host-only simulation.
 _CANONICAL_ACTOR_GUEST_BLOBS = {
-    "source-actor-send.ores": "3050260bd65b019a2b00191fba9086971409511b",
-    "source-actor-interleaved-stop.ores": "c7488835f34e926dfa4c8766c8917301fe84da09",
-    "source-actor-send-after-stop.ores": "ba046cb355fd16d9b5f6f7b39ace45356ef497db",
+    "source-actor-send.ores": "869b8c06d69d79f87832e0b994308f8e7f96c5e9",
+    "source-actor-interleaved-stop.ores": "8881d03d3b2efb2c5e1b70c5e6c124485840e5b7",
+    "source-actor-send-after-stop.ores": "0e65ad08fefe2f32a02b04fa7da0d762b07cbcf0",
 }
 
 def require_canonical_actor_guest_blobs(fixtures):
@@ -271,7 +294,10 @@ def main():
         # for all three source spellings of native instance on_message.
         ("source-actor-method-keyword.ores", 1, 2, 3),
         ("source-actor-bare-method.ores", 1, 2, 3),
+        ("source-actor-inline-self.ores", 1, 0, None),
         ("source-actor-send.ores", 1, 2, 3),
+        # An actor with no fields still gets one physical heap slot.
+        ("source-actor-checked-id-v1/stateless.atto", 1, 2, 3),
         ("source-actor-grouped-empty.ores", 1, 2, 3),
         ("source-actor-typed-ref.ores", 1, 2, 3),
         ("source-actor-await-ready.ores", 1, 2, 3),
@@ -376,6 +402,9 @@ def main():
         # ownership or suspension-aware continuation lowering.
         "source-actor-final-group-field-reject.ores": "native final actor fields require typed field initialization and ownership lowering",
         "source-actor-suspend-method-reject.ores": "native suspends actor method requires continuation lowering",
+        "source-actor-inline-self-duplicate.ores": "self is not an overload parameter",
+        "source-actor-inline-self-duplicate-reversed.ores": "self is not an overload parameter",
+        "source-actor-inline-self-trailing.ores": "receiver 'self' must be followed by a value parameter",
     }
     if args.positive_case:
         positives = [case for case in positives if case[0] == args.positive_case]
@@ -403,6 +432,32 @@ def main():
             assert "AddressSanitizer" not in result.stderr and "Segmentation fault" not in result.stderr, name
         assert not result.stdout.strip(), ("unsafe LLVM IR emitted for rejected source", name)
     print(f"PASS {len(negatives)} no-IR actor ownership and await boundary cases", flush=True)
+    # Admission is intentionally negative until genuine native closure,
+    # private abstract vtable, and ActorMail lowering is implemented.
+    # A nonzero exit without a compiler diagnostic or with emitted LLVM IR
+    # must not count as correct rejection.
+    unsupported_capture_and_hooks = {
+        "source-lex-allow-unsupported.ores": None,
+        "source-nlex-deny-unsupported.ores": None,
+        "source-nlex-critical-unsupported.ores": None,
+        "source-private-abstract-unsupported.ores":
+            "NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED",
+        "source-sealed-actor-receive-unsupported.ores":
+            "native actor receive/private abstract slots unsupported",
+        "source-actor-on-start-unsupported.ores":
+            "native actor requires pub on_message(int)",
+    }
+    for name, expected_diagnostic in unsupported_capture_and_hooks.items():
+        result = run([args.compiler, str(fixtures / name)])
+        assert result.returncode == 1, (name, result.returncode, result.stderr)
+        assert "oreslang-llvmc:" in result.stderr, (name, result.stderr)
+        if expected_diagnostic:
+            assert expected_diagnostic in result.stderr, (
+                name, expected_diagnostic, result.stderr)
+        assert not result.stdout.strip(), (
+            "unimplemented capture or hook emitted partial LLVM IR", name, result.stdout)
+    print(f"PASS {len(unsupported_capture_and_hooks)} scoped-capture / sealed-hook "
+          "fail-closed source cases", flush=True)
     with tempfile.TemporaryDirectory(prefix="oreslang-native-source-actor-") as temp:
         for name, actors, count, last in positives:
             flags = ["--experimental-owned-int"] if name in {
@@ -413,6 +468,12 @@ def main():
             guest = run([args.compiler, *flags, str(fixtures / name)])
             assert guest.returncode == 0, (name, guest.stderr)
             assert guest.stdout.startswith("; ModuleID"), name
+            # Every actor instance of a class shares one compiled handler,
+            # whether or not the source spells the receiver.
+            handlers = re.findall(
+                r"^define [^\n]*@oreslang_actor_(\w+)_on_message\(", guest.stdout, re.M)
+            assert handlers and len(handlers) == len(set(handlers)), (
+                "instance count or self spelling duplicated method code", name, handlers)
             assert "@llvm.gcroot" not in guest.stdout, name
             assert "@llvm.experimental.gc.statepoint" not in guest.stdout, name
             assert 'gc "' not in guest.stdout, name
@@ -424,6 +485,7 @@ def main():
                 assert symbol in guest.stdout, (name, "missing generated actor frame operation", symbol)
             if name not in {
                 "source-actor-spawn-stop.ores",
+                "source-actor-inline-self.ores",
                 "source-actor-await-done.ores",
             }:
                 assert "call void @oreslang_source_actor_send_id(" in guest.stdout, name
@@ -482,6 +544,7 @@ def main():
                     assert f"call i32 @ores_actor_i64_heap_field_try_{op}(" in guest.stdout, name
                 assert guest.stdout.count(PANIC_CALL) >= 2, name
             ll = pathlib.Path(temp, name + ".ll")
+            ll.parent.mkdir(parents=True, exist_ok=True)
             ll.write_text(guest.stdout)
             exe = pathlib.Path(temp, name + ".guest")
             flags = (["-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined"]

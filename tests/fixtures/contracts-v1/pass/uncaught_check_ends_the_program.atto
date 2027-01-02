@@ -1,0 +1,11 @@
+// exit: 1
+// order: before
+// says: source root failed: the amount must be positive
+// never: after
+import module contracts from "atto.alloc/contracts";
+pub susp fnc main(): int {
+  stdio.println("before");
+  contracts.requires(1 > 2, "the amount must be positive");
+  stdio.println("after");
+  return 42;
+}

@@ -9,7 +9,7 @@ An actor has four *independent* axes:
 1. **Reply role:** `UNARY` or `STREAM`; a lifecycle-only actor has no data-plane handler.
 2. **Transport binding:** `ACTOR_MAIL` (default), `HTTP`, `TCP`, `WEBSOCKET`. `ProxyActor` is a distinct proxy/discovery role, not a competing `RemoteActor`.
 3. **Isolation kind:** `SHARED`, `PRIVATE/ISOLATED`, `UNTRUSTED`; inheritance must preserve isolation and capability grants.
-4. **Admission:** bounded `requestConcurrency` and `messageConcurrency`, with optional `serial` normalization to (1,1). Logical in-flight work is not parallel native execution of the same actor.
+4. **Admission:** bounded `request_concurrency` and `message_concurrency`, with optional `serial` normalization to (1,1). Logical in-flight work is not parallel native execution of the same actor.
 
 **Proposed canonical declaration grammar (not asserted to parse on current main):**
 
@@ -29,10 +29,12 @@ Normalization:
 | `define unary actor` | UNARY | ACTOR_MAIL | `run(...): R` |
 | `define stream actor` | STREAM | ACTOR_MAIL | `receive(...): void` |
 | `define actor` | STREAM by default | ACTOR_MAIL | `receive(...): void` |
-| `define http actor` | STREAM | HTTP | `receive(HttpMessage): void` |
-| `define tcp actor` | STREAM | TCP | `receive(TcpMessage): void` |
-| `define websocket actor` | STREAM | WEBSOCKET | `receive(WebSocketMessage): void` |
+| `define http actor` | STREAM | HTTP | `receive(ActorMail<HttpMessage>): void` |
+| `define tcp actor` | STREAM | TCP | `receive(ActorMail<TcpMessage>): void` |
+| `define websocket actor` | STREAM | WEBSOCKET | `receive(ActorMail<WebSocketMessage>): void` |
 | `define unary http actor` | UNARY | HTTP | `run(HttpMessage): R` |
+
+`receive` takes only `ActorMail<T>`, for transport actors too (decided 2026-12-31). The runtime creates an `ActorMail<HttpMessage>`, `ActorMail<TcpMessage>` or `ActorMail<WebSocketMessage>` for its own actor; guest code cannot build, keep or send one.
 
 The established legacy unqualified `define actor` + **sole** `run(T): R` may continue to infer UNARY for source compatibility, with a migration diagnostic; it cannot silently switch to STREAM because there is no `receive`. For explicit role declarations, role/handler mismatch is a hard compile error. Do not infer protocol from return type alone.
 
@@ -92,9 +94,9 @@ The current Java `http.handler("ActorType")` dispatches an actor `ActorMail<Stri
 
 ```ores
 define http actor Page as
-    receive(HttpMessage m): void with io, suspend {
-        const req = m.get_request();       // HttpRequestView (read-only)
-        const res = m.get_response();      // HttpResponseWriter (single owner)
+    receive(ActorMail<HttpMessage> message): void with io, suspend {
+        const req = message.value.get_request();   // HttpRequestView (read-only)
+        const res = message.value.get_response();  // HttpResponseWriter (single owner)
         const name = req.query("name");
         await res.start(200, "text/plain; charset=utf-8");
         await res.write(name);
@@ -104,7 +106,7 @@ define http actor Page as
 end
 ```
 
-`HttpMessage` owns an opaque request/session correlation and an unforgeable scoped capability, not an ordinary sendable class. `m.get_response()` gives a **writable** `HttpResponseWriter` only for STREAM HTTP handlers. Its status/headers are single-commit, chunk writes are bounded and await backpressure, and `finish` or `abort` is terminal. Returning `void` without committing/finishing a response is a request failure (500 before headers; abort/reset after partial output), **not** implicit success. One actor can process many requests through request-scoped capabilities, with concurrency separately admitted and ownership generations fenced.
+`HttpMessage` owns an opaque request/session correlation and an unforgeable scoped capability, not an ordinary sendable class. `message.value.get_response()` gives a **writable** `HttpResponseWriter` only for STREAM HTTP handlers. Its status/headers are single-commit, chunk writes are bounded and await backpressure, and `finish` or `abort` is terminal. Returning `void` without committing/finishing a response is a request failure (500 before headers; abort/reset after partial output), **not** implicit success. One actor can process many requests through request-scoped capabilities, with concurrency separately admitted and ownership generations fenced.
 
 ### Unary HTTP: one typed return -> exactly one HTTP reply
 
@@ -129,23 +131,23 @@ For an untrusted HTTP actor, no raw `HttpExchange`, FD or writable socket handle
 
 ```ores
 define tcp actor SocketSession as
-    receive(TcpMessage m): void with io, suspend {
-        // m describes connected/data/eof/error events with generation-fenced
+    receive(ActorMail<TcpMessage> message): void with io, suspend {
+        // message.value describes connected/data/eof/error events with generation-fenced
         // TcpConnection capabilities; all writes await backpressure.
         return;
     }
 end
 
 define websocket actor ChatSession as
-    receive(WebSocketMessage m): void with io, suspend {
-        // m carries typed open/text/binary/ping/pong/close/error events,
+    receive(ActorMail<WebSocketMessage> message): void with io, suspend {
+        // message.value carries typed open/text/binary/ping/pong/close/error events,
         // with strict control-frame and close-handshake sequencing.
         return;
     }
 end
 ```
 
-These type/event names are target contracts, not enabled type signatures in both compilers. TCP emits byte sequences, not a per-read message protocol; require framing before exposing request/reply semantics. WebSocket messages are framed but not automatically correlated RPC requests. The connection owner, reader/writer split, UTF-8 validation, fragmentation, close/ping handling, quotas, cancellation and backpressure remain transport-runtime-owned. The actor may never obtain an unscoped raw FD or send a transport capability as a normal `ActorMail` payload.
+These type/event names are target contracts, not enabled type signatures in both compilers. TCP emits byte sequences, not a per-read message protocol; require framing before exposing request/reply semantics. WebSocket messages are framed but not automatically correlated RPC requests. The connection owner, reader/writer split, UTF-8 validation, fragmentation, close/ping handling, quotas, cancellation and backpressure remain transport-runtime-owned. The actor may never obtain an unscoped raw FD or send a transport capability in mail of its own.
 
 ## Safety / scheduling / placement invariants
 
@@ -153,7 +155,7 @@ These type/event names are target contracts, not enabled type signatures in both
 - **Transport declarations require a real binding.** Generic `spawn HttpActor()`/`spawn TcpActor()`/`spawn WebSocketActor()` cannot be treated as a listener/session. Runtime-owned transport factory or supervisor binding supplies admitted listener, connection or request leases.
 - **No FFI/pointer leaks.** `HttpMessage`, `TcpMessage`, `WebSocketMessage`, writers and response drafts are ephemeral, non-Sendable and cannot escape as actor state, return payload, closure or child message. Detached tasks may not retain exchange authority.
 - **Actor state remains sealed.** Only `state { ... }` (zero/one effective schema) stores guest-owned persistent instance data; `with` declares effect upper bounds; `using state.read`/ `using state.write(critical ...)` acquire lexical loans via the sealed `self.handle_state`. No loan crosses await/select/cooperate without release and safe reacquisition.
-- **Per-actor native exclusivity remains.** The logical `requestConcurrency` and `messageConcurrency` policy measures outstanding request/message lifetimes, not parallel native guest execution. `serial` means (1,1). Non-serial concurrency remains fail-closed until scheduler/ownership guards are proven end to end.
+- **Per-actor native exclusivity remains.** The logical `request_concurrency` and `message_concurrency` policy measures outstanding request/message lifetimes, not parallel native guest execution. `serial` means (1,1). Non-serial concurrency remains fail-closed until scheduler/ownership guards are proven end to end.
 - **Reply correlation is trusted.** Exactly one terminal unary reply; generation-fenced request/exchange/stream IDs; no fake sender/sequence. Cancellation/timeout vs success race publishes at most one terminal outcome and drops/retires every reply slot/writer/buffer lease exactly once.
 - **Backpressure is byte and item bounded.** No blocking an actor carrier for socket I/O, no unbounded wait queues, and no silent TCP/WebSocket/HTTP buffer growth. Errors distinguish invalid payload, timeout, disconnect, budget, actor panic and protocol mismatch.
 - **ProxyActor integration:** a proxy may forward unary or streaming typed messages through an authenticated transport after protocol/codec agreement; its streaming direction and reply semantics must not be inferred from an untrusted wire payload.

@@ -50,7 +50,7 @@ runtime-only lane and does NOT expose a user-implementable source interface.
    bytes must be retired **exactly once**.
 4. For fixed-layout zero-copy transfer, use a separately proven transferable
    owned buffer with same-domain/pin/deregistration guarantees and consumer
-   completion ACK. Merely returning a native pointer or `rt share` is not
+   completion ACK. Merely returning a native pointer or `share!` is not
    an allocation-free or isolation-safe operation.
 5. Both contracts recursively reject raw/managed Pointer<T>, borrows,
    channels, observables/streams, futures, mutexes, closures, arbitrary host

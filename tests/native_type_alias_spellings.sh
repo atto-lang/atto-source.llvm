@@ -3,6 +3,9 @@
 #   type Name = T;   pub type Name = T;   define type alias Name as T;
 # are the same transparent alias as `define type Name = T;`, and
 # `val Name x = ...` is the same scalar local as `val x: Name = ...`.
+# The import-free names int64, i64, int32, boolean and so on (atto-spec
+# automatic-prelude-v1) are fixed spellings of a primitive type: they need no
+# import, keep their width, and cannot be declared or name a value.
 # run-*.atto must compile, link and exit 42 at O0 and O2.
 # reject-*.atto must fail without IR; line 1 is `// expect: <diagnostic>`.
 set -euo pipefail
@@ -65,6 +68,6 @@ for source in "$fixtures"/reject-*.atto; do
   fi
   rejected=$((rejected + 1))
 done
-test "$ran" -eq 11
-test "$rejected" -eq 12
+test "$ran" -eq 14
+test "$rejected" -eq 18
 echo "type alias spellings: $ran native O0/O2 guests + $rejected compile negatives passed"

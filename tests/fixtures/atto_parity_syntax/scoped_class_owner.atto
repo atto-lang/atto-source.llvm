@@ -1,0 +1,107 @@
+// Class owners declared, moved and dropped inside branches and loops.
+define class Point as
+  pub let int x = 1;
+  pub let int y = 2;
+end
+
+define class Bag as
+  pub let int n = 5;
+  pub let mut Array<int> items = new Array<int>();
+end
+
+fnc make_bag(): Bag { let mut Bag bag = new Bag(); bag.items.add(4); return bag; }
+fnc make_point(): Point { let mut Point p = new Point(); p.x = 9; return p; }
+fnc read(borrow Point p): int { return p.x; }
+fnc bump(borrow mut Point p): int { p.x = p.x + 1; return p.x; }
+
+fnc declared_in_branch(int k): int {
+  let int r = 0;
+  if k > 1 { let mut Point p = new Point(); p.x = 7; r = bump(rt mut borrow p); }
+  return r;
+}
+
+// Moved on one path and never used again.
+fnc moved_in_one_branch(int k): int {
+  let mut Point p = new Point();
+  let int r = 0;
+  if k > 1 { let mut Point q = rt take p; r = q.y; }
+  return r;
+}
+
+// The arm that moved the owner returns, so the owner is live afterwards.
+fnc moved_in_returning_branch(int k): int {
+  let mut Point p = new Point();
+  if k > 1 { let mut Point q = rt take p; return q.y; }
+  return read(rt borrow p);
+}
+
+fnc moved_in_both_branches(int k): int {
+  let mut Point p = new Point();
+  let int r = 0;
+  if k > 1 { const Point q = take! p; r = q.x; } else { let mut Point q = move! p; r = q.y; }
+  return r;
+}
+
+fnc owner_per_iteration(int n): int {
+  let int sum = 0;
+  for (let int i = 0; i < n; set i <- i + 1) {
+    let mut Point p = new Point();
+    p.x = p.x + i;
+    let mut Point q = rt take p;
+    if i == 3 { continue; }
+    sum = sum + q.x;
+    if sum > 20 { break; }
+  }
+  return sum;
+}
+
+fnc moved_out_of_loop_by_return(): int {
+  let mut Point p = new Point();
+  let int k = 0;
+  loop {
+    k = k + 1;
+    if k > 3 { let mut Point q = rt take p; return q.x + k; }
+  }
+  return 0;
+}
+
+fnc returned_from_branch(int k): Point {
+  let mut Point p = take! make_point();
+  if k > 1 { let mut Point q = rt take p; q.y = 8; return q; }
+  return p;
+}
+
+// A factory result that owns an array is released on every edge.
+fnc array_owner_per_iteration(int n): int {
+  let int sum = 0;
+  for (let int i = 0; i < n; set i <- i + 1) {
+    let mut Bag bag = take! make_bag();
+    bag.items.add(i);
+    if i == 1 { continue; }
+    sum = sum + bag.items.get(1) + bag.n;
+  }
+  return sum;
+}
+
+fnc main(): int {
+  stdio.stdout.println(declared_in_branch(3));
+  stdio.stdout.println(moved_in_one_branch(3));
+  stdio.stdout.println(moved_in_returning_branch(3));
+  stdio.stdout.println(moved_in_returning_branch(0));
+  stdio.stdout.println(moved_in_both_branches(3));
+  stdio.stdout.println(moved_in_both_branches(0));
+  stdio.stdout.println(owner_per_iteration(5));
+  stdio.stdout.println(owner_per_iteration(9));
+  stdio.stdout.println(moved_out_of_loop_by_return());
+  let mut Point a = take! returned_from_branch(3);
+  stdio.stdout.println((a.x + a.y));
+  let mut Point b = take! returned_from_branch(0);
+  stdio.stdout.println((b.x + b.y));
+  stdio.stdout.println(array_owner_per_iteration(4));
+  let int k = 4;
+  k = k + 1;
+  let mut Point late = new Point();
+  late.x = k;
+  const Point last = rt take late;
+  return read(rt borrow last);
+}

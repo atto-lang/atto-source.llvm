@@ -1,0 +1,52 @@
+// A hub that remembers which actor it talks to inside an enum. The reference
+// arrives in a message, is kept in state, and must still name the same actor
+// after the code of the hub, or of that actor, changed.
+define enum Link { Nobody, Peer { to: ActorRef<Log>, name: String } }
+define enum Order { Join { who: ActorRef<Log>, name: String }, Say { text: String }, Wait, Fail }
+define actor Log as
+  let String title = "";
+  init(String title): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.title <- title; });
+  }
+  receive(ActorMail<String> mail): void using state.read {
+    val title = self.handle_state(critical-read |s| -> s.title);
+    stdio.println("log1 " + title + " " + mail.value);
+  }
+end
+define serial actor Hub as
+  let Link link = Link.Nobody;
+  susp receive(ActorMail<Order> mail): void using state.read, state.write {
+    do match mail.value over
+      on Join { who, name } -> { self.handle_state(critical-write |s| -> { set s.link <- Link.Peer { to: who, name: name }; }); }
+      on Say { text } -> {
+        val link = self.handle_state(critical-read |s| -> s.link);
+        do match link over
+          on Nobody -> { stdio.println("hub1 nobody " + text); }
+          on Peer { to, name } -> { to.send("hub1 " + name + " " + text); }
+        end
+      }
+      on Wait -> { stdio.println("hub1 waits"); await process.sleep_async(100); }
+      on Fail -> { panic! new Error("asked to fail"); }
+    end
+  }
+end
+pub susp fnc main(): int {
+  val left = await spawn Log("left");
+  val right = await spawn Log("right");
+  val hub = await spawn Hub();
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    if text eq "left" do hub.send(Order.Join { who: left, name: "L" });
+    elif text eq "right" do hub.send(Order.Join { who: right, name: "R" });
+    elif text eq "wait" do hub.send(Order.Wait);
+    elif text eq "fail" do hub.send(Order.Fail);
+    else hub.send(Order.Say { text: text }); fi
+  }
+  return 0;
+}

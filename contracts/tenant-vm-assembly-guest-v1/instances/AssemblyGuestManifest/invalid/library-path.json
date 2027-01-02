@@ -1,0 +1,19 @@
+{
+  "schema": "atto-tenant-vm-assembly-guest-v1",
+  "experimental": true,
+  "library": "../guest.so",
+  "sha256": "2013110e27d05d8f839118e04b95fa1b9825626312ff5a0ce022157430829372",
+  "backend": "llvm",
+  "artifact_key": "2345f07469faa477f5ff4fa2ce0df91c2ee625d82e388e6d295392a7924f2a38",
+  "programs": [
+    {
+      "input": "counter.hex",
+      "sha256": "6510a4c01164adb879e0d4c4906565cb2401eefb78455d8d5c175dc38cd5af20"
+    },
+    {
+      "input": "sum.hex",
+      "sha256": "749666f4c18526d1e5d14538f131d65e20ebffdd59e00c2eeeff42f6ecddaa2c"
+    }
+  ],
+  "clang": "Apple clang version 21.0.0 (clang-2100.1.1.101)"
+}

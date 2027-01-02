@@ -4,6 +4,11 @@ on:
     paths: ['src/main/cpp/oreslang/runtime/PinnedContinuationGate.hpp','src/main/cpp/oreslang/runtime/AsyncIoCompletionGate.hpp','tests/borrower_continuation_oracle.cpp','.github/workflows/borrower-continuation-oracle.yml','tests/pinned_continuation_gate_test.cpp']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: borrower-continuation-oracle-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   oracle:
     runs-on: ubuntu-24.04

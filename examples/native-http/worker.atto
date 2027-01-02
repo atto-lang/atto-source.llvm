@@ -1,0 +1,23 @@
+import module http_status from "./http_status.atto";
+// This actor is compiled to LLVM machine code, never interpreted at request time.
+// HTTP framing and capability validation are trusted native adapter work.
+// Requests overlap, so the count is touched only inside handle_state, and each
+// request works out its own status instead of keeping it in the actor.
+define actor HttpWorker as
+  state {
+    let int requests = 0;
+  }
+
+  susp receive(ActorMail<String> mail): void using state.read, state.write {
+    val request = http.claim(mail.value);
+    val body = await request.body_text();
+    self.handle_state(critical-write |s| -> { set s.requests <- s.requests + 1; });
+    request.set_header("X-Guest-Target", request.target);
+    val Future<void> response = http_status.text(
+      borrow! request, http_status.response_status(request.method, request.target),
+      http_status.response_body(
+        request.method, http_status.response_status(request.method, request.target), body));
+    await response;
+    return;
+  }
+end

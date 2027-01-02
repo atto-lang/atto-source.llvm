@@ -17,6 +17,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-arena-lifecycle-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   source-free-parity:
     runs-on: ubuntu-24.04
@@ -35,7 +40,7 @@ jobs:
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
           test -n "$(git rev-parse 'HEAD^{tree}')"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object contracts/v1/SHARED_ACTOR_ARENAS_V1.md)" = "c696c696ff8641e4b12bb7d4aa9cbf70e3002578"
+          test "$(git hash-object contracts/v1/SHARED_ACTOR_ARENAS_V1.md)" = "6cd0a5036cabe630e5e62023d9044253b381fe2a"
           test "$(git hash-object contracts/v1/actor_arena_lifecycle_v1.json)" = "b0c2f086de90ccf9ee9c36edb6c83732c451e411"
           test "$(git hash-object scripts/verify_actor_arena_lifecycle_v1.py)" = "e65f0ff932cc4fb4f1d199fc2f089683c2b02b0b"
           test "$(git hash-object scripts/test_actor_arena_lifecycle_v1.py)" = "dba650531948d9a482bfed294bd04e1b6b6cb209"

@@ -34,7 +34,7 @@ define module replay_stream as
 
     pub constructor(int generation, int capacity_bytes) {
       if generation < 1 || capacity_bytes < 1 || capacity_bytes > 2097152; do
-        rt fail("replay_stream: invalid incarnation or capacity");
+        throw! new Error("replay_stream: invalid incarnation or capacity");
       fi
       self.generation = generation;
       self.capacity = capacity_bytes;

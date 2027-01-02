@@ -1,4 +1,7 @@
-// Pure policy for hosted sharded counters.
+// Shared AttoLang core source: stdlib/core/counter_math.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+//
+// core/counter_math: arithmetic for counters that are split over several cells.
 define module counter_math as
   pub fnc valid_parallelism(int count): bool {
     return count >= 1 && count <= 4096;
@@ -7,8 +10,8 @@ define module counter_math as
   // Add modulo 2^64, even on targets that check every signed operation.
   // On overflow, measure the excess past the boundary before wrapping it.
   pub fnc wrapping_add(int total, int delta): int {
-    val maximum = 9223372036854775807;
-    val minimum = -9223372036854775807 - 1;
+    val int maximum = 9223372036854775807;
+    val int minimum = -9223372036854775807 - 1;
     if delta > 0 do
       if total > maximum - delta do
         return minimum + (total - (maximum - delta) - 1);
@@ -37,16 +40,16 @@ define module counter_math as
 
   pub fnc u64_high(int bits): int {
     if bits < 0 do
-      return 4294967295 - ((-1 - bits) / 4294967296);
+      return 4294967295 - Integer.div_trunc(-1 - bits, 4294967296);
     fi
-    return bits / 4294967296;
+    return Integer.div_trunc(bits, 4294967296);
   }
 
   pub fnc u64_low(int bits): int {
     if bits < 0 do
-      val flipped = -1 - bits;
-      return 4294967295 - (flipped - (flipped / 4294967296) * 4294967296);
+      val int flipped = -1 - bits;
+      return 4294967295 - (flipped - Integer.div_trunc(flipped, 4294967296) * 4294967296);
     fi
-    return bits - (bits / 4294967296) * 4294967296;
+    return bits - Integer.div_trunc(bits, 4294967296) * 4294967296;
   }
 end

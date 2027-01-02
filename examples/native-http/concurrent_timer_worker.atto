@@ -1,0 +1,30 @@
+// Standalone hosted actor profile from Spin serial_concurrent.atto.
+// Direct response replaces only the Spin text helper; the full application remains separate.
+define actor HttpWorker as
+  state {
+    let int active = 0;
+    let int started = 0;
+    let int peak = 0;
+  }
+
+  susp receive(ActorMail<String> mail): void using state.read, state.write {
+    val request = http.claim(mail.value);
+    val body = await request.body_text();
+    val sequence = self.handle_state(critical-write |s| -> {
+      set s.active <- s.active + 1;
+      set s.started <- s.started + 1;
+      if s.active > s.peak do set s.peak <- s.active; fi
+      return s.started;
+    });
+    await sleep(250ms);
+    val peak = self.handle_state(critical-write |s| -> {
+      set s.active <- s.active - 1;
+      return s.peak;
+    });
+    request.set_header("X-Actor-Mode", "concurrent");
+    request.set_header("X-Receive-Sequence", to_string(sequence));
+    request.set_header("X-Receive-Peak", to_string(peak));
+    await request.respond(200, "text/plain; charset=utf-8", body);
+    return;
+  }
+end

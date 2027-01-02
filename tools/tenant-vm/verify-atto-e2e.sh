@@ -13,7 +13,7 @@ test "$(git rev-parse HEAD)" = "$expected" || {
 git diff --quiet HEAD -- || {
   echo "ATTO_E2E_NOT_EXECUTED: source checkout was modified" >&2; exit 2;
 }
-for binary in cmake clang clang++ wasm-ld wasm2c wat2wasm python3 sha256sum file; do
+for binary in cmake clang clang++ wasm-ld wasm2c wat2wasm cargo python3 sha256sum file; do
   command -v "$binary" >/dev/null || {
     echo "ATTO_E2E_NOT_EXECUTED: missing $binary" >&2; exit 2;
   }
