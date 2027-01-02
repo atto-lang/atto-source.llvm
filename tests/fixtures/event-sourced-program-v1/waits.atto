@@ -1,0 +1,15 @@
+// Opens one account and then does nothing for half a minute. So what happens to the other
+// accounts in that time is the work of the runtime.
+import class BankAccount from "./bank_account.atto";
+import enum AccountCommand from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+pub susp fnc main(): int {
+  const opened = await transaction.submit("open", BankAccount.ref_for("watcher").command(AccountCommand.Open({ owner: "Watcher" })));
+  match opened over
+    on Committed -> stdio.println("ready");
+    default -> stdio.println("not open");
+  end;
+  await process.sleep_async(30000);
+  return 0;
+}

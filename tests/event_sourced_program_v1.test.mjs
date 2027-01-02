@@ -40,8 +40,8 @@ const program = (file, change) => queue = queue.catch(() => {}).then(async () =>
     {env: {ATTO_RUNTIME_OBJECTS: join(dir, 'runtime'), ...process.env, SANITIZE}, maxBuffer: 1 << 26});
   return join(out, 'native-cli');
 });
-const transfers = program('transfers.atto'), answers = program('answers.atto'), many = program('many.atto');
-for (const one of [transfers, answers, many]) one.catch(() => {});
+const transfers = program('transfers.atto'), answers = program('answers.atto'), many = program('many.atto'), waits = program('waits.atto');
+for (const one of [transfers, answers, many, waits]) one.catch(() => {});
 
 /// Runs a program to its end, or kills it `after` milliseconds after it has printed `lines` lines.
 async function start(path, args, kill) {
@@ -217,6 +217,33 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
       assert.match(errors, /a journal with actors cannot become one of several/);
     }
     assert.deepEqual(await start(path, ['--journal', one]), {code: 0, lines: expected.lines, errors: ''});
+  });
+
+  test('a transfer that a killed program left open ends while another program runs', async () => {
+    const path = await transfers, idle = await waits, files = [1, 2, 3].map(() => fresh('.db')), args = files.flatMap(file => ['--journal', file]);
+    const open = () => files.flatMap(file => {
+      const db = new DatabaseSync(file, {readOnly: true});
+      try { return db.prepare('SELECT operation FROM prepared').all(); } finally { db.close(); }
+    });
+    await start(path, args, {lines: 8, after: 0});
+    for (let tries = 0; open().length === 0; ++tries) {
+      assert(tries < 400, 'no transfer was open after a kill');
+      const {code} = await start(path, args, {lines: 8 + tries % 20, after: Math.random() * 20});
+      if (code === 0) for (const file of files) rmSync(file); // All are done, so begin again.
+      if (code === 0) await start(path, args, {lines: 8, after: 0});
+    }
+    const child = spawn(idle, args, {stdio: ['ignore', 'pipe', 'inherit']});
+    running.add(child);
+    let said = '';
+    child.stdout.on('data', text => { said += text; });
+    for (const end = Date.now() + 25_000; open().length; await new Promise(done => setTimeout(done, 100))) assert(Date.now() < end, 'it is still open');
+    assert.equal(child.exitCode, null);
+    child.kill('SIGKILL');
+    await new Promise(done => child.on('close', done));
+    assert.equal(said, 'ready\n');
+    running.delete(child);
+    assert.deepEqual(await start(path, args), {code: 0, lines: expected.lines, errors: ''});
+    assert.deepEqual(files.map(stored).flatMap(one => one.balances).sort((a, b) => a - b), [0, ...expected.balances].sort((a, b) => a - b));
   });
 
   test('a program without its journal does not start', async () => {
