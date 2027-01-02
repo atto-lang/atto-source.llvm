@@ -2,7 +2,7 @@
 //! compiler-owned; the scheduler copies and materializes domain-owned data.
 use super::*;
 use crate::nominal_frontend::{
-    ActorValueLayout, CliOp, MAIL_SCHEMA, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA,
+    ActorSignature, ActorValueLayout, CliOp, MAIL_SCHEMA, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA,
     SupervisorSelection,
 };
 use cranelift_module::DataId;
@@ -1100,11 +1100,13 @@ pub(super) fn emit_descriptors(
     program: &Program,
     texts: &BTreeMap<String, DataId>,
 ) -> Result<(), String> {
-    if program
-        .actors
-        .iter()
-        .any(|actor| actor.pipe.is_none() && !actor.generic.as_ref().is_some_and(|g| g.v2))
-    {
+    // General actors have a table of their own.
+    let mixed = |actor: &ActorSignature| {
+        actor.pipe.is_none()
+            && actor.mail.is_none()
+            && !actor.generic.as_ref().is_some_and(|g| g.v2)
+    };
+    if program.actors.iter().any(mixed) {
         return Err("E_V2_ACTOR_INVENTORY_MIXED".into());
     }
     let mut descriptors = Vec::new();
