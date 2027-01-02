@@ -37,6 +37,8 @@ COPIES |= {f"src/{n}.rs": f"src/{n}.rs" for n in PLANNER}
 COPIES |= {
     "frontend/nominal_shared/src/frontend/quoted_source.rs": "src/quoted_source.rs",
     "frontend/nominal_shared/src/module_link.rs": "src/module_link.rs",
+    "frontend/nominal_shared/src/index_nominal_v1.rs": "src/index_nominal_v1.rs",
+    "frontend/nominal_shared/src/sha256.rs": "src/sha256.rs",
     "frontend/nominal_shared/src/module_names.rs": "src/module_names.rs",
     "frontend/nominal_shared/src/shared_unit_table.rs": "src/shared_unit_table.rs",
     "frontend/nominal_shared/src/import_statement.rs": "src/import_statement.rs",

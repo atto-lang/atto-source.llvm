@@ -15,6 +15,21 @@ atto-llvm --emit-nominal-llvm-v1 /absolute/path/main.atto -o main.ll
 clang -O2 -c -x ir main.ll -o main.o
 ```
 
+`--check` also writes the facts that
+[atto-index](https://github.com/atto-lang/atto-index.rs/blob/main/docs/FACTS_V1.md)
+asks every compiler for. It compiles nothing:
+
+```
+atto-llvm --check src/main.atto --index NEW_FILE --index-unit src/main.atto [--compiler-git-sha SHA]
+ATTOC=/path/to/atto-llvm atto-index update .
+```
+
+The exit status is 0 with facts, 1 for a program that is refused (the file then
+holds one record that says why) and 2 when no file is written. NEW_FILE must not
+exist. The exporter is `index_nominal_v1.rs` of atto-source.cranelift, so both
+compilers give the same rows for a program at the same revision; only the
+compiler name and version in the first record differ.
+
 For diagnostic builds, append `--sanitize-address` to IR emission and compile
 with Clang `-fsanitize=address`. This explicitly marks the guest LLVM
 functions for address instrumentation, while the shared C/C++ runtime can

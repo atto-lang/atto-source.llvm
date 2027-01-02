@@ -88,6 +88,7 @@ constexpr size_t max_line = 65536;
 constexpr size_t max_output_record = 1024 * 1024;
 constexpr size_t max_local_actors = 128;
 constexpr size_t max_tasks = 256; // of main and its tasks, at once
+constexpr size_t max_kept_tasks = 4096; // the same, with those that ended and that nobody has awaited
 #if defined(ORES_SOURCE_HAS_MAIL_ACTORS) && ORES_SOURCE_HAS_MAIL_ACTORS
 constexpr bool has_mail_actors = true;
 constexpr size_t max_actor_slots = 1024;
@@ -872,6 +873,8 @@ struct OresSourceTaskContextV1 {
     Pending pending;
     bool started = false, completed = false, scratch = false, cancelled = false, guest_prepared = false;
     bool result_discarded = false;
+    bool kept = false;  // the program stored it, so its result outlives its scope
+    bool heard = false; // a scope has passed its failure on
     bool operation = false; // a started channel operation, which never has a turn
     bool in_cleanup = false; // a cleanup started it, so a signal to the process does not stop it
     Unwinding unwinding;
@@ -1625,7 +1628,7 @@ bool children_finished(const OresSourceRootContextV1 &context, int64_t parent) {
 void cancel_task_locked(OresSourceRootContextV1 &context, OresSourceTaskContextV1 &task);
 // A failure of a child that nobody awaited. Cancelling a child is not one.
 bool unheard(const OresSourceTaskContextV1 &task) {
-    return task.completed && task.error && !task.cancelled && !task.operation;
+    return task.completed && task.error && !task.cancelled && !task.operation && !task.heard;
 }
 // A cleanup that still runs waits for this task.
 bool serves_cleanup(const OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task) {
@@ -5180,6 +5183,14 @@ extern "C" int32_t ores_source_cli_actor_done_result(void) {
 static bool may_capture_actor(int64_t caller, const LocalActor &actor) {
     return actor.mail || (!actor.stopped && (!caller || active_task->actor_authority.count(actor.id)));
 }
+// A task that ended waits for its await, but it no longer runs. A program can keep many of those in a list.
+static bool tasks_full(const OresSourceRootContextV1 &context) {
+    const auto &tasks = context.tasks;
+    if (tasks.size() < max_tasks)
+        return false;
+    const auto running = std::count_if(tasks.begin(), tasks.end(), [](const auto &task) { return !task.second->completed; });
+    return static_cast<size_t>(running) >= max_tasks || tasks.size() >= max_kept_tasks;
+}
 extern "C" int32_t ores_source_cli_task_spawn(OresSourceTaskInitV1 init, OresSourceTaskResumeV1 resume,
     OresSourceTaskRetireV1 retire, const int64_t *captures, uint64_t count, uint64_t actor_mask,
     uint64_t text_mask, const OresSourceValueShapeV1 *shape, int64_t *out_future) {
@@ -5188,7 +5199,7 @@ extern "C" int32_t ores_source_cli_task_spawn(OresSourceTaskInitV1 init, OresSou
     auto *context = request_caller(caller_id, pending, true);
     if (!context || caller_id < 0 || pending->kind != PendingKind::none || !init || !resume || !shape || !out_future ||
         (count && !captures) || count > 16 || (actor_mask & text_mask) || ((actor_mask | text_mask) >> count) ||
-        !valid_shape(*shape) || (!mail_frame() && context->tasks.size() >= max_tasks) ||
+        !valid_shape(*shape) || (!mail_frame() && tasks_full(*context)) ||
         scope_refuses_child(*context, active_task))
         return ORES_SOURCE_OP_DENIED;
     auto task = std::make_unique<OresSourceTaskContextV1>();
@@ -5559,7 +5570,7 @@ extern "C" int32_t ores_source_cli_task_spawn_v3(OresSourceTaskPrepareV2 prepare
     }
     if (!context || caller_id < 0 || caller_pending->kind != PendingKind::none || !prepare || !init || !resume ||
         !layout || !out_future || (count && !captures) || count > 16 || (all_masks >> count) ||
-        !ores::source_transfer::valid_layout(*layout) || (!mail_frame() && context->tasks.size() >= max_tasks) ||
+        !ores::source_transfer::valid_layout(*layout) || (!mail_frame() && tasks_full(*context)) ||
         scope_refuses_child(*context, active_task))
         return ORES_SOURCE_OP_DENIED;
     auto task = std::make_unique<OresSourceTaskContextV1>();
@@ -5923,7 +5934,7 @@ static int32_t start_channel_operation(PendingKind kind, int64_t channel, int64_
     auto &context = *caller.root;
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     auto *const owned = owned_channel(caller, channel);
-    if (!owned || context.tasks.size() >= max_tasks)
+    if (!owned || tasks_full(context))
         return ORES_SOURCE_OP_DENIED;
     auto operation = std::make_unique<OresSourceTaskContextV1>();
     operation->owner = &context;
@@ -6178,6 +6189,20 @@ extern "C" int32_t ores_source_cli_task_scope_finish(int64_t scope_id, int64_t p
     pending->owner_task = caller_id;
     return complete_local_pending_locked(*context, *pending) ? ORES_SOURCE_AWAIT_READY : ORES_SOURCE_AWAIT_PARKED;
 }
+static void move_to_scope_locked(OresSourceRootContextV1 &context, OresSourceTaskContextV1 &task, int64_t to) {
+    context.scopes.at(task.scope_id).children.erase(task.id);
+    task.scope_id = to;
+    if (!to)
+        return;
+    auto &scope = context.scopes.at(to);
+    scope.children.insert(task.id);
+    if (joins_failed_scope(scope, task))
+        for (const auto id : scope.children) {
+            const auto child = context.tasks.find(id);
+            if (child != context.tasks.end())
+                cancel_task_locked(context, *child->second);
+        }
+}
 extern "C" int32_t ores_source_cli_task_hand_over(int64_t future) {
     if (auto *const parent = mail_frame())
         return mail_hand_over(*parent, future);
@@ -6191,19 +6216,26 @@ extern "C" int32_t ores_source_cli_task_hand_over(int64_t future) {
     const auto found = context->tasks.find(future);
     if (stack.empty() || found == context->tasks.end() || found->second->owner_task != caller_id || found->second->scope_id != stack.back())
         return ORES_SOURCE_OP_OK;
-    auto &task = *found->second;
-    context->scopes.at(stack.back()).children.erase(future);
-    task.scope_id = stack.size() > 1 ? stack[stack.size() - 2] : 0;
-    if (!task.scope_id)
+    move_to_scope_locked(*context, *found->second, stack.size() > 1 ? stack[stack.size() - 2] : 0);
+    return ORES_SOURCE_OP_OK;
+}
+extern "C" int32_t ores_source_cli_task_keep(int64_t future) {
+    if (auto *const parent = mail_frame())
+        return mail_keep(*parent, future);
+    int64_t caller_id = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller_id, pending);
+    if (!context || caller_id < 0 || pending->kind != PendingKind::none)
+        return ORES_SOURCE_OP_DENIED;
+    const auto &stack = caller_id ? active_task->scope_stack : context->scope_stack;
+    std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+    const auto found = context->tasks.find(future);
+    if (found == context->tasks.end() || found->second->owner_task != caller_id)
         return ORES_SOURCE_OP_OK;
-    auto &scope = context->scopes.at(task.scope_id);
-    scope.children.insert(future);
-    if (joins_failed_scope(scope, task))
-        for (const auto id : scope.children) {
-            const auto child = context->tasks.find(id);
-            if (child != context->tasks.end())
-                cancel_task_locked(*context, *child->second);
-        }
+    found->second->kept = true;
+    const auto scope = keeping_scope(stack, found->second->scope_id, [&](int64_t id) { return context->scopes.at(id).block; });
+    if (scope != found->second->scope_id)
+        move_to_scope_locked(*context, *found->second, scope);
     return ORES_SOURCE_OP_OK;
 }
 extern "C" int32_t ores_source_cli_task_scope_result(void) {
@@ -6228,6 +6260,11 @@ extern "C" int32_t ores_source_cli_task_scope_result(void) {
         if (child == context->tasks.end())
             continue; // Its affine result was already consumed by this scope.
         auto &task = *child->second;
+        if (task.kept && !task.panicked) {
+            task.scope_id = 0;
+            task.heard = true;
+            continue;
+        }
         if (task.operation && !task.completed) {
             orphan_started_locked(task);
             continue;
