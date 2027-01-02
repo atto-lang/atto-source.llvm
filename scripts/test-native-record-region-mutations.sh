@@ -68,3 +68,11 @@ replace_exact_once '(header_word(own, offsetof(RecordHeader, writable_fields)) &
 check_killed_mutant own-writable-mask "$workspace/no-own-write-mask.c"
 replace_exact_once 'if (own && field >= 0 && (uint64_t)field < header_word(own, offsetof(RecordHeader, count))) {' 'if (own && field >= 0) {' "$workspace/no-own-read-bound.c"
 check_killed_mutant own-read-bound "$workspace/no-own-read-bound.c"
+
+# The call that checks and reads in one step.
+replace_exact_once '(fields < 0 || (uint64_t)fields == count)' '1' "$workspace/no-read-shape.c"
+check_killed_mutant read-shape "$workspace/no-read-shape.c"
+replace_exact_once 'if (field >= 0 && (uint64_t)field < count && (fields' 'if ((fields' "$workspace/no-read-bound.c"
+check_killed_mutant read-bound "$workspace/no-read-bound.c"
+replace_exact_once 'read.status = current_region()->failed != 0;' 'read.status = 0;' "$workspace/no-read-failure.c"
+check_killed_mutant read-failure "$workspace/no-read-failure.c"

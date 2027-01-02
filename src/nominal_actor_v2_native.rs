@@ -213,7 +213,8 @@ pub(super) fn declare_layouts(
         shapes.extend([thread.argument.clone(), thread.result.clone()]);
     }
     for actor in &program.mail_actors {
-        shapes.extend(actor.messages.iter().chain(&actor.init).cloned());
+        let values = actor.messages.iter().chain(&actor.init);
+        shapes.extend(values.chain(&actor.answers).cloned());
     }
     let mut layouts = BTreeMap::new();
     for (index, layout) in shapes.into_iter().enumerate() {

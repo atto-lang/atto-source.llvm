@@ -116,7 +116,7 @@ until the tenant ends. Otherwise it is unloaded when `upgrade` returns.
 ## Not there yet
 
 - Actors that take one `int`, compiled by `oreslang-llvmc`, have no contract.
-- Actors that answer requests, and those with an array in their state, cannot change what they keep.
+- Actors that answer requests cannot change what they keep. The others can, and take their arrays of numbers and strings along.
 - An enum is one message type here. If one of its cases changes, all waiting messages of that enum are old mail. Chapter 27
   would give the cases that did not change to the new code. No message is lost, and the order stays.
 - A tenant's `send` does not say why it was refused. Its `SendError` is the same for a full mailbox and a closed one.

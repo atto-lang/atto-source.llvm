@@ -348,7 +348,7 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND CARGO)
         PASS_REGULAR_EXPRESSION "REFUSED: an actor keeps more than its memory holds")
     if(TENANT_VM_TYPED_COMPILER)
         list(APPEND TYPED_DEFINITION TENANT_VM_HAVE_TYPED_ATTO)
-        foreach(fixture shop echo cells office notes copier fetcher relay store store_blocks waits copier_waits)
+        foreach(fixture shop echo cells office notes copier fetcher relay store store_blocks lists lists_blocks waits copier_waits)
             set(scratch "")
             if(fixture MATCHES "^(notes|copier|copier_waits|fetcher|relay)$")
                 set(scratch --scratch-bytes 131072) # room for messages of 64 KiB, with the text of a file

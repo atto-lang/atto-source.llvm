@@ -1,9 +1,10 @@
 #include "EventSourcedHostV1.h"
-#include "EventSourcedTransactionV1.hpp"
+#include "EventSourcedJournalsV1.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 
@@ -15,21 +16,89 @@
 #ifndef ATTO_EVENT_SOURCED_PROBE
 #define ATTO_EVENT_SOURCED_PROBE {}
 #endif
+// And a class that makes the steps between journals fail.
+#ifndef ATTO_EVENT_SOURCED_FILE
+#define ATTO_EVENT_SOURCED_FILE Store
+#endif
 
 using namespace atto::event_sourced_v1;
 using Input = atto_event_sourced_bytes_v1;
 
+static void watched(const char* when, const std::string& operation) {
+    const Probe now = ATTO_EVENT_SOURCED_PROBE;
+    if (now) now(when, operation);
+}
+
 struct atto_event_sourced_store_v1 {
-    std::unique_ptr<Storage> storage;
-    /// A store does one thing at a time.
-    std::mutex lock;
+    struct Journal {
+        std::unique_ptr<Storage> storage;
+        /// A journal does one thing at a time.
+        std::mutex lock;
+    };
+    std::deque<Journal> journals;
+    /// Only if there are several. The caller holds the locks of the journals that it uses.
+    std::optional<Journals> several;
+
+    explicit atto_event_sourced_store_v1(std::vector<std::unique_ptr<Storage>> all) {
+        std::vector<Storage*> list;
+        for (auto& one : all) {
+            list.push_back(one.get());
+            journals.emplace_back().storage = std::move(one);
+        }
+        if (list.size() > 1) several.emplace(std::move(list), watched, nullptr, [this](const Bytes& stream) { return epoch_of(stream); });
+    }
+
+    /// Always in the same order, so two callers never wait for each other.
+    template <class Uses> std::vector<std::unique_lock<std::mutex>> hold(Uses uses) {
+        std::vector<std::unique_lock<std::mutex>> out;
+        for (std::size_t i = 0; i < journals.size(); ++i)
+            if (uses(i)) out.emplace_back(journals[i].lock);
+        return out;
+    }
+    std::vector<std::unique_lock<std::mutex>> hold() { return hold([](std::size_t) { return true; }); }
+
+    /// The actors that have their owner here and can go on, also while they still read their
+    /// events. If one of them has to cancel a transaction of somebody else, it keeps its owner.
+    /// All others are taken for that, as from another program. The caller holds the locks of all
+    /// journals since it became the owner, so nobody can be in between.
+    void opened(const Bytes& stream, std::int64_t epoch) {
+        std::lock_guard<std::mutex> guard(epochs_lock_);
+        if (several) epochs_[stream] = epoch;
+    }
+    void closed(const Bytes& stream, std::int64_t epoch) {
+        std::lock_guard<std::mutex> guard(epochs_lock_);
+        const auto found = epochs_.find(stream);
+        // A newer owner of the same actor can also be here.
+        if (found != epochs_.end() && found->second == epoch) epochs_.erase(found);
+    }
+
+private:
+    std::int64_t epoch_of(const Bytes& stream) {
+        std::lock_guard<std::mutex> guard(epochs_lock_);
+        const auto found = epochs_.find(stream);
+        return found == epochs_.end() ? 0 : found->second;
+    }
+    std::mutex epochs_lock_;
+    std::map<Bytes, std::int64_t> epochs_;
 };
 struct atto_event_sourced_actor_v1 {
     atto_event_sourced_actor_v1(atto_event_sourced_store_v1& from, const Program& program, const std::string& key)
-        : store(from), machine(program, from.storage->tenant(), key) {}
+        : store(from), place(from.several ? from.several->place(program.space, program.actor_type, key) : 0),
+          machine(program, from.journals[0].storage->tenant(), key) {}
+    ~atto_event_sourced_actor_v1() { closed(); }
+    void closed() { store.closed(machine.stream(), epoch); }
+    /// The host broke something off. Nobody knows what storage did.
+    void abandon() {
+        machine.stop(Status::OutcomeUnknown, "NOT_FINISHED");
+        closed();
+    }
 
     atto_event_sourced_store_v1& store;
+    /// Its journal.
+    std::size_t place;
     Machine machine;
+    /// Of the owner here. The machine gets it later.
+    std::int64_t epoch = 0;
     /// The work of this operation, and what storage said about it once it is done.
     std::optional<Job> job;
     std::optional<Outcome> outcome;
@@ -48,16 +117,24 @@ struct atto_event_sourced_transaction_v1 {
     Transaction transaction;
     std::optional<Job> job;
     std::optional<Outcome> outcome;
+    /// Instead of a job and its outcome, if the actors are in several journals. These need
+    /// many steps, and the actors decide between them. So `work` does all of it.
+    struct Several {
+        std::string operation;
+        std::vector<Bytes> commands;
+        std::optional<TransactionReply> reply;
+    };
+    std::optional<Several> several;
     TransactionReply reply{Status::Unavailable, {}, "NOT_STARTED", {}};
     bool stored = false;
 
     void attach(atto_event_sourced_transaction_v1* to) { for (Actor_* actor : actors) actor->transaction = to; }
-    /// The host broke it off. Nobody knows what storage did.
     void abandon() {
-        if (!job) return;
-        for (Actor_* actor : actors) actor->machine.stop(Status::OutcomeUnknown, "NOT_FINISHED");
+        if (!job && !several) return;
+        for (Actor_* actor : actors) actor->abandon();
         attach(nullptr);
         job.reset();
+        several.reset();
         outcome.reset();
         stored = false;
         reply = {Status::OutcomeUnknown, {}, "NOT_FINISHED", {}};
@@ -90,8 +167,7 @@ static std::int32_t start(Actor_& actor, std::optional<Job> job) {
     return 1;
 }
 static bool usable(Actor_& actor) {
-    // The host broke off an operation. Nobody knows what storage did.
-    if (actor.job) actor.machine.stop(Status::OutcomeUnknown, "NOT_FINISHED");
+    if (actor.job) actor.abandon();
     if (actor.transaction) actor.transaction->abandon();
     if (!actor.opened || actor.released) answer(actor, {Status::Unavailable, 0, false, {}, actor.released ? "CLOSED" : "NOT_OPEN"});
     return actor.opened && !actor.released;
@@ -102,16 +178,33 @@ static std::int32_t start(Actor_& actor, std::variant<Reply, Job> step) {
 }
 
 atto_event_sourced_store_v1* atto_event_sourced_store_open_v1(Input path, Input tenant, char* error) try {
-    auto out = std::make_unique<atto_event_sourced_store_v1>();
-    out->storage = std::make_unique<Store>(text(path), text(tenant));
-    return out.release();
+    std::vector<std::unique_ptr<Storage>> one;
+    one.push_back(std::make_unique<Store>(text(path), text(tenant)));
+    return new atto_event_sourced_store_v1(std::move(one));
 } catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what()); }
+
+atto_event_sourced_store_v1* atto_event_sourced_store_open_several_v1(const Input* paths, std::int64_t count, Input tenant, char* error) try {
+    if (count < 2) fail("INVALID_JOURNALS");
+    std::vector<std::unique_ptr<Storage>> all;
+    for (std::int64_t i = 0; i < count; ++i) {
+        for (std::int64_t j = 0; j < i; ++j) if (text(paths[i]) == text(paths[j])) fail("SAME_JOURNAL_TWICE");
+        all.push_back(std::make_unique<ATTO_EVENT_SOURCED_FILE>(text(paths[i]), text(tenant), true));
+    }
+    auto out = std::make_unique<atto_event_sourced_store_v1>(std::move(all));
+    out->several->number();
+    return out.release();
+} catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what(), 512); }
+std::int64_t atto_event_sourced_store_finish_open_v1(atto_event_sourced_store_v1* store) {
+    if (!store->several) return 0;
+    const auto locks = store->hold();
+    return static_cast<std::int64_t>(store->several->finish_open());
+}
 
 atto_event_sourced_store_v1* atto_event_sourced_store_open_nodes_v1(Input directory, char* error) try {
 #ifdef ATTO_EVENT_SOURCED_NODES
-    auto out = std::make_unique<atto_event_sourced_store_v1>();
-    out->storage = std::make_unique<EventlogStorage>(text(directory));
-    return out.release();
+    std::vector<std::unique_ptr<Storage>> one;
+    one.push_back(std::make_unique<EventlogStorage>(text(directory)));
+    return new atto_event_sourced_store_v1(std::move(one));
 #else
     (void)directory;
     fail("NOT_BUILT_IN");
@@ -119,8 +212,10 @@ atto_event_sourced_store_v1* atto_event_sourced_store_open_nodes_v1(Input direct
 } catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what(), 512); }
 
 void atto_event_sourced_store_renew_v1(atto_event_sourced_store_v1* store) {
-    std::lock_guard<std::mutex> guard(store->lock);
-    try { store->storage->renew(); } catch (const Error&) {}  // The next operation says what is wrong.
+    for (auto& one : store->journals) {
+        std::lock_guard<std::mutex> guard(one.lock);
+        try { one.storage->renew(); } catch (const Error&) {}  // The next operation says what is wrong.
+    }
 }
 void atto_event_sourced_store_close_v1(atto_event_sourced_store_v1* store) { delete store; }
 
@@ -151,13 +246,48 @@ std::int32_t atto_event_sourced_release_v1(Actor_* actor) {
     if (actor->released) return answer(*actor, {Status::Unavailable, 0, false, {}, "CLOSED"});
     if (actor->transaction) actor->transaction->abandon();
     actor->released = true;
+    actor->closed();
     return start(*actor, actor->machine.release());
 }
 
+/// Becomes the owner. If the actor waits for a transaction, that ends first.
+static Outcome take(Actor_& actor) {
+    atto_event_sourced_store_v1& store = actor.store;
+    const Job& job = *actor.job;
+    // Any journal can have the decision.
+    const auto locks = store.hold();
+    Storage& own = *store.journals[actor.place].storage;
+    for (int tries = 0; tries < 3; ++tries) {
+        Outcome out = perform(own, job);
+        if (!out.error.empty()) return out;
+        const std::int64_t epoch = out.taken.epoch;
+        try {
+            if (!store.several->settle(own, job.stream, epoch)) {
+                store.opened(job.stream, actor.epoch = epoch);
+                return out;
+            }
+        } catch (const Error& error) {
+            // Another program was faster, and then the next question gets the answer.
+            out.error = error.what();
+        }
+        // What it has read is old now.
+        try { own.release(job.stream, epoch); } catch (const Error&) {}
+        if (!out.error.empty() && out.error != "STALE_EPOCH" && out.error != "STREAM_RESERVED") return out;
+    }
+    Outcome out;
+    out.error = "HELD";
+    return out;
+}
 void atto_event_sourced_work_v1(Actor_* actor) {
     if (!actor->job || actor->outcome) return;
-    std::lock_guard<std::mutex> guard(actor->store.lock);
-    actor->outcome = perform(*actor->store.storage, *actor->job, ATTO_EVENT_SOURCED_PROBE);
+    if (actor->store.several && actor->job->kind == Job::Kind::Take) {
+        actor->outcome = take(*actor);
+        return;
+    }
+    auto& journal = actor->store.journals[actor->place];
+    std::lock_guard<std::mutex> guard(journal.lock);
+    actor->outcome = perform(*journal.storage, *actor->job, ATTO_EVENT_SOURCED_PROBE);
+    if (actor->outcome->unknown) actor->closed();
 }
 std::int32_t atto_event_sourced_next_v1(Actor_* actor) {
     if (!actor->outcome) return actor->job ? 1 : 0;
@@ -176,7 +306,10 @@ std::int32_t atto_event_sourced_next_v1(Actor_* actor) {
     }
     try {
         if (auto more = machine.recover(std::move(outcome))) return start(*actor, std::move(more));
-    } catch (const Error& error) { return answer(*actor, {Status::Unavailable, 0, false, {}, error.what()}); }
+    } catch (const Error& error) {
+        actor->closed();
+        return answer(*actor, {Status::Unavailable, 0, false, {}, error.what()});
+    }
     actor->opened = true;
     return answer(*actor, {Status::Committed, machine.version(), false, machine.state(), ""});
 }
@@ -189,6 +322,7 @@ void atto_event_sourced_state_of_v1(const Actor_* actor, atto_event_sourced_stat
     const Machine& now = actor->machine;
     *out = {now.version(), now.replayed(), now.epoch(), view(now.state())};
 }
+std::int32_t atto_event_sourced_stopped_v1(const Actor_* actor) { return actor->released || actor->machine.stopped(); }
 std::int32_t atto_event_sourced_take_effect_v1(Actor_* actor, atto_event_sourced_effect_v1* out) {
     if (actor->effects.empty()) return 0;
     actor->effect = std::move(actor->effects.front());
@@ -200,6 +334,7 @@ std::int32_t atto_event_sourced_take_effect_v1(Actor_* actor, atto_event_sourced
 
 static std::int32_t answer(Transaction_& all, TransactionReply reply) {
     all.job.reset();
+    all.several.reset();
     all.outcome.reset();
     all.stored = !reply.replies.empty();
     for (std::size_t i = 0; i < reply.replies.size(); ++i) answer(*all.actors[i], std::move(reply.replies[i]));
@@ -214,7 +349,7 @@ Transaction_* atto_event_sourced_transaction_new_v1(Actor_* const* actors, std::
         list.push_back(actors[i]);
         machines.push_back(&actors[i]->machine);
     }
-    return new Transaction_{std::move(list), Transaction(std::move(machines)), {}, {}};
+    return new Transaction_{std::move(list), Transaction(std::move(machines)), {}, {}, {}};
 }
 void atto_event_sourced_transaction_free_v1(Transaction_* all) {
     all->abandon();
@@ -231,6 +366,12 @@ std::int32_t atto_event_sourced_transaction_commit_v1(Transaction_* all, Input o
     }
     for (std::size_t i = 0; i < all->actors.size(); ++i)
         if (!usable(*all->actors[i])) return answer(*all, {Status::Unavailable, i, all->actors[i]->reply.detail, {}});
+    for (const Actor_* actor : all->actors)
+        if (actor->place != all->actors[0]->place) {
+            all->several = Transaction_::Several{text(operation), std::move(encoded), {}};
+            all->attach(all);
+            return 1;
+        }
     auto step = all->transaction.begin(text(operation), std::move(encoded));
     if (auto* reply = std::get_if<TransactionReply>(&step)) return answer(*all, std::move(*reply));
     all->job = std::get<Job>(std::move(step));
@@ -238,12 +379,31 @@ std::int32_t atto_event_sourced_transaction_commit_v1(Transaction_* all, Input o
     return 1;
 }
 void atto_event_sourced_transaction_work_v1(Transaction_* all) {
+    if (all->several) {
+        if (all->several->reply) return;
+        atto_event_sourced_store_v1& store = all->actors[0]->store;
+        std::vector<Journals::Command> commands;
+        for (std::size_t i = 0; i < all->actors.size(); ++i)
+            commands.push_back({&all->actors[i]->machine, store.journals[all->actors[i]->place].storage.get(), &all->several->commands[i]});
+        const auto locks = store.hold([&](std::size_t place) {
+            return std::any_of(all->actors.begin(), all->actors.end(), [&](const Actor_* actor) { return actor->place == place; });
+        });
+        all->several->reply = store.several->commit(all->several->operation, commands);
+        for (Actor_* actor : all->actors) if (actor->machine.stopped()) actor->closed();
+        return;
+    }
     if (!all->job || all->outcome) return;
-    atto_event_sourced_store_v1& store = all->actors[0]->store;
-    std::lock_guard<std::mutex> guard(store.lock);
-    all->outcome = perform(*store.storage, *all->job, ATTO_EVENT_SOURCED_PROBE);
+    auto& journal = all->actors[0]->store.journals[all->actors[0]->place];
+    std::lock_guard<std::mutex> guard(journal.lock);
+    all->outcome = perform(*journal.storage, *all->job, ATTO_EVENT_SOURCED_PROBE);
+    if (all->outcome->unknown) for (Actor_* actor : all->actors) actor->closed();
 }
 std::int32_t atto_event_sourced_transaction_next_v1(Transaction_* all) {
+    if (all->several) {
+        if (!all->several->reply) return 1;
+        all->attach(nullptr);
+        return answer(*all, std::move(*all->several->reply));
+    }
     if (!all->outcome) return all->job ? 1 : 0;
     all->attach(nullptr);
     return answer(*all, all->transaction.finish(std::move(*all->outcome)));

@@ -1,5 +1,5 @@
 pub routine main(): int {
-  for (let i = 0; i < 5; i = i + 1) do
+  for (let i = 0; i < 5; set i <- i + 1) do
     return i + 42;
   done
   return 0;

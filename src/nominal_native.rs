@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift b2fc9bf040d2.
+//! Nominal graph SSA planning pinned from atto-source.cranelift ab5492a5fc0d.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -222,6 +222,8 @@ struct Imports<T> {
     new_mutable: T,
     check: T,
     check_shape: T,
+    /// Checks a record and reads one field of it in a single call.
+    read: T,
     /// The schema of a live record, for a call with several implementations.
     schema: Option<T>,
     get: T,
@@ -379,6 +381,7 @@ impl Imports<FuncId> {
         let task = (!program.tasks.is_empty() || program.starts_channels)
             .then(|| TaskImports::declare(module))
             .transpose()?;
+        let read = declare(module, "ores_record_read", Linkage::Import, 4, &[I64, I64])?;
         let mut import = |name, count, ty| declare(module, name, Linkage::Import, count, &[ty]);
         let text = if uses_text {
             Some(TextImports {
@@ -490,6 +493,7 @@ impl Imports<FuncId> {
             new_mutable: import("ores_record_new_mutable", 4, I64)?,
             check: import("ores_record_check", 2, I64)?,
             check_shape: import("ores_record_check_shape", 3, I64)?,
+            read,
             schema: uses_dispatch
                 .then(|| import("ores_record_schema", 1, I64))
                 .transpose()?,
@@ -576,6 +580,7 @@ impl Imports<FuncId> {
             new_mutable: reference(self.new_mutable),
             check: reference(self.check),
             check_shape: reference(self.check_shape),
+            read: reference(self.read),
             schema: self.schema.map(&mut reference),
             get: reference(self.get),
             set: reference(self.set),
@@ -761,11 +766,13 @@ fn task_refs(
         })
         .collect()
 }
-/// The data one function refers to: value layouts, and thread descriptors.
+/// The data one function refers to: value layouts, thread descriptors, and the
+/// layout of each answer, by general actor and message.
 #[derive(Default)]
 struct ValueLayouts {
     layouts: BTreeMap<ActorValueLayout, cranelift_codegen::ir::GlobalValue>,
     threads: Vec<cranelift_codegen::ir::GlobalValue>,
+    answers: Vec<Vec<cranelift_codegen::ir::GlobalValue>>,
 }
 type V2References = (
     BTreeMap<usize, FuncRef>,
@@ -782,7 +789,7 @@ fn v2_refs(
         .iter()
         .map(|(id, f)| (*id, module.declare_func_in_func(*f, &mut ctx.func)))
         .collect();
-    let layouts = graph
+    let layouts: BTreeMap<_, _> = graph
         .layouts
         .iter()
         .map(|(layout, data)| {
@@ -792,13 +799,21 @@ fn v2_refs(
             )
         })
         .collect();
+    let answers = (graph.program.mail_actors.iter())
+        .map(|actor| actor.answers.iter().map(|answer| layouts[answer]).collect())
+        .collect();
     let access = graph.array_access.map(|ids| ids.references(module, ctx));
     let threads = graph
         .threads
         .iter()
         .map(|data| module.declare_data_in_func(*data, &mut ctx.func))
         .collect();
-    (prepare, ValueLayouts { layouts, threads }, access)
+    let data = ValueLayouts {
+        layouts,
+        threads,
+        answers,
+    };
+    (prepare, data, access)
 }
 /// How one function gives back the array slots it used.
 #[derive(Clone, Copy)]
@@ -1210,17 +1225,22 @@ impl Lower<'_, '_> {
         one_guard(self.builder, handle, self.fail);
         Ok(handle)
     }
-    fn sum_tag(&mut self, schema: i64, sum: Value) -> Value {
+    /// Field `index` of a record with this schema and, if given, this many fields.
+    fn read_field(&mut self, record: Value, schema: i64, fields: Option<usize>, index: Value) -> Value {
         let schema = constant(self.builder, schema);
-        let fields = constant(self.builder, 2);
-        let status = call(
-            self.builder,
-            self.imports.check_shape,
-            &[sum, schema, fields],
-        );
+        let fields = constant(self.builder, fields.map_or(-1, |count| count as i64));
+        let read = self
+            .builder
+            .ins()
+            .call(self.imports.read, &[record, schema, fields, index]);
+        let value = self.builder.inst_results(read)[0];
+        let status = self.builder.inst_results(read)[1];
         zero_guard(self.builder, status, self.fail);
+        value
+    }
+    fn sum_tag(&mut self, schema: i64, sum: Value) -> Value {
         let index = constant(self.builder, 0);
-        let tag = call(self.builder, self.imports.get, &[sum, schema, index]);
+        let tag = self.read_field(sum, schema, Some(2), index);
         let valid = self
             .builder
             .ins()
@@ -1568,16 +1588,6 @@ impl Lower<'_, '_> {
                 let equals = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, *expected);
                 self.builder.ins().uextend(I64, equals)
             }
-            Guest::SumUnwrapOr(schema, sum, fallback) => {
-                let sum = self.expression(sum)?;
-                let fallback = self.expression(fallback)?;
-                let tag = self.sum_tag(*schema, sum);
-                let schema = constant(self.builder, *schema);
-                let field = constant(self.builder, 1);
-                let value = call(self.builder, self.imports.get, &[sum, schema, field]);
-                let some = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, 1);
-                self.builder.ins().select(some, value, fallback)
-            }
             Guest::SumUnwrap(schema, expected, sum) => {
                 let sum = self.expression(sum)?;
                 let tag = self.sum_tag(*schema, sum);
@@ -1653,19 +1663,16 @@ impl Lower<'_, '_> {
             }
             Guest::Field(class, field, record) | Guest::TextField(class, field, record) => {
                 let record = self.expression(record)?;
-                let schema = constant(self.builder, *class as i64 + 1);
-                let status = call(self.builder, self.imports.check, &[record, schema]);
-                zero_guard(self.builder, status, self.fail);
                 let index = constant(self.builder, *field as i64);
-                let get = if matches!(expr, Guest::TextField(..)) {
-                    self.imports
-                        .cli
-                        .as_ref()
-                        .map_or(self.imports.get, |cli| cli.get_text)
-                } else {
-                    self.imports.get
-                };
-                call(self.builder, get, &[record, schema, index])
+                match &self.imports.cli {
+                    Some(cli) if matches!(expr, Guest::TextField(..)) => {
+                        let schema = constant(self.builder, *class as i64 + 1);
+                        let status = call(self.builder, self.imports.check, &[record, schema]);
+                        zero_guard(self.builder, status, self.fail);
+                        call(self.builder, cli.get_text, &[record, schema, index])
+                    }
+                    _ => self.read_field(record, *class as i64 + 1, None, index),
+                }
             }
             Guest::Call(function, arguments) => {
                 if self.prepared_outputs[*function].is_some() {
@@ -1694,15 +1701,7 @@ impl Lower<'_, '_> {
                         .ins()
                         .icmp_imm_s(IntCC::UnsignedLessThan, index, *count as i64);
                 self.check(in_bounds, Reason::OutOfBounds);
-                let schema = constant(self.builder, *schema);
-                let count = constant(self.builder, *count as i64);
-                let checked = call(
-                    self.builder,
-                    self.imports.check_shape,
-                    &[owner, schema, count],
-                );
-                zero_guard(self.builder, checked, self.fail);
-                call(self.builder, self.imports.get, &[owner, schema, index])
+                self.read_field(owner, *schema, Some(*count), index)
             }
             Guest::ArrayNew(elements) => {
                 let mut values = Vec::new();
@@ -2487,7 +2486,6 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
         | Guest::ArrayGet(left, right)
         | Guest::ArrayGetCopy(_, left, right)
         | Guest::ProductIndex(_, _, left, right)
-        | Guest::SumUnwrapOr(_, left, right)
         | Guest::ArrayAdd(left, right, _)
         | Guest::FlatArrayAdd(_, left, right)
         | Guest::StartsWith(left, right)
