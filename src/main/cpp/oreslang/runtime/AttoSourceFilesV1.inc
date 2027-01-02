@@ -17,6 +17,11 @@ void release_file_waiter_locked(OresSourceRootContextV1 &context, const Pending 
 }
 FileOutcome perform_file_work(OresSourceRootContextV1 &context, const FileWork &work) {
     auto &files = context.files;
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+    if (work.actors)
+        return files.journal ? FileOutcome{files.journal->calls.call(work.text)}
+                             : atto::runtime::files::failed("start the program with --journal FILE, which keeps its actors");
+#endif
     if (!files.open)
         return atto::runtime::files::failed("permission_denied");
     return work.write ? atto::runtime::files::write_text(files.broker, 1, 1, work.path, work.text)
@@ -57,6 +62,18 @@ void file_worker(OresSourceRootContextV1 &context) {
 // The working folder of the start is the root of every path. A program that was
 // granted nothing may be started from a folder it cannot open.
 void open_files(OresSourceRootContextV1 &context) {
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+    const auto &journal = context.config.journal;
+    if (journal.empty() && atto_event_sourced_program_count_v1)
+        throw std::runtime_error("this program has event-sourced actors: start it with --journal FILE, which keeps them");
+    if (!journal.empty()) {
+        try {
+            context.files.journal = std::make_unique<Journal>(journal);
+        } catch (const atto::event_sourced_v1::Error &error) {
+            throw std::runtime_error("cannot open the journal " + journal + ": " + error.what());
+        }
+    }
+#endif
     const auto &grants = context.config.files;
     if (grants.allow_read.empty() && grants.allow_write.empty())
         return;
@@ -80,6 +97,9 @@ void close_files(OresSourceRootContextV1 &context) {
     files.wake.notify_all();
     if (files.thread.joinable())
         files.thread.join();
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+    files.journal.reset(); // the next program can have the actors at once
+#endif
     if (files.open)
         atto_fs_broker_close(&files.broker);
     files.open = false;

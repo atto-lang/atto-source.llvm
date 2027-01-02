@@ -325,7 +325,7 @@ fn makes_no_array(program: &Program, value: &Guest) -> bool {
 fn copies_its_values(op: CliOp) -> bool {
     matches!(
         op,
-        CliOp::Nio(NioOp::Sleep | NioOp::ReadText | NioOp::WriteText)
+        CliOp::Nio(NioOp::Sleep | NioOp::ReadText | NioOp::WriteText | NioOp::DurableCall)
             | CliOp::EnvState
             | CliOp::EnvText
             | CliOp::Write(..)

@@ -3,9 +3,14 @@
 version = 4
 
 [[package]]
+name = "atto-compiler-browser"
+version = "0.2.0"
+
+[[package]]
 name = "atto-nominal-source"
 version = "0.1.0"
 dependencies = [
+ "atto-compiler-browser",
  "libc",
  "toml",
 ]

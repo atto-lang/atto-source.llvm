@@ -1,11 +1,11 @@
 {
   "repository": "atto-lang/atto-source.cranelift",
-  "commit": "b2fc9bf040d2f0ecbbef55037ae6f7698feae891",
-  "tree": "db87411067e0d1d7f390bdb5ed8aa37bf0976635",
+  "commit": "75e8fca0be05b06d208e06f193cd054666c0f744",
+  "tree": "396411ea6c9f6ace5f3060241feeddce22770708",
   "files": {
     "frontend/nominal_shared/src/frontend/nominal.rs": {
       "upstream": "src/frontend/nominal.rs",
-      "blob": "b588c09ede4341ed1cc76bd82a195664a371cbdc"
+      "blob": "e6ff10981983eb0b872c0ffd20f6460489a50bd6"
     },
     "frontend/nominal_shared/src/frontend/nominal_http.rs": {
       "upstream": "src/frontend/nominal_http.rs",
@@ -13,7 +13,7 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_nio.rs": {
       "upstream": "src/frontend/nominal_nio.rs",
-      "blob": "0d05e858b2e4748f0f9d5d418b95cf164a09b397"
+      "blob": "d2cfa21a6da3affec3c180d8070e4fa1fb8bc01b"
     },
     "frontend/nominal_shared/src/frontend/nominal_cli.rs": {
       "upstream": "src/frontend/nominal_cli.rs",
@@ -21,7 +21,7 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_actor.rs": {
       "upstream": "src/frontend/nominal_actor.rs",
-      "blob": "05cfcd6bf1f13d440c9a2f54920282bf56be4f3e"
+      "blob": "edbad09fb6c81674f89b27622889ef6b29f3d1e8"
     },
     "frontend/nominal_shared/src/frontend/nominal_generics.rs": {
       "upstream": "src/frontend/nominal_generics.rs",
@@ -57,7 +57,7 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_purity.rs": {
       "upstream": "src/frontend/nominal_purity.rs",
-      "blob": "6bc55bf07c73faa2e8a0053a100b5422d9687a11"
+      "blob": "ad2063b391e69ad9ce143b70fec71b3ba8f0bc0d"
     },
     "frontend/nominal_shared/src/frontend/nominal_coverage.rs": {
       "upstream": "src/frontend/nominal_coverage.rs",
@@ -73,7 +73,7 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_function.rs": {
       "upstream": "src/frontend/nominal_function.rs",
-      "blob": "e31dc1b6bec7d7e4f776ac276001a6129ea4a743"
+      "blob": "7b5b6d4b10b2ac7dfa0cc5c7073da95ab5fff01e"
     },
     "frontend/nominal_shared/src/frontend/nominal_held.rs": {
       "upstream": "src/frontend/nominal_held.rs",
@@ -165,7 +165,7 @@
     },
     "src/nominal_native.rs": {
       "upstream": "src/nominal_native.rs",
-      "blob": "d0adeb6dd02196d5d0518da4eb0ec6ed4a5a78d3"
+      "blob": "034108aed8387e1c7e2f6d68d8a8c5fc8d7557d6"
     },
     "src/nominal_http_native.rs": {
       "upstream": "src/nominal_http_native.rs",
@@ -173,7 +173,7 @@
     },
     "src/nominal_http_program.rs": {
       "upstream": "src/nominal_http_program.rs",
-      "blob": "d1c2587ee72487327e0df9a95ebf865f0b6f6dd9"
+      "blob": "31d031e8f15ddcec01f4901508b3d9f194172d42"
     },
     "src/nominal_cli_native.rs": {
       "upstream": "src/nominal_cli_native.rs",
@@ -201,7 +201,7 @@
     },
     "src/nominal_nio_native.rs": {
       "upstream": "src/nominal_nio_native.rs",
-      "blob": "b754276902f44ef97bb1633a7fe50955ffe73291"
+      "blob": "fcbd26cdeb4b56f0589ae91af72a0cd9f2166dc5"
     },
     "src/nominal_thread_native.rs": {
       "upstream": "src/nominal_thread_native.rs",
@@ -209,7 +209,7 @@
     },
     "src/nominal_array_lifetime.rs": {
       "upstream": "src/nominal_array_lifetime.rs",
-      "blob": "ff860214419ac99a5d5a27b515a69a809ccf71f8"
+      "blob": "b6a0253883109ad1088f1ed9575e12e3f643b6a2"
     },
     "src/nominal_array_programs.rs": {
       "upstream": "src/nominal_array_programs.rs",
@@ -219,9 +219,13 @@
       "upstream": "src/quoted_source.rs",
       "blob": "b98689d7cf5e4a7c55c3cb65b7fe98642640bbbe"
     },
+    "frontend/nominal_shared/src/event_sourced_calls.rs": {
+      "upstream": "src/event_sourced_calls.rs",
+      "blob": "6260cbf26d6b907ebbd8caf1de46c621650e52ea"
+    },
     "frontend/nominal_shared/src/module_link.rs": {
       "upstream": "src/module_link.rs",
-      "blob": "822aa813aef31157010eaecbfbe76c440e677c2f"
+      "blob": "18c45b737f0a12c1166465637c7e21509b6250c7"
     },
     "frontend/nominal_shared/src/index_nominal_v1.rs": {
       "upstream": "src/index_nominal_v1.rs",
