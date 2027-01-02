@@ -1582,7 +1582,7 @@ impl Parser {
                         return Err(Diagnostic::new(
                             self.pos(),
                             "E_ACTOR",
-                            "actors do not declare constructors; initialize actor-local state with fields",
+                            "actors do not declare constructors; initialize its fields in a state block",
                         ));
                     }
                     if m.ctor.is_some() {
@@ -1624,29 +1624,37 @@ impl Parser {
                     let f = self.parse_type_first_field(public, FieldMode::Constructor)?;
                     m.fields.push(f.field);
                 }
-                Some(w @ ("let" | "val" | "const")) => {
-                    let mode = match (w, actor) {
-                        ("let", true) => FieldMode::ActorState,
-                        ("let", false) => FieldMode::Constructor,
-                        _ => FieldMode::Final,
-                    };
+                Some("state") if actor && *self.peek_at(1) == Tok::LBrace => {
                     self.advance();
-                    let referent_mutable = self.is_word("mut") && w != "val";
-                    if referent_mutable { self.advance(); }
-                    if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
-                        return Err(self.expected("a field type before the field name"));
+                    self.advance();
+                    while *self.peek() != Tok::RBrace {
+                        let w = match self.word_at(0) {
+                            Some(w @ ("let" | "val")) => w.to_owned(),
+                            Some("pub") => {
+                                return Err(Diagnostic::new(
+                                    self.pos(),
+                                    "E_SEALED",
+                                    "actor state is never public; a field is 'let' or 'val' in the state block",
+                                ));
+                            }
+                            _ => return Err(self.expected("'let' or 'val' in a state block")),
+                        };
+                        let f = self.parse_declared_field(&w, false, true)?;
+                        m.fields.push(f);
                     }
-                    let mut f = self.parse_type_first_field(public, mode)?;
-                    f.field.referent_mutable = referent_mutable;
-                    f.field.fixed_val = w == "val";
-                    if f.init_was_colon {
-                        return Err(Diagnostic::new(
-                            f.field.init.pos,
-                            "E_SYNTAX",
-                            "a 'let'/'val'/'const' field initializer uses '='",
-                        ));
-                    }
-                    m.fields.push(f.field);
+                    self.advance();
+                }
+                Some("let" | "val" | "var") if actor => {
+                    return Err(Diagnostic::new(
+                        mpos,
+                        "E_ACTOR_FIELD",
+                        "an actor keeps its fields in a state block: state { let int count = 0; }",
+                    ));
+                }
+                Some(w @ ("let" | "val" | "const")) => {
+                    let w = w.to_owned();
+                    let f = self.parse_declared_field(&w, public, actor)?;
+                    m.fields.push(f);
                 }
                 Some("fnc") => {
                     self.advance();
@@ -1731,6 +1739,32 @@ impl Parser {
             }
         }
         Ok(m)
+    }
+
+    /// A field that starts with `let`, `val` or `const`; the parser is at that word.
+    fn parse_declared_field(&mut self, word: &str, public: bool, actor: bool) -> R<Field> {
+        let mode = match (word, actor) {
+            ("let", true) => FieldMode::ActorState,
+            ("let", false) => FieldMode::Constructor,
+            _ => FieldMode::Final,
+        };
+        self.advance();
+        let referent_mutable = self.is_word("mut") && word != "val";
+        if referent_mutable { self.advance(); }
+        if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+            return Err(self.expected("a field type before the field name"));
+        }
+        let mut f = self.parse_type_first_field(public, mode)?;
+        f.field.referent_mutable = referent_mutable;
+        f.field.fixed_val = word == "val";
+        if f.init_was_colon {
+            return Err(Diagnostic::new(
+                f.field.init.pos,
+                "E_SYNTAX",
+                "a 'let'/'val'/'const' field initializer uses '='",
+            ));
+        }
+        Ok(f.field)
     }
 
     /// `name: type [= expr]` (immutable field).

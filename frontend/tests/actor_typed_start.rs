@@ -8,7 +8,7 @@ use atto_compiler::{check::{TExpr, TStmt}, check_source, compile};
 /// parts that this frontend lacks: String mail, replies and `await`.
 const WORKER: &str = "define actor Worker as
   init { int seed; int step; }
-  let int count;
+  state { let int count; }
 
   on_start(): void {
     const data = self.take_init();
@@ -131,7 +131,7 @@ fn other_mistakes_are_refused() {
         assert!(e.contains(code), "{from} => {to}: expected {code}, got {e}");
     }
     // Only an actor that has on_start may leave a field without a value.
-    let e = error("define actor A as let int n; receive(ActorMail<int> m): void { return; } end
+    let e = error("define actor A as state { let int n; } receive(ActorMail<int> m): void { return; } end
         pub fnc main(): int { val a = spawn A(); a.send(1); return 0; }");
     assert!(e.contains("E_UNSUPPORTED"), "{e}");
     // Values for an actor that declares none.
@@ -155,7 +155,7 @@ fn accepted_forms() {
     // on_start without starting values, and options that say nothing.
     for spawn in ["spawn A()", "spawn A() with { }", "spawn A() with { init { } }"] {
         check_source(&format!("define actor A as
-            let int n; let bool on;
+            state {{ let int n; let bool on; }}
             on_start(): void {{ self.handle_state(critical-write |s| -> {{ s.n = 5; s.on = true; }}); return; }}
             receive(ActorMail<int> m): void {{ return; }}
           end
@@ -169,7 +169,7 @@ fn at_most_256_starting_values() {
         let list = |f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
         format!("define actor A as
             init {{ {} }}
-            let int n;
+            state {{ let int n; }}
             on_start(): void {{ const d = self.take_init(); self.handle_state(critical-write |s| -> {{ s.n = d.v{}; }}); return; }}
             receive(ActorMail<int> m): void {{ return; }}
           end
