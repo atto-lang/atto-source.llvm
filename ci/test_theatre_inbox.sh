@@ -28,6 +28,7 @@ sqlite)
     run recover "$work/replacement/store.db"
     run verify "$work/replacement/store.db"
     run late "$work/replacement/store.db"
+    run turns "$work/replacement/store.db"
     echo 'PASS SQLite WAL crash, relocation and recovery'
     ;;
 postgres)
@@ -79,6 +80,7 @@ CFG
     run recover "dbname=postgres"
     run verify "dbname=postgres"
     run late "dbname=postgres"
+    run turns "dbname=postgres"
     echo 'PASS PostgreSQL synchronous standby promotion and actor recovery'
     ;;
 *) echo 'expected sqlite or postgres' >&2; exit 2 ;;
