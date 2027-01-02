@@ -153,9 +153,17 @@ jobs:
       DEPLOY_COMMIT: aa3af2cc7cab3902e10904391ce449fa404eb529
       # Also builds images for processes of this compiler, and says who sends what.
       CRANELIFT_COMMIT: 46da201a7ca0887798f8e765f659d308339c1fb5
+      # The list of edits that must or may change an actor's code, the same for every compiler.
+      COMMON_COMMIT: 4b94af8aa8106ef1ab2eb171e44989b7f069f165
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          ref: ${{ env.COMMON_COMMIT }}
+          path: _common
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -177,6 +185,12 @@ jobs:
           cargo build --locked --workspace --manifest-path _deploy/Cargo.toml --target-dir "$RUNNER_TEMP/deploy"
           cargo build --release --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           cargo build --locked --manifest-path _cranelift/Cargo.toml --bin attoc-cranelift
+      - name: Name the actor types that an edit changes
+        if: matrix.sanitize == '0'
+        run: |
+          for compiler in "$PWD/nominal-compiler/target/release/atto-llvm --print-actor-code-v1" "$PWD/_cranelift/target/debug/attoc-cranelift print-actor-code-v1"; do
+            ATTO_ACTOR_CODE="$compiler" node --test _common/tests/actor-code-vectors.test.mjs
+          done
       - name: Deploy to live actors with atto-deploy
         run: |
           node tests/atto_deploy_general_actors_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \

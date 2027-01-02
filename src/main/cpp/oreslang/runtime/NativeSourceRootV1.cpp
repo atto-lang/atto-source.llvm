@@ -5989,6 +5989,34 @@ extern "C" int32_t ores_source_cli_task_scope_finish(int64_t scope_id, int64_t p
     pending->owner_task = caller_id;
     return complete_local_pending_locked(*context, *pending) ? ORES_SOURCE_AWAIT_READY : ORES_SOURCE_AWAIT_PARKED;
 }
+extern "C" int32_t ores_source_cli_task_hand_over(int64_t future) {
+    if (auto *const parent = mail_frame())
+        return mail_hand_over(*parent, future);
+    int64_t caller_id = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller_id, pending);
+    if (!context || caller_id < 0 || pending->kind != PendingKind::none)
+        return ORES_SOURCE_OP_DENIED;
+    const auto &stack = caller_id ? active_task->scope_stack : context->scope_stack;
+    std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+    const auto found = context->tasks.find(future);
+    if (stack.empty() || found == context->tasks.end() || found->second->owner_task != caller_id || found->second->scope_id != stack.back())
+        return ORES_SOURCE_OP_OK;
+    auto &task = *found->second;
+    context->scopes.at(stack.back()).children.erase(future);
+    task.scope_id = stack.size() > 1 ? stack[stack.size() - 2] : 0;
+    if (!task.scope_id)
+        return ORES_SOURCE_OP_OK;
+    auto &scope = context->scopes.at(task.scope_id);
+    scope.children.insert(future);
+    if (joins_failed_scope(scope, task))
+        for (const auto id : scope.children) {
+            const auto child = context->tasks.find(id);
+            if (child != context->tasks.end())
+                cancel_task_locked(*context, *child->second);
+        }
+    return ORES_SOURCE_OP_OK;
+}
 extern "C" int32_t ores_source_cli_task_scope_result(void) {
     if (auto *const parent = mail_frame())
         return mail_scope_result(*parent);
