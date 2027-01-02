@@ -1095,6 +1095,7 @@ impl Checker<'_> {
                 body,
             },
             captures,
+            handed: 0,
             layout: Some(self.declarations.actor_value_layout(Ty::Void)?),
         })
     }
@@ -1816,9 +1817,7 @@ impl Checker<'_> {
                 (message, Some(limit))
             }
             _ => {
-                return Err(error(
-                    "expected message and optional timeout_ms on ask",
-                ));
+                return Err(error("expected message and optional timeout_ms on ask"));
             }
         };
         let message = self.expression(scope, message)?;

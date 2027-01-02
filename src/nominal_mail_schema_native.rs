@@ -121,7 +121,7 @@ pub(super) fn emit(
             blocks.data.push((offset + 8, header));
             put64(&mut blocks.bytes, offset + 16, block.fields.len() as u64);
             let task = block.task;
-            let prepare = *graph.task_v2_prepare.get(&task).ok_or("E_TASK_PREPARE")?;
+            let (prepare, _) = *graph.task_v2_prepare.get(&task).ok_or("E_TASK_PREPARE")?;
             let (start, resume, retire) = *graph.tasks.get(&task).ok_or("E_TASK_CALLBACK")?;
             for (slot, function) in [prepare, start, resume, retire].into_iter().enumerate() {
                 blocks.functions.push((offset + 24 + slot * 8, function));

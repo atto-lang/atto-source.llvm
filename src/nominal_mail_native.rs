@@ -611,7 +611,7 @@ pub(super) fn emit_descriptors(
             (144, actor.tear_down),
         ] {
             let Some(task) = task else { continue };
-            let prepare = *graph.task_v2_prepare.get(&task).ok_or("E_TASK_PREPARE")?;
+            let (prepare, _) = *graph.task_v2_prepare.get(&task).ok_or("E_TASK_PREPARE")?;
             let (start, resume, retire) = *graph.tasks.get(&task).ok_or("E_TASK_CALLBACK")?;
             for (slot, function) in [prepare, start, resume, retire].into_iter().enumerate() {
                 callbacks.push((base + offset + slot * 8, function));

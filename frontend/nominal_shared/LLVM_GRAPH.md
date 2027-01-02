@@ -67,22 +67,22 @@ code dependency.
 
 The graph planner and descriptor emission were adapted from the same exact
 source revision as the typed frontend, atto-source.cranelift
-`1d5dcf568a3f7dc30b541a25dab102e490606ea9` (tree
-`7f1a99196535afd3d37d42b6ed05e5440780967e`), updated from the initial 435a83d extraction. Their original blobs are:
+`345abf114f494a8c113c78ac27bd3d3e0f93e56e` (tree
+`55a51865b11443b71996ce39d96063bb7801d8ee`), updated from the initial 435a83d extraction. Their original blobs are:
 
 | Upstream file | Git blob |
 | --- | --- |
-| `src/nominal_native.rs` | `cb64350a74ade6c038cbebb37f08e70e76ccd52f` |
+| `src/nominal_native.rs` | `9c6f4187ab393bf9dea46b8e71a6611baa584bcb` |
 | `src/nominal_http_native.rs` | `f3a77ce0dd90df18664c377f93f574bf01e5cc63` |
-| `src/nominal_http_program.rs` | `505ec58cf17951d6110a63b571709fa46e87461f` |
-| `src/nominal_cli_native.rs` | `c06ff06df5173638d7c291381620db59f0dab177` |
+| `src/nominal_http_program.rs` | `3b5eff555cf1f33e27bee32a006979ed3902fb98` |
+| `src/nominal_cli_native.rs` | `8219db4b92eb995a836bebd6af6b496ed86b0749` |
 | `src/nominal_actor_native.rs` | `32a4e1398288f6b1b37cf7d9208d3f05a6f09a6c` |
-| `src/nominal_actor_v2_native.rs` | `fe4c667be4abc3e225b1f041eded2acf7f63b379` |
-| `src/nominal_mail_native.rs` | `b26e8b939c85695caf6f72fb3451dcafe9e9e336` |
+| `src/nominal_actor_v2_native.rs` | `beb8877094438af5315e3cf7bf505f8766ebfffe` |
+| `src/nominal_mail_native.rs` | `a1e9e1e6a2270e4a6fbfff48f8e3a0599c407172` |
 | `src/nominal_nio_native.rs` | `fcbd26cdeb4b56f0589ae91af72a0cd9f2166dc5` |
 | `src/nominal_control_native.rs` | `b0a066811c30573b6a79f21dcab1eedd8ef35805` |
-| `src/nominal_mail_schema_native.rs` | `6724a47d67f52b335072ad6b580546d606d1d0c6` |
-| `src/nominal_array_lifetime.rs` | `cd7abcdc5b708ba8b2502b754d03875e09ae6c3d` |
+| `src/nominal_mail_schema_native.rs` | `9d7eab5b0bdac59d07c76f84b9f65df0aa7fc305` |
+| `src/nominal_array_lifetime.rs` | `676089862bab01173a9afbe8fcd4b10454c12dcc` |
 | `src/nominal_array_programs.rs` | `12d9bf238b9139d3114d1d053f6622de4dc803fb` |
 | `src/nominal_thread_native.rs` | `936259f7affc3bf0e57662b3f636ef114dd76207` |
 | `src/http_actor_native.rs` (descriptor subsection) | `c87319c161b43c5ae2945bf0675d3ae52e004169` |
