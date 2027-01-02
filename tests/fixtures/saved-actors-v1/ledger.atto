@@ -26,6 +26,15 @@ define actor Ledger as
     if text eq "long" do await process.sleep_async(60000); fi
     if text eq "spawn" do val child = await spawn Child(); fi
     if text eq "panic" do panic! new Error("asked to fail"); fi
+    if text eq "throw" do
+      val late = task<int> {
+        try { await process.sleep_async(60000); }
+        finally { await process.sleep_async(20); stdio.println("the task cleaned up"); }
+        return 1;
+      };
+      await process.sleep_async(20);
+      throw! new Error("asked to fail");
+    fi
   }
 end
 

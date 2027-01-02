@@ -12,7 +12,7 @@ extern "C" {
  * gets its init arguments; tear_down gets none. */
 enum { ORES_SOURCE_MAIL_ACTOR_ABI_V1 = 1 };
 enum { ORES_SOURCE_MAIL_STATE_INT = 1, ORES_SOURCE_MAIL_STATE_BOOL = 2, ORES_SOURCE_MAIL_STATE_TEXT = 3,
-       ORES_SOURCE_MAIL_STATE_ARRAY = 4 };
+       ORES_SOURCE_MAIL_STATE_ARRAY = 4, ORES_SOURCE_MAIL_STATE_TEXT_ARRAY = 5 };
 enum { ORES_SOURCE_SEND_FULL = 1, ORES_SOURCE_SEND_CLOSED = 2, ORES_SOURCE_SEND_TERMINATED = 3 };
 typedef struct {
     OresSourceTaskPrepareV2 prepare;

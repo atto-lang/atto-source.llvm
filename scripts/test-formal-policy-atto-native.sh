@@ -58,7 +58,7 @@ negative_file="$work/negative-results.tsv"
 : > "$negative_file"
 negative_cases=(
   undeclared-authority
-  legacy-async-modifier
+  susp-critical-modifier
   critical-suspends-modifier
   suspends-critical-modifier
   unbound-value
