@@ -316,6 +316,27 @@ static int locate(int64_t handle, RecordHeader* header,
     return 1;
 }
 
+/* The record, if it belongs to the running region and has this schema. NULL
+ * does not say why not: the caller then takes the full path, which also reads
+ * other regions and records the failure. A generation is never used twice, so a
+ * match cannot be a persistent or a retained record. Use the pointer for this
+ * access only, because growth may move the arena. */
+static inline unsigned char* own_record(Region* r, int64_t handle, int64_t schema) {
+    const uint32_t slot = ores_region_handle_slot(handle);
+    if (!r->active || r->failed || handle <= 0 || slot == 0 || slot > r->count ||
+            ores_region_handle_generation(handle) != r->generation) return NULL;
+    unsigned char* record = r->arena + r->index[slot - 1];
+    int64_t found;
+    memcpy(&found, record + offsetof(RecordHeader, schema), sizeof found);
+    return schema > 0 && found == schema ? record : NULL;
+}
+
+static inline uint32_t header_word(const unsigned char* record, size_t at) {
+    uint32_t word;
+    memcpy(&word, record + at, sizeof word);
+    return word;
+}
+
 static int lookup(int64_t handle, int64_t schema, RecordHeader* header,
                   size_t* fields_at, Region** owner) {
     if (!locate(handle, header, fields_at, owner)) return 0;
@@ -339,6 +360,7 @@ int64_t ores_record_check_shape(int64_t handle, int64_t schema, int64_t fields) 
 }
 
 int64_t ores_record_check(int64_t handle, int64_t schema) {
+    if (own_record(current_region(), handle, schema)) return 0;
     RecordHeader header;
     size_t at;
     Region* owner;
@@ -353,10 +375,16 @@ int64_t ores_record_schema(int64_t handle) {
 }
 
 int64_t ores_record_set(int64_t handle, int64_t schema, int64_t field, int64_t value) {
+    Region* current = current_region();
+    unsigned char* own = own_record(current, handle, schema);
+    if (own && field >= 0 && (uint64_t)field < header_word(own, offsetof(RecordHeader, count)) &&
+            (header_word(own, offsetof(RecordHeader, writable_fields)) & (UINT32_C(1) << (unsigned)field))) {
+        memcpy(own + sizeof(RecordHeader) + (size_t)field * sizeof value, &value, sizeof value);
+        return 0;
+    }
     RecordHeader header;
     size_t at;
     Region* owner;
-    Region* current = current_region();
     if (!lookup(handle, schema, &header, &at, &owner) || owner != current ||
             field < 0 || (uint64_t)field >= header.count ||
             !(header.writable_fields & (UINT32_C(1) << (unsigned)field))) {
@@ -388,6 +416,12 @@ int64_t ores_record_set_scalar(int64_t handle, int64_t schema, int64_t field, in
 }
 
 int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field) {
+    int64_t value;
+    const unsigned char* own = own_record(current_region(), handle, schema);
+    if (own && field >= 0 && (uint64_t)field < header_word(own, offsetof(RecordHeader, count))) {
+        memcpy(&value, own + sizeof(RecordHeader) + (size_t)field * sizeof value, sizeof value);
+        return value;
+    }
     RecordHeader header;
     size_t at;
     Region* owner;
@@ -401,9 +435,26 @@ int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field) {
         current_region()->failed = 1; /* typed String projection required */
         return 0;
     }
-    int64_t value;
     memcpy(&value, owner->arena + at + (size_t)field * sizeof(int64_t), sizeof value);
     return value;
+}
+
+_Static_assert(sizeof(OresRecordField) == 16, "generated code takes the result from two registers");
+OresRecordField ores_record_read(int64_t handle, int64_t schema, int64_t fields, int64_t field) {
+    OresRecordField read = {0, 0};
+    const unsigned char* own = own_record(current_region(), handle, schema);
+    if (own) {
+        const uint32_t count = header_word(own, offsetof(RecordHeader, count));
+        if (field >= 0 && (uint64_t)field < count && (fields < 0 || (uint64_t)fields == count)) {
+            memcpy(&read.value, own + sizeof(RecordHeader) + (size_t)field * sizeof read.value, sizeof read.value);
+            return read;
+        }
+    }
+    read.status = fields < 0 ? ores_record_check(handle, schema) : ores_record_check_shape(handle, schema, fields);
+    if (read.status) return read;
+    read.value = ores_record_get(handle, schema, field);
+    read.status = current_region()->failed != 0;
+    return read;
 }
 
 static void erase_bytes(void* data, size_t count) {

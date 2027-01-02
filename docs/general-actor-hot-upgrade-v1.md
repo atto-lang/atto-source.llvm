@@ -13,8 +13,8 @@ A program from one compiler can load an actor image from the other.
   run on the new code, unless it cannot read them (see "Other messages").
 - `init` and `on_start` do not run again. A later restart after a failure
   keeps the stored state, skips `init` and runs `on_start` from the current code.
-- Arrays and column stores in the state stay where they are. A copy is kept until [the
-  new code has proven itself](#until-the-new-code-has-proven-itself).
+- Arrays and column stores in the state stay where they are, unless [other fields of the
+  state change](#arrays). A copy is kept until [the new code has proven itself](#until-the-new-code-has-proven-itself).
 - A receive that is suspended finishes on the code it began with. The switch waits
   for it and for its tasks, and so do new messages: old and new code never take turns
   on one actor (atto-spec chapter 27, rule 13). A slow receive can therefore hold up
@@ -121,6 +121,31 @@ new one without a value, or calls anything. The rules are in atto-spec,
 `proposals/actor-upgrade-from-syntax-v1.md`. An enum whose cases changed is
 another type, so a field of that type cannot be carried or read by a block.
 
+### Arrays
+
+An `Array<T>` or `InvertedArray<T>` field is carried whole, with its elements or
+columns. As for other fields, no block is needed if its name and type stay the same. A
+new array field starts without elements, unless `init`, `on_start` or a method they call
+uses that field. Then a block has to say what becomes of it.
+
+A block can do this with an array:
+
+```atto
+  upgrade from (Array<String> words, InvertedArray<Item> items, Array<int> old_ids) as |old, s| -> {
+    s.texts = take! old.words;       // moves the elements to another field
+    s.backup = copy! old.items;      // copies them, and `items` can still be carried
+    s.ids = new Array<int>();        // starts without elements
+    drop! old.old_ids;
+  }
+```
+
+- A block cannot read single elements or the size of an array.
+- `InvertedArray<Item>` is another type once `Item` gains, loses or renames a field. Such
+  an array cannot be carried yet, only dropped.
+- The elements are copied into the second heap, so an upgrade that changes the fields of a
+  large state needs room for both, and takes longer.
+
+
 The actor changes in this order (atto-spec chapter 27, section 3):
 
 1. **Drain.** As in every upgrade, it starts no new receive. Suspended ones finish on
@@ -161,6 +186,22 @@ actor Store went back to its code and state from before the upgrade, and 7 later
 
 A change is a turn that left another state behind: a receive, or its part up to a
 suspension. Messages that were sent in the meantime are not called back.
+
+To give all actors of a type the state from before the upgrade, say how many changes
+each of them may lose:
+
+```text
+atto-deploy rollback --cohort Counter --lose-changes 20
+```
+
+- If one actor has changed its state more often, none goes back (`ROLLBACK_UNAVAILABLE`).
+  The same holds if one without an earlier state, such as an actor that was created after
+  the upgrade, cannot carry its present state back.
+- `BUSY` means that an actor is changing its code right now, or that a canary runs. End
+  the canary with a plain `rollback` first.
+- It also works after a plain `rollback`, until the old code has proven itself.
+- An actor can make more changes between the check and its next message. It then goes back
+  with its present state, or stays on the newer code if that fails.
 
 `actors` shows `kept=IMAGE changes=N` while a state is kept. The trial ends, and the
 state is released, when one of these is true:

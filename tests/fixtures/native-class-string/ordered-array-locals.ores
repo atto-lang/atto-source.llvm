@@ -5,10 +5,10 @@ fnc evaluate(bool early):int {
   val Array<String> names=new Array<String>();
   names.add("/foo");
   let int total=0;
-  for(let int index=0;index<2000;index=index+1){
+  for(let int index=0;index<2000;set index <- index+1){
     val Array<int> values=new Array<int>();
     values.add(index);
-    total=total+values.get(0);
+    set total <- total+values.get(0);
     if index==1999 do
       val Array<String> message=new Array<String>();
       message.add("done");

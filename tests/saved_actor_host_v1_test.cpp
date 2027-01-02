@@ -2,6 +2,7 @@
 // compiles the versions and runs this program:
 //   DIRECTORY CARRIERS NAME=PATH:SHA256...     every check
 //   crash FILE | check FILE | share NAME FILE | ran FILE    see below
+//   crash-arrays FILE NAME=PATH:SHA256... | check-arrays FILE NAME=PATH:SHA256...
 #include "oreslang/runtime/AttoDeployControlV1.h"
 #include "oreslang/runtime/AttoSavedActorStoreV1.hpp"
 #include "oreslang/runtime/AttoSavedActorsV1.h"
@@ -20,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include <dirent.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -121,6 +123,11 @@ struct Host {
 };
 
 const char *const ledger = "let log:String;let count:int;let odd:bool;";
+// tests/fixtures/saved-actors-v1/notes-state-v1.hex
+const char *const notes_state = "4154544F41533031000000050005746F74616C083FB999999999999A00046D61726B04000653636F726564083FA999999999999A000577"
+                                "6F72647306030000000200000002C3A900000000000473756D7306080000000280000000000000003FB999999999999A00056974656D73"
+                                "0700030005707269636508000000013FF000000000000000067469636B656402000000010100057469746C65030000000100000004C3A9"
+                                "213F";
 const char *const renamed = "let history:String;let total:int;let odd:bool;let tag:String;";
 struct Seen {
     std::string state; // the fields, separated by blanks
@@ -139,9 +146,12 @@ Seen read(const std::string &file, const std::string &key, const char *contract 
     for (const auto &value : decode(state.fields, found.saved.state)) {
         for (const auto &cell : value.cells)
             seen.state += cell.text.empty() ? std::to_string(cell.number) + " " : cell.text + " ";
-        for (const auto &column : value.columns)
-            for (const auto number : column)
+        for (const auto &column : value.columns) {
+            for (const auto number : column.numbers)
                 seen.state += std::to_string(number) + " ";
+            for (const auto &text : column.texts)
+                seen.state += text + " ";
+        }
         seen.state += value.columns.empty() ? "" : "/ ";
     }
     return seen; // not committed, so the epoch stays as well
@@ -660,6 +670,13 @@ void deploys_change_the_version() {
         need(atto.ask("inspect") == 0 && atto.field("stable_code") == code && atto.field("candidate_code").size() == 64 && atto.field("candidate_code") != code, atto.reply);
         need(atto.change("compare", "10\t1") == ATTO_DEPLOY_INVALID_ARGUMENT && atto.field("reason") == "the versions of saved actors cannot be compared", atto.reply);
         need(atto.ask("inspect") == 0 && atto.field("candidate_code").size() == 64, "a refused compare leaves the candidate: " + atto.reply);
+        const auto routing = [&atto] {
+            need(atto.ask("inspect") == 0, atto.reply);
+            return atto.field("epoch") + ' ' + atto.field("stable") + ' ' + atto.field("candidate") + ' ' + atto.field("candidate_bps") + ' ' + atto.field("on_candidate");
+        };
+        const auto before = routing();
+        need(atto.change("restore", "1000") == ATTO_DEPLOY_INVALID_ARGUMENT && atto.field("reason") == "saved actors keep no state from before an upgrade", atto.reply);
+        need(routing() == before, "a refused restore leaves the routing: " + atto.reply);
         tell_all("two");
         need(h.run().empty(), "both versions");
         for (size_t i = 0; i < keys.size(); ++i)
@@ -681,6 +698,17 @@ void deploys_change_the_version() {
         is(file, last, "start,one,two,wait, 3 1", 1);
         need(h.run().empty(), "it runs on the old version");
         is(file, last, "start,one,two,wait,slow, 4 0", 0);
+        need(atto.becomes("images", "0"), "unloaded");
+        // Nor for the cleanup after a throw, which would fail at its limit of 5 seconds and stop the key.
+        const auto &other = keys[6]; // of the same shard
+        need(atto.stage("Slow") == 0 && atto.change("traffic", "10000") == 0, atto.reply);
+        need(h.tell(other, "stuck", "stuck") == ATTO_SAVED_OK && atto_saved_start(h.table, 3) == ATTO_SAVED_OK, "a message that throws");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500)); // by now its task cleans up
+        need(atto_saved_finish(h.table, 3, 0, nullptr) == ATTO_SAVED_BUSY && atto.change("traffic", "0") == 0 && atto.change("abort") == 0, atto.reply);
+        need(atto_saved_finish(h.table, 3, 20000, nullptr) == ATTO_SAVED_OK, "it is taken back and has not failed");
+        is(file, other, "start,one,two, 2 0", 1);
+        need(h.run().empty(), "it runs on the old version");
+        is(file, other, "start,one,two,stuck, 3 1", 0);
         need(atto.becomes("images", "0"), "unloaded");
 
         // A shard that goes back before its message starts: the sink has the time here.
@@ -736,9 +764,23 @@ void keys_that_stopped_go_on_after_a_promote() {
         need(atto.ask("inspect") == 0 && atto.field("stable_unhealthy") == "0", atto.reply);
     }
 }
-/// The process ends while some shards try a version, which only its own block can take back.
+/// The process ends while some or all shards try a version, which only its own block can take back.
+/// All of them: so it is between a promote and its record, too.
 void a_deploy_that_was_cut_short() {
-    for (const auto &store : {std::string(), socket_directory + "/cut" + carriers}) {
+    const auto records = [](const std::string &store) {
+        size_t count = 0;
+        DIR *files = store.empty() ? nullptr : opendir(store.c_str());
+        for (const dirent *file; files && (file = readdir(files));)
+            count += std::string(file->d_name).find(".record") != std::string::npos;
+        if (files)
+            closedir(files);
+        return count;
+    };
+    enum class Kept { nothing, half, all, no_image };
+    for (const auto kept : {Kept::nothing, Kept::half, Kept::all, Kept::no_image}) {
+        const bool recovers = kept == Kept::half || kept == Kept::all;
+        const auto store = kept == Kept::nothing ? std::string() : socket_directory + "/cut" + std::to_string(int(kept)) + "-" + carriers;
+        const uint32_t share = kept == Kept::all ? 4 : 2;
         const auto file = new_file();
         std::vector<std::string> keys;
         std::set<std::string> saved_by_it;
@@ -754,28 +796,51 @@ void a_deploy_that_was_cut_short() {
             Host h(file, 4, "", "Ledger", false);
             Endpoint atto(store);
             h.deploy = atto.control;
-            need(h.open("") == ATTO_SAVED_OK && tell_all(h, "one").empty() && atto.stage("V2") == 0 && atto.change("traffic", "5000") == 0, atto.reply);
+            need(h.open("") == ATTO_SAVED_OK && tell_all(h, "one").empty() && atto.stage("V2") == 0 && atto.change("traffic", share == 4 ? "10000" : "5000") == 0, atto.reply);
             need(tell_all(h, "two").empty(), "both versions");
             for (const auto &key : keys)
-                if (h.shard(key) < 2)
+                if (h.shard(key) < share)
                     saved_by_it.insert(key);
-            need(!saved_by_it.empty() && saved_by_it.size() < keys.size(), "keys on both");
+            need(!saved_by_it.empty() && (share == 4 || saved_by_it.size() < keys.size()), "keys on both");
+        }
+        need(records(store) == !store.empty(), "the store names the version that is tried");
+        if (kept == Kept::no_image)
+            need(unlink((store + "/" + images.at("V2").second + ".image").c_str()) == 0, "its image is lost");
+        {
+            Host h(file, 4, "", "Ledger", false);
+            Endpoint atto(store);
+            h.deploy = atto.control;
+            need(h.open("") == ATTO_SAVED_OK, "it opens");
+            if (recovers)
+                need(std::string(atto_saved_error()).empty() && atto.ask("inspect") == 0 && atto.field("stable") == "host" && atto.field("candidate") == "none", "nothing is missing: " + atto.reply);
+            else
+                need(reason(std::to_string(saved_by_it.size()) + " keys were saved by a version that is not loaded") &&
+                         reason("is not usable") == (kept == Kept::no_image), "it says what is missing");
+            // One of them is converted by its message, and the others while nothing happens.
+            const auto &first = *saved_by_it.begin();
+            if (recovers) {
+                need(h.tell(first, "three", "three") == ATTO_SAVED_OK && h.run().empty() && atto.becomes("images", "0"), "what it saved is converted");
+                need(records(store) == 0, "the store forgets it");
+                for (const auto &key : keys)
+                    is(file, key, key == first ? "start,one,two,three, 3 1" : "start,one,two, 2 0", 0);
+            }
+            for (const auto &key : keys)
+                need(h.tell(key, "three", "three") == (recovers && key == first ? ATTO_SAVED_DUPLICATE : ATTO_SAVED_OK), "accepted");
+            std::set<std::string> stopped;
+            for (std::set<std::string> more; !(more = h.run()).empty();)
+                stopped.insert(more.begin(), more.end());
+            need(stopped == (recovers ? std::set<std::string>() : saved_by_it), "only keys that it cannot read stop");
+            need(atto.stage("Slow") == 0 && atto.change("abort") == 0 && atto.becomes("images", "0"), "another version can be tried meanwhile: " + atto.reply);
+            if (!recovers) {
+                need(atto.stage("V2") == 0 && h.run().empty(), "with that version they go on");
+                need(atto.change("abort") == 0 && atto.becomes("images", "0"), "and no longer need it");
+            }
+            need(records(store) == 0, "nothing is left of it");
+            for (const auto &key : keys)
+                is(file, key, "start,one,two,three, 3 1", 0);
         }
         Host h(file, 4, "", "Ledger", false);
-        Endpoint atto(store);
-        h.deploy = atto.control;
-        need(h.open("") == ATTO_SAVED_OK && reason(std::to_string(saved_by_it.size()) + " keys were saved by a version that is not loaded"), "it opens, and says what is missing");
-        for (const auto &key : keys)
-            need(h.tell(key, "three", "three") == ATTO_SAVED_OK, "accepted");
-        std::set<std::string> stopped;
-        for (std::set<std::string> more; !(more = h.run()).empty();)
-            stopped.insert(more.begin(), more.end());
-        need(stopped == saved_by_it, "only the keys that it cannot read stop");
-        need(atto.stage("Slow") == 0 && atto.change("abort") == 0 && atto.becomes("images", "0"), "another version can be tried meanwhile: " + atto.reply);
-        need(atto.stage("V2") == 0 && h.run().empty(), "with that version they go on");
-        need(atto.change("abort") == 0 && atto.becomes("images", "0"), "and no longer need it");
-        for (const auto &key : keys)
-            is(file, key, "start,one,two,three, 3 1", 0);
+        need(h.open("") == ATTO_SAVED_OK, "the version before reads everything");
     }
 }
 void a_deploy_that_cannot_start_keys() {
@@ -840,6 +905,56 @@ void arrays_and_enums() {
                    : "2 0 0 word 3 10 20 / 0 1 0 / 0 1 0 / 15 -1 -2 0 1 0 1 1 1 / ", "the arrays");
     }
 }
+/// As TextAndDoublesAreSavedAndCarriedAsync in atto-source.net, with the same actor and the same outputs.
+void text_and_doubles() {
+    const auto file = new_file();
+    const auto outputs = [](const Host &h, const std::string &key) {
+        std::vector<std::string> found;
+        for (const auto &one : h.sent)
+            if (one.substr(0, key.size() + 1) == key + " ")
+                found.push_back(one.substr(one.find(' ', key.size() + 1) + 1));
+        return found;
+    };
+    const auto all = [](const std::vector<std::string> &lines) {
+        std::string text;
+        for (const auto &line : lines)
+            text += line + "\n";
+        return text;
+    };
+    const auto more_than_fits = [](Host &h) {
+        need(h.run() == std::set<std::string>{"full"} && atto_saved_key(h.table, "full") == ATTO_SAVED_STOPPED && reason("1 MiB"), "too much text");
+        need(atto_saved_resume(h.table, "full", 1) == ATTO_SAVED_OK && h.run().empty(), "without it");
+    };
+    {
+        Host h(file, 4, "NotesV1", "Notes");
+        int id = 0;
+        for (const auto *word : {"牛乳", "nan", "c"})
+            need(h.tell("x", std::to_string(++id), word) == ATTO_SAVED_OK, word);
+        need(h.tell("bits", "1", "é") == ATTO_SAVED_OK && h.tell("full", "1", "a") == ATTO_SAVED_OK && h.tell("full", "2", "many") == ATTO_SAVED_OK, "accepted");
+        more_than_fits(h);
+        same(all(outputs(h, "x")), all({"0.1 0.05,牛乳, 0.1 牛乳!?1.0+", "0.2 0.1,牛乳,,nan, 0.1 NaN 0.2 牛乳!??1.0- nan!2.0-",
+                                        "0.30000000000000004 0.15000000000000002,牛乳,,nan,,c, 0.1 NaN 0.2 0.30000000000000004 牛乳!???1.0+ c!3.0000000000000004-"}), "the first version");
+    }
+    {
+        Store store(file);
+        Store::Transaction reading(store);
+        std::string found;
+        for (const auto byte : store.activate({"tenant", "test", "Notes", "bits"}).saved.state)
+            for (const int half : {byte >> 4, byte & 15})
+                found.push_back("0123456789ABCDEF"[half]);
+        same(found, notes_state, "the bytes that .NET saves");
+    }
+    Host h(file, 4, "NotesMore", "Notes");
+    need(h.tell("x", "4", "d") == ATTO_SAVED_OK && h.tell("full", "3", "b") == ATTO_SAVED_OK && h.run().empty(), "the next version");
+    same(all(outputs(h, "x")), all({"0.4 0.2,牛乳,,nan,,c,,d, 0.1 NaN 0.2 0.30000000000000004 0.4 牛乳!????1.0- d!4.0-"}), "carried");
+    same(all(outputs(h, "full")), all({"0.2 0.1,a,,b, 0.1 0.2 a!??1.0- b!2.0-"}), "without the message that was too large");
+    // A block gives the arrays other names, and another one gives them back.
+    h.sent.clear();
+    need(h.move_all(h.load("NotesMoved"), 1) == ATTO_SAVED_OK && h.tell("x", "5", "e") == ATTO_SAVED_OK && h.run().empty(), "a version with a block");
+    need(h.move_all(h.load("NotesMore"), 2) == ATTO_SAVED_OK && h.tell("x", "6", "f") == ATTO_SAVED_OK && h.run().empty(), "and back");
+    same(all(outputs(h, "x")), all({"0.5 0.25,牛乳,,nan,,c,,d,,e, 0.1 NaN 0.2 0.30000000000000004 0.4 0.5 牛乳!?????1.0+ e!5.0-",
+                                    "0.6 0.3,牛乳,,nan,,c,,d,,e,,f, 0.1 NaN 0.2 0.30000000000000004 0.4 0.5 0.6 牛乳!??????1.0- f!6.0-"}), "moved by a block");
+}
 void what_is_refused() {
     Host h(new_file(), 64);
     const AttoSavedValueV1 number{ATTO_SAVED_INT, 1, nullptr, 0}, none{};
@@ -854,6 +969,10 @@ void what_is_refused() {
     need(atto_saved_move(h.table, 0, 9, &epoch) == ATTO_SAVED_ERROR && reason("no version 9"), "an unknown version");
     Host other(h.file, 4, "", "Nobody", false);
     need(other.open("") == ATTO_SAVED_ERROR && reason("no actor Nobody"), "an unknown actor");
+    for (const auto *version : {"Boxed", "Maybe"}) {
+        Host holds(new_file(), 4, version, "Ledger", false);
+        need(holds.open(version) == ATTO_SAVED_ERROR && reason("cannot be saved"), version);
+    }
     // The digits of this address are those of tests in Java and .NET.
     AttoSavedTableV1 *counters = nullptr;
     const AttoSavedTableOptionsV1 options{h.file.c_str(), "tenant", "shards", "Counter", h.load("Counter"), 64, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0};
@@ -898,6 +1017,51 @@ void after_crashes(const std::string &file) {
             log += std::to_string(n) + ",";
         is(file, key, log + " " + std::to_string(count) + " " + std::to_string(count % 2), 0);
         std::printf("%s %lld\n", key.c_str(), static_cast<long long>(count));
+    }
+}
+/// The same for an actor that keeps arrays, while its shards change between two versions
+/// whose blocks give the arrays other names. Keys are converted by their next message.
+void crash_arrays(const std::string &file) {
+    Host h(file, 4, "NotesMoved", "Notes");
+    const uint64_t versions[] = {h.load("NotesMore"), h.load("NotesMoved")};
+    uint64_t epochs[4] = {1, 1, 1, 1};
+    for (int i = 0; i < 5; ++i)
+        (void)atto_saved_resume(h.table, ("k" + std::to_string(i)).c_str(), 0);
+    for (int n = 0;; ++n) {
+        const auto key = "k" + std::to_string(n % 5);
+        std::printf("?%s %d\n", key.c_str(), n / 5); // it may be accepted now
+        std::fflush(stdout);
+        const auto status = h.tell(key, std::to_string(n / 5), std::to_string(n / 5));
+        need(status == ATTO_SAVED_OK || status == ATTO_SAVED_DUPLICATE, "accepted");
+        std::printf("%s %d\n", key.c_str(), n / 5);
+        std::fflush(stdout);
+        if (n % 3 == 0)
+            need(h.run().empty(), "nothing stops");
+        if (n % 7 == 0) { // so messages also wait for the other version
+            auto &epoch = epochs[n / 7 % 4];
+            need(atto_saved_move(h.table, n / 7 % 4, versions[(epoch + 1) % 2], &epoch) == ATTO_SAVED_OK, "the other version");
+        }
+    }
+}
+/// Every array then holds what it holds without crashes and other versions.
+void after_array_crashes(const std::string &file) {
+    const auto last = [](Host &h, const std::string &key) {
+        h.sent.clear();
+        need(h.tell(key, "end", "end") == ATTO_SAVED_OK && h.run().empty() && !h.sent.empty(), "the last message of " + key);
+        const auto &line = h.sent.back(); // the key, a number for the output, and all that the actor keeps
+        return line.substr(line.find(' ', key.size() + 1) + 1);
+    };
+    Host h(file, 4, "NotesMoved", "Notes"), plain(file + "-plain", 4, "NotesV1", "Notes");
+    for (int i = 0; i < 5; ++i)
+        (void)atto_saved_resume(h.table, ("k" + std::to_string(i)).c_str(), 0);
+    need(h.run().empty(), "nothing stops");
+    for (int i = 0; i < 5; ++i) {
+        const auto key = "k" + std::to_string(i), found = last(h, key);
+        int count = 0;
+        for (; found.find("," + std::to_string(count) + ",,") != std::string::npos; ++count)
+            need(plain.tell(key, std::to_string(count), std::to_string(count)) == ATTO_SAVED_OK, "accepted");
+        same(found, last(plain, key), "the arrays of " + key);
+        std::printf("%s %d\n", key.c_str(), count);
     }
 }
 /// One of several processes on a file. It tells and runs messages until it is killed, and
@@ -946,16 +1110,23 @@ int main(int argc, char **argv) {
         ran(argv[2]);
         return 0;
     }
-    directory = first;
-    carriers = argv[2];
-    char short_name[] = "/tmp/atto-saved-XXXXXX";
-    need(mkdtemp(short_name), "a directory for sockets");
-    socket_directory = short_name;
+    const bool arrays = first == "crash-arrays" || first == "check-arrays";
+    if (!arrays) {
+        directory = first;
+        carriers = argv[2];
+    }
     for (int i = 3; i < argc; ++i) {
         const std::string text = argv[i];
         const auto name = text.find('='), digest = text.rfind(':');
         images[text.substr(0, name)] = {text.substr(name + 1, digest - name - 1), text.substr(digest + 1)};
     }
+    if (arrays) {
+        (first == "crash-arrays" ? crash_arrays : after_array_crashes)(argv[2]);
+        return 0;
+    }
+    char short_name[] = "/tmp/atto-saved-XXXXXX";
+    need(mkdtemp(short_name), "a directory for sockets");
+    socket_directory = short_name;
     one_key_outlives_its_host();
     a_failure_stops_one_key();
     waiting_holds_no_thread();
@@ -974,6 +1145,7 @@ int main(int argc, char **argv) {
     a_deploy_that_was_cut_short();
     a_deploy_that_cannot_start_keys();
     arrays_and_enums();
+    text_and_doubles();
     what_is_refused();
     std::filesystem::remove_all(socket_directory);
     std::printf("PASS saved actor host: %d checks\n", checks.load());

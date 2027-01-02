@@ -1,6 +1,7 @@
 // What a tenant can reach through the HTTP service, through the C API.
 //   tenant_vm_http_test LOWERED_FOLDER
 // fetcher.atto: an actor Fetcher passes each call on to the service, and the answer to an actor whose work this test does.
+// pages.atto: an actor Browser awaits `http.get` of std.http, and reports to a Log whose work this test does.
 // The server here does to its callers what a hostile one would.
 #include "typed_host.hpp"
 
@@ -19,6 +20,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #ifdef TENANT_VM_HAVE_TLS
@@ -48,10 +50,20 @@ std::string answer_to(const std::string& path, const std::string& request) {
         seen = (request.find("X-Relay: atto\r\n") == std::string::npos ? "no header " : "") + request.substr(request.find("\r\n\r\n") + 4);
         return sized("");
     }
+    if (path.compare(0, 6, "/seen?") == 0) {
+        std::lock_guard<std::mutex> lock(seen_mutex);
+        seen = path.substr(6);
+        return sized("");
+    }
     if (path == "/chunked") return kOk + "Transfer-Encoding: chunked\r\n\r\n3\r\none\r\n4\r\n two\r\n0\r\n\r\n";
     if (path == "/to-the-end") return kOk + "\r\nall of it";
     if (path == "/missing") return "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno";
     if (path == "/moved") return "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/\r\nContent-Length: 0\r\n\r\n";
+    if (path == "/a/old") return "HTTP/1.1 301 Moved\r\nLocation: ../b/./older?q=1#there\r\nContent-Length: 0\r\n\r\n";
+    if (path == "/b/older?q=1") return "HTTP/1.1 307 Moved\r\nLocation: /hello\r\nContent-Length: 0\r\n\r\n";
+    if (path == "/loop") return "HTTP/1.1 302 Found\r\nLocation: loop\r\nContent-Length: 0\r\n\r\n";
+    if (path == "/to-a-file") return "HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\nContent-Length: 0\r\n\r\n";
+    if (path == "/tea") return kOk + "X-Tea: green\r\nContent-Length: 0\r\nx-tea: black\r\n\r\n";
     if (path == "/head") return kOk + "Content-Length: 5000\r\n\r\n";
     if (path == "/latin1") return sized("\xfc");
     if (path == "/latin1-header") return kOk + "A: \xfc\r\nContent-Length: 0\r\n\r\n";
@@ -333,23 +345,27 @@ void reaches_what_every_ceiling_allows(Host& host, Server& server) {
     SAME(Tenant(host, grant("no-such-name.invalid")).get("http://no-such-name.invalid/"), "not_resolved");
 }
 
-// relay.atto, as the hosts in other languages use it: an actor Relayer gets one page and posts it elsewhere.
-void relays(const std::string& guest, Server& server) {
+// relay.atto and relay_waits.atto, as the hosts in other languages use them: an actor Relayer gets one page and tells
+// another server of it. The second one waits for both.
+void relays(const std::string& guest, Server& server, bool waits) {
+    const std::uint32_t web = waits ? 1 : 0, kind = 1 - web; // the kind for std.http comes after those of the program
     Host host(guest);
     std::int32_t status = -1;
     char why[300];
     OresVmCVm* const vm = ores_vm_c_open_guest(host.host, "relay", host.guest, 5000, &status);
     const OresVmCHttpGrant allowed = grant("127.0.0.1");
-    OresVmCActor* const http = ores_vm_c_http_open(host.http, vm, 0, host.types, &allowed, &status, why, sizeof why);
-    OresVmCActor* const relayer = ores_vm_c_spawn(host.host, vm, 1, &status);
+    OresVmCActor* const http = ores_vm_c_http_open(host.http, vm, web, host.types, &allowed, &status, why, sizeof why);
+    OresVmCActor* const relayer = ores_vm_c_spawn(host.host, vm, kind, &status);
     CHECK(vm && http && relayer);
-    host.tell(relayer, 1, "init", "[{\"ActorRef\": 0}]", {http});
+    if (!waits) host.tell(relayer, kind, "init", "[{\"ActorRef\": 0}]", {http});
     for (const auto& [from, want] : std::vector<std::pair<std::string, std::string>>{
              {server.at("/hello"), "200 hello"}, {server.at("/missing"), "404 no"}, {"http://10.0.0.1/", "permission_denied"}, {"x", "invalid_request"}}) {
-        host.tell(relayer, 1, "Relay", "{\"from\": \"" + from + "\", \"to\": \"" + server.at("/seen") + "\"}");
+        host.tell(relayer, kind, "Relay", "{\"source\": \"" + from + "\", \"to\": \"" + server.at("/seen") + "\"}");
         CHECK(ores_vm_c_wait_idle(host.host, vm, 5000) == ORES_VM_C_OK);
         std::lock_guard<std::mutex> lock(seen_mutex);
-        SAME(seen, want);
+        std::string expected = want;
+        if (waits && expected.find(' ') != std::string::npos) expected[expected.find(' ')] = '-'; // no address has a space
+        SAME(seen, expected);
     }
     ores_vm_c_kill(host.host, vm);
     for (OresVmCActor* actor : {http, relayer}) ores_vm_c_actor_free(actor);
@@ -498,6 +514,117 @@ void ends_with_calls_open(const std::string& guest, Server& server) {
     CHECK(Clock::now() - start < std::chrono::seconds(3));
     CHECK(ores_vm_c_wait_idle(host->host, tenant.vm, 3000) == ORES_VM_C_OK);
 }
+
+// A tenant whose Browser awaits `http.get`, and a file after it.
+struct Reader {
+    enum { LOG, BROWSER, FILES, WEB };
+    Host& on;
+    OresVmCServices* services = ores_vm_c_services_new();
+    OresVmCVm* vm;
+    OresVmCActor *log, *browser, *files = nullptr, *web = nullptr;
+
+    Reader(Host& host, const OresVmCHttpGrant* allowed, OresVmCFiles* with = nullptr, const char* root = nullptr) : on(host) {
+        static int number = 0;
+        std::int32_t status = -1;
+        char why[300];
+        vm = ores_vm_c_open_guest(on.host, ("reader" + std::to_string(++number)).c_str(), on.guest, 5000, &status);
+        CHECK(vm && services);
+        log = ores_vm_c_spawn_service(on.host, vm, LOG, services, 0, &status);
+        browser = ores_vm_c_spawn(on.host, vm, BROWSER, &status);
+        CHECK(log && browser);
+        if (allowed) {
+            web = ores_vm_c_http_open(on.http, vm, WEB, on.types, allowed, &status, why, sizeof why);
+            SAME(why, "");
+            CHECK(web);
+        }
+        if (with) {
+            OresVmCFileGrant grant{root, {}, 0};
+            for (auto& ceiling : grant.ceilings) ceiling = {"*", nullptr, nullptr, nullptr};
+            files = ores_vm_c_files_open(with, vm, FILES, on.types, &grant, &status, why, sizeof why);
+            SAME(why, "");
+            CHECK(files);
+        }
+    }
+    ~Reader() {
+        ores_vm_c_kill(on.host, vm);
+        for (OresVmCActor* actor : {log, browser, files, web}) ores_vm_c_actor_free(actor);
+        ores_vm_c_vm_free(vm);
+        ores_vm_c_services_close(services);
+        ores_vm_c_services_free(services);
+    }
+    void ask(const std::string& what, const std::string& url) {
+        on.tell(browser, BROWSER, "Ask", "{\"to\": {\"ActorRef\": 0}, \"what\": \"" + what + "\", \"url\": \"" + url + "\"}", {log});
+    }
+    std::string next() {
+        const std::string json = on.take(services, LOG), before = "{\"type\":\"Line\",\"value\":{\"text\":\"";
+        SAME(json.substr(0, before.size()), before);
+        return json.substr(before.size(), json.size() - before.size() - 3);
+    }
+    // Without the number of the question.
+    std::string told(const std::string& what, const std::string& url) {
+        ask(what, url);
+        const std::string got = next();
+        return got.substr(got.find(' ') + 1);
+    }
+};
+
+void awaits_pages(const std::string& guest, Server& server) {
+    Host host(guest);
+    OresVmCHttpGrant allowed = grant("127.0.0.1");
+    allowed.timeout_ms = 1000;
+    {
+        Reader t(host, &allowed);
+        SAME(t.told("page", server.at("/hello#part")), "200 ok " + server.at("/hello") + " hello");
+        SAME(t.told("page", server.at("/missing")), "404 not ok " + server.at("/missing") + " no");
+        SAME(t.told("page", server.at("/a/old")), "200 ok " + server.at("/hello") + " hello");
+        SAME(t.told("headers", server.at("/tea")), "3 2,green,black 0");
+        SAME(t.told("twice", server.at("/hello")), "hello then get " + server.at("/hello") + ": body_consumed");
+        int before = server.connections;
+        SAME(t.told("page", server.at("/loop")), "get " + server.at("/loop") + ": too_many_redirects (many)");
+        CHECK(server.connections == before + 11);
+        // The grant counts for each redirect, and no scheme but http and https is followed.
+        before = server.connections;
+        SAME(t.told("page", server.at("/moved")), "get http://169.254.169.254/: permission_denied");
+        SAME(t.told("page", server.at("/to-a-file")), "get " + server.at("/to-a-file") + ": invalid_request");
+        CHECK(server.connections == before + 2);
+        SAME(t.told("function", server.at("/id/1")), "200 ok " + server.at("/id/1") + " this is 1 and 200 ok " + server.at("/id/12") + " this is 12");
+        SAME(t.told("trap", "http://10.0.0.1/"), "no: get http://10.0.0.1/: permission_denied");
+        SAME(t.told("trap", "ftp://127.0.0.1/"), "no: get ftp://127.0.0.1/: invalid_request");
+        SAME(t.told("trap", server.at("/latin1")), "no: get " + server.at("/latin1") + ": invalid_utf8");
+        SAME(t.told("trap", server.at("/long")), "no: get " + server.at("/long") + ": resource_limit");
+        SAME(t.told("trap", server.at("/garbage")), "no: get " + server.at("/garbage") + ": transport");
+    }
+    {
+        OresVmCHttpGrant more = allowed; // one page never comes, and the others do not wait for it
+        more.max_open = 5;
+        Reader t(host, &more);
+        t.ask("trap", server.at("/never"));
+        for (int i = 0; i < 4; ++i) t.ask("page", server.at("/id/" + std::to_string(i)));
+        std::set<std::string> got, want;
+        for (int i = 0; i < 4; ++i) {
+            const std::string url = server.at("/id/" + std::to_string(i));
+            got.insert(t.next());
+            want.insert(std::to_string(i + 2) + " 200 ok " + url + " this is " + std::to_string(i));
+        }
+        CHECK(got == want);
+        SAME(t.next(), "1 no: get " + server.at("/never") + ": timeout");
+    }
+    SAME(Reader(host, nullptr).told("trap", server.at("/hello")), "no: get " + server.at("/hello") + ": permission_denied");
+    for (int round = 0; round < 20; ++round) { // tenants end while they wait
+        Reader t(host, &allowed);
+        for (int i = 0; i < 3; ++i) t.ask("page", server.at(i ? "/hello" : "/never"));
+        if (round % 2) std::this_thread::sleep_for(std::chrono::milliseconds(round));
+    }
+    char here[4096], name[] = "http-test-XXXXXX"; // not in /tmp, which is a link on macOS
+    CHECK(getcwd(here, sizeof here) && mkdtemp(name));
+    const std::string root = std::string(here) + "/" + name, file = root + "/name";
+    std::ofstream(file) << "saved ";
+    OresVmCFiles* const files = ores_vm_c_files_new(host.host, 1);
+    SAME(Reader(host, &allowed, files, root.c_str()).told("save", server.at("/hello")), "saved 200hello");
+    SAME(Reader(host, &allowed, files, root.c_str()).told("kept", server.at("/hello")), "saved 200hello");
+    ores_vm_c_files_free(files);
+    CHECK(unlink(file.c_str()) == 0 && rmdir(root.c_str()) == 0);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -520,7 +647,9 @@ int main(int argc, char** argv) {
         say("tenants_end_while_calls_are_open"), tenants_end_while_calls_are_open(host, server);
         say("many_at_once"), many_at_once(host, server);
     }
-    say("relays"), relays(std::string(argv[1]) + "/atto_typed_relay", server);
+    say("relays"), relays(std::string(argv[1]) + "/atto_typed_relay", server, false);
+    say("relays that wait"), relays(std::string(argv[1]) + "/atto_typed_relay_waits", server, true);
+    say("awaits_pages"), awaits_pages(std::string(argv[1]) + "/atto_typed_pages", server);
     say("ends_with_calls_open"), ends_with_calls_open(guest, server);
 #ifdef TENANT_VM_HAVE_TLS
     CHECK(ores_vm_c_http_has_tls());

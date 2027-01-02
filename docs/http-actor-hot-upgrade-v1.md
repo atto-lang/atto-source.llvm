@@ -81,6 +81,30 @@ that still finish requests on their old code. The protocol is that of
 - No signed images and no `--actor-store`, so a restart is back on the built version.
 - An image stays loaded until the process ends, but staging it again does not load it twice.
 
+### Requests during a deployment
+
+`tests/atto_deploy_load_v1.mjs` sends requests at a fixed rate while `atto-deploy`
+replaces the actors that answer them: stage, 50%, 100%, promote, and then the next
+version. It fails if a request fails, an actor loses a count, or an old version
+answers after the switch. It prints times but sets no limit for them.
+
+On 2 January 2027 it ran on GitHub's Linux machines with 4 processors, 16 actors
+and 40 versions in a row. Three runs on x86 and three on Arm sent 559,913
+requests, and none failed. At 2,000 requests per second, in milliseconds:
+
+| While this command runs | x86 median | x86 99% | Arm median | Arm 99% |
+| --- | --- | --- | --- | --- |
+| `inspect`, which changes nothing | 0.12 | 0.21 | 0.19 | 0.33 to 0.34 |
+| `stage` | 0.12 | 0.22 to 0.33 | 0.19 | 0.31 to 0.35 |
+| `traffic --percent 50` | 0.12 | 0.24 to 0.26 | 0.19 | 0.34 to 0.36 |
+| `traffic --percent 100` | 0.12 | 0.21 to 0.36 | 0.19 | 0.32 to 0.35 |
+| `promote` | 0.12 | 0.23 to 0.24 | 0.19 | 0.31 to 0.33 |
+
+The slowest request took 10.1 ms, against 5.5 ms during `inspect`. An earlier run
+had one of 23.9 ms, for an unknown reason. Each command took 3 to 4 ms. Memory grew
+by about 1 MiB over the 40 versions, which all stay loaded. The actors keep only a
+counter, so this says nothing about converting large states.
+
 A parent process can instead pass one end of a local stream socket with
 `--actor-control-fd N`. Holding the other end is the authority. Only one of the
 three options can be used. Its requests are:

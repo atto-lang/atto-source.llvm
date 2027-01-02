@@ -42,8 +42,8 @@ jobs:
           test "$(git hash-object stdlib/numeric.atto)" = "5ced991f1d49b3c2a60fdd72b9003c0a4d18cd72"
           test "$(git hash-object stdlib/alloc/int_buffer.atto)" = "25b3d4bc06a0c859aacadaf0795414027a076bdc"
           test "$(git hash-object stdlib/alloc/int_buffer_bundle.atto)" = "07c7083e099a18f1db7097f9639efc677070eb95"
-          test "$(git hash-object stdlib/policy/alloc/bitset.atto)" = "99941f9887ee457520c8ff7f59f4cc8ca5efc286"
-          test "$(git hash-object stdlib/policy/alloc/linked_list.atto)" = "ac1e2882e473c9c52f1391ef0e50f45a6897d76d"
+          test "$(git hash-object stdlib/policy/alloc/bitset.atto)" = "fa240eaa5b63d6553574c57554d0ca7455c72df8"
+          test "$(git hash-object stdlib/policy/alloc/linked_list.atto)" = "c4d4c5d502083efbddb618f00217c09ddf341dad"
       - name: Execute Rust generator tests and immutable checks
         run: |
           set -euo pipefail

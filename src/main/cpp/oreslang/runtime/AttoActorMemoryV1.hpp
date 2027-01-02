@@ -29,7 +29,8 @@ class ActorMemory {
     // Reserved address space; pages are committed as they are needed. A 32-bit
     // host has too little address space to reserve more for every actor.
     static constexpr size_t limit = sizeof(void *) == 4 ? size_t{1} << 20 : size_t{64} << 20;
-    // The smallest actor takes up to 80 KiB, whole pages of the host included.
+    // The smallest actor takes up to 16 KiB, whole pages of the host included, and
+    // 64 KiB more while its receives have room for any number of arrays.
     static constexpr size_t least = size_t{128} << 10;
 
   private:

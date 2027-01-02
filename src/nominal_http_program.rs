@@ -16,19 +16,30 @@ const AWAIT_READY: i64 = 1;
 const AWAIT_PARKED: i64 = 2;
 const AWAIT_THROW: i64 = 3;
 const LOCAL_ALIGNMENT: i64 = 8;
-const MAX_RESUME_POINTS: usize = 256;
+const MAX_RESUME_POINTS: usize = 2048;
+/// Each `select` of a function has a word in its frame, which keeps its turns fair.
+const MAX_SELECTS: i32 = 256;
 
 struct ResumeTable {
     blocks: Vec<(i64, Block)>,
     /// Where a cancelled frame goes instead of a resume block.
     cancels: Vec<(Block, Block)>,
+    selects: i32,
 }
 impl ResumeTable {
     fn new() -> Self {
         Self {
             blocks: Vec::new(),
             cancels: Vec::new(),
+            selects: 0,
         }
+    }
+    fn select(&mut self) -> Result<i32, String> {
+        if self.selects == MAX_SELECTS {
+            return Err("E_SELECT_LIMIT: a function can have at most 256 selects".into());
+        }
+        self.selects += 1;
+        Ok(self.selects - 1)
     }
     fn add(&mut self, builder: &mut FunctionBuilder<'_>) -> Result<(i64, Block), String> {
         if self.blocks.len() == MAX_RESUME_POINTS {
@@ -151,12 +162,7 @@ impl RootLayout {
                 .ok_or("E_HTTP_ROOT_INLINE_STORAGE")?;
         }
         let select_cursors = locals + 24;
-        let array_offset = select_cursors
-            + if program.uses_cli {
-                MAX_RESUME_POINTS as i32 * 8
-            } else {
-                0
-            };
+        let array_offset = select_cursors + if program.uses_cli { MAX_SELECTS * 8 } else { 0 };
         Ok((
             Self {
                 bytes: i64::from(array_offset + if arrays { ARRAY_CONTEXT_BYTES } else { 0 }),
@@ -189,6 +195,10 @@ pub(super) fn begin_array_scratch(builder: &mut FunctionBuilder<'_>, context: Va
     builder
         .ins()
         .store(MemFlagsData::new(), opened, context, ARRAY_MARK_REGIONS);
+    let freed = hide_freed(builder, context);
+    builder
+        .ins()
+        .store(MemFlagsData::new(), freed, context, ARRAY_MARK_FREED);
     let generation = builder
         .ins()
         .load(I64, MemFlagsData::new(), context, ARRAY_GENERATION);
@@ -229,6 +239,10 @@ pub(super) fn end_array_scratch(
         .ins()
         .load(I64, MemFlagsData::new(), context, ARRAY_MARK_REGIONS);
     retire_arrays_to(builder, arrays, context, count, opened);
+    let freed = builder
+        .ins()
+        .load(I64, MemFlagsData::new(), context, ARRAY_MARK_FREED);
+    restore_freed(builder, context, freed);
     let zero = constant(builder, 0);
     builder
         .ins()
@@ -420,6 +434,12 @@ impl RootLower<'_, '_, '_> {
                 ARRAY_MARK_REGIONS,
             );
             retire_arrays_to(self.lower.builder, arrays, context, count, opened);
+            let freed =
+                self.lower
+                    .builder
+                    .ins()
+                    .load(I64, MemFlagsData::new(), context, ARRAY_MARK_FREED);
+            restore_freed(self.lower.builder, context, freed);
             let zero = constant(self.lower.builder, 0);
             self.lower.builder.ins().store(
                 MemFlagsData::new(),
@@ -456,10 +476,13 @@ impl RootLower<'_, '_, '_> {
     }
     fn await_stage(&mut self, status: Value, resume: Block) {
         let status = self.lower.await_commit(status);
-        self.output_stage(status, resume);
+        self.wait_stage(status, resume, true);
     }
     /// Waiting for output is not an `await`: it never ends a receive's step.
     fn output_stage(&mut self, status: Value, resume: Block) {
+        self.wait_stage(status, resume, false);
+    }
+    fn wait_stage(&mut self, status: Value, resume: Block, awaits: bool) {
         let ready = self
             .lower
             .builder
@@ -486,9 +509,13 @@ impl RootLower<'_, '_, '_> {
         self.lower.builder.switch_to_block(park);
         self.lower.builder.seal_block(park);
         self.retire_lane_arrays();
+        if awaits {
+            self.lower.waits();
+        }
         self.return_status(ROOT_SUSPENDED);
         self.lower.builder.switch_to_block(rejected);
         self.lower.builder.seal_block(rejected);
+        self.lower.failure(control::Reason::Other);
         let thrown = self
             .lower
             .builder
@@ -734,8 +761,9 @@ impl RootLower<'_, '_, '_> {
                 .as_ref()
                 .ok_or("E_GENERIC_ACTOR_RUNTIME")?
                 .done_result;
-            let status = call(self.lower.builder, function, &[]);
-            self.lower.cli_success(status);
+            let error = self.lower.cli_stack(2);
+            let status = call(self.lower.builder, function, &[error]);
+            self.lower.receipt_status(status, error)?;
             return Ok(constant(self.lower.builder, 0));
         }
         if let Guest::Cli(op @ (CliOp::Read(..) | CliOp::Select(..)), args) = expression {
@@ -1010,6 +1038,15 @@ impl RootLower<'_, '_, '_> {
             Guest::Call(function, args) if self.suspends(value) => {
                 self.inline_suspend(*function, args)
             }
+            Guest::InterfaceCall(targets, receiver, args) if self.suspends(value) => {
+                self.dispatch_output(&targets.list(), receiver, args)
+            }
+            Guest::Block(code, result) if self.suspends(value) => {
+                if self.statements(code)? {
+                    return Err("E_NOMINAL_BLOCK".into());
+                }
+                self.root_value(result)
+            }
             _ => self.lower.expression(value),
         }
     }
@@ -1171,6 +1208,70 @@ impl RootLower<'_, '_, '_> {
             self.lower.builder.switch_to_block(target);
             self.lower.builder.seal_block(target);
             let value = self.await_helper(*function, args)?;
+            self.lower
+                .builder
+                .ins()
+                .jump(join, &[BlockArg::Value(value)]);
+            self.lower.builder.switch_to_block(next);
+            self.lower.builder.seal_block(next);
+        }
+        self.lower.builder.ins().jump(self.lower.fail, &[]);
+        self.lower.builder.switch_to_block(join);
+        self.lower.builder.seal_block(join);
+        Ok(self.lower.builder.block_params(join)[0])
+    }
+    /// Calls an interface method, or a function value, that prints in at least
+    /// one of its implementations. The front end keeps the operands in locals.
+    fn dispatch_output(
+        &mut self,
+        targets: &[(usize, usize)],
+        receiver: &Guest,
+        args: &[Guest],
+    ) -> Result<Value, String> {
+        let object = self.lower.expression(receiver)?;
+        let found = if let [(class, _)] = targets {
+            let schema = constant(self.lower.builder, *class as i64 + 1);
+            let status = call(
+                self.lower.builder,
+                self.lower.imports.check,
+                &[object, schema],
+            );
+            zero_guard(self.lower.builder, status, self.lower.fail);
+            schema
+        } else {
+            let schema = self.lower.imports.schema.ok_or("E_NOMINAL_DISPATCH_ABI")?;
+            call(self.lower.builder, schema, &[object])
+        };
+        let operands: Vec<Guest> = std::iter::once(receiver).chain(args).cloned().collect();
+        let join = self.lower.builder.create_block();
+        self.lower.builder.append_block_param(join, I64);
+        for (class, function) in targets {
+            let selected =
+                self.lower
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, found, *class as i64 + 1);
+            let target = self.lower.builder.create_block();
+            let next = self.lower.builder.create_block();
+            self.lower
+                .builder
+                .ins()
+                .brif(selected, target, &[], next, &[]);
+            self.lower.builder.switch_to_block(target);
+            self.lower.builder.seal_block(target);
+            let value = if self.inline_offsets.contains_key(function) {
+                self.inline_suspend(*function, &operands)?
+            } else {
+                let value = self.lower.call_guest(*function, &operands)?;
+                match self.lower.prepared_outputs[*function] {
+                    // It gives the text it ends with, and has no result.
+                    Some(output) => {
+                        self.print_value(output.ty, output.stderr, output.newline, value)?;
+                        constant(self.lower.builder, 0)
+                    }
+                    None => value,
+                }
+            };
             self.lower
                 .builder
                 .ins()
@@ -1476,6 +1577,22 @@ impl RootLower<'_, '_, '_> {
             NioOp::Close => (imports.close, imports.close_result, false),
             NioOp::Sleep => (imports.sleep, imports.sleep_result, false),
             NioOp::ThreadJoin(_) => (imports.thread_join, imports.thread_join_result, true),
+            NioOp::DurableCall => {
+                let calls = self.lower.imports.durable_calls.as_ref();
+                let calls = calls.ok_or("E_EVENT_SOURCED_CALL_RUNTIME")?;
+                (calls.call, calls.call_result, true)
+            }
+            NioOp::ReadText | NioOp::WriteText => {
+                let files = self.lower.imports.files.as_ref().ok_or("E_FILE_RUNTIME")?;
+                if op == NioOp::ReadText {
+                    (files.read_text, files.read_text_result, true)
+                } else {
+                    (files.write_text, files.write_text_result, false)
+                }
+            }
+            NioOp::HttpGet => {
+                return Err("E_CAPABILITY_UNAVAILABLE: http.get works only in a TenantVM so far, whose host has a web client".into());
+            }
             NioOp::Split => return Err("E_NIO_SPLIT_IS_SYNCHRONOUS".into()),
         };
         let status = call(self.lower.builder, begin, &values);
@@ -1608,7 +1725,7 @@ impl RootLower<'_, '_, '_> {
             self.resumes.add(self.lower.builder)?,
         );
         let (pc, resume) = resume_pc;
-        let cursor_offset = self.layout.select_cursors + (pc as i32 - 1) * 8;
+        let cursor_offset = self.layout.select_cursors + self.resumes.select()? * 8;
         let cursor =
             self.lower
                 .builder
@@ -1625,7 +1742,11 @@ impl RootLower<'_, '_, '_> {
             .mixed_select;
         let status = call(self.lower.builder, function, &[ptr, count, cursor, pc]);
         self.await_stage(status, resume);
-        self.begin_scratch()?;
+        // Lines of input are dropped at the next wait. What channels and tasks give
+        // is kept like the value of `readch`, and so is what the program makes of it.
+        if streams.iter().any(|(kind, _)| *kind == 1) {
+            self.begin_scratch()?;
+        }
         let access = self.lower.value_access()?;
         let receipt = self.lower.cli_stack(6);
         let function = self.lower.imports.v2.as_ref().unwrap().mixed_result;
@@ -1818,7 +1939,7 @@ impl RootLower<'_, '_, '_> {
             operands.push(self.lower.expression(stream)?);
         }
         let (pc, resume) = self.resumes.add(self.lower.builder)?;
-        let cursor_offset = self.layout.select_cursors + (pc as i32 - 1) * 8;
+        let cursor_offset = self.layout.select_cursors + self.resumes.select()? * 8;
         let cursor =
             self.lower
                 .builder
@@ -1964,9 +2085,23 @@ impl RootLower<'_, '_, '_> {
             Guest::Call(function, _) | Guest::CallOrdered(function, _, _) => {
                 self.inline_offsets.contains_key(function)
             }
+            Guest::InterfaceCall(targets, _, _) => targets.list().iter().any(|(_, function)| {
+                self.inline_offsets.contains_key(function)
+                    || self.lower.prepared_outputs[*function].is_some()
+            }),
             Guest::TrapCall(_, _, value) | Guest::TrapFlat(_, value) => self.suspends(value),
+            Guest::Block(code, result) => self.code_suspends(code) || self.suspends(result),
             _ => false,
         }
+    }
+    fn code_suspends(&self, code: &[Instruction]) -> bool {
+        code.iter().any(|instruction| match instruction {
+            Instruction::Let(_, value) | Instruction::Set(_, value) => self.suspends(value),
+            Instruction::If(condition, yes, no) => {
+                self.suspends(condition) || self.code_suspends(yes) || self.code_suspends(no)
+            }
+            _ => false,
+        })
     }
     fn statements(&mut self, code: &[Instruction]) -> Result<bool, String> {
         let enclosing = self.lower.begin_statements();
@@ -2016,8 +2151,8 @@ impl RootLower<'_, '_, '_> {
                     return Ok(true);
                 }
                 Instruction::Panic(error) => {
-                    self.lower.expression(error)?;
-                    self.lower.panic();
+                    let value = self.lower.expression(error)?;
+                    self.lower.panic_with(error, value);
                     return Ok(true);
                 }
                 Instruction::Return(value) => {
@@ -2940,7 +3075,6 @@ fn local_reads(expression: &Guest, reads: &mut BTreeSet<usize>) {
         | Guest::ArrayGet(lhs, rhs)
         | Guest::ArrayGetCopy(_, lhs, rhs)
         | Guest::ProductIndex(_, _, lhs, rhs)
-        | Guest::SumUnwrapOr(_, lhs, rhs)
         | Guest::ArrayAdd(lhs, rhs, _)
         | Guest::FlatArrayAdd(_, lhs, rhs)
         | Guest::StartsWith(lhs, rhs)
@@ -3230,6 +3364,7 @@ impl ActorLower<'_, '_, '_> {
             .jump(join, &[BlockArg::Value(result)]);
         self.lower.builder.switch_to_block(thrown);
         self.lower.builder.seal_block(thrown);
+        self.lower.caught();
         let error = self.lower.builder.block_params(thrown)[0];
         let error = self.lower.caught_error(error)?;
         let tag = constant(self.lower.builder, 0);
@@ -3296,6 +3431,7 @@ impl ActorLower<'_, '_, '_> {
                 | Ty::Text
                 | Ty::Enum(_)
                 | Ty::Data(_)
+                | Ty::Worker(_)
                 | Ty::HttpExchange
                 | Ty::HttpRequest
                 | Ty::ActorMailString
@@ -3439,6 +3575,7 @@ impl ActorLower<'_, '_, '_> {
         self.cleanup()?;
         self.lower.builder.switch_to_block(rejected);
         self.lower.builder.seal_block(rejected);
+        self.lower.failure(control::Reason::Other);
         let thrown = self
             .lower
             .builder
@@ -4482,7 +4619,6 @@ fn http_expression_ops(value: &Guest, ops: &mut BTreeSet<HttpOp>) {
         | Guest::ArrayGet(a, b)
         | Guest::ArrayGetCopy(_, a, b)
         | Guest::ProductIndex(_, _, a, b)
-        | Guest::SumUnwrapOr(_, a, b)
         | Guest::ArrayAdd(a, b, _)
         | Guest::FlatArrayAdd(_, a, b)
         | Guest::StartsWith(a, b)
@@ -4677,7 +4813,7 @@ fn emit_task(
         array_limit = 0;
         layout.bytes -= i64::from(ARRAY_CONTEXT_BYTES - ARRAY_HEADER_BYTES);
     }
-    if let Some(prepare) = graph.task_v2_prepare.get(&index).copied() {
+    if let Some((prepare, _)) = graph.task_v2_prepare.get(&index).copied() {
         let mut ctx = module.make_context();
         ctx.func.signature = module
             .declarations()
@@ -5306,11 +5442,9 @@ mod tests {
             "ores_source_http_exchange_relay",
             "ores_source_http_exchange_relay_response",
             "ores_source_http_exchange_tunnel",
+            "@atto_source_http_state_table_v1 = ",
         ] {
-            assert!(
-                object.contains(&format!("@{symbol}(")),
-                "{symbol}"
-            );
+            assert!(object.contains(symbol), "{symbol}");
         }
         for (from, to) in [
             // The runtime consumes the body and the response.

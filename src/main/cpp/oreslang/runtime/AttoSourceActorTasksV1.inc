@@ -165,6 +165,26 @@ int32_t mail_scope_finish(OresSourceTaskContextV1 &parent, int64_t scope, int64_
     ATTO_SCHEDULE_RECORD("H %lld %d %lld", (long long)parent.id, static_cast<int>(pending.kind), (long long)scope);
     return ORES_SOURCE_AWAIT_READY;
 }
+void mail_move_to_scope(OresSourceTaskContextV1 &parent, OresSourceTaskContextV1 &task, int64_t to) {
+    task.scope_id = to;
+    const auto scope = parent.own_scopes.find(to);
+    if (scope == parent.own_scopes.end() || !joins_failed_scope(scope->second, task))
+        return;
+    auto &mail = *parent.home->mail;
+    for (auto &[child, frame] : mail.frames)
+        if (frame.role == MailRole::task && frame.task->owner_task == parent.id && frame.task->scope_id == to)
+            mail_cancel_task(*parent.owner, mail, child);
+}
+// The scope of a task that the program stores: the nearest `task scope` block
+// around it, or else none, and the task ends with the frame.
+template <typename IsBlock>
+int64_t keeping_scope(const std::vector<int64_t> &stack, int64_t scope, const IsBlock &is_block) {
+    auto at = std::find(stack.rbegin(), stack.rend(), scope);
+    if (at == stack.rend())
+        return scope;
+    at = std::find_if(at, stack.rend(), is_block);
+    return at == stack.rend() ? 0 : *at;
+}
 int32_t mail_hand_over(OresSourceTaskContextV1 &parent, int64_t id) {
     if (parent.pending.kind != PendingKind::none)
         return ORES_SOURCE_OP_DENIED;
@@ -172,14 +192,19 @@ int32_t mail_hand_over(OresSourceTaskContextV1 &parent, int64_t id) {
     auto *const task = mail_own_task(parent, id);
     if (stack.empty() || !task || task->scope_id != stack.back())
         return ORES_SOURCE_OP_OK;
-    task->scope_id = stack.size() > 1 ? stack[stack.size() - 2] : 0;
-    const auto scope = parent.own_scopes.find(task->scope_id);
-    if (scope == parent.own_scopes.end() || !joins_failed_scope(scope->second, *task))
+    mail_move_to_scope(parent, *task, stack.size() > 1 ? stack[stack.size() - 2] : 0);
+    return ORES_SOURCE_OP_OK;
+}
+int32_t mail_keep(OresSourceTaskContextV1 &parent, int64_t id) {
+    if (parent.pending.kind != PendingKind::none)
+        return ORES_SOURCE_OP_DENIED;
+    auto *const task = mail_own_task(parent, id);
+    if (!task)
         return ORES_SOURCE_OP_OK;
-    auto &mail = *parent.home->mail;
-    for (auto &[child, frame] : mail.frames)
-        if (frame.role == MailRole::task && frame.task->owner_task == parent.id && frame.task->scope_id == task->scope_id)
-            mail_cancel_task(*parent.owner, mail, child);
+    task->kept = true;
+    const auto scope = keeping_scope(parent.scope_stack, task->scope_id, [&](int64_t scope) { return parent.own_scopes.count(scope) != 0; });
+    if (scope != task->scope_id)
+        mail_move_to_scope(parent, *task, scope);
     return ORES_SOURCE_OP_OK;
 }
 int32_t mail_scope_close(OresSourceTaskContextV1 &parent, int64_t scope_id, bool cancel, int64_t pc) {
@@ -262,6 +287,12 @@ int32_t mail_scope_result(OresSourceTaskContextV1 &parent) {
     for (auto i = settled.begin(); i != settled.end();) {
         auto &task = *i->second;
         if (task.owner_task != parent.id || task.scope_id != scope) {
+            ++i;
+            continue;
+        }
+        if (task.kept && !task.panicked) {
+            task.scope_id = 0;
+            task.heard = true;
             ++i;
             continue;
         }

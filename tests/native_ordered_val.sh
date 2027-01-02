@@ -34,7 +34,7 @@ reject() {
 run_positive ordered 'fnc bump(int q):int { return q+1; } pub fnc main():int { if false then return 1; fi val q = 40; val r = bump(q); val t = bump(r); return t; }'
 run_positive nested 'pub fnc main():int { if true then val q = 41; val yes = q eq 41; if yes then return q+1; fi fi return 1; }'
 run_positive immutable_call 'fnc answer():int { return 42; } pub fnc main():int { if false then return 1; fi val result = answer(); return result; }'
-reject immutable 'pub fnc main():int { if false then return 1; fi val q = 1; set q = 42; return q; }'
+reject immutable 'pub fnc main():int { if false then return 1; fi val q = 1; set q <- 42; return q; }'
 reject unknown 'pub fnc main():int { if false then return 1; fi val q = missing; return q; }'
 reject array_alias 'pub fnc main():int { if true then val Array<int> a = new Array<int>(); val alias = a; return alias; fi return 42; }'
 reject array_alias_nested 'pub fnc main():int { if true then val Array<int> a = new Array<int>(); if true then val alias = a; return alias; fi fi return 42; }'
