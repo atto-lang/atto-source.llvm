@@ -15,8 +15,8 @@ fnc swap<T>(a: mut T, b: mut T)
     where disjoint(a, b)
 {
     let temp = take! a;
-    a = take! b;
-    b = take! temp;
+    set a <- take! b;
+    set b <- take! temp;
 }
 ```
 

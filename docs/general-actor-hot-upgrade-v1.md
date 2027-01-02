@@ -102,8 +102,7 @@ matter. When the fields differ, the runtime uses the first of these that fits:
 
 ```atto
 define actor Store as
-  let String label = "";
-  let int total = 0;
+  state { let String label = ""; let int total = 0; }
 
   upgrade from (String title, int count) as |old, s| -> {
     s.label = old.title;
@@ -149,7 +148,7 @@ that state and that code (atto-spec chapter 27, section 3.5).
 | That fails, after `rollback`, `publish` or `rollout` | It keeps the newer code and shows `failed=GENERATION`. `restore` goes back anyway. |
 | That fails, in a canary with more failures than allowed | Its old code and its old state. What is lost is reported. |
 | The new code fails for the fourth time in ten seconds, or its `on_start` fails | It goes back by itself instead of ending, in the same two steps. |
-| The same, but you have published a third version by then | It takes up that version with its present state, and the trial goes on. If its state cannot migrate to it, the failed code starts once more, and then the actor goes back. |
+| The same, but you have published a third version by then | It takes up that version with its present state, and the trial goes on. Only then is mail lost that the third version cannot read, and the loss is reported. If its state cannot migrate to it, the failed code starts once more with all its mail, and the actor goes back when it fails again. |
 
 A line on standard error says that an actor went back because its code failed, or that
 changes of its state are lost by going back:
@@ -238,6 +237,9 @@ no path or port to connect to, and guest code cannot reach the socket.
 | `accept ACTOR GENERATION` | `ok`: ends the trial |
 | `unload IMAGE` | `ok` |
 | `rollout STABLE CANDIDATE SHARE SALT GENERATION TYPE` | `ok generation=N` |
+| `compare IMAGE RECEIVES EVERY TYPE` | `ok`; see [Comparing two versions](#comparing-two-versions) |
+| `compare-stop TYPE` | `ok` |
+| `comparisons` | `comparison candidate=N wanted=N compared=N same=N state=N messages=N failed=N repaired=N left_out=N TYPE` for each, then `ok` |
 | `rollouts` | `rollout stable=N candidate=N share=N salt=N generation=N TYPE` for each, then `ok` |
 | `progress TYPE` | `ok generation=N moved=N waiting=N failed=N other=N` |
 | `canary STABLE CANDIDATE SHARES SAMPLES MILLISECONDS FAILURES SALT GENERATION TYPE` | `ok generation=N` |
@@ -441,6 +443,28 @@ holds until the version is promoted or dropped, also for a canary.
 The keys are defined in atto-common-source `contracts/v1/hot-deploy`. The
 `--actor-control-fd` protocol always chooses by address.
 
+## Comparing two versions
+
+Before any actor changes, a loaded version can run on copies of the messages that arrive
+(atto-spec, `proposals/actor-version-comparison-v1.md`).
+
+- **How.** For a chosen receive, the state before it and the message are copied. When the running version has ended the
+  receive and its messages are on their way, a hidden copy of the actor runs the new version on both, on the same lane.
+  State fields that differ are migrated first, as in an upgrade.
+- **What is compared.** Whether it failed, then the messages it sent, then its state. Only the first difference counts.
+  The next comparison starts from the state of the real actor again.
+- **Nothing leaves the copy.** Its sends and output are dropped, and its failures are not reported or counted.
+- **What is refused.** A receive that reaches anything else outside its actor, such as a file, a timer or a new actor. The
+  compiler writes the first such operation into `atto_source_mail_outside_v1`, and a version without that table is refused
+  too. So is state with arrays.
+- **What is left out.** A receive of the running version that waits, is cancelled or has a send refused, and a message that
+  the new version cannot read. A receive that runs while another one of the actor waits is not chosen, and neither is one of
+  an actor whose mailbox is more than half full.
+- **Cost.** The actor handles its next message only after both versions are done. A new version that never ends a receive
+  stops the actor, as it would after an upgrade.
+
+The code is in `AttoSourceActorCompareV1.inc`.
+
 ## Not in this version
 
 - Without a rollout, a new actor starts on the code of whoever spawns it.
@@ -455,6 +479,9 @@ The keys are defined in atto-common-source `contracts/v1/hot-deploy`. The
 
 `node tests/general_actor_upgrade_v1.mjs --compiler PATH` builds the programs
 in `tests/fixtures/general-actor-upgrade-v1` and runs every rule above.
+
+`node tests/general_actor_compare_v1.mjs --compiler PATH` compares versions that differ in one way each. `--deploy PATH` adds the
+scenarios with `atto-deploy`.
 
 `node tests/general_actor_upgrade_trial_v1.mjs --compiler PATH` takes upgrades back in
 every way described under "Until the new code has proven itself".

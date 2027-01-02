@@ -2,7 +2,7 @@
 // 5 ms job, but nothing makes the worker finish first.
 define enum Job { Run { ms: int }, Report, }
 define actor Worker as
-  let bool ready = false;
+  state { let bool ready = false; }
   susp receive(ActorMail<Job> mail): void using state.read, state.write {
     do match mail.value over
       on Run { ms } -> {

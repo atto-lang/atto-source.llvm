@@ -67,6 +67,15 @@ typedef struct {
     uint64_t bytes;
 } AttoSourceMailArgumentsV1;
 
+/* `atto_source_mail_outside_v1`, in the same order: the first thing in a receive
+ * that reaches outside the actor, such as "await". Empty: it only changes the
+ * state of the actor, sends and prints, so it can run on a hidden copy of an actor
+ * that does neither. An object of an older compiler has no such table. */
+typedef struct {
+    const char *text;
+    uint64_t bytes;
+} AttoSourceMailOutsideV1;
+
 /* `atto_source_mail_code_v1`: a SHA-256 for the code outside the actors, then at
  * `ATTO_SOURCE_MAIL_CODE_FIRST` one of 32 bytes for each descriptor in the same
  * order. Two programs have the same one for a type when everything that its code

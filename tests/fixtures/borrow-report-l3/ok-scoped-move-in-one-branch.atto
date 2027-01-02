@@ -10,6 +10,6 @@ fnc two(borrow mut C a, borrow mut C b): int { a.x = b.y; return a.x; }
 pub fnc main(): int {
   let mut C c = new C();
   let int k = 3;
-  if k > 1 { let mut C d = rt take c; k = look(rt borrow d); }
+  if k > 1 { let mut C d = rt take c; set k <- look(rt borrow d); }
   return k;
 }

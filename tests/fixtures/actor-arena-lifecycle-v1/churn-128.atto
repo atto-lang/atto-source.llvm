@@ -29,7 +29,7 @@ pub async routine main(): void {
       return;
     fi
     await worker.get_done();
-    iteration = iteration + 1;
+    set iteration <- iteration + 1;
   end
   stdio.stdout.println("LLVM_ACTOR_HEAP_GUEST_CHURN_OK|128");
   return;
