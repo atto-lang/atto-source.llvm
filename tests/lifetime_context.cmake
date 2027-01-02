@@ -60,6 +60,12 @@ ${reader}" ok)
     probe("${keyword}-field-view" "${items}
 fnc read<${keyword}! a>(item: Borrow<Item, lt=a>): Borrow<int, lt=a> { return item.value; }
 ${reader}" ok)
+    probe("${keyword}-spaced-comment" "${items}
+fnc read<${keyword}! /* comment */a>(Borrow<Item, lt=a> item): int { return item.value; }
+${reader}" ok)
+    probe("${keyword}-comment-only" "${items}
+fnc read<${keyword}!/* comment */a>(Borrow<Item, lt=a> item): int { return item.value; }
+${reader}" E_BANG_KEYWORD_WHITESPACE)
     probe("${keyword}-duplicate" "${items}
 fnc read<${keyword}! a, lt! a>(Item item): int { return item.value; }
 ${reader}" E_LIFETIME)

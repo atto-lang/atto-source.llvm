@@ -8528,8 +8528,16 @@ private:
                 if (token_.text == "lt" || token_.text == "lifetime") {
                     const auto end = token_.offset + token_.text.size();
                     advance();
-                    if (token_.offset != end || !accept("!") || token_.kind != Kind::Identifier)
+                    if (token_.offset != end || token_.text != "!")
                         fail("E_LIFETIME_CONTEXT: expected lt! a or lifetime! a");
+                    // Lexer::next skips comments, so inspect the byte directly
+                    // after the suffix before advancing to the lifetime name.
+                    if (end + 1 >= source_.size() ||
+                            std::string_view(" \t\r\n\v\f").find(source_[end + 1]) == std::string_view::npos)
+                        fail("E_BANG_KEYWORD_WHITESPACE: whitespace required after lifetime binder");
+                    advance();
+                    if (token_.kind != Kind::Identifier)
+                        fail("E_LIFETIME_CONTEXT: expected a lifetime name");
                     const auto name = identifier();
                     if (!lifetimes.insert(name).second)
                         fail("E_LIFETIME: duplicate lifetime '" + name + "'");
@@ -9590,13 +9598,7 @@ private:
                 binding.shared_class = shared_payload(type);
                 binding.name = identifier();
                 require("="); binding.initializer = expression();
-            } else if ((token_.text == "let" && [&] {
-                    Lexer look = lexer_;
-                    const auto name = look.next();
-                    return name.kind == Kind::Identifier && name.text != "mut" &&
-                        look.next().text == "=" && look.next().text == "new" &&
-                        public_class_fields_.count(std::string(look.next().text));
-                }()) || (token_.text == "val" && [&] {
+            } else if (token_.text == "val" && [&] {
                     // An inferred owned Array<String> is admitted only
                     // for String.split_literal(String); the result has a
                     // compiler-owned cleanup shadow, never a raw pointer.
@@ -9605,15 +9607,14 @@ private:
                     return name.kind == Kind::Identifier &&
                            look.next().text == "=" &&
                            look.next().text != "spawn"; // authenticated ActorRef path below
-                }())) {
-                const bool mutable_value = token_.text == "val";
+                }()) {
                 advance();
                 binding.name = identifier();
                 require("=");
                 // Preserve the nominal owner for a direct constructor. This
-                // uses the same class slot, validation and cleanup as a typed owner.
+                // uses the same class slot, validation and cleanup as val C x.
                 if (accept("new")) {
-                    binding.owner_mutable = mutable_value;
+                    binding.owner_mutable = true;
                     binding.class_name = type_identifier();
                     require("(");
                     if (!accept(")")) {

@@ -211,7 +211,7 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
             };
             if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic" | "copy"
                 | "take" | "move" | "borrow" | "share" | "pin" | "drop"
-                | "pipe" | "rpipe" | "stop" | "expand"
+                | "pipe" | "rpipe" | "stop" | "expand" | "lt" | "lifetime"
                 | "checkpoint" | "fork" | "migrate" | "hibernate"
                 | "restore" | "suspend" | "resume" | "terminate")
                 && chars.get(i) == Some(&'!') && chars.get(i + 1) != Some(&'=')
@@ -483,6 +483,9 @@ mod line_ending_parity_tests {
                 assert_eq!(err.code, "E_LIFETIME_CONTEXT");
             }
             assert!(lex(&format!("fnc f<{keyword} a>() {{ /* lt!(x) */ }}")).is_ok());
+            let err = lex(&format!("fnc f<{keyword}/* gap */a>() {{}}")).unwrap_err();
+            assert_eq!(err.code, E_BANG_KEYWORD_WHITESPACE);
+            assert!(lex(&format!("fnc f<{keyword} /* gap */a>() {{}}")).is_ok());
             let name = keyword.strip_suffix('!').unwrap();
             let ordinary = lex(&format!("{name}(42)")).unwrap();
             assert_eq!(ordinary[0].tok, Tok::Ident(name.into()));
