@@ -97,7 +97,7 @@ run_guest canonical-matrix
 echo "VRTL_LLVM_DSP_CANONICAL independent_cases=$count"
 
 # Complete shared DSP inventory; guest success requires exact loop counts.
-test "$(git hash-object tests/fixtures/vrtl-dsp-complete-main.atto)" = "112a45fd94235f5bb98481e3259ed1320d777981"
+test "$(git hash-object tests/fixtures/vrtl-dsp-complete-main.atto)" = "74f1425a449d1294df54aa196d19529472a938dc"
 cat tests/fixtures/vrtl-dsp-canonical.atto > "$work/complete-counts.atto"
 printf '\n' >> "$work/complete-counts.atto"
 cat tests/fixtures/vrtl-dsp-complete-main.atto >> "$work/complete-counts.atto"

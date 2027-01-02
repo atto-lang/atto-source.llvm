@@ -2,8 +2,8 @@
 //! compiler-owned; the scheduler copies and materializes domain-owned data.
 use super::*;
 use crate::nominal_frontend::{
-    ActorValueLayout, CliOp, SupervisorSelection, MAIL_SCHEMA, REPLY_ERROR_SCHEMA,
-    REQUEST_ERROR_SCHEMA,
+    ActorValueLayout, CliOp, MAIL_SCHEMA, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA,
+    SupervisorSelection,
 };
 use cranelift_module::DataId;
 
@@ -18,6 +18,7 @@ v2_imports! {
     await_spawn:"ores_source_cli_actor_await_spawn_v2",2;
     spawn_result:"ores_source_cli_actor_spawn_result_v2",2;
     request:"ores_source_cli_actor_request_v2",5;
+    ask:"ores_source_cli_actor_ask_v2",6;
     stage:"ores_source_cli_actor_stage_reply_v2",3;
     request_result:"ores_source_cli_actor_request_result_v2",2;
     actor_storage:"ores_source_cli_actor_storage_v2",4;
@@ -665,7 +666,12 @@ impl Lower<'_, '_> {
                 Ok(self.http_out(function, vec![index, ptr, count, access]))
             }
             CliOp::ActorRequestV2(protocol) => {
-                let function = self.imports.v2.as_ref().ok_or("E_V2_RUNTIME")?.request;
+                let imports = self.imports.v2.as_ref().ok_or("E_V2_RUNTIME")?;
+                let function = if args.len() == 3 {
+                    imports.ask
+                } else {
+                    imports.request
+                };
                 let access = self.value_access()?;
                 args.insert(1, constant(self.builder, protocol as i64));
                 args.push(access);
@@ -909,7 +915,7 @@ fn callback(
     one_guard(&mut b, storage, fail);
     let arrays = b.ins().iadd_imm_s(storage, array_offset);
     let state = b.ins().iadd_imm_s(storage, state_offset);
-    let depth = constant(&mut b, control::IN_ACTOR);
+    let depth = control::entry_depth(&mut b, &refs, control::IN_ACTOR);
     let mut lower = Lower {
         builder: &mut b,
         imports: refs,

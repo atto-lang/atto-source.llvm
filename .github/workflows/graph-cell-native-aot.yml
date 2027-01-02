@@ -32,7 +32,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object tests/graph-cell/graph-cell.atto)" = 232744f920dc94f9704a6e73186231ef60ba31f5
-          test "$(git hash-object tests/graph-cell/driver.atto)" = 0925e20044b387a860d3aa6302421bd445a08b57
+          test "$(git hash-object tests/graph-cell/driver.atto)" = b2db69c0d517f3f9d6bf54a48a79154a965fe27c
           test "$(git hash-object tests/graph-cell/graph-cell-oracle.mjs)" = e179369f0c3439a36d25a77aefc2ec971eb9e1fe
       - name: Build actual native LLVM compiler and IR auditor
         run: |

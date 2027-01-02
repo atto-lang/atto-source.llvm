@@ -33,9 +33,7 @@ fnc name_of(FsErrorKind kind): String {
 }
 // A String is a path to read, and a WriteText something to write. It reports what came of each.
 define actor Notes as
-  let int asked = 0;
-  val ActorRef<Files> files;
-  val ActorRef<Report> report;
+  state { let int asked = 0; val ActorRef<Files> files; val ActorRef<Report> report; }
   init(ActorRef<Files> files, ActorRef<Report> report): void using state.write {
     self.handle_state(critical-write |s| -> { set s.files <- files; set s.report <- report; });
   }

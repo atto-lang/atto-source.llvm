@@ -1,0 +1,4 @@
+// expect-reject
+// expect-error: native unsafe standard-library import unavailable
+import module danger from "std.unsafe";
+pub fnc main(): int { return 0; }

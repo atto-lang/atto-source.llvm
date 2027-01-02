@@ -92,20 +92,20 @@ int main() {
             "fnc f(int x) -> int { if x != 0 || x == 0 { return Integer.div_trunc(42, x); } return 0; } pub fnc main() -> int { return f(1); }"})reject(pre+std::string(source),"E_VERIFY_UNPROVEN:");
     for (std::string_view body : {
         "type Small = int where self >= 1 and self <= 21; fnc f(Small n) -> Bounded { val a=n+n; return a; } pub fnc main() -> int { return f(21); }",
-        "pub fnc main() -> int { let int x = 1; x = 42; return x; }",
-        "pub fnc main() -> int { let Bounded x = 1; while x < 42 { x = x+1; } return x; }",
-        "pub fnc main() -> int { let int x = 42; while x > 0 { x = x-1; } return x+42; }",
-        "pub fnc main() -> int { let int x = 0; while x < 21 { x = x+1; } while x < 42 { x = x+1; } return x; }"
+        "pub fnc main() -> int { let int x = 1; set x <- 42; return x; }",
+        "pub fnc main() -> int { let Bounded x = 1; while x < 42 { set x <- x+1; } return x; }",
+        "pub fnc main() -> int { let int x = 42; while x > 0 { set x <- x-1; } return x+42; }",
+        "pub fnc main() -> int { let int x = 0; while x < 21 { set x <- x+1; } while x < 42 { set x <- x+1; } return x; }"
     }) (void)parse_verified_strict_i64(pre+std::string(body));
-    reject(pre+"pub fnc main() -> int { let int x = 1; x = 0; return Integer.div_trunc(42, x); }","E_VERIFY_UNPROVEN:");
-    reject(pre+"pub fnc main() -> int { let int x = 0; while x >= 0 { x = x+1; } return x; }","E_VERIFY_UNPROVEN:");
-    reject(pre+"pub fnc main() -> int { let Bounded x = 1; while x <= 42 { x = x+1; } return x; }","E_REFINEMENT_BINDING:");
-    reject(pre+"pub fnc main() -> int { let int x = 1; while x > 0 { x = x-1; } return Integer.div_trunc(42, x); }","E_VERIFY_UNPROVEN:");
-    reject(pre+"pub fnc main() -> int { val a=1; a=0; return a; }","E_VERIFY_UNSUPPORTED:");
+    reject(pre+"pub fnc main() -> int { let int x = 1; set x <- 0; return Integer.div_trunc(42, x); }","E_VERIFY_UNPROVEN:");
+    reject(pre+"pub fnc main() -> int { let int x = 0; while x >= 0 { set x <- x+1; } return x; }","E_VERIFY_UNPROVEN:");
+    reject(pre+"pub fnc main() -> int { let Bounded x = 1; while x <= 42 { set x <- x+1; } return x; }","E_REFINEMENT_BINDING:");
+    reject(pre+"pub fnc main() -> int { let int x = 1; while x > 0 { set x <- x-1; } return Integer.div_trunc(42, x); }","E_VERIFY_UNPROVEN:");
+    reject(pre+"pub fnc main() -> int { val a=1; set a <- 0; return a; }","E_VERIFY_UNSUPPORTED:");
     reject(pre+"pub fnc main() -> int { val a=a; return 42; }","E_REFINEMENT_NAME:");
     reject(pre+"pub fnc main() -> int { val a=9223372036854775807+1; return 42; }","E_VERIFY_UNPROVEN:");
-    (void)parse_verified_strict_i64(pre+"pub fnc main() -> int { let int x=0; while x < 42 { x=x+1; x=x+1; } return x; }");
-    reject(pre+"pub fnc main() -> int { let Bounded x=1; while x < 42 { x=x+1; x=x+1; } return x; }","E_REFINEMENT_BINDING:");
+    (void)parse_verified_strict_i64(pre+"pub fnc main() -> int { let int x=0; while x < 42 { set x <- x+1; set x <- x+1; } return x; }");
+    reject(pre+"pub fnc main() -> int { let Bounded x=1; while x < 42 { set x <- x+1; set x <- x+1; } return x; }","E_REFINEMENT_BINDING:");
     // Compound dimensions belong to the ordinary refinement profile.
     const std::string units="define dimension Length; define dimension Time; define unit Meter: Length; define unit Second: Time; ";
     const std::string speed="define dimension Speed = Length / Time; define unit Mps: Speed; "

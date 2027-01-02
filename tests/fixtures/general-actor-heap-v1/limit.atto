@@ -45,7 +45,7 @@ pub fnc main(): int {
   text.send(1); numbers.send(1); objects.send(1);
   let int i = 0;
   while i < 5 do texts.send(3000); i++; done
-  i = 0;
+  set i <- 0;
   while i < 9 do more.send(3000); many.send(3000); i++; done
   return 0;
 }

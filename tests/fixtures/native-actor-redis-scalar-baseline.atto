@@ -7,9 +7,7 @@
 // 107/109 SET, 207/209 present GET, 200 missing GET,
 // 301 successful DEL, 300 missing DEL, 401 PONG.
 define serial actor NativeScalarRedis as {
-  let stored: int = 0;
-  let present: int = 0;
-  let previously_present: int = 0;
+  state { let stored: int = 0; let present: int = 0; let previously_present: int = 0; }
 
   pub fnc on_message(int command): int {
     // Preserve the pre-DEL presence bit before the state transition.

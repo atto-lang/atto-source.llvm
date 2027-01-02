@@ -1,6 +1,5 @@
 define actor Source as {
-    val int base = 40;
-    let int total = 0;
+    state { val int base = 40; let int total = 0; }
     pub mtd on_message(int n): int {
         self.handle_state(critical-write |s| -> { s.total = s.total + s.base + n; });
         return self.handle_state(critical-read |s| -> s.total);
@@ -8,7 +7,7 @@ define actor Source as {
 }
 
 define actor Sink as {
-    let int total = 5;
+    state { let int total = 5; }
     pub mtd on_message(int n): int {
         self.handle_state(critical-write |s| -> { s.total = s.total + n; });
         return self.handle_state(critical-read |s| -> s.total);
