@@ -42,14 +42,14 @@
 -pub(crate) use namespace::{published_names, shared_names};
 +pub use namespace::{published_names, shared_names};
  #[path = "nominal_pair.rs"]
-@@ -81,4 +84,4 @@
+@@ -83,4 +86,4 @@
  mod targets;
 -pub(crate) use errors::ERROR_HAS_FIELDS;
 -pub(crate) use generic_actor::{
 +pub use errors::ERROR_HAS_FIELDS;
 +pub use generic_actor::{
      ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA,
-@@ -86,5 +89,5 @@
+@@ -88,5 +91,5 @@
  };
 -pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA};
 -pub(crate) use migration::{MailDefault, MailField};
@@ -58,17 +58,17 @@
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
  
-@@ -436,3 +439,3 @@
+@@ -440,3 +443,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -3380,3 +3383,3 @@
+@@ -3467,3 +3470,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3500,6 +3503,6 @@
+@@ -3587,6 +3590,6 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
@@ -77,22 +77,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3580,3 +3583,3 @@
+@@ -3667,3 +3670,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3588,3 +3591,3 @@
+@@ -3675,3 +3678,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3617,3 +3620,3 @@
+@@ -3704,3 +3707,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3623,9 +3626,9 @@
+@@ -3710,9 +3713,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -107,7 +107,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3709,10 +3712,10 @@
+@@ -3796,10 +3799,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -124,17 +124,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3722,3 +3725,3 @@
+@@ -3809,3 +3812,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3755,3 +3758,3 @@
+@@ -3842,3 +3845,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3765,17 +3768,17 @@
+@@ -3852,17 +3855,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -166,27 +166,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3784,3 +3787,3 @@
+@@ -3871,3 +3874,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3792,3 +3795,3 @@
+@@ -3879,3 +3882,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3804,3 +3807,3 @@
+@@ -3891,3 +3894,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3809,3 +3812,3 @@
+@@ -3896,3 +3899,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3816,36 +3819,36 @@
+@@ -3903,35 +3906,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -202,7 +202,6 @@
 -    pub(crate) uses_channel_probe: bool,
 -    pub(crate) uses_nio: bool,
 -    pub(crate) uses_cleanup: bool,
--    pub(crate) uses_task_scopes: bool,
 -    pub(crate) uses_pop: bool,
 -    pub(crate) uses_codepoints: bool,
 -    pub(crate) uses_double_text: bool,
@@ -221,7 +220,6 @@
 +    pub uses_channel_probe: bool,
 +    pub uses_nio: bool,
 +    pub uses_cleanup: bool,
-+    pub uses_task_scopes: bool,
 +    pub uses_pop: bool,
 +    pub uses_codepoints: bool,
 +    pub uses_double_text: bool,
@@ -253,7 +251,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4049,21 +4052,21 @@
+@@ -4135,21 +4138,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -293,17 +291,17 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -11157,3 +11160,3 @@
+@@ -11289,3 +11292,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11164,3 +11167,3 @@
+@@ -11296,3 +11299,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11179,3 +11182,3 @@
+@@ -11311,3 +11314,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(

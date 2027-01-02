@@ -87,6 +87,23 @@ fn shared_unit(specifier: &str) -> Option<(&'static str, &'static str)> {
     found.ok().map(|index| SHARED_UNITS[index])
 }
 
+/// The path of a library name with dots: `std.future` is `atto.std/future`
+/// (atto-spec language/static-imports-v2.md). None for any other source.
+fn library_path(name: &str) -> Option<String> {
+    let (layer, unit) = name.split_once('.')?;
+    let part = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    let library = matches!(layer, "core" | "alloc" | "std" | "actor")
+        && !matches!(unit, "atto" | "ores")
+        && unit.split('.').count() < 8
+        && unit.split('.').all(part);
+    library.then(|| format!("atto.{layer}/{}", unit.replace('.', "/")))
+}
+
 fn valid_identifier(text: &str) -> bool {
     let bytes = text.as_bytes();
     !bytes.is_empty()
@@ -264,7 +281,7 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
                 None
             }
         })
-        .or_else(|| namespace.then_some(literal))
+        .or_else(|| (namespace || !package && library_path(literal).is_some()).then_some(literal))
         .ok_or("E_LINK_IMPORT_SYNTAX")?;
     let canonical;
     let raw = if namespace {
@@ -280,6 +297,9 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
             return Err("E_LIBRARY_PROFILE_UNSUPPORTED: namespace selector does not match its compiler-owned unit".into());
         }
         canonical = format!("atto.{layer}/{}", unit.replace('.', "/"));
+        &canonical
+    } else if let Some(path) = library_path(raw).filter(|_| !package) {
+        canonical = path;
         &canonical
     } else {
         raw
@@ -2042,6 +2062,34 @@ mod tests {
         assert!(parse_import_line("import namespace fs as client from std.http;").is_err());
         assert!(parse_import_line("import namespace client from std.http;").is_err());
         assert!(parse_import_line("import namespace client from std.unregistered;").is_err());
+    }
+    #[test]
+    fn library_names_have_dots() {
+        for (spelling, specifier) in [
+            ("import module log from std.log;", "atto.std/log"),
+            ("import module log from \"std.log\";", "atto.std/log"),
+            ("import fnc max from core.num;", "atto.core/num"),
+            (
+                "import module tcp_policy from core.net.tcp_policy;",
+                "atto.core/net/tcp_policy",
+            ),
+            ("import class Deque from alloc.deque;", "atto.alloc/deque"),
+        ] {
+            let import = parse_import_line(spelling).expect(spelling);
+            assert_eq!(import.specifier, specifier);
+            assert!(import.shared_unit.is_some(), "{spelling}");
+        }
+        for refused in [
+            "import module nope from std.nope;",
+            "import module nope from \"std.nope\";",
+            "import module num from core..num;",
+            "import module num from core.num.;",
+            "import module num from core;",
+            "import module num from other.num;",
+            "import module num from ores.core.num;",
+        ] {
+            assert!(parse_import_line(refused).is_err(), "{refused}");
+        }
     }
     #[test]
     fn wildcard_routes_do_not_open_comments() {

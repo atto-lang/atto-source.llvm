@@ -5191,7 +5191,9 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         };
         lower_control = [&](const Statement& stmt) {
             if (stmt.kind == Statement::Kind::Throw) {
-                pending_cleanup_v1::fail_throw(builder, stmt.throw_message);
+                auto* text = stmt.expression ? lower(*stmt.expression, builder, i64, storage,
+                    field_storage, declarations, &region_moves) : nullptr;
+                pending_cleanup_v1::fail_throw(builder, stmt.throw_message, text);
                 return;
             }
             if (stmt.kind == Statement::Kind::Break ||

@@ -11,6 +11,8 @@ use std::{
 };
 
 const FIXTURES: [&str; 2] = ["places", "slots"];
+/// A program whose actors fail and one whose `main` does, and how often.
+const FAILING: [(&str, usize); 2] = [("failures", 11), ("main_fails", 1)];
 const CALLS: [&[u8]; 2] = [b"atto_source_mail_site_v1", b"atto_source_mail_fault_v1"];
 
 struct Dir(PathBuf);
@@ -106,7 +108,7 @@ fn has(object: &[u8], symbol: &[u8]) -> bool {
 
 #[test]
 fn the_map_has_the_statements_of_the_program() {
-    for name in FIXTURES.iter().chain(&["failures"]) {
+    for name in FIXTURES.into_iter().chain(FAILING.map(|(name, _)| name)) {
         let source = fixture(name);
         let dir = dir(name, &source);
         ok(debug(&dir));
@@ -210,39 +212,41 @@ fn failures(source: &str) -> BTreeMap<usize, String> {
 /// happened in a function or a member that the actor called.
 #[test]
 fn recorded_failures_name_their_line_and_reason() {
-    let source = fixture("failures");
-    let expected = failures(&source);
-    assert_eq!(expected.len(), 11);
     let shared = dir("fail-runtime", "");
-    let dir = dir("fail", &source);
-    link(&dir, &shared.0);
-    let rows = rows(&dir);
-    for carriers in ["1", "4"] {
-        let run = |object: &str, args: &[&str]| {
-            let program = dir.0.join(object).join("native-cli");
-            let out = Command::new(program).args(args).output().unwrap();
-            let mut lines: Vec<_> = out.stdout.split(|&b| b == b'\n').collect();
-            lines.sort_unstable();
-            (out.status.code(), lines.concat())
-        };
-        let file = dir.0.join(format!("events-{carriers}"));
-        let file = file.to_str().unwrap();
-        let args = ["--carriers", carriers, "--actor-events", file, "--"];
-        let ordinary = run("plain", &["--carriers", carriers, "--"]);
-        assert_eq!(run("debug", &args), ordinary);
-        let events = fs::read_to_string(file).unwrap();
-        let mut seen = Vec::new();
-        for event in events.lines().filter(|line| line.starts_with("event\t")) {
-            let fields: Vec<_> = event.split('\t').collect();
-            if fields[5] == "panic_notice" {
-                let row: usize = fields[8].parse().unwrap();
-                seen.push((rows[row], fields[9].to_owned()));
-            } else {
-                assert_eq!(fields[9], "-", "{event}");
+    for (name, count) in FAILING {
+        let source = fixture(name);
+        let expected = failures(&source);
+        assert_eq!(expected.len(), count);
+        let dir = dir(&format!("fail-{name}"), &source);
+        link(&dir, &shared.0);
+        let rows = rows(&dir);
+        for carriers in ["1", "4"] {
+            let run = |object: &str, args: &[&str]| {
+                let program = dir.0.join(object).join("native-cli");
+                let out = Command::new(program).args(args).output().unwrap();
+                let mut lines: Vec<_> = out.stdout.split(|&b| b == b'\n').collect();
+                lines.sort_unstable();
+                (out.status.code(), lines.concat())
+            };
+            let file = dir.0.join(format!("events-{carriers}"));
+            let file = file.to_str().unwrap();
+            let args = ["--carriers", carriers, "--actor-events", file, "--"];
+            let ordinary = run("plain", &["--carriers", carriers, "--"]);
+            assert_eq!(run("debug", &args), ordinary);
+            let events = fs::read_to_string(file).unwrap();
+            let mut seen = Vec::new();
+            for event in events.lines().filter(|line| line.starts_with("event\t")) {
+                let fields: Vec<_> = event.split('\t').collect();
+                if fields[5] == "panic_notice" {
+                    let row: usize = fields[8].parse().unwrap();
+                    seen.push((rows[row], fields[9].to_owned()));
+                } else {
+                    assert_eq!(fields[9], "-", "{event}");
+                }
             }
+            assert_eq!(seen.len(), expected.len());
+            assert_eq!(seen.into_iter().collect::<BTreeMap<_, _>>(), expected);
         }
-        assert_eq!(seen.len(), expected.len());
-        assert_eq!(seen.into_iter().collect::<BTreeMap<_, _>>(), expected);
     }
 }
 

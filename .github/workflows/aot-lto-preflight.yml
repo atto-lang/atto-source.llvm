@@ -1,7 +1,15 @@
 name: aot-lto-preflight
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
+    paths:
+      - .github/workflows/aot-lto-preflight.yml
+      - tests/test_aot_lto_driver.sh
+      - tests/test_aot_lto_real_toolchain.sh
+  schedule:
+    - cron: 27 0 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

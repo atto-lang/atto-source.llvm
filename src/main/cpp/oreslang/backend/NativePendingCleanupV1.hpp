@@ -42,6 +42,7 @@ inline constexpr const char* kTop = "atto.cleanup.top";
 inline constexpr const char* kRun = "atto.cleanup.run";
 inline constexpr const char* kFailure = "atto.failed.operation";
 inline constexpr const char* kThrown = "atto.thrown.error";
+inline constexpr const char* kThrownText = "atto.thrown.text";
 
 inline llvm::Type* pointer(llvm::LLVMContext& context) {
     return native_pointer_type(context, llvm::Type::getInt8Ty(context));
@@ -56,10 +57,16 @@ inline llvm::CallInst* fail_operation(llvm::IRBuilder<>& builder) {
     return trap;
 }
 
-// A source `throw! new Error("...")`. It ends like any failed operation, and
-// carries its message for `report`.
-inline void fail_throw(llvm::IRBuilder<>& builder, const std::string& message) {
+// A source `throw! new Error(...)`. It ends like any failed operation, and
+// carries its message for `report`. A message that is not a literal is a String
+// handle, `text`: the call that prints it is placed by `report`.
+inline void fail_throw(llvm::IRBuilder<>& builder, const std::string& message, llvm::Value* text) {
     auto& context = builder.getContext();
+    if (text) {
+        auto print = builder.GetInsertBlock()->getModule()->getOrInsertFunction("ores_string_report_uncaught",
+            llvm::FunctionType::get(llvm::Type::getVoidTy(context), {text->getType()}, false));
+        builder.CreateCall(print, {text})->setMetadata(kThrownText, llvm::MDNode::get(context, {}));
+    }
     fail_operation(builder)->setMetadata(kThrown,
         llvm::MDNode::get(context, {llvm::MDString::get(context, message)}));
 }
@@ -209,13 +216,25 @@ inline void finish(llvm::Module& module) {
 // just before the trap. Call once every contained copy exists: those copies
 // return to the supervisor instead of trapping, so they report nothing here.
 inline void report(llvm::Module& module, bool host) {
-    std::vector<llvm::CallInst*> thrown;
+    std::vector<llvm::CallInst*> thrown, texts;
     for (auto& function : module)
         for (auto& block : function)
-            for (auto& instruction : block)
+            for (auto& instruction : block) {
                 if (instruction.getMetadata(kThrown))
                     thrown.push_back(llvm::cast<llvm::CallInst>(&instruction));
+                if (instruction.getMetadata(kThrownText))
+                    texts.push_back(llvm::cast<llvm::CallInst>(&instruction));
+            }
+    for (auto* print : texts) {
+        llvm::Instruction* trap = print;
+        while (trap && !trap->getMetadata(kThrown)) trap = trap->getNextNode();
+        print->setMetadata(kThrownText, nullptr);
+        if (trap) trap->setMetadata(kThrown, nullptr);
+        if (trap && host) print->moveBefore(*trap->getParent(), trap->getIterator());
+        else print->eraseFromParent();
+    }
     for (auto* trap : thrown) {
+        if (!trap->getMetadata(kThrown)) continue; // printed from its String
         const auto* note = llvm::cast<llvm::MDString>(trap->getMetadata(kThrown)->getOperand(0).get());
         const std::string text = "uncaught Error: " + note->getString().str() + "\n";
         trap->setMetadata(kThrown, nullptr);

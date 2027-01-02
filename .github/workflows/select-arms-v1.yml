@@ -1,0 +1,25 @@
+name: Select arms v1
+on:
+  pull_request:
+    paths: ['src/main.rs', 'src/select_arms_v1.rs', 'tests/select_arms_v1/**', '.github/workflows/select-arms-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+# A newer push to a branch or pull request replaces the older run.
+concurrency:
+  group: select-arms-v1-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Compile the shared corpus with the Rust compiler and run it natively
+        run: |
+          set -euo pipefail
+          cargo build --locked
+          node tests/select_arms_v1/check-corpus.mjs bash tests/select_arms_v1/run.sh

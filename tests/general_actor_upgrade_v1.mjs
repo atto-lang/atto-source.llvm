@@ -81,6 +81,7 @@ const careful = change(storeV1, [`        stdio.println("v1 waits");
         };
         val helper = task<int> {
           defer stdio.println("v1 helper closed");
+          stdio.println("v1 helper waits");
           await process.sleep_async(ms);
           return 1;
         };
@@ -660,7 +661,7 @@ const scenarios = {
   },
   async 'a late receive is cancelled'(app, images) {
     const id = await app.load(images.store2), { id: store } = await app.actor('Store');
-    app.send('long'); await app.line('v1 waits');
+    app.send('long'); await app.line('v1 waits'); await app.line('v1 helper waits'); // a task that has not begun has no cleanup
     await app.done(`publish ${store} ${id} 1`, 'ok generation=2');
     app.send('add');
     const after = await app.adopted('Store', 2);
@@ -695,13 +696,14 @@ const scenarios = {
   },
   async 'a program ends while receives are cancelled'(app, images) {
     const id = await app.load(images.store2), { id: store } = await app.actor('Store');
-    app.send('longer'); await app.line('v1 waits');
+    app.send('longer'); await app.line('v1 waits'); await app.line('v1 helper waits');
     await app.done(`publish ${store} ${id} 1`, 'ok generation=2');
     await app.line('v1 closing');
     app.child.kill('SIGTERM');
     assert.equal(await app.exit, 143, app.errors);
     for (const line of ['v1 closing', 'v1 closed', 'v1 helper closed']) assert.equal(app.lines.filter((each) => each === line).length, 1, line);
-    assert.equal(app.errors, 'actor Store changes its code late: receives cancelled=1 messages lost=0\n');
+    // The cleanup may already be late when the signal arrives.
+    assert.match(app.errors, /^actor Store changes its code late: receives cancelled=1 messages lost=0\n(actor Store did not finish its receives in time and keeps its old code\n)?$/);
   },
   async 'cancelled receives under load'(app, images) { await cancelUnderLoad(app, images.store2); },
   async 'cancelled receives under load, in a pool of its own'(app, images) { await cancelUnderLoad(app, images.store2Own); },

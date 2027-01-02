@@ -74,7 +74,7 @@ mkdir "$scratch/logs"
 cases=(
   removed-modulo removed-caret removed-double-caret
   type-first-reassignment typed-const-reassignment
-  legacy-async-modifier critical-suspends-modifier suspends-critical-modifier
+  susp-critical-modifier critical-suspends-modifier suspends-critical-modifier
 )
 for id in "${cases[@]}"; do
   case "$id" in

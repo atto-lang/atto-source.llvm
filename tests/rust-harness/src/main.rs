@@ -1,4 +1,7 @@
 mod checked_i64;
+mod compiler_guests;
+#[cfg(unix)]
+mod host_checks;
 mod atto_source_fuzz;
 mod atto_actor_heap;
 mod retained_guest;
@@ -1416,6 +1419,29 @@ fn real_main() -> Result<(), String> {
             let vectors = path_arg(&args, 3, "usage: tagged-message-wire <binary> <vectors>")?;
             tagged_message_wire(&binary, &vectors)
         }
+        Some("removed-rt-fail") => {
+            let usage = "usage: removed-rt-fail <compiler> <clang>";
+            compiler_guests::removed_rt_fail(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        Some("value-elif") => {
+            let usage = "usage: value-elif <compiler> <clang>";
+            compiler_guests::value_elif(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        Some("owned-factory-take") => {
+            let usage = "usage: owned-factory-take <compiler> <clang> <root>";
+            let root = path_arg(&args, 4, usage)?;
+            compiler_guests::owned_factory_take(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?, &root)
+        }
+        #[cfg(unix)]
+        Some("coverage-census") => {
+            let usage = "usage: coverage-census <c-compiler> <root>";
+            host_checks::coverage_census(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        #[cfg(unix)]
+        Some("sql-metadata") => {
+            let usage = "usage: sql-metadata <c++-compiler> <root>";
+            host_checks::sql_metadata(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
         Some("aot-artifact-header-selftest") => aot_artifact_header_selftest(),
         Some("aot-driver") => {
             let driver = path_arg(&args, 2, "usage: aot-driver <driver> <compiler> <clang>")?;
@@ -1424,7 +1450,7 @@ fn real_main() -> Result<(), String> {
             aot_driver(&driver, &compiler, &clang)
         }
         _ => Err(
-            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity> ..."
+            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity|removed-rt-fail|value-elif|owned-factory-take|coverage-census|sql-metadata> ..."
                 .to_string(),
         ),
     }

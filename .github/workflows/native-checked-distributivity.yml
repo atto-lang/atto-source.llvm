@@ -1,11 +1,22 @@
 name: Native checked distributivity differential
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  pull_request:
-    paths: ['tests/native_checked_distributivity.py', 'tests/native_checked_add_sub.py', '.github/workflows/native-checked-distributivity.yml', 'CMakeLists.txt', 'src/**']
   push:
-    branches: [main]
-    paths: ['tests/native_checked_distributivity.py', 'tests/native_checked_add_sub.py', '.github/workflows/native-checked-distributivity.yml', 'CMakeLists.txt', 'src/**']
+    branches:
+      - main
+    paths:
+      - tests/native_checked_distributivity.py
+      - tests/native_checked_add_sub.py
+      - .github/workflows/native-checked-distributivity.yml
+  pull_request:
+    paths:
+      - tests/native_checked_distributivity.py
+      - tests/native_checked_add_sub.py
+      - .github/workflows/native-checked-distributivity.yml
+  schedule:
+    - cron: 6 2 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

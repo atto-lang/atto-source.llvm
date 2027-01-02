@@ -477,6 +477,7 @@ impl Checker<'_> {
             }
         }
         let id = self.declarations.actor_index(self.signature.unit, actor)?;
+        self.only_started(id)?;
         if self.declarations.is_mail_actor(id) {
             return self.mail_spawn(scope, id, args, capacity, selection);
         }
@@ -814,7 +815,6 @@ impl Checker<'_> {
             handler_needs: Default::default(),
             cleanup_suspends: true,
             uses_cleanup: false,
-            uses_task_scopes: false,
             in_cleanup: false,
             loan_control_depth: 0,
             temporary_loans: HashSet::new(),
@@ -825,6 +825,7 @@ impl Checker<'_> {
             checked_rows: HashSet::new(),
             receiver_effects: None,
             owned_parameters: HashSet::new(),
+            inferring: false,
             site: self.site,
         };
         let (mut instructions, returned) = inner.statements(&mut task_scope, body)?;

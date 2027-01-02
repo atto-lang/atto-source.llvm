@@ -144,6 +144,13 @@ const checks = {
     assert.deepEqual(history('Sink').sort(), ['receive 0', 'stop', 'stop', 'stop', 'stop', 'stop']);
     assert.deepEqual([...actors.values()].map(({ name }) => name).sort(), ['Fragile', 'Sink', 'Sink', 'Sink', 'Sink', 'Sink', 'main']);
   },
+  // The failure of main comes before the end of the actors that it ends.
+  main_fails({ history, events }) {
+    assert.deepEqual(history('main'), ['spawn Sink', 'send Sink 0', 'send Sink 1', 'send Sink 2', 'panic_notice']);
+    const failed = events.findIndex(({ actor, kind }) => actor === '0' && kind === 'panic_notice');
+    const cancelled = events.findIndex(({ kind }) => kind === 'cancel');
+    assert(cancelled > failed, 'main fails, then its actor is cancelled');
+  },
   pressure({ history, actors }) {
     const main = actors.get('0');
     assert.equal(main.kept + main.dropped, 701);
@@ -198,7 +205,7 @@ try {
     }
   }
   // A failed turn has the first failure that its guest named. What a turn says
-  // that comes through is forgotten with it, and main is no actor.
+  // that comes through is forgotten with it, and so is what main says here.
   for (const [first, reason] of emit ? [] : [[1, 'throw'], [3, 'panic'], [8, 'other'], [99, 'other']]) {
     const base = join(work, `faults-${first}`);
     let calls = 0;
