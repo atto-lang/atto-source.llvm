@@ -3650,7 +3650,8 @@ public:
                 do {
                     const bool visible = accept("pub");
                     require("mtd");
-                    parse_owned_method(program, visible, owner, false);
+                    // No receiver is written here, so the body decides.
+                    parse_owned_method(program, visible, owner, false, false);
                 } while (!accept("end"));
                 continue;
             }
@@ -3864,6 +3865,7 @@ public:
                 program.functions.push_back(function());
             }
         }
+        add_receiver_slots(program, true);
         for (auto& method : methods_) program.functions.push_back(std::move(method));
         if (!value_arm_helpers_.empty()) {
             // This first profile is standalone and scalar-only. No package,
@@ -7283,29 +7285,33 @@ private:
 
         require("mtd");
         require("(");
-        // Canonical AttoLang syntax is type-first: mtd (Foo self) method().
-        // Keep self-first forms for the existing class-method migration.
-        bool mutable_receiver = false;
+        // (T self), (mut T self), (T mut self), (self: T) and (mut self: T)
+        // spell the receiver. (T) names only the class: the body decides
+        // whether the method writes, as for a method inside the class.
+        bool mutable_receiver = accept("mut");
+        bool spelled = true;
         std::string owner;
-        if (token_.text == "self" || token_.text == "mut") {
-            mutable_receiver = accept("mut");
-            require("self");
+        if (accept("self")) {
             require(":");
             owner = identifier();
         } else {
             owner = identifier();
-            mutable_receiver = accept("mut");
-            require("self");
+            if (!mutable_receiver && token_.text == ")") {
+                spelled = false;
+            } else {
+                if (!mutable_receiver) mutable_receiver = accept("mut");
+                require("self");
+            }
         }
         require(")");
-        parse_owned_method(program, exported, owner, mutable_receiver);
+        parse_owned_method(program, exported, owner, mutable_receiver, spelled);
     }
 
     void parse_owned_method(Program& program, bool exported, const std::string& owner,
-                            bool mutable_receiver) {
-        auto found = std::find_if(program.classes.begin(), program.classes.end(),
+                            bool mutable_receiver, bool spelled_receiver) {
+        const bool declared = std::any_of(program.classes.begin(), program.classes.end(),
             [&](const ClassDecl& cls) { return cls.name == owner; });
-        if (found == program.classes.end()) {
+        if (!declared) {
             // An already defined actor's state is sealed, even when the same
             // source also forward-declares it: check that first.
             const bool actor_target = std::any_of(program.actors.begin(), program.actors.end(),
@@ -7317,13 +7323,18 @@ private:
             // class slots. Reject for missing backend lowering, not grammar.
             if (actor_forwards_.count(owner))
                 fail("NATIVE_ACTOR_MTD_BACKEND_UNSUPPORTED: declaration-only actor receiver needs typed mailbox method lowering");
-            fail("NATIVE_MTD_LOCAL_CLASS_REQUIRED: typed receiver must name an already declared ordinary local class");
+            // The class may come later in this file. Its slot is added then.
+            const std::string kind = declared_nominal_kind(owner);
+            if (kind != "class" && kind != "struct")
+                fail("NATIVE_MTD_LOCAL_CLASS_REQUIRED: typed receiver must name an ordinary class of this file");
         }
         const bool prior_active = external_class_receiver_active_;
         const bool prior_mutable = external_class_receiver_mutable_;
         external_class_receiver_active_ = true;
         external_class_receiver_mutable_ = mutable_receiver;
+        const std::size_t offset = token_.offset;
         Function method = function(owner, exported);
+        method.parameters.front().implicit_receiver = !spelled_receiver;
         external_class_receiver_active_ = prior_active;
         external_class_receiver_mutable_ = prior_mutable;
         const std::string name = method.name.substr(owner.size() + 1);
@@ -7338,11 +7349,31 @@ private:
         signature.public_member = exported;
         signature.mutable_receiver =
             method.parameters.front().mode == Parameter::Mode::BorrowMut;
-        for (const auto& prior : found->methods)
-            if (!prior.static_member && prior.name == signature.name && prior.arity == signature.arity)
-                fail("NATIVE_MTD_DUPLICATE_SLOT: duplicate receiver method name/arity");
-        found->methods.push_back(std::move(signature));
         methods_.push_back(std::move(method));
+        receiver_slots_.push_back({owner, std::move(signature), offset});
+        if (declared) add_receiver_slots(program);
+    }
+
+    // Gives each method declared outside its class a slot in that class, in
+    // source order. A slot waits here while its class has not been declared.
+    void add_receiver_slots(Program& program, bool end_of_file = false) {
+        std::vector<ReceiverSlot> waiting;
+        for (auto& slot : receiver_slots_) {
+            const auto found = std::find_if(program.classes.begin(), program.classes.end(),
+                [&](const ClassDecl& cls) { return cls.name == slot.owner; });
+            if (found == program.classes.end()) {
+                if (end_of_file)
+                    throw std::runtime_error("NATIVE_MTD_LOCAL_CLASS_REQUIRED: typed receiver must name an ordinary class of this file at byte " + std::to_string(slot.offset));
+                waiting.push_back(std::move(slot));
+                continue;
+            }
+            for (const auto& prior : found->methods)
+                if (!prior.static_member && prior.name == slot.signature.name &&
+                        prior.arity == slot.signature.arity)
+                    throw std::runtime_error("NATIVE_MTD_DUPLICATE_SLOT: duplicate receiver method name/arity at byte " + std::to_string(slot.offset));
+            found->methods.push_back(std::move(slot.signature));
+        }
+        receiver_slots_ = std::move(waiting);
     }
 
     // Whether `word` is used here as an import kind, not as a selected name:
@@ -8286,6 +8317,8 @@ private:
     Function function(std::string owner = {}, bool visible = false, bool static_member = false) {
         struct Restore { std::string& target; std::string prior; ~Restore() { target = std::move(prior); } } restore{method_scope_, method_scope_};
         method_scope_ = static_member ? std::string{} : owner;
+        Restore restore_receiver_name{receiver_name_, receiver_name_};
+        receiver_name_ = "self";
         struct RestoreReceivers { std::unordered_set<std::string>& target; std::unordered_set<std::string> prior; ~RestoreReceivers() { target = std::move(prior); } } restore_receivers{class_receivers_, std::move(class_receivers_)};
         class_receivers_.clear();
         struct RestoreBoxReceivers {
@@ -8519,32 +8552,23 @@ private:
             receiver.name = "self"; receiver.class_name = owner;
             receiver.mode = external_class_receiver_mutable_ || constructing_body
                 ? Parameter::Mode::BorrowMut : Parameter::Mode::Borrow;
-            receiver.implicit_receiver = !external_class_receiver_active_ &&
-                token_.text != "self" && token_.text != "mut";
-            if (external_class_receiver_active_ &&
-                    (token_.text == "self" ||
-                    (token_.text == "mut" && peek_next().text == "self")))
+            // The receiver occupies the hidden ABI parameter exactly once.
+            // Its spelling is lexical and cannot affect the overload arity.
+            const bool spelled = token_.text == "self" || token_.text == "this" || token_.text == "mut";
+            receiver.implicit_receiver = !external_class_receiver_active_ && !spelled;
+            if (external_class_receiver_active_ && spelled)
                 fail("NATIVE_MTD_DUPLICATE_SELF: receiver is already declared in mtd header");
-            if (accept("mut")) {
-                require("self");
-                receiver.mode = Parameter::Mode::BorrowMut;
+            if (spelled) {
+                if (accept("mut")) receiver.mode = Parameter::Mode::BorrowMut;
+                if (accept("this")) receiver_name_ = "this";
+                else require("self");
                 if (accept(",")) {
                     if (token_.text == ")")
                         fail("native explicit self receiver must be followed by a parameter after ','");
                 } else if (token_.text == ")" && peek_next().text == "(") {
-                    // Keep legacy method(mut self)(params) syntax.
                     require(")"); require("(");
                 } else if (token_.text != ")") {
-                    fail("native explicitly typed mutable self receiver unsupported");
-                }
-            } else if (accept("self")) {
-                // The receiver already occupies the first hidden ABI parameter.
-                // A declaration-level self marker consumes no source argument.
-                if (accept(",")) {
-                    if (token_.text == ")")
-                        fail("native explicit self receiver must be followed by a parameter after ','");
-                } else if (token_.text != ")") {
-                    fail("native explicitly typed read self receiver unsupported");
+                    fail("native explicitly typed self receiver unsupported");
                 }
             }
             value.parameters.push_back(std::move(receiver));
@@ -16126,14 +16150,17 @@ private:
             return made;
         }
         const bool extension_self = extension_header_active_ && token_.text == "self";
+        const bool receiver = !method_scope_.empty() && token_.text == receiver_name_;
+        if (token_.text == "self" && receiver_name_ != "self")
+            fail("use the declared receiver name 'this'");
         if (token_.kind != Kind::Identifier || (reserved(token_.text) && token_.text != "pattern" &&
                 !sum_variant(token_.text) && !callable_word_ahead() &&
-                !(token_.text == "self" && (!method_scope_.empty() || extension_self)))) {
+                !receiver && !extension_self)) {
             if (token_.kind == Kind::Identifier) reject_operator_word_operand();
             fail("expected int expression");
         }
         auto expr = make_expression(Expression::Kind::Variable, offset);
-        if (token_.text == "self" && (!method_scope_.empty() || extension_self)) {
+        if (receiver || extension_self) {
             expr->name = "self";
             advance();
         }
@@ -16786,6 +16813,8 @@ private:
     }
 
     std::string identifier() {
+        if (receiver_name_ == "this" && token_.text == "this")
+            fail("named receiver cannot be shadowed");
         if (token_.kind == Kind::Identifier && boolean_operator_word(token_.text))
             fail("'" + std::string(token_.text) + "' is a Boolean operator; it may name a "
                  "function or method, not a variable, parameter, field or type");
@@ -19808,8 +19837,11 @@ private:
     std::set<std::size_t> extension_only_members_;
     const Parameter* scalar_extension_self_ = nullptr; // set while parsing one
     bool extension_header_active_ = false;
+    std::string receiver_name_ = "self";
     bool external_class_receiver_active_ = false;
     bool external_class_receiver_mutable_ = false;
+    struct ReceiverSlot { std::string owner; ClassMethod signature; std::size_t offset; };
+    std::vector<ReceiverSlot> receiver_slots_;
     // Inside a native actor on_message body: `self.field` names the actor field.
     bool actor_handler_active_ = false;
     // Fields such a body may not name directly.
