@@ -612,6 +612,8 @@ struct MailActor {
     bool spawned = false, dropped = false; // a reserved slot until spawned
     LocalActor *parent = nullptr; // whose receive or hook spawned it, until one of them has ended
     std::map<int64_t, LocalActor *, std::greater<>> children; // newest first
+    uint64_t incarnation = 1;
+    bool terminal_failure = false;
     MailDown down = MailDown::no;
     bool start_counted = false, stopping = false, forced = false, ended = false, kicked = false;
     // Lane state.
@@ -1188,6 +1190,7 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     mail_stop_children_locked(context, mail);
     if (!mail.dropped) // a slot that was never spawned did nothing
         mail_event(context, &actor, mail.code.image.get(), mail.forced && !failed ? MailEventKind::cancel : MailEventKind::stop);
+    mail.terminal_failure = failed;
     mail.ended = mail.stopping = true;
     mail.route = mail.code = {};
     mail.moving = false;
@@ -1287,6 +1290,7 @@ void mail_restart(OresSourceRootContextV1 &context, LocalActor &actor, size_t fa
     mail_event(context, &actor, mail.code.image.get(), MailEventKind::restart);
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        ++mail.incarnation;
         if (!std::exchange(mail.start_counted, true))
             ++context.mail_outstanding;
         mail.outstanding -= abandoned;
