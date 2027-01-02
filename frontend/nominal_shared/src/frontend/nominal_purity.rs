@@ -11,6 +11,8 @@ struct Effects<'a> {
     /// First operation that needs the scheduler, which a native thread has not.
     scheduled: Option<&'static str>,
     calls: BTreeSet<usize>,
+    /// The calls made while critical code holds the state of an actor.
+    guarded_calls: BTreeSet<usize>,
     dispatched: BTreeSet<usize>,
     conditionals: Vec<&'a Value>,
     /// The counter in front of the current instruction.
@@ -23,6 +25,28 @@ struct Effects<'a> {
     placed: Vec<(Option<u32>, Reach)>,
     /// Every spawn and send, with its site and the one the checker gave it.
     mail: Vec<(Option<u32>, Option<u32>)>,
+    /// What it does with general actors.
+    mailed: Mailed,
+}
+/// What one body calls and starts, and what it does with general actors, as
+/// indexes of the lists in `Program`.
+#[derive(Default)]
+pub(super) struct Mailed {
+    pub(super) calls: BTreeSet<usize>,
+    pub(super) tasks: BTreeSet<usize>,
+    /// The actor, and the position of the message in its mail type.
+    pub(super) sends: BTreeSet<(usize, usize)>,
+    pub(super) starts: BTreeSet<usize>,
+    pub(super) broadcasts: bool,
+}
+pub(super) fn mailed(body: &[Instruction]) -> Mailed {
+    let mut effects = Effects::default();
+    effects.statements(body);
+    Mailed {
+        calls: effects.calls,
+        tasks: effects.tasks,
+        ..effects.mailed
+    }
 }
 pub(super) enum Reach {
     /// The function, or each implementation of an interface method.
@@ -251,13 +275,19 @@ impl<'a> Effects<'a> {
                     CliOp::MailSpawn(actor, _, site, _) => {
                         self.mail.push((self.site, *site));
                         self.placed.push((self.site, Reach::Spawn(*actor)));
+                        self.mailed.starts.insert(*actor);
                     }
-                    CliOp::MailSend(actor, _, _, site) => {
+                    CliOp::MailReserve(actor) => {
+                        self.mailed.starts.insert(*actor);
+                    }
+                    CliOp::MailSend(actor, message, _, site) => {
                         self.mail.push((self.site, *site));
+                        self.mailed.sends.insert((*actor, *message));
                         self.placed.push((self.site, Reach::Send(*actor)));
                     }
                     CliOp::MailStart(site) | CliOp::MailBroadcast(site) => {
                         self.mail.push((self.site, *site));
+                        self.mailed.broadcasts |= matches!(op, CliOp::MailBroadcast(_));
                     }
                     _ => {}
                 }
@@ -327,7 +357,10 @@ impl<'a> Effects<'a> {
             }
             Value::StateGuard(body, result) => {
                 self.mark("ambient actor state access");
+                let outside = std::mem::take(&mut self.calls);
                 self.block(body, result);
+                self.guarded_calls.extend(&self.calls);
+                self.calls.extend(outside);
             }
             Value::ActorInline(body, result) => {
                 if let Some(entry) = body.iter().find_map(cover) {
@@ -397,6 +430,7 @@ fn actor_cli(op: CliOp) -> bool {
                 | CliOp::MailTargets
                 | CliOp::MailBroadcast(..)
                 | CliOp::MailReport
+                | CliOp::MailOutput(_)
                 | CliOp::MailStateGet(_)
                 | CliOp::MailStateSet(_)
                 | CliOp::MailStateArray(..)
@@ -496,6 +530,68 @@ pub(super) fn dispatched(function: &Function) -> BTreeSet<usize> {
     let mut summary = Effects::default();
     summary.statements(&function.body);
     summary.dispatched
+}
+
+/// Marks every function that starts tasks, or gets one from a call, because its
+/// scope ends them. An ordinary function has no scope: what it starts belongs to
+/// the suspending function that called it, so there has to be one.
+pub(super) fn task_scopes(
+    declarations: &Declarations,
+    functions: &mut [Function],
+    tasks: &mut [TaskSignature],
+    entry: Option<usize>,
+) -> Result<(), String> {
+    fn effects(body: &[Instruction]) -> (BTreeSet<usize>, BTreeSet<usize>) {
+        let mut summary = Effects::default();
+        summary.statements(body);
+        (summary.calls, summary.guarded_calls)
+    }
+    let summaries: Vec<_> = functions.iter().map(|f| effects(&f.body)).collect();
+    let gives = |functions: &[Function], callee: usize| {
+        let callee = &functions[callee];
+        callee.spawns_tasks && (!callee.suspends || callee.gives_task)
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (index, (calls, _)) in summaries.iter().enumerate() {
+            if !functions[index].spawns_tasks && calls.iter().any(|c| gives(functions, *c)) {
+                functions[index].spawns_tasks = true;
+                changed = true;
+            }
+        }
+    }
+    let refused = |name: &str, place: &str| {
+        error(format!(
+            "E_TASK_HOST: {name} starts a task, or calls a function that does, {place}"
+        ))
+    };
+    let starts = |functions: &[Function], callee: &usize| {
+        !functions[*callee].suspends && functions[*callee].spawns_tasks
+    };
+    const ORDINARY: &str = "but nothing here can wait for it; make it a susp function";
+    const CRITICAL: &str = "inside critical code; start it before or after";
+    for (index, (_, guarded)) in summaries.iter().enumerate() {
+        let function = &functions[index];
+        let name = || declarations.callable_name(index);
+        if !function.suspends
+            && function.spawns_tasks
+            && (Some(index) == entry || function.routine || function.actor.is_some())
+        {
+            return Err(refused(name(), ORDINARY));
+        }
+        if guarded.iter().any(|callee| starts(functions, callee)) {
+            return Err(refused(name(), CRITICAL));
+        }
+    }
+    for task in tasks {
+        let (calls, guarded) = effects(&task.function.body);
+        if guarded.iter().any(|callee| starts(functions, callee)) {
+            return Err(refused("a task or receive", CRITICAL));
+        }
+        task.function.spawns_tasks |= calls.iter().any(|callee| gives(functions, *callee));
+    }
+    Ok(())
 }
 
 pub(super) fn check(

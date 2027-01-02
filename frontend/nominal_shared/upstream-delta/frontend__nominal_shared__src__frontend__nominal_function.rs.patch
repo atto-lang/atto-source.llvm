@@ -10,3 +10,7 @@
 -    pub(crate) fn list(&self) -> Vec<(usize, usize)> {
 +    pub fn list(&self) -> Vec<(usize, usize)> {
          self.0.borrow().clone()
+@@ -672,2 +672,3 @@
+             spawns_tasks: false,
++            gives_task: false,
+             actor: None,
