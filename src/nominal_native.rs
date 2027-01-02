@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift b2fc9bf040d2.
+//! Nominal graph SSA planning pinned from atto-source.cranelift ab5492a5fc0d.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -1578,16 +1578,6 @@ impl Lower<'_, '_> {
                 let equals = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, *expected);
                 self.builder.ins().uextend(I64, equals)
             }
-            Guest::SumUnwrapOr(schema, sum, fallback) => {
-                let sum = self.expression(sum)?;
-                let fallback = self.expression(fallback)?;
-                let tag = self.sum_tag(*schema, sum);
-                let schema = constant(self.builder, *schema);
-                let field = constant(self.builder, 1);
-                let value = call(self.builder, self.imports.get, &[sum, schema, field]);
-                let some = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, 1);
-                self.builder.ins().select(some, value, fallback)
-            }
             Guest::SumUnwrap(schema, expected, sum) => {
                 let sum = self.expression(sum)?;
                 let tag = self.sum_tag(*schema, sum);
@@ -2486,7 +2476,6 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
         | Guest::ArrayGet(left, right)
         | Guest::ArrayGetCopy(_, left, right)
         | Guest::ProductIndex(_, _, left, right)
-        | Guest::SumUnwrapOr(_, left, right)
         | Guest::ArrayAdd(left, right, _)
         | Guest::FlatArrayAdd(_, left, right)
         | Guest::StartsWith(left, right)

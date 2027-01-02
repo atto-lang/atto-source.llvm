@@ -160,7 +160,7 @@
 +                kept.and_then(migration::literal)
 +            });
              if self.target_message(ty).is_some() && (field.mutable || field.init.is_some()) {
-@@ -1355,7 +1386,31 @@
+@@ -1356,7 +1387,31 @@
          }
 +        if let Ty::Class(class) = ty {
 +            let (mut at, mut values) = (first, vec![]);
@@ -195,7 +195,7 @@
 +    /// local.
 +    pub(super) fn mail_state_owner(
          &mut self,
-@@ -1367,10 +1422,3 @@
+@@ -1368,10 +1423,3 @@
          let write = self.state_guard.as_ref().is_some_and(|(_, write)| *write);
 -        let local = match self.state_arrays.get(&index) {
 -            Some((local, _)) => *local,
@@ -207,7 +207,7 @@
 -        };
 +        let local = self.state_local(index, ty, mutable && write)?;
          let root = MAX_LOCALS + index;
-@@ -1393,14 +1441,25 @@
+@@ -1394,14 +1442,25 @@
      }
 -    /// Names the actor's own arrays. A loan that may write also makes the
 -    /// runtime keep what a failed turn returns to.
@@ -244,12 +244,12 @@
 +            } else {
 +                let first = mail.state_array(cell);
                  let count = self.declarations.state_arrays(ty).expect("state array");
-@@ -1410,3 +1469,3 @@
+@@ -1411,3 +1470,3 @@
                  });
 -                let value = match ty {
 +                match ty {
                      Ty::Class(store) => {
-@@ -1415,6 +1474,33 @@
+@@ -1416,6 +1475,33 @@
                      _ => arrays.next().expect("one array"),
 -                };
 -                Instruction::Let(local, value)
@@ -287,7 +287,7 @@
 +        let code = Instruction::Protect(body, ended, left, after, false);
 +        Ok((vec![code], output))
      }
-@@ -1466,4 +1552,82 @@
+@@ -1467,4 +1553,82 @@
          }
 +        if matches!(ty, Ty::Class(_)) && self.state_guard.is_some() {
 +            let local = self.state_local(index, ty, true)?;
@@ -370,7 +370,7 @@
 +            _ => Ok(place),
 +        }
      }
-@@ -1503,2 +1667,8 @@
+@@ -1504,2 +1668,8 @@
          let set = |at: usize, value| Value::Cli(CliOp::MailStateSet(first + at), vec![value]);
 +        if let Ty::Class(class) = ty {
 +            let local = self.hidden_local(ty)?;
@@ -379,7 +379,7 @@
 +            return Ok(Value::Block(code, Box::new(Value::Int(0))));
 +        }
          if let Ty::Option(_) = ty {
-@@ -1808,3 +1978,3 @@
+@@ -1810,3 +1980,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

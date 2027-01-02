@@ -13,6 +13,8 @@ end
 define enum Slot { Empty, Full { item: C } }
 fnc risky(int n): int { if n > 2 do throw new Error("big"); fi return n * 10; }
 fnc nothing(): void { }
+define class Box as pub let int x; constructor(int x) { self.x = x; } end
+fnc first(Array<int> items, int n): int { return items[0] * 10 + n; }
 fnc show(C c): int { return c.x; }
 fnc both(mut C c, int n): int { return c.x * 100 + n; }
 fnc full(Slot slot): int { return match slot over on Full { item } -> item.x + 9, on Empty -> 7 end; }
@@ -164,6 +166,105 @@ fn earlier_operands_keep_their_value_and_their_loans() {
     refused(
         "read conflicts with exclusive",
         "val c = new C(); return both(borrow! mut c, if n > 1 then val k = 1; c.x + k else 3 fi);",
+    );
+}
+
+/// Two objects, two arrays and a number to start from. `risky(5)` fails.
+const LENT: &str = "let Box a = new Box(1); let Box b = new Box(2); let int k = 0; \
+    let Array<int> xs = [1, 1]; let Array<int> ys = [2, 2]; ";
+
+#[test]
+fn a_loan_that_starts_in_a_body_lasts_as_long_as_it_is_used() {
+    for (expected, body) in [
+        (
+            12,
+            "set k <- try set b <- a; risky(1) + b.x; catch (e) b.x end; return k + b.x;",
+        ),
+        (
+            2,
+            "set k <- try set b <- a; risky(5) + b.x; catch (e) b.x end; return k + b.x;",
+        ),
+        (
+            12,
+            "let int v = try set b <- a; risky(1); catch (e) 3 end; return v + b.x + k + 1;",
+        ),
+        (
+            11,
+            "return try set b <- a; risky(1) + b.x; catch (e) b.x end;",
+        ),
+        (
+            2,
+            "set k <- try risky(5) catch (e) set b <- a; b.x end; return k + b.x;",
+        ),
+        (
+            11,
+            "set k <- try risky(1) catch (e) 1 finally set b <- a; end; return k + b.x;",
+        ),
+        (
+            12,
+            "set k <- try let int z = try set b <- a; risky(1) catch (e) 4 end; z + b.x catch (e) 3 end; return k + b.x;",
+        ),
+        (
+            11,
+            "set k <- try set b <- a; risky(1) catch (e) 2 end; let Box d = take! a; return k + d.x;",
+        ),
+        (
+            22,
+            "set k <- try set ys <- xs; risky(1) + 10 catch (e) 1 end; return k + ys[0] + ys[1];",
+        ),
+        (
+            7,
+            "let int i = 0; while i < 2 do set i <- i + 1; set k <- k + b.x; \
+             let int q = try set b <- a; 1 catch (e) 5 end; set k <- k + q + 1; done return k;",
+        ),
+    ] {
+        // `pick` does not use its parameter here.
+        gives(expected * 1001, &format!("{LENT}{body}"));
+    }
+}
+
+#[test]
+fn a_loan_that_starts_in_a_body_keeps_its_lender_in_place() {
+    for (reason, body) in [
+        (
+            "any active loans",
+            "set k <- try set b <- a; 1 catch (e) 2 end; let Box d = take! a; return b.x + d.x;",
+        ),
+        (
+            "any active loans",
+            "set k <- try set b <- a; risky(1) catch (e) let Box d = take! a; d.x end; return k + b.x;",
+        ),
+        (
+            "any active loans",
+            "let Box d = try set b <- a; take! a catch (e) new Box(2) end; return d.x + b.x;",
+        ),
+        (
+            "E_LIFETIME",
+            "set k <- try let Box t = new Box(7); set b <- t; 1 catch (e) 2 end; return k + b.x;",
+        ),
+    ] {
+        refused(reason, &format!("{LENT}{body}"));
+    }
+}
+
+/// The call already holds the old array, and setting the local frees it.
+#[test]
+fn a_body_cannot_replace_what_the_call_around_it_holds() {
+    for value in ["xs", "take! xs", "[7, 7]"] {
+        refused(
+            "bind the value of the try to a local first",
+            &format!("{LENT}return first(ys, try set ys <- {value}; 1 catch (e) 2 end);"),
+        );
+    }
+    refused(
+        "bind the value of the try to a local first",
+        &format!(
+            "{LENT}return first(ys, try throw! new Error(\"a\"); catch (e) set ys <- [7, 7]; 1 end);"
+        ),
+    );
+    gives(
+        21 * 1001,
+        &format!("{LENT}let int m = try set ys <- [2, 7]; 1 catch (e) 2 end; return first(ys, m);"),
     );
 }
 

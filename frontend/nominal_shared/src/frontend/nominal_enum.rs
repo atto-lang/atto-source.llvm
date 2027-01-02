@@ -929,7 +929,8 @@ impl Checker<'_> {
                 .find(|(known, _, _)| known.as_deref() == field)
                 .ok_or_else(|| error(format!("E_TYPE: enum variant {name} field")))?;
             let value = self
-                .expression_expected(scope, value, Some(*ty))?
+                .expression_expected(scope, value, Some(*ty))
+                .map(|value| self.share_copy_sum(value))?
                 .expect(*ty, ty.owner())?;
             let simple = matches!(value, Value::Int(_) | Value::Text(_) | Value::Local(_));
             if let ([place], true) = (places.as_slice(), simple) {
@@ -1310,8 +1311,9 @@ impl Checker<'_> {
             Access::Read
         }
     }
-    /// Lets a borrowed `Option` or `Result` of plain values be returned. It never
-    /// changes, so the lender and the caller may share it.
+    /// An `Option` or `Result` of plain values is a value itself (atto-spec decision
+    /// 2026-12-31 on plain-data enums), so using its name where an owner is needed copies
+    /// it. It never changes, so both may share the memory.
     pub(super) fn share_copy_sum(&self, value: TypedValue) -> TypedValue {
         if value.access == Access::Read && self.declarations.copy_sum(value.ty) {
             return TypedValue::owned(value.ty, value.value);
