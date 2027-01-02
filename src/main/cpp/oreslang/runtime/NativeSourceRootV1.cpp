@@ -6613,6 +6613,18 @@ extern "C" int32_t ores_source_mail_lookup(int64_t id, int64_t key, int64_t *out
     return failure({ORES_SOURCE_SEND_TERMINATED, "actor unavailable"}, error);
 }
 
+extern "C" int32_t ores_source_mail_behavior(int64_t set, int64_t tag, int64_t *out) {
+    auto *mail = current_mail();
+    if (!mail || !out || !mail->started || !(mail->code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL))
+        return ORES_SOURCE_OP_DENIED;
+    if (set) {
+        mail->has_behavior = true;
+        mail->behavior_tag = tag;
+        *out = 0;
+    } else *out = mail->has_behavior && mail->behavior_tag == tag;
+    return ORES_SOURCE_OP_OK;
+}
+
 // Watch ids are opaque, root-local and never reused. Each handle retains
 // only an id and an epoch. No observers are installed on the target lane.
 extern "C" int32_t ores_source_mail_observe(int64_t mode, int64_t handle, int64_t *out) {
