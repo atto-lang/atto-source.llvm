@@ -1,0 +1,6 @@
+pub fnc main(): int {
+  val List<int> xs = [2, 0, 3];
+  val List<int> result = list! for x in xs, for y in std.comprehension(for n in [1, 2], when n < x, -> n), -> x * 10 + y;
+  val List<int> expected = [21, 31, 32];
+  return if result eq expected then 42 else 1 fi;
+}

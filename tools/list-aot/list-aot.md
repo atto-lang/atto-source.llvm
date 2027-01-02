@@ -35,10 +35,22 @@ list literals, ordered generators, Boolean guards, projections and a final
 exit code or conditional choice of two exit codes. It requires conservative
 signed 32-bit arithmetic bounds, at most 8192 static element slots and
 65536 generator visits, including dependent inner sources. This is a
-restricted ASCII grammar with decimal integers and line comments. It does
-not support general calls, borrowed elements, effectful sources, arbitrary
+restricted ASCII grammar. It accepts decimal and prefixed binary, octal and
+hexadecimal integers with separators between digits, line comments and
+nested block comments. A list literal or comprehension in the scalar return
+predicate is rejected. Compare two named lists there. The profile excludes general calls, borrowed elements, effectful sources, arbitrary
 iterators or suspension. The driver verifies IR before emitting and linking
 a position-independent executable. It refuses to replace existing output.
+
+## Standalone checks
+
+Run `bash tools/list-aot/test_standalone.sh` with the native prerequisites
+above and a C++17 compiler supporting UBSan. The six case files are exact
+copies from atto-lang/atto-platform-conformance at
+`468efbff44f2eecfcebd1e89a7160bb8f392d7ac`. The tests remove each staged source
+before running its guest in a clean environment. Reversing the expected
+order in LC30 must force the false arm to return 17. LC16, LC29 and LC32
+must fail with the intended diagnostics and leave no runnable output.
 
 ## Differential checks
 
@@ -82,3 +94,12 @@ These rules rely on the absence of alias creation, mutation, arbitrary
 calls and suspension in this profile. They do not implement a general
 borrow checker or cleanup for destructible elements. The ownership
 fixture corresponds to LC28. LC15 changes only the final read.
+
+Parentheses can group the owner or the ownership operation. Both `borrow!`
+and `take!` require whitespace immediately after the bang. A comment alone
+does not supply this whitespace. A binder named `when` is contextual. A
+binder named `std` shadows the qualified intrinsic inside its scope.
+
+A bare `for x in []` has no element type and fails with
+`E_LIST_EMPTY_SOURCE`. Bind the literal to a typed list first.
+The rule also applies to parenthesized and unreachable sources.
