@@ -59,6 +59,7 @@ struct atto_event_sourced_transaction_v1 {
         attach(nullptr);
         job.reset();
         outcome.reset();
+        stored = false;
         reply = {Status::OutcomeUnknown, {}, "NOT_FINISHED", {}};
     }
 };
