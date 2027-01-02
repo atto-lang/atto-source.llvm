@@ -30,6 +30,22 @@ exist. The exporter is `index_nominal_v1.rs` of atto-source.cranelift, so both
 compilers give the same rows for a program at the same revision; only the
 compiler name and version in the first record differ.
 
+Counters for atto-coverage and atto-profiler are compiled into an object, and the
+map names them:
+
+```
+atto-llvm --emit-coverage-nominal-object-v1 source.atto UNIT new-map.json -o guest.o
+atto-llvm --emit-profile-nominal-object-v1 source.atto UNIT new-map.json -o guest.o
+```
+
+The first exports `atto_cov_counters_v1`, one 64-bit counter for each site, and the
+second `atto_prof_calls_v1`, three for each function (entered, returned, failed).
+Both count atomically and stop at a limit instead of wrapping. Keys, positions and
+hits are those of atto-source.cranelift and atto-source.rs. The command first
+proves that the program without its counters is the ordinary one. It takes one
+source without imports and refuses what has no counter yet with
+`E_COVERAGE_UNSUPPORTED`; the profiler also refuses actors.
+
 For diagnostic builds, append `--sanitize-address` to IR emission and compile
 with Clang `-fsanitize=address`. This explicitly marks the guest LLVM
 functions for address instrumentation, while the shared C/C++ runtime can
