@@ -46,6 +46,11 @@ static void report(NativeDirector &director) {
               << " blocked " << result.blocked.size() << std::endl;
 }
 
+static void report_binding(const Binding &binding) {
+    std::cout << "binding " << binding.name << ' ' << binding.actor << ' '
+              << binding.revision << std::endl;
+}
+
 int main(int argc, char **argv) try {
     require(argc >= 4, "expected init|start|supervise TENANT NAMESPACE");
     const std::string mode = argv[1];
@@ -67,9 +72,14 @@ int main(int argc, char **argv) try {
     const auto image = counter_image();
     if (mode == "init") {
         require(argc >= 6, "expected actor ID and at least one address");
-        SeedActor actor{number(argv[4]),{}};
-        for (int i=5; i<argc; ++i) actor.names.emplace_back(argv[i]);
-        Inbox ledger(location,tenant,ns,true,image,{actor});
+        std::vector<SeedActor> actors{{number(argv[4]),{}}};
+        for (int i=5; i<argc; ++i) {
+            if (std::string(argv[i]) == "--actor") {
+                require(!actors.back().names.empty() && i+2 < argc, "missing actor or address");
+                actors.push_back({number(argv[++i]),{}});
+            } else actors.back().names.emplace_back(argv[i]);
+        }
+        Inbox ledger(location,tenant,ns,true,image,actors);
         return 0;
     }
     require(mode == "start" && argc == 4,"unexpected mode or argument");
@@ -81,16 +91,38 @@ int main(int argc, char **argv) try {
         std::istringstream input(line);
         std::string op, name, id, payload, extra;
         input >> op;
-        if ((op == "admit" || op == "send") && (input >> name >> id >> payload) && !(input >> extra)) {
+        const bool direct = op == "admit_id" || op == "send_id";
+        if ((direct || op == "admit" || op == "send") &&
+            (input >> name >> id >> payload) && !(input >> extra)) {
             auto value = number(payload);
             require(value > 0 && value <= 1000000000, "invalid delta");
-            auto seq = director.enqueue(director.resolve(name),number(id),value);
+            auto seq = direct ? director.enqueue_by_id(number(name),number(id),value)
+                              : director.enqueue(director.resolve(name),number(id),value);
             std::cout << "admitted " << seq << std::endl;
-            if (op == "send") report(director);
+            if (op == "send" || op == "send_id") report(director);
+        } else if (op == "resolve" && (input >> name) && !(input >> extra)) {
+            report_binding(director.resolve(name));
+        } else if (op == "addresses" && (input >> id) && !(input >> extra)) {
+            const auto names = director.addresses(number(id));
+            for (const auto &address : names) report_binding(address);
+            std::cout << "addresses " << names.size() << std::endl;
+        } else if (op == "bind" && (input >> name >> id) && !(input >> extra)) {
+            report_binding(director.bind(name,number(id)));
+        } else if (op == "transfer_address" || op == "unbind") {
+            std::string from, revision, to;
+            require(bool(input >> name >> from >> revision), "expected binding");
+            if (op == "transfer_address") require(bool(input >> to), "missing destination");
+            require(!(input >> extra), "unexpected argument");
+            const Binding expected{name,number(from),number(revision),tenant,ns};
+            if (op == "transfer_address") report_binding(director.transfer_address(expected,number(to)));
+            else {
+                director.unbind(expected);
+                std::cout << "unbound" << std::endl;
+            }
         } else if (op == "pid" && !(input >> extra)) {
             std::cout << getpid() << std::endl;
-        } else if (op == "state" && (input >> name) && !(input >> extra)) {
-            auto state = director.state(director.resolve(name).actor);
+        } else if ((op == "state" || op == "state_id") && (input >> name) && !(input >> extra)) {
+            auto state = director.state(op == "state_id" ? number(name) : director.resolve(name).actor);
             std::cout << "state " << state << std::endl;
         } else if (op == "drain" && !(input >> extra)) {
             report(director);

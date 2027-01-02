@@ -257,6 +257,16 @@ public:
     // Exact retries retrieve the original admission even after address transfer.
     I admit(const Binding &b, I id, I value) {
         validate(b.name);
+        return admit_target(b,id,value);
+    }
+    // Actor IDs are scoped and never recycled. An empty name and revision
+    // zero are reserved for this route. They can never be supplied by admit().
+    I admit_by_id(I actor, I id, I value) {
+        require(actor > 0, "invalid actor");
+        return admit_target({"",actor,0,tenant,ns},id,value);
+    }
+private:
+    I admit_target(const Binding &b, I id, I value) {
         require(b.tenant == tenant && b.ns == ns, "wrong binding scope");
         require(id > 0, "invalid message ID");
         return change([&](I seq) {
@@ -268,7 +278,8 @@ public:
                         && number(r[3]) == value, "message ID conflict");
                 return number(r[4]);
             }
-            current(b);
+            if (b.name.empty()) (void)type_of(b.actor);
+            else current(b);
             auto n = db.sql("SELECT count(*) FROM theatre_mail WHERE actor=$1 AND phase<>'done'",
                             {str(b.actor)});
             require(number(n.at(0).at(0)) < 128, "mailbox full");
@@ -277,6 +288,7 @@ public:
             return seq;
         });
     }
+public:
     std::optional<Head> inspect(I actor) {
         return read([&] { (void)type_of(actor); return front(actor); });
     }

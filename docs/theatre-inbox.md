@@ -29,6 +29,21 @@ and never forwards application mail. The first state read returns 19. On the
 last start, recovery applies the queued 23 before serving commands and the
 read returns 42. Preserve the storage directory for subsequent starts.
 
+To provision several actors together, append `--actor 702 counter.spare` to
+the original `init` command. The inventory stays fixed. Names can change.
+All commands use the tenant and namespace selected at startup.
+
+- `resolve counter.main` returns a name, actor ID and binding revision.
+  `addresses 701` lists all current bindings for that ID.
+- `bind counter.queue 701` adds an alias. Given revision 9 in its receipt,
+  `transfer_address counter.queue 701 9 702` moves the alias to actor 702.
+  Use the actual revision from the receipt. An old revision is rejected.
+  Previously admitted messages stay with actor 701. Read the new binding
+  before running `unbind NAME ACTOR REVISION`.
+- `admit_id 702 505 5`, `send_id 702 506 7` and `state_id 702` use the
+  stable ID directly, even if the actor has no names. Retries must preserve
+  the original route. The host rejects reuse of an ID-based message ID via
+  an alias, even if it currently resolves to the same actor.
 - `admit` reports a committed queue sequence. Supply a positive, stable
   message ID unique within the scope and a delta from 1 to 1,000,000,000.
   Retry ambiguous replies with the same binding, ID and payload.

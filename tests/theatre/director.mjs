@@ -56,15 +56,16 @@ try {
         assert.deepEqual(await replacement.exited,[0,null]);
         console.log('PASS former primary controller rejected after promotion');
     } else if (mode === 'seed') {
-        const init = ['init','7','5','701','counter.main','counter.alias'];
+        const init = ['init','7','5','701','counter.main','counter.alias',
+                      '--actor','702','counter.spare'];
         invoke(binary,[...init,'bad..name'],false);
         invoke(binary,init,true); // invalid provisioning rolled back, including DDL
         invoke(binary,init,false);
         const owner = start('start');
         assert.equal(await owner.next(),'ready 2 processed 0 blocked 0');
         invoke(binary,['start','7','5'],false); // live owner keeps exclusivity
-        assert.equal(await owner.next('admit counter.main 501 19'),'admitted 3');
-        assert.equal(await owner.next('admit counter.alias 502 23'),'admitted 4');
+        assert.equal(await owner.next('admit counter.main 501 19'),'admitted 4');
+        assert.equal(await owner.next('admit counter.alias 502 23'),'admitted 5');
         owner.child.kill('SIGKILL');
         assert.deepEqual(await owner.exited,[null,'SIGKILL']);
         console.log('PASS owner killed after two durable admissions');
@@ -77,14 +78,30 @@ try {
         const owner = start('supervise');
         assert.equal(await owner.next(),'ready 3 processed 2 blocked 0');
         assert.equal(await owner.next('state counter.alias'),'state 42');
-        assert.equal(await owner.next('admit counter.main 501 19'),'admitted 3');
-        assert.match(await owner.next('admit counter.alias 503 8'),/^admitted [1-9][0-9]*$/);
+        assert.equal(await owner.next('admit counter.main 501 19'),'admitted 4');
+        assert.equal(await owner.next('resolve counter.spare'),'binding counter.spare 702 3');
+        assert.equal(await owner.next('unbind counter.spare 702 3'),'unbound');
+        assert.equal(await owner.next('addresses 702'),'addresses 0');
+        const receipt = await owner.next('admit_id 702 505 5');
+        assert.match(receipt,/^admitted [1-9][0-9]*$/);
+        const bound = await owner.next('bind counter.queue 701');
+        assert.match(bound,/^binding counter.queue 701 [1-9][0-9]*$/);
+        const revision = bound.split(' ')[3];
+        assert.match(await owner.next('admit counter.queue 503 8'),/^admitted /);
+        const moved = await owner.next('transfer_address counter.queue 701 ' + revision + ' 702');
+        assert.match(moved,/^binding counter.queue 702 [1-9][0-9]*$/);
+        assert.notEqual(moved.split(' ')[3],revision);
+        assert.match(await owner.next('admit counter.queue 506 7'),/^admitted /);
         const pid = await worker(owner);
         process.kill(pid,'SIGKILL');
-        assert.equal(await owner.next(),'ready 4 processed 1 blocked 0');
+        assert.equal(await owner.next(),'ready 4 processed 3 blocked 0');
         assert.notEqual(await worker(owner),pid);
         assert.equal(await owner.next('state counter.main'),'state 50');
         assert.equal(await owner.next('state counter.alias'),'state 50');
+        assert.equal(await owner.next('state_id 702'),'state 12');
+        assert.equal(await owner.next('addresses 702'),moved);
+        assert.equal(await owner.next(),'addresses 1');
+        assert.equal(await owner.next('admit_id 702 505 5'),receipt);
         assert.equal(await owner.next('drain'),'ready 4 processed 0 blocked 0');
         owner.child.stdin.end();
         assert.deepEqual(await owner.exited,[0,null]);
@@ -93,11 +110,28 @@ try {
         const owner = start('start');
         assert.equal(await owner.next(),'ready 5 processed 0 blocked 0');
         assert.equal(await owner.next('state counter.main'),'state 50');
+        assert.equal(await owner.next('state counter.queue'),'state 12');
+        assert.match(await owner.next('send_id 702 507 4'),/^admitted /);
+        assert.equal(await owner.next(),'ready 5 processed 1 blocked 0');
+        assert.equal(await owner.next('state counter.queue'),'state 16');
         assert.match(await owner.next('send counter.main 504 9'),/^admitted /);
         assert.equal(await owner.next(),'ready 5 processed 1 blocked 0');
         assert.equal(await owner.next('state counter.alias'),'state 59');
         owner.child.stdin.end();
         assert.deepEqual(await owner.exited,[0,null]);
+        for (const command of ['unbind counter.queue 702 3','admit_id 999 508 4',
+                               'admit counter.queue 505 5']) {
+            const denied = start('supervise');
+            assert.match(await denied.next(),/^ready /);
+            denied.child.stdin.end(command + '\n');
+            assert.deepEqual(await denied.exited,[1,null]);
+        }
+        const replay = start('start');
+        assert.match(await replay.next(),/processed 0 blocked 0/);
+        assert.equal(await replay.next('state counter.queue'),'state 16');
+        replay.child.stdin.end();
+        assert.deepEqual(await replay.exited,[0,null]);
+        console.log('PASS stable ID with no aliases, transfer across crash and stale route rejection');
         console.log('PASS checkpoint restored with empty FIFO');
     } else throw Error('unknown mode');
 } finally {

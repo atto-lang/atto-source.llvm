@@ -113,6 +113,15 @@ public:
     I epoch() const { return ledger.owner_epoch(); }
     I state(I actor) { return ledger.checkpoint(actor); }
     Binding resolve(const std::string &name) { return ledger.resolve(name); }
+    std::vector<Binding> addresses(I actor) { return ledger.addresses(actor); }
+    Binding bind(const std::string &name, I actor) { return ledger.bind(name,actor); }
+    Binding transfer_address(const Binding &expected, I actor) {
+        return ledger.transfer_address(expected,actor);
+    }
+    void unbind(const Binding &expected) { ledger.unbind(expected); }
+    I enqueue_by_id(I actor, I message, I value) {
+        return ledger.admit_by_id(actor,message,value);
+    }
     I enqueue(const Binding &address, I message, I value) {
         return ledger.admit(address,message,value);
     }
