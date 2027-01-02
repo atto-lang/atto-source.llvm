@@ -439,6 +439,24 @@ int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field) {
     return value;
 }
 
+_Static_assert(sizeof(OresRecordField) == 16, "generated code takes the result from two registers");
+OresRecordField ores_record_read(int64_t handle, int64_t schema, int64_t fields, int64_t field) {
+    OresRecordField read = {0, 0};
+    const unsigned char* own = own_record(current_region(), handle, schema);
+    if (own) {
+        const uint32_t count = header_word(own, offsetof(RecordHeader, count));
+        if (field >= 0 && (uint64_t)field < count && (fields < 0 || (uint64_t)fields == count)) {
+            memcpy(&read.value, own + sizeof(RecordHeader) + (size_t)field * sizeof read.value, sizeof read.value);
+            return read;
+        }
+    }
+    read.status = fields < 0 ? ores_record_check(handle, schema) : ores_record_check_shape(handle, schema, fields);
+    if (read.status) return read;
+    read.value = ores_record_get(handle, schema, field);
+    read.status = current_region()->failed != 0;
+    return read;
+}
+
 static void erase_bytes(void* data, size_t count) {
     if (!count) return;
     /* The empty asm reads the memory, so the compiler cannot drop the clear. */
