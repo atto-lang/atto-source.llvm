@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 // Compiles the versions of two saved actors and a host program, and runs its checks.
-//   node tests/saved_actor_host_v1.mjs --compiler PATH [--sanitize 1|thread] [--carriers 1,4] [--kills 20]
+//   node tests/saved_actor_host_v1.mjs --compiler PATH [--sanitize 1|thread] [--carriers 1,4] [--kills 20] [--sharing 10] [--also COMMAND] [--power-cuts 20]
+// COMMAND is the host of another backend that understands `crash FILE`, like
+// verification/Ores.Net.DurableGeneralActors of atto-source.net. Then the two are
+// killed in turn on the same file.
+// --sharing: how often one of three processes that share a file is killed or frozen.
+// --power-cuts also runs scripts/test-saved-actor-power-cut.sh, on Linux with sudo.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,10 +31,77 @@ const versions = {
   Numbers: change(ledger, ['ActorMail<String>', 'ActorMail<int>'], ['val text = mail.value', 'val text = to_string(mail.value)']),
   Init: change(ledger, ['  on_start', '  init(int first): void using state.write { self.handle_state(critical-write |s| -> { set s.count <- first; }); }\n\n  on_start']),
   StartFails: change(ledger, ['set s.log <- s.log + "start,";', 'set s.count <- Integer.div_trunc(s.count, s.count);']),
+  Durable: change(ledger, ['define actor Ledger', 'define durable actor Ledger'],
+    ['    if text eq "wait"', `    self.send(text);
+    self.send(Integer.div_trunc(20, 2));
+    self.send(text eq "one");
+    if text eq "late" do await process.sleep_async(5); self.send("later"); fi
+    if text eq "wait"`]),
+  EarlyOutput: change(ledger, ['  on_start(): void using state.write {', `  fnc announce(): void { self.send("early"); }
+  on_start(): void using state.write {
+    self.announce();`]),
+  // The deploys of tests/saved_actor_host_v1_test.cpp.
+  Slow: change(ledger, ['    if text eq "long"', "    if text eq \"slow\" do await process.sleep_async(60000); fi\n    if text eq \"long\""]),
+  Faulty: change(ledger, ...names, blocks(up, down), ['    if text eq "long"', "    if text eq \"six\" do panic! new Error(\"a new fault\"); fi\n    if text eq \"long\""]),
+  SlowStart: change(ledger, ['  on_start(): void using state.write {', '  susp on_start(): void using state.write {\n    await process.sleep_async(60000);']),
   Counter: change(ledger, ['actor Ledger', 'actor Counter']),
   ShelfV1: shelf,
   ShelfMore: change(shelf, ['new InvertedArray<Row>();\n', 'new InvertedArray<Row>();\n    let int extra = 1;\n']),
 };
+// Three processes send and run messages on one file. They are killed, or stand still until
+// the others have taken their shards and then go on. Every accepted message runs once.
+async function share(binary, file, times) {
+  const tried = new Set(), accepted = new Set(), running = new Set();
+  let started = 0, frozen = 0;
+  const start = () => {
+    const child = spawn(binary, ['share', `p${started++}`, file], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let text = '';
+    child.stdout.setEncoding('utf8').on('data', (part) => {
+      const lines = (text + part).split('\n');
+      text = lines.pop();
+      child.works ||= lines.some((line) => line[0] === '!');
+      for (const line of lines) (line[0] === '?' ? tried : accepted).add(line.slice(1));
+    });
+    running.add(child);
+  };
+  try {
+    for (let i = 0; i < 3; ++i) start();
+    for (let i = 0; i < times; ++i) {
+      for (const before = accepted.size, end = Date.now() + 60000; accepted.size < before + 40 || ![...running].every((child) => child.works); await sleep(5)) {
+        assert([...running].every((child) => child.exitCode === null && child.signalCode === null), 'no process fails');
+        assert(Date.now() < end, 'messages are accepted');
+      }
+      await sleep(37 * i % 300);
+      const child = [...running][i % 3];
+      if (i % 2) {
+        child.kill('SIGSTOP');
+        await sleep(1500); // three leases
+        child.kill('SIGCONT');
+        ++frozen;
+      } else {
+        running.delete(child);
+        child.kill('SIGKILL');
+        await once(child, 'close'); // with all it has said
+        start();
+      }
+    }
+  } finally {
+    await Promise.all([...running].map((child) => (child.kill('SIGKILL'), once(child, 'close'))));
+  }
+  const { stdout } = await run(binary, ['ran', file]), ran = new Set();
+  for (const line of stdout.trim().split('\n')) {
+    const [key, log] = line.split(' '), last = {};
+    for (const text of log.split(',').slice(1, -1)) {
+      const [sender, n] = text.split('.');
+      assert(!(Number(n) <= last[sender]), `${key}: ${text} ran twice or out of order`);
+      last[sender] = Number(n);
+      ran.add(`${key} ${text}`);
+    }
+  }
+  for (const one of accepted) assert(ran.has(one), `${one} was accepted and did not run`);
+  for (const one of ran) assert(tried.has(one), `${one} ran and was not sent`);
+  console.log(`PASS shared shards: ${times - frozen} kills, ${frozen} times frozen, ${accepted.size} messages`);
+}
 try {
   const host = join(work, 'host.o');
   const flags = sanitize === '0' ? ['-O2'] : ['-O1', '-g', sanitize === 'thread' ? '-fsanitize=thread' : '-fsanitize=address,undefined'];
@@ -40,6 +114,10 @@ try {
   await Promise.all(compiled);
   process.env.ATTO_SAVED_ACTOR_HOST = host;
   const binary = await program('ledger', ledger);
+  await assert.rejects(program('spawned', change(versions.Durable, ['pub fnc main(): int { return 0; }', 'pub susp fnc main(): int { val one = await spawn Ledger(); return 0; }'])),
+    /E_PERSISTENCE_IO: spawn has no storage for the durable actor Ledger/);
+  await assert.rejects(program('limited', change(versions.Durable, ['state {', 'mailbox { capacity: 4, overflow: #reject }\n  state {'])),
+    /E_MAILBOX: the stored inbox of Ledger has no limit yet/);
   const list = Object.entries(made).map(([name, { path, sha256 }]) => `${name}=${path}:${sha256}`);
   await Promise.all(option('carriers', '1,4').split(',').map(async (carriers) => {
     const directory = join(work, `carriers-${carriers}`);
@@ -52,8 +130,10 @@ try {
   // Kill a program that tells and runs messages, and start it again on its file.
   const file = join(work, 'killed.db'), accepted = {}, tried = {};
   const kills = Number(option('kills', '20'));
+  const hosts = [[binary], ...(option('also') ? [option('also').split(' ')] : [])];
+  const answers = hosts.map(() => 0), gains = hosts.map(() => 0); // each begins at message 0, so a slow one may only repeat
   for (let i = 0; i < kills; ++i) {
-    const child = spawn(binary, ['crash', file], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(hosts[i % hosts.length][0], [...hosts[i % hosts.length].slice(1), 'crash', file], { stdio: ['ignore', 'pipe', 'inherit'] });
     let text = '', killer;
     child.stdout.setEncoding('utf8').on('data', (part) => {
       text += part;
@@ -64,15 +144,24 @@ try {
     for (const line of text.split('\n').slice(0, -1)) {
       const [key, n] = line.replace('?', '').split(' ');
       const into = line[0] === '?' ? tried : accepted;
+      if (into === accepted) {
+        ++answers[i % hosts.length];
+        if (Number(n) >= (into[key] ?? 0)) ++gains[i % hosts.length];
+      }
       into[key] = Math.max(into[key] ?? 0, Number(n) + 1);
     }
   }
+  assert(!kills || answers.every((count) => count > 0), `messages accepted by each host: ${answers}`);
   const { stdout } = await run(binary, ['check', file]);
   for (const line of stdout.trim().split('\n')) {
     const [key, count] = line.split(' ');
     assert(Number(count) >= (accepted[key] ?? 0) && Number(count) <= tried[key], `${key}: ${accepted[key]} accepted, ${tried[key]} tried, ${count} ran`);
   }
-  console.log(`PASS saved actor host: ${kills} kills, messages ${stdout.trim().split('\n').join(', ')}`);
+  console.log(`PASS saved actor host: ${kills} kills, ${answers.join(' + ')} messages accepted, ${gains.join(' + ')} of them new, by key ${stdout.trim().split('\n').join(', ')}`);
+  await share(binary, join(work, 'shared.db'), Number(option('sharing', '10')));
+  const cuts = option('power-cuts');
+  if (cuts)
+    process.stdout.write((await run('sudo', ['-E', 'bash', join(root, 'scripts/test-saved-actor-power-cut.sh'), cuts, ...hosts.map((host) => host.join(' '))], { timeout: 600000 })).stdout);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
