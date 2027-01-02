@@ -55,7 +55,7 @@ class DeployType {
         out = {};
         std::lock_guard<std::mutex> guard(context_.mailbox_mutex);
         for (const auto &[id, actor] : context_.actors) {
-            if (!actor.mail || actor.mail->type != type_ || actor.mail->ended || actor.mail->stopping || actor.mail->dropped)
+            if (!actor.mail || actor.mail->type != type_ || actor.mail->life.ended() || actor.mail->stopping || actor.mail->life.given_up())
                 continue;
             const auto &mail = *actor.mail;
             const bool chosen = candidate_ && rollout_chosen_locked(actor, salt(*candidate_), argument_, share_);
@@ -319,7 +319,7 @@ class DeployType {
         *out = {0, losses.receives - type.before_.receives, losses.messages - type.before_.messages};
         for (const auto &[id, actor] : type.context_.actors) {
             // A reserved actor that has not been spawned changes when it is.
-            if (!actor.mail || actor.mail->type != type.type_ || !actor.mail->spawned || actor.mail->ended || actor.mail->stopping || actor.mail->dropped)
+            if (!actor.mail || actor.mail->type != type.type_ || !actor.mail->life.spawned() || actor.mail->life.ended() || actor.mail->stopping || actor.mail->life.given_up())
                 continue;
             out->draining += actor.mail->adopted != actor.mail->generation || actor.mail->unread;
         }
