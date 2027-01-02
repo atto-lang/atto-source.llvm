@@ -826,10 +826,14 @@ void mail_stop_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
     ATTO_BOUNDARY_LIFE(*actor.mail, stop(actor.mail->name));
     mail_kick_locked(context, actor);
 }
+// Does the actor implement a protocol? Then only whoever started it talks to it.
+bool mail_converses(const LocalActor &actor) {
+    return actor.mail && actor.mail->code.descriptor && actor.mail->code.descriptor->serial & ATTO_SOURCE_MAIL_ACTOR_CONVERSES;
+}
 // The actors that only a failed task or turn could still talk to.
 void mail_stop_conversations_locked(OresSourceRootContextV1 &context, int64_t owner) {
     for (auto &[id, actor] : context.actors)
-        if (actor.mail && actor.owner_task == owner && actor.mail->code.descriptor->serial & ATTO_SOURCE_MAIL_ACTOR_CONVERSES)
+        if (actor.owner_task == owner && mail_converses(actor))
             mail_stop_locked(context, actor);
 }
 // The actors that an ended one spawned end as well, as if it had told them to:
@@ -1217,6 +1221,8 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     const std::string why = failed && mail.cause && !mail.cause->message.empty() ? ": " + mail.cause->message : "";
     mail.cause.reset();
     std::unique_lock<std::mutex> guard(context.mailbox_mutex);
+    // Its client has the error, and decides what becomes of the program.
+    const bool told = actor.initialized && mail_converses(actor);
     const bool ran = mail.life.spawned(), cancelled = mail.life.shut() && !failed;
     mail.life.over(failed);
     ATTO_BOUNDARY_LIFE(mail, over(mail.name, failed));
@@ -1251,7 +1257,7 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
         actor.end_error = Failure{EIO, "actor " + mail.name + " failed" + why};
     actor.termination_failed = failed;
     if (failed) {
-        context.mail_failed = true;
+        context.mail_failed |= !told;
         mark_worker_panic_locked(actor, 0);
     } else if (cancelled && actor.under_workers)
         actor.terminal_kind = ORES_NATIVE_CONTROL_CANCELLED;
@@ -1319,18 +1325,22 @@ void mail_fall_back(OresSourceRootContextV1 &context, LocalActor &actor);
 // The failed message and every suspended receive that is left of this
 // incarnation are abandoned; `failed` of them have no frame any more. Messages
 // that never started wait for the next incarnation, which takes over the last
-// committed state and then runs its start hook again.
+// committed state and then runs its start hook again. An actor that implements
+// a protocol ends instead: whoever started it has the error as the result of its
+// step, and there is no handle for another one.
 void mail_restart(OresSourceRootContextV1 &context, LocalActor &actor, size_t failed) {
     auto &mail = *actor.mail;
     if (mail.lane)
         return mail_lane_failed(context, actor, "the receive failed");
-    const bool again = mail.failures.size() <= mail_restarts;
+    const bool converses = mail_converses(actor);
+    const bool again = !converses && mail.failures.size() <= mail_restarts;
     const auto abandoned = failed + (again || mail.trial ? mail_abandon_all(context, mail) : 0);
     // Without memory for another incarnation the actor ends as well, unless it
     // can go back to what it was before an upgrade.
     const bool renewed = again && mail_renew(mail);
     if (!renewed && !mail.trial) {
-        mail_report(context, actor, "ended after a failure");
+        if (!converses)
+            mail_report(context, actor, "ended after a failure");
         mail_end(context, actor, true);
         return;
     }

@@ -2,8 +2,11 @@
 // flags: --threads 1
 // flags: --threads 8
 // scheduled: yes
+// never: restarted
+// never: ended after
 // The provider fails after it has answered. The client gets the error and no
-// handle, and the provider is stopped.
+// handle, and the provider ends: it is not started again in the middle of a
+// conversation that is over.
 define protocol Counting as
   initial Idle
   state Idle as
