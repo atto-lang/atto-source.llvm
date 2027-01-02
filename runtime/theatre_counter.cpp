@@ -81,11 +81,12 @@ int main(int argc, char **argv) try {
         std::istringstream input(line);
         std::string op, name, id, payload, extra;
         input >> op;
-        if (op == "admit" && (input >> name >> id >> payload) && !(input >> extra)) {
+        if ((op == "admit" || op == "send") && (input >> name >> id >> payload) && !(input >> extra)) {
             auto value = number(payload);
             require(value > 0 && value <= 1000000000, "invalid delta");
             auto seq = director.enqueue(director.resolve(name),number(id),value);
             std::cout << "admitted " << seq << std::endl;
+            if (op == "send") report(director);
         } else if (op == "pid" && !(input >> extra)) {
             std::cout << getpid() << std::endl;
         } else if (op == "state" && (input >> name) && !(input >> extra)) {
