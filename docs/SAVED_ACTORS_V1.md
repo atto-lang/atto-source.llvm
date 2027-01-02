@@ -137,6 +137,9 @@ While shards run different versions, each version needs a way back to the others
 a `downgrade to` block, or no block if the fields allow it. To start a version
 without one, close the table and open it on that version.
 
+A state can have fields of `int`, `double`, `bool` and `String`, enums of these, and arrays
+and columns of them. All of it may have 1 MiB, and each message saves it again.
+
 An array is carried over if it keeps its name and type. A migration block cannot
 be used for an actor with arrays.
 

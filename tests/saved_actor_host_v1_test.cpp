@@ -122,6 +122,11 @@ struct Host {
 };
 
 const char *const ledger = "let log:String;let count:int;let odd:bool;";
+// tests/fixtures/saved-actors-v1/notes-state-v1.hex
+const char *const notes_state = "4154544F41533031000000050005746F74616C083FB999999999999A00046D61726B04000653636F726564083FA999999999999A000577"
+                                "6F72647306030000000200000002C3A900000000000473756D7306080000000280000000000000003FB999999999999A00056974656D73"
+                                "0700030005707269636508000000013FF000000000000000067469636B656402000000010100057469746C65030000000100000004C3A9"
+                                "213F";
 const char *const renamed = "let history:String;let total:int;let odd:bool;let tag:String;";
 struct Seen {
     std::string state; // the fields, separated by blanks
@@ -140,9 +145,12 @@ Seen read(const std::string &file, const std::string &key, const char *contract 
     for (const auto &value : decode(state.fields, found.saved.state)) {
         for (const auto &cell : value.cells)
             seen.state += cell.text.empty() ? std::to_string(cell.number) + " " : cell.text + " ";
-        for (const auto &column : value.columns)
-            for (const auto number : column)
+        for (const auto &column : value.columns) {
+            for (const auto number : column.numbers)
                 seen.state += std::to_string(number) + " ";
+            for (const auto &text : column.texts)
+                seen.state += text + " ";
+        }
         seen.state += value.columns.empty() ? "" : "/ ";
     }
     return seen; // not committed, so the epoch stays as well
@@ -690,6 +698,17 @@ void deploys_change_the_version() {
         need(h.run().empty(), "it runs on the old version");
         is(file, last, "start,one,two,wait,slow, 4 0", 0);
         need(atto.becomes("images", "0"), "unloaded");
+        // Nor for the cleanup after a throw, which would fail at its limit of 5 seconds and stop the key.
+        const auto &other = keys[6]; // of the same shard
+        need(atto.stage("Slow") == 0 && atto.change("traffic", "10000") == 0, atto.reply);
+        need(h.tell(other, "stuck", "stuck") == ATTO_SAVED_OK && atto_saved_start(h.table, 3) == ATTO_SAVED_OK, "a message that throws");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500)); // by now its task cleans up
+        need(atto_saved_finish(h.table, 3, 0, nullptr) == ATTO_SAVED_BUSY && atto.change("traffic", "0") == 0 && atto.change("abort") == 0, atto.reply);
+        need(atto_saved_finish(h.table, 3, 20000, nullptr) == ATTO_SAVED_OK, "it is taken back and has not failed");
+        is(file, other, "start,one,two, 2 0", 1);
+        need(h.run().empty(), "it runs on the old version");
+        is(file, other, "start,one,two,stuck, 3 1", 0);
+        need(atto.becomes("images", "0"), "unloaded");
 
         // A shard that goes back before its message starts: the sink has the time here.
         need(atto.stage("V2") == 0 && atto.change("traffic", "10000") == 0, atto.reply);
@@ -885,6 +904,50 @@ void arrays_and_enums() {
                    : "2 0 0 word 3 10 20 / 0 1 0 / 0 1 0 / 15 -1 -2 0 1 0 1 1 1 / ", "the arrays");
     }
 }
+/// As TextAndDoublesAreSavedAndCarriedAsync in atto-source.net, with the same actor and the same outputs.
+void text_and_doubles() {
+    const auto file = new_file();
+    const auto outputs = [](const Host &h, const std::string &key) {
+        std::vector<std::string> found;
+        for (const auto &one : h.sent)
+            if (one.substr(0, key.size() + 1) == key + " ")
+                found.push_back(one.substr(one.find(' ', key.size() + 1) + 1));
+        return found;
+    };
+    const auto all = [](const std::vector<std::string> &lines) {
+        std::string text;
+        for (const auto &line : lines)
+            text += line + "\n";
+        return text;
+    };
+    const auto more_than_fits = [](Host &h) {
+        need(h.run() == std::set<std::string>{"full"} && atto_saved_key(h.table, "full") == ATTO_SAVED_STOPPED && reason("1 MiB"), "too much text");
+        need(atto_saved_resume(h.table, "full", 1) == ATTO_SAVED_OK && h.run().empty(), "without it");
+    };
+    {
+        Host h(file, 4, "NotesV1", "Notes");
+        int id = 0;
+        for (const auto *word : {"牛乳", "nan", "c"})
+            need(h.tell("x", std::to_string(++id), word) == ATTO_SAVED_OK, word);
+        need(h.tell("bits", "1", "é") == ATTO_SAVED_OK && h.tell("full", "1", "a") == ATTO_SAVED_OK && h.tell("full", "2", "many") == ATTO_SAVED_OK, "accepted");
+        more_than_fits(h);
+        same(all(outputs(h, "x")), all({"0.1 0.05,牛乳, 0.1 牛乳!?1.0+", "0.2 0.1,牛乳,,nan, 0.1 NaN 0.2 牛乳!??1.0- nan!2.0-",
+                                        "0.30000000000000004 0.15000000000000002,牛乳,,nan,,c, 0.1 NaN 0.2 0.30000000000000004 牛乳!???1.0+ c!3.0000000000000004-"}), "the first version");
+    }
+    {
+        Store store(file);
+        Store::Transaction reading(store);
+        std::string found;
+        for (const auto byte : store.activate({"tenant", "test", "Notes", "bits"}).saved.state)
+            for (const int half : {byte >> 4, byte & 15})
+                found.push_back("0123456789ABCDEF"[half]);
+        same(found, notes_state, "the bytes that .NET saves");
+    }
+    Host h(file, 4, "NotesMore", "Notes");
+    need(h.tell("x", "4", "d") == ATTO_SAVED_OK && h.tell("full", "3", "b") == ATTO_SAVED_OK && h.run().empty(), "the next version");
+    same(all(outputs(h, "x")), all({"0.4 0.2,牛乳,,nan,,c,,d, 0.1 NaN 0.2 0.30000000000000004 0.4 牛乳!????1.0- d!4.0-"}), "carried");
+    same(all(outputs(h, "full")), all({"0.2 0.1,a,,b, 0.1 0.2 a!??1.0- b!2.0-"}), "without the message that was too large");
+}
 void what_is_refused() {
     Host h(new_file(), 64);
     const AttoSavedValueV1 number{ATTO_SAVED_INT, 1, nullptr, 0}, none{};
@@ -1019,6 +1082,7 @@ int main(int argc, char **argv) {
     a_deploy_that_was_cut_short();
     a_deploy_that_cannot_start_keys();
     arrays_and_enums();
+    text_and_doubles();
     what_is_refused();
     std::filesystem::remove_all(socket_directory);
     std::printf("PASS saved actor host: %d checks\n", checks.load());
