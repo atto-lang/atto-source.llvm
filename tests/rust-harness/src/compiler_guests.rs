@@ -1,6 +1,9 @@
 //! Small programs compiled to LLVM IR, linked by Clang and run, and programs
 //! the compiler must refuse without writing any IR.
-use crate::{require, run, stderr, stdout, TempDir};
+use crate::{
+    cases::{self, Program, Refused},
+    require, run, run_guest, stderr, stdout, TempDir, SANITIZE,
+};
 use std::{
     ffi::OsStr,
     fs,
@@ -8,16 +11,22 @@ use std::{
     process::Output,
 };
 
-struct Bench<'a> {
+pub struct Bench<'a> {
     compiler: &'a Path,
     clang: &'a Path,
-    temp: TempDir,
+    sanitize: bool,
+    pub temp: TempDir,
 }
 
 impl<'a> Bench<'a> {
-    fn new(compiler: &'a Path, clang: &'a Path) -> Result<Self, String> {
+    pub fn new(compiler: &'a Path, clang: &'a Path) -> Result<Self, String> {
         let temp = TempDir::new("atto-compiler-guests-").map_err(|e| e.to_string())?;
-        Ok(Self { compiler, clang, temp })
+        Ok(Self { compiler, clang, sanitize: false, temp })
+    }
+
+    /// Guests are built with the address and undefined behaviour sanitizers.
+    pub fn sanitized(self, sanitize: bool) -> Self {
+        Self { sanitize, ..self }
     }
 
     fn compile(&self, flags: &[&str], source: &str) -> Result<Output, String> {
@@ -27,15 +36,15 @@ impl<'a> Bench<'a> {
     }
 
     /// The IR of a program the compiler accepts, and where it is stored.
-    fn accept(&self, source: &str) -> Result<(String, PathBuf), String> {
+    pub fn accept(&self, source: &str) -> Result<(String, PathBuf), String> {
         self.accept_with(&[], source)
     }
 
-    fn accept_with(&self, flags: &[&str], source: &str) -> Result<(String, PathBuf), String> {
+    pub fn accept_with(&self, flags: &[&str], source: &str) -> Result<(String, PathBuf), String> {
         let output = self.compile(flags, source)?;
         let ir = stdout(&output);
         require(
-            output.status.success() && output.stderr.is_empty() && ir.contains("@main"),
+            output.status.success() && output.stderr.is_empty() && ir.starts_with("; ModuleID") && ir.contains("@main"),
             format!("refused: {}\n{source}", stderr(&output)),
         )?;
         let path = self.temp.path.join("case.ll");
@@ -43,38 +52,62 @@ impl<'a> Bench<'a> {
         Ok((ir, path))
     }
 
-    /// An ordinary error exit that names `diagnostic`, with no IR.
-    fn refuse(&self, source: &str, diagnostic: &str) -> Result<(), String> {
-        let output = self.compile(&[], source)?;
+    /// An error that names `diagnostic`, with no IR.
+    pub fn refuse(&self, source: &str, diagnostic: &str) -> Result<(), String> {
+        self.refuse_with(&[], source, 1, diagnostic)
+    }
+
+    pub fn refuse_with(&self, flags: &[&str], source: &str, code: i32, diagnostic: &str) -> Result<(), String> {
+        let output = self.compile(flags, source)?;
         let message = stderr(&output);
         require(
-            matches!(output.status.code(), Some(1..=127))
-                && stdout(&output).trim().is_empty()
-                && !message.is_empty()
+            output.status.code() == Some(code)
+                && output.stdout.is_empty()
+                && !message.trim().is_empty()
                 && message.contains(diagnostic),
-            format!("expected a refusal with {diagnostic:?}, got {output:?}\n{source}"),
+            format!("expected status {code} with {diagnostic:?}, got {output:?}\n{source}"),
         )
     }
 
     /// Links with extra Clang arguments and runs the guest.
     fn guest(&self, ir: &Path, optimization: &str, extra: &[String]) -> Result<Output, String> {
         let guest = self.temp.path.join("guest");
-        let mut args: Vec<String> = [optimization, "-Wno-override-module", "-x", "ir"].map(String::from).to_vec();
+        let mut args: Vec<String> = [optimization, "-Wno-override-module"].map(String::from).to_vec();
+        if self.sanitize {
+            args.extend(SANITIZE.map(String::from));
+        }
+        args.extend(["-x", "ir"].map(String::from));
         args.push(ir.display().to_string());
         args.extend_from_slice(extra);
         args.extend(["-o".to_string(), guest.display().to_string()]);
         let linked = run(self.clang, &args)?;
         require(linked.status.success(), format!("clang {optimization}: {}", stderr(&linked)))?;
-        run(&guest, std::iter::empty::<&str>())
+        run_guest(&guest)
     }
 
     /// The guest returns 42 and prints nothing.
-    fn returns_42(&self, ir: &Path, optimization: &str, extra: &[String]) -> Result<(), String> {
+    pub fn returns_42(&self, ir: &Path, optimization: &str, extra: &[String]) -> Result<(), String> {
+        self.returns(42, ir, optimization, extra)
+    }
+
+    fn returns(&self, code: i32, ir: &Path, optimization: &str, extra: &[String]) -> Result<(), String> {
         let ran = self.guest(ir, optimization, extra)?;
         require(
-            ran.status.code() == Some(42) && ran.stdout.is_empty() && ran.stderr.is_empty(),
-            format!("guest {optimization}: {ran:?}"),
+            ran.status.code() == Some(code) && ran.stdout.is_empty() && ran.stderr.is_empty(),
+            format!("guest {optimization}: expected {code}, got {ran:?}"),
         )
+    }
+
+    /// Compiles and runs every program of one table, and refuses every program of the other.
+    fn tables(&self, code: i32, good: &[Program], bad: &[Refused], entry: &str) -> Result<(), String> {
+        for (name, source) in good {
+            let (_, path) = self.accept(&with_entry(source, entry)).map_err(|e| format!("{name}: {e}"))?;
+            self.returns(code, &path, "-O1", &[]).map_err(|e| format!("{name}: {e}"))?;
+        }
+        for (name, source, diagnostic) in bad {
+            self.refuse(&with_entry(source, entry), diagnostic).map_err(|e| format!("{name}: {e}"))?;
+        }
+        Ok(())
     }
 }
 
@@ -88,8 +121,24 @@ impl Bench<'_> {
     }
 }
 
-fn body(text: &str) -> String {
+pub fn body(text: &str) -> String {
     format!("pub fnc main(): int {{ {text} }}\n")
+}
+
+/// The source, with `entry` added if it has no main function.
+pub fn with_entry(source: &str, entry: &str) -> String {
+    if source.contains("main(") {
+        source.to_string()
+    } else {
+        format!("{source}\n{entry}")
+    }
+}
+
+/// Clang arguments that build these C files of the runtime into a guest.
+pub fn c_runtime(root: &Path, files: &[&str]) -> Vec<String> {
+    let sources = root.join("src/main/cpp");
+    let flags = ["-x", "c", "-std=c11", "-I"].map(String::from).into_iter().chain([sources.display().to_string()]);
+    flags.chain(files.iter().map(|file| sources.join("oreslang/runtime").join(file).display().to_string())).collect()
 }
 
 /// `rt fail` is gone in every spelling, also where it could never run.
@@ -161,13 +210,7 @@ fnc scalar():int { return 42; }
 /// Takes the object a function returns, in each spelling of take and move.
 pub fn owned_factory_take(compiler: &Path, clang: &Path, root: &Path) -> Result<(), String> {
     let bench = Bench::new(compiler, clang)?;
-    let sources = root.join("src/main/cpp");
-    let runtime = ["-x", "c"].map(String::from).into_iter().chain([
-        sources.join("oreslang/runtime/NativeIntArrayRegion.c").display().to_string(),
-        "-I".to_string(),
-        sources.display().to_string(),
-    ]);
-    let runtime: Vec<String> = runtime.collect();
+    let runtime = c_runtime(root, &["NativeIntArrayRegion.c"]);
     let program = |text: &str| format!("{BAGS}{}", body(text));
 
     let mut takes: Vec<String> =
@@ -310,15 +353,7 @@ pub fn package_cycles(compiler: &Path, clang: &Path) -> Result<(), String> {
 /// Each way out of a function runs the one shared cleanup: a region drop and close.
 pub fn guarded_drops(compiler: &Path, clang: &Path, root: &Path) -> Result<(), String> {
     let bench = Bench::new(compiler, clang)?;
-    let sources = root.join("src/main/cpp");
-    let runtime = [
-        "-x".to_string(),
-        "c".to_string(),
-        "-std=c11".to_string(),
-        "-I".to_string(),
-        sources.display().to_string(),
-        sources.join("oreslang/runtime/NativeOwnedI64Region.c").display().to_string(),
-    ];
+    let runtime = c_runtime(root, &["NativeOwnedI64Region.c"]);
     for guards in [1, 2, 4, 8] {
         // The first guard is taken, or none is.
         for chosen in [0, guards] {
@@ -515,4 +550,191 @@ pub fn scalar_carrier(compiler: &Path, clangxx: &Path, root: &Path) -> Result<()
         )?;
     }
     Ok(())
+}
+
+/// The tables of programs that need nothing but Clang.
+pub fn case_table(table: &str, compiler: &Path, clang: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    match table {
+        "initializers" => bench.tables(42, cases::INITIALIZERS, cases::BAD_INITIALIZERS, ""),
+        "parameters" => bench.tables(42, cases::PARAMETERS, cases::BAD_PARAMETERS, ""),
+        "class-fields" => bench.tables(42, cases::FIELDS, cases::BAD_FIELDS, cases::RETURNS_0),
+        _ => Err(format!("unknown table {table:?}")),
+    }
+}
+
+/// `declare type` and `define type` of complete scalar types.
+pub fn declared_types(compiler: &Path, clang: &Path, fixture: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    const ENTRY: &str = "pub fnc main(): int { return 7; }\n";
+    let chain = fs::read_to_string(fixture).map_err(|e| format!("{}: {e}", fixture.display()))?;
+    let (_, path) = bench.accept(&chain)?;
+    bench.returns(7, &path, "-O1", &[])?;
+    bench.tables(7, cases::TYPES, cases::BAD_TYPES, ENTRY)
+}
+
+/// Programs cannot reach files, the network or processes, and no flag allows it.
+pub fn host_permissions(compiler: &Path, clang: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    let plain = body("return 7;");
+    bench.returns(7, &bench.accept(&plain)?.1, "-O0", &[])?;
+    for (name, arguments) in [
+        ("read_file", r#""/etc/passwd""#),
+        ("write_file", r#""/tmp/atto-forbidden", "x""#),
+        ("connect_tcp", r#""127.0.0.1:443""#),
+        ("get_env", r#""PATH""#),
+        ("spawn_process", r#""sh""#),
+        ("load_native_library", r#""/tmp/unknown.so""#),
+        ("load_module", r#""/tmp/foreign.atto""#),
+    ] {
+        let diagnostic = format!("'{name}': unknown function");
+        bench.refuse(&body(&format!("return {name}({arguments});")), &diagnostic)?;
+    }
+    for flag in ["--allow-all", "--allow-read=/etc/passwd", "--allow-net=127.0.0.1:443", "--allow-ffi=/tmp/unknown.so"] {
+        bench.refuse_with(&[flag], &plain, 2, "unrecognized or duplicate option")?;
+    }
+    Ok(())
+}
+
+/// With `--bounded-guest-recursion` the 65th nested call ends the program with 75.
+pub fn call_depth(compiler: &Path, clang: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    const BOUNDED: &[&str] = &["--bounded-guest-recursion"];
+    const COUNT: &str = "fnc count(int n): int { return n == 0 ? 0 : 1 + count(n - 1); }\n";
+    let program = |functions: &str, result: &str| format!("{functions}{}", body(&format!("return {result};")));
+    let chain = |length: usize| {
+        let links: String = (1..length).map(|i| format!("fnc f{}(): int {{ return f{i}(); }}\n", i - 1)).collect();
+        program(&format!("{links}fnc f{}(): int {{ return 42; }}\n", length - 1), "f0()")
+    };
+    // The last column: the module has to count its calls.
+    for (source, code, counted) in [
+        (program("", "42"), 42, false),
+        (program("fnc down(int n): int { return 1 + down(n - 1); }\n", "down(100000)"), 75, true),
+        (
+            program(
+                "fnc left(int n): int { return 1 + right(n - 1); }\n\
+                 fnc right(int n): int { return 1 + left(n - 1); }\n",
+                "left(100000)",
+            ),
+            75,
+            true,
+        ),
+        (program("fnc down(int n): int { return down(n - 1); }\n", "down(100000)"), 75, true),
+        // The addition would overflow, but it is never reached.
+        (
+            program("fnc down(int n): int { return 9223372036854775807 + down(n - 1); }\n", "down(100000)"),
+            75,
+            true,
+        ),
+        (program("fnc f(int n): int { return f(n - 1) + f(n - 1); }\n", "f(100000)"), 75, true),
+        (program(COUNT, "count(20)"), 20, true),
+        (program(COUNT, "count(62)"), 62, true),
+        (program(COUNT, "count(63)"), 75, true),
+        (program("fnc step(int n): int { return n == 0 ? 42 : step(n - 1); }\n", "step(0)"), 42, true),
+        (program(COUNT, "42"), 42, true),
+        (program("fnc unused(int n): int { return unused(n - 1); }\n", "42"), 42, true),
+        (chain(63), 42, false),
+        (
+            program("fnc f(): int { return 41; }\nfnc f(int value): int { return value + 1; }\n", "f(f())"),
+            42,
+            false,
+        ),
+    ] {
+        let (ir, path) = bench.accept_with(BOUNDED, &source)?;
+        require(
+            !counted || ir.contains("__atto_guest_depth") && ir.contains("__atto_guest_exhausted"),
+            format!("calls are not counted:\n{source}"),
+        )?;
+        for optimization in ["-O0", "-O2"] {
+            bench.returns(code, &path, optimization, &[]).map_err(|e| format!("{e}\n{source}"))?;
+            // The limit comes from the program, so a small stack changes nothing.
+            if code == 75 && cfg!(target_os = "linux") {
+                let guest = bench.temp.path.join("guest");
+                let small = format!("ulimit -s 1024 && exec '{}'", guest.display());
+                let ran = run(Path::new("/bin/sh"), ["-c", &small])?;
+                require(
+                    ran.status.code() == Some(75) && ran.stdout.is_empty() && ran.stderr.is_empty(),
+                    format!("with a 1 MiB stack {optimization}: {ran:?}\n{source}"),
+                )?;
+            }
+        }
+    }
+    for (source, diagnostic) in [
+        (chain(64), "native guest call depth budget exceeded"),
+        (
+            "pub fnc down(int n): int { return down(n - 1); }\npub fnc main(): int { return down(100000); }\n".into(),
+            "native bounded recursion rejects exported helper ABI entry",
+        ),
+        (
+            program(
+                "fnc wide(int a,int b,int c,int d,int e,int f,int g,int h,int i): int \
+                 { return wide(a,b,c,d,e,f,g,h,i); }\n",
+                "wide(1,2,3,4,5,6,7,8,9)",
+            ),
+            "native bounded recursion per-frame parameter budget exceeded",
+        ),
+    ] {
+        bench.refuse_with(BOUNDED, &source, 1, diagnostic)?;
+    }
+    // Without the flag there is no such limit.
+    let (ir, path) = bench.accept(&program(COUNT, "count(200)"))?;
+    require(!ir.contains("__atto_guest_depth"), "calls are counted without the flag")?;
+    bench.returns(200, &path, "-O0", &[])
+}
+
+/// A compiled loop stops and goes on again, alone and for two actors on one carrier.
+pub fn resumed_loop(compiler: &Path, clang: &Path, clangxx: &Path, root: &Path) -> Result<(), String> {
+    let temp = TempDir::new("atto-resumed-loop-").map_err(|e| e.to_string())?;
+    let sources = root.join("src/main/cpp");
+    let build = |tool: &Path, flags: &[&str], inputs: &[PathBuf], output: &str| -> Result<PathBuf, String> {
+        let output = temp.path.join(output);
+        let mut args: Vec<_> = flags.iter().map(Into::into).collect::<Vec<std::ffi::OsString>>();
+        args.extend(["-I".into(), sources.clone().into_os_string()]);
+        args.extend(inputs.iter().map(|path| path.clone().into_os_string()));
+        args.extend(["-o".into(), output.clone().into_os_string()]);
+        let built = run(tool, &args)?;
+        require(built.status.success(), format!("{}: {}", output.display(), stderr(&built)))?;
+        Ok(output)
+    };
+    let compile = |fixture: &str| run(compiler, [root.join(format!("tests/fixtures/native-rt-aot-{fixture}.ores"))]);
+    let object = |fixture: &str| -> Result<(String, PathBuf), String> {
+        let compiled = compile(fixture)?;
+        require(compiled.status.success(), format!("{fixture}: {}", stderr(&compiled)))?;
+        let module = temp.path.join(format!("{fixture}.ll"));
+        fs::write(&module, &compiled.stdout).map_err(|e| e.to_string())?;
+        let object = build(clang, &["-O3", "-x", "ir", "-c"], &[module], &format!("{fixture}.o"))?;
+        Ok((stdout(&compiled), object))
+    };
+    const STRICT: [&str; 7] = ["-DNDEBUG", "-pthread", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-O3"];
+    let check = |driver: &str, objects: &[PathBuf], passed: &str| -> Result<(), String> {
+        let flags = [&["-std=c++17"][..], &STRICT].concat();
+        let inputs = [&[root.join("tests").join(driver)], objects].concat();
+        let ran = run_guest(&build(clangxx, &flags, &inputs, "program")?)?;
+        require(ran.status.success() && stdout(&ran).contains(passed), format!("{driver}: {ran:?}"))
+    };
+
+    let (ir, counter) = object("counter")?;
+    for name in ["resume", "init", "cancel"] {
+        let function = format!("define i32 @oreslang_rt_spin_{name}(");
+        require(ir.contains(&function), format!("the IR lacks {function:?}"))?;
+    }
+    for text in ["define i32 @main(", "oreslang_source_actor_"] {
+        require(!ir.contains(text), format!("the IR must not have {text:?}"))?;
+    }
+    let refused = compile("bad-update")?;
+    require(
+        refused.status.code() == Some(1)
+            && refused.stdout.is_empty()
+            && stderr(&refused).contains("first AOT continuation supports only increment by one"),
+        format!("another step than one: {refused:?}"),
+    )?;
+
+    let scheduler = [&["-std=c11", "-c"][..], &STRICT].concat();
+    let scheduler =
+        build(clang, &scheduler, &[sources.join("oreslang/runtime/NativeActorScheduler.c")], "scheduler.o")?;
+    let (_, overflow) = object("overflow")?;
+    check("native_aot_scalar_while_harness.cpp", &[counter.clone()], "AOT_SOURCE_SCALAR_LOOP_RESUMPTION_PASS")?;
+    let passed = "AOT_NATIVE_ONE_CARRIER_TWO_ACTOR_FAIRNESS_PASS";
+    check("native_aot_scalar_while_carrier.cpp", &[counter, scheduler], passed)?;
+    check("native_aot_scalar_while_overflow.cpp", &[overflow], "AOT_I64_OVERFLOW_PARITY_PASS")
 }
