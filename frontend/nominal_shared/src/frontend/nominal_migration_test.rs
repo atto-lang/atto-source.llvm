@@ -184,8 +184,8 @@ fn an_object_moves_with_the_cells_of_its_fields() {
         "upgrade from (int count, Spot at) as |old, s| -> { s.total = old.count; }",
     );
     let all = cells(&program);
-    // `total` is cell 2; `at` was in cells 1 and 2 and goes to 0 and 1.
-    assert_eq!(all, [(2, Some(0)), (0, Some(1)), (1, Some(2))]);
+    // The block writes `total`, cell 2; `at` was in cells 1 and 2 and goes to 0 and 1.
+    assert_eq!(all, [(2, None), (0, Some(1)), (1, Some(2))]);
     accepted(
         held,
         "upgrade from (Spot place) as |old, s| -> { s.at = old.place; }",
