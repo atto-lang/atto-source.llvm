@@ -196,3 +196,68 @@ pub fn owned_factory_take(compiler: &Path, clang: &Path, root: &Path) -> Result<
     }
     Ok(())
 }
+
+/// Packages that depend on each other compile with one warning. A package that
+/// depends on itself, and one name in two folders, stay errors.
+pub fn package_cycles(compiler: &Path, clang: &Path) -> Result<(), String> {
+    let bench = Bench::new(compiler, clang)?;
+    let root = &bench.temp.path;
+    let write = |path: &str, text: &str| -> Result<PathBuf, String> {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
+        fs::write(&path, text).map_err(|e| e.to_string())?;
+        Ok(path)
+    };
+    let package = |name: &str, needs: &[(&str, &str)], namespace: &str, file: &str| {
+        let needs: String =
+            needs.iter().map(|(name, folder)| format!("\"@acme.demo.{name}\" = {{ path = \"../{folder}\" }}\n")).collect();
+        format!(
+            "[package]\nname = \"@acme.demo.{name}\"\nversion = \"1.0.0\"\n[dependencies]\n{needs}\
+             [namespaces]\n{namespace} = \"{file}\"\n[exports]\n{namespace} = \"{namespace}\"\n"
+        )
+    };
+    write("app/.atto.pkg.toml", &package("app", &[("lib", "lib")], "base", "base.atto"))?;
+    // The library uses a file of the app that imports nothing: files may not form a cycle.
+    write("app/base.atto", "namespace base; define pub module Base as pub fnc next(int n):int{return n+1;} end")?;
+    // The library's own file with the same path must not take its place.
+    write("lib/base.atto", "namespace base; define pub module Base as pub fnc next(int n):int{return n+900;} end")?;
+    let entry = write(
+        "app/main.atto",
+        "import module Lib from pkg \"@acme.demo.lib/lib\"; pub fnc main():int{return Lib.answer(20);}",
+    )?;
+    write(
+        "lib/lib.atto",
+        "namespace lib; import module Base from pkg \"@acme.demo.app/base\"; \
+         define pub module Lib as pub fnc answer(int n):int{return Base.next(n)*2;} end",
+    )?;
+    write("copy/.atto.pkg.toml", &package("app", &[], "base", "base.atto"))?;
+
+    write("lib/.atto.pkg.toml", &package("lib", &[("app", "app")], "lib", "lib.atto"))?;
+    let accepted = run(compiler, [&entry])?;
+    let warned = stderr(&accepted);
+    let warned: Vec<_> = warned.lines().filter(|line| line.contains("W_PACKAGE_CYCLE")).collect();
+    require(
+        accepted.status.success()
+            && warned
+                == ["warning: W_PACKAGE_CYCLE: @acme.demo.app -> @acme.demo.lib -> @acme.demo.app; \
+                     packages that depend on each other cannot be published"],
+        format!("packages that depend on each other: {}", stderr(&accepted)),
+    )?;
+    let ir = write("cycle.ll", &stdout(&accepted))?;
+    bench.returns_42(&ir, "-O0", &[])?;
+
+    for (needs, diagnostic) in [
+        (("lib", "lib"), "E_PACKAGE_CYCLE: '@acme.demo.lib' depends on itself"),
+        (("app", "copy"), "E_PACKAGE_DUPLICATE"),
+    ] {
+        write("lib/.atto.pkg.toml", &package("lib", &[needs], "lib", "lib.atto"))?;
+        let refused = run(compiler, [&entry])?;
+        require(
+            matches!(refused.status.code(), Some(1..=127))
+                && stdout(&refused).trim().is_empty()
+                && stderr(&refused).contains(diagnostic),
+            format!("expected {diagnostic}: {refused:?}"),
+        )?;
+    }
+    Ok(())
+}

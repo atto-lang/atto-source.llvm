@@ -26,6 +26,7 @@ class PathPackageGraph {
     };
     std::map<std::string, Package> packages_;
     std::string root_name_;
+    std::vector<std::string> cycles_;
 
     static std::string trim(std::string value) {
         const auto start = value.find_first_not_of(" \t\r");
@@ -222,27 +223,36 @@ class PathPackageGraph {
         if (package.source_roots.empty()) package.source_roots.push_back(directory);
         return package;
     }
-    void visit(Package package, std::set<std::string>& active, std::size_t depth) {
-        if (depth > 32 || !active.insert(package.name).second)
-            throw std::runtime_error("E_PACKAGE_CYCLE: cyclic or over-deep path dependency graph");
+    /// `active` holds the packages that the walk is in, from the root down.
+    /// Packages may depend on each other: each dependency that leads back to an
+    /// active package adds one way round to `cycles_`.
+    void visit(Package package, std::vector<std::string>& active) {
+        if (active.size() > 32) throw std::runtime_error("E_PACKAGE_LIMIT: path dependency graph is too deep");
         const auto existing = packages_.find(package.name);
         if (existing != packages_.end()) {
             if (existing->second.directory != package.directory)
                 throw std::runtime_error("E_PACKAGE_DUPLICATE: package name resolves to multiple roots");
-            active.erase(package.name);
+            if (!active.empty() && active.back() == package.name)
+                throw std::runtime_error("E_PACKAGE_CYCLE: '" + package.name + "' depends on itself");
+            auto from = std::find(active.begin(), active.end(), package.name);
+            if (from == active.end()) return;
+            std::string way;
+            for (; from != active.end(); ++from) way += *from + " -> ";
+            cycles_.push_back(way + package.name);
             return;
         }
         if (packages_.size() >= 128) throw std::runtime_error("E_PACKAGE_LIMIT: too many packages");
         const auto name = package.name;
         const auto [it, added] = packages_.emplace(name, std::move(package));
         (void)added;
+        active.push_back(name);
         for (const auto& [dependency, path] : it->second.dependencies) {
             const auto directory = dependency_directory(it->second.directory, path);
             auto target = parse_package(directory, tables(read_manifest(directory / ".atto.pkg.toml")));
             if (target.name != dependency) throw std::runtime_error("E_PACKAGE_NAME: dependency identity differs from manifest");
-            visit(std::move(target), active, depth + 1);
+            visit(std::move(target), active);
         }
-        active.erase(name);
+        active.pop_back();
     }
     const Package* owner(const std::filesystem::path& path) const {
         const Package* result = nullptr;
@@ -270,15 +280,22 @@ public:
                     return std::nullopt;
                 }
                 PathPackageGraph graph;
-                std::set<std::string> active;
+                std::vector<std::string> active;
                 auto root = parse_package(directory, manifest);
                 graph.root_name_ = root.name;
-                graph.visit(std::move(root), active, 0);
+                graph.visit(std::move(root), active);
                 return graph;
             }
             if (project_root_import_detail::exists_marker(directory / ".oreslangc.cfg.toml") || directory == directory.root_path()) break;
         }
         return std::nullopt;
+    }
+    /// One line for each way round. They compile, but the registry refuses such packages.
+    std::vector<std::string> warnings() const {
+        std::vector<std::string> lines;
+        for (const auto& way : cycles_)
+            lines.push_back("warning: W_PACKAGE_CYCLE: " + way + "; packages that depend on each other cannot be published");
+        return lines;
     }
     /// The `default` entry of a `[package]` manifest, or an empty string.
     /// Nothing for an older project manifest, which has no folder namespaces.

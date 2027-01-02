@@ -4156,7 +4156,7 @@ if(BUILD_TESTING)
     endif()
     # Executable Oreslang method fixtures, using Rust-only tooling.
     if(ORE_CLANG)
-        foreach(case IN ITEMS removed-rt-fail value-elif owned-factory-take)
+        foreach(case IN ITEMS removed-rt-fail value-elif owned-factory-take package-cycles)
             string(REPLACE "-" "_" name "native_guest_${case}")
             add_test(NAME "${name}"
                 COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" "${case}"
