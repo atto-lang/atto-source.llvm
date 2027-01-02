@@ -1,0 +1,10 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_borrow_audit.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_borrow_audit.rs
+@@ -1044,6 +1044,3 @@
+             "E_MOVED"
+-        } else if message.contains("E_BORROW:")
+-            || message.contains("conflicting")
+-            || message.contains("E_BORROW_SUSP_CALL_REQUIRES_IMMEDIATE_AWAIT")
+-        {
++        } else if message.contains("E_BORROW:") || message.contains("conflicting") {
+             "E_BORROW"

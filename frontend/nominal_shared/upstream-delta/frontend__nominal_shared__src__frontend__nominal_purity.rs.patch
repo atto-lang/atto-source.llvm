@@ -1,6 +1,12 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_purity.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_purity.rs
-@@ -750,3 +750,3 @@
+@@ -219,5 +219,2 @@
+             Value::New(_, _, fields) | Value::ArrayNew(fields) | Value::Product(_, fields) => {
+-                if let Some(function) = held::target(value) {
+-                    self.placed.push((self.site, Reach::Suspending(function)));
+-                }
+                 self.values(fields);
+@@ -750,3 +747,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;
