@@ -97,16 +97,34 @@ int main() {
         assert(model.derive(x,x,triple,b)==S::ok);
         assert(model.derive(a,b,sum,total)==S::ok);
         V last=0;
-        unsigned expected=0;
+        unsigned expected=0, source_version=0;
         for (unsigned i=0;i<12;i+=4) {
             V first=(history>>i)&3, second=(history>>(i+2))&3;
             assert(model.commit(std::array{C{w,first},C{w,second}})==S::ok);
+            // Each distinct source write advances the staged source version.
+            // Derived nodes observe only the value at publication.
+            source_version += (first!=last) + (second!=first);
             expected += last!=second;
             last=second;
-            V value{}; std::uint8_t version{};
-            assert(model.read(total,value,version)==S::ok);
-            assert(value==5*last && version==expected);
+            auto snapshot = [&] {
+                auto verify = [&](Graph::Read node, V wanted, unsigned revision) {
+                    V value{}; std::uint8_t version{};
+                    assert(model.read(node,value,version)==S::ok);
+                    assert(value==wanted && version==revision);
+                };
+                verify(x,last,source_version);
+                verify(a,2*last,expected);
+                verify(b,3*last,expected);
+                verify(total,5*last,expected);
+            };
+            snapshot();
+            // Fail after a staged write and after both intermediate nodes
+            // have been evaluated. Neither failure can publish any of them.
+            assert(model.commit(std::array{C{w,7},C{other_w,9}})==S::invalid);
+            snapshot();
+            assert(model.commit(std::array{C{w,8},C{w,INT64_MAX/4}})==S::evaluation);
+            snapshot();
         }
     }
-    std::puts("static graph passed");
+    std::puts("static graph passed (4096 histories, 12288 publications, 24576 rollbacks)");
 }
