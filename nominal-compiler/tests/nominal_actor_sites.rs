@@ -299,6 +299,92 @@ fn recorded_failures_name_their_line_and_reason() {
     }
 }
 
+/// Run the exact guest from atto-platform-conformance/fixtures/actor-commit-recovery-v1.
+/// A ready helper and a timer each commit one step. The next step throws.
+/// The two subsequent messages must see 10 and 30, never the speculative writes.
+#[test]
+fn ledger_commits_at_each_await_and_restarts_in_order() {
+    let source = fixture("ledger");
+    let dir = dir("ledger", &source);
+    link(&dir, &dir.0.join("runtime"));
+    let rows = rows(&dir);
+    let lines: Vec<_> = source.lines().collect();
+    fs::remove_file(dir.0.join("p.atto")).unwrap();
+    for carriers in ["1", "4"] {
+        let file = dir.0.join(format!("events-{carriers}"));
+        for object in ["plain", "debug"] {
+            let mut program = Command::new(dir.0.join(object).join("native-cli"));
+            program.args(["--carriers", carriers]);
+            if object == "debug" {
+                program.arg("--actor-events").arg(&file);
+            }
+            let out = program.arg("--").output().unwrap();
+            assert_eq!(out.status.code(), Some(0), "{object}, {carriers}: {out:?}");
+            assert_eq!(out.stdout, b"10\n30\n");
+            // No guest error payload in the host's diagnostics.
+            assert_eq!(
+                out.stderr,
+                b"actor Ledger restarted after a failure\n".repeat(2)
+            );
+        }
+        // Inspect the throwing statement via the debug map, without printing guest data.
+        let events = fs::read_to_string(file).unwrap();
+        assert_eq!(events.lines().next(), Some("atto-actor-events-v3"));
+        assert_eq!(events.lines().last(), Some("end\t12"));
+        let actor = events
+            .lines()
+            .find_map(|line| {
+                let fields: Vec<_> = line.split('\t').collect();
+                match fields.as_slice() {
+                    ["actor", id, "Ledger", _, "0"] => Some(*id),
+                    _ => None,
+                }
+            })
+            .expect("complete Ledger event buffer");
+        let mut sent = Vec::new();
+        let mut received = Vec::new();
+        let mut history = Vec::new();
+        for event in events.lines().filter(|line| line.starts_with("event\t")) {
+            let fields: Vec<_> = event.split('\t').collect();
+            assert_eq!(fields.len(), 10, "{event}");
+            if fields[5] == "send" {
+                assert_eq!(fields[6], actor, "{event}");
+                sent.push(fields[7]);
+            }
+            if fields[2] != actor {
+                continue;
+            }
+            if fields[5] == "receive" {
+                assert!(sent.contains(&fields[7]), "{event}");
+                received.push(fields[7]);
+            }
+            let statement = if fields[5] == "panic_notice" {
+                assert_eq!(fields[9], "throw", "{event}");
+                let row: usize = fields[8].parse().unwrap();
+                lines[rows[row] - 1].trim()
+            } else {
+                ""
+            };
+            history.push((fields[3], fields[5], statement));
+        }
+        assert_eq!(sent, ["0", "1", "2"]);
+        assert_eq!(sent, received);
+        assert_eq!(
+            history,
+            [
+                ("1", "receive", ""),
+                ("1", "panic_notice", r#"throw! new Error("ready");"#),
+                ("2", "restart", ""),
+                ("2", "receive", ""),
+                ("2", "panic_notice", r#"throw! new Error("timer");"#),
+                ("3", "restart", ""),
+                ("3", "receive", ""),
+                ("3", "stop", ""),
+            ]
+        );
+    }
+}
+
 /// A build that is not the one of the map must not pass for it.
 #[test]
 fn the_map_names_the_object_and_is_never_overwritten() {
