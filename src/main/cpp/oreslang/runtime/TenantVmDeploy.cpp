@@ -440,6 +440,7 @@ private:
                 canary_.released = true;
                 return ATTO_DEPLOY_OK;
             case ATTO_DEPLOY_OP_COMPARE: return refuse(ATTO_DEPLOY_INVALID_ARGUMENT, "the versions of a tenant cannot be compared");
+            case ATTO_DEPLOY_OP_RESTORE: return refuse(ATTO_DEPLOY_INVALID_ARGUMENT, "a tenant keeps no state from before an upgrade");
             default: break;
         }
         if (canary_runs()) return refuse(ATTO_DEPLOY_BUSY, "a canary runs");

@@ -246,6 +246,7 @@ tab-separated fields, starting with `atto-deploy-control/1`:
 | Traffic | `traffic`, cohort, namespace, sequence, epoch, basis points (0 to 10000) |
 | Promote or abort | `promote` or `abort`, cohort, namespace, sequence, epoch |
 | Compare | `compare`, cohort, namespace, sequence, epoch, how many receives, one in how many. Runs the candidate on copies of live messages |
+| Restore | `restore`, cohort, namespace, sequence, epoch, how many changes each actor may lose. All actors go back to the stable version and their state from before the upgrade |
 | Start a canary | `canary-start`, cohort, namespace, sequence, epoch, basis points of each step (`100,1000,10000`), then `samples,milliseconds,failures`: the first two per step, the last in total. A final `,held` makes it wait after each step |
 | Release a held canary | `canary-continue`, cohort, namespace, sequence, epoch of the step |
 | Stop a canary | `canary-cancel`, cohort, namespace, sequence |
@@ -293,6 +294,11 @@ compared and how many are wanted (`40/1000`). Each counts under one of `comparis
 `comparison_left_out` counts those that were chosen and could not be compared, and `comparison_field` names the first field that
 differed. The lines go away when actors get the candidate or it is dropped. Cohorts of source actors and tenants refuse the
 request. See [Comparing two versions](general-actor-hot-upgrade-v1.md#comparing-two-versions).
+
+`restore 1` at the top says that this endpoint knows `restore`. Its receipt has `restored`, the actors that got their state from
+before the upgrade, and `carried`, those that had none and went back with their present state. Cohorts of source actors, saved
+actors and tenants refuse the request. See
+[Until the new code has proven itself](general-actor-hot-upgrade-v1.md#until-the-new-code-has-proven-itself).
 
 `trusted_keys` after `epoch` is the number of keys that may sign images for this
 cohort. With 0 no signature is checked or taken. Older endpoints do not have the line.

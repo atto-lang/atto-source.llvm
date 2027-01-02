@@ -164,6 +164,15 @@ static void refusal_is_final(void) {
     CHECK(submit(compared, compare) == ATTO_DEPLOY_INVALID_ARGUMENT && got.replayed);
     compare.compare_receives = 11;
     CHECK(submit(compared, compare) == ATTO_DEPLOY_OPERATION_CONFLICT);
+
+    /* Nor does it keep a state from before an upgrade. */
+    const AttoDeployOperationIdV1 restored = issue();
+    AttoDeployRequestV1 restore = plain(ATTO_DEPLOY_OP_RESTORE);
+    restore.lose_changes = 10;
+    CHECK(submit(restored, restore) == ATTO_DEPLOY_INVALID_ARGUMENT && got.operation.sequence && !got.replayed);
+    CHECK(submit(restored, restore) == ATTO_DEPLOY_INVALID_ARGUMENT && got.replayed);
+    restore.lose_changes = 11;
+    CHECK(submit(restored, restore) == ATTO_DEPLOY_OPERATION_CONFLICT);
     CHECK(submit(issue(), traffic(0)) == ATTO_DEPLOY_OK);
 }
 
