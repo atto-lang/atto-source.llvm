@@ -167,29 +167,26 @@ def main():
     linkage=linkage.replace("typed Option/Result/trap is unsupported by the Cranelift scalar backend",
                              "typed sum constructors are reserved import identifiers")
     controls = "            crate::frontend::reject_source_unicode_controls(&source)?;"
-    if "pub(crate) fn load_for_index(" in linkage:
-        # Only Cranelift's index asks which files were read.
-        for first, stop in (("/// The files that a program was read from besides", "/// A program with the files of its namespaces"),
-                            ("    fn note_read(", "    /// A namespace holds at most one module")):
-            linkage = swap(linkage, excerpt(linkage, first, stop), "").replace("\n\n\n", "\n\n")
-        linkage = linkage.replace("impl SourceGraph<'_> {\n\n", "impl SourceGraph<'_> {\n")
-        for old, new in (("max, false, None)?;", "max, false)?;"),
-                         ("MAX_NOMINAL_MODULE_BYTES, true, None)?;", "MAX_NOMINAL_MODULE_BYTES, true)?;"),
-                         ("    reads: Option<&mut Reads>,\n", ""),
-                         ("    reads: Option<&'a mut Reads>,\n", ""),
-                         ("        reads,\n", ""),
-                         ("                self.note_read(&file.path, Some(&file.source));\n", ""),
-                         ("            let source = load_bounded(&path, self.module_bytes);\n"
-                          "            self.note_read(&path, source.as_deref().ok());\n"
-                          "            let source = source?;",
-                          "            let source = load_bounded(&path, self.module_bytes)?;")):
-            linkage = swap(linkage, old, new)
-    linkage = swap(linkage, "            let source = load_bounded(&path, self.module_bytes)?;",
-                   "            let source = load_bounded(&path, self.module_bytes)?;\n" + controls)
+    linkage = linkage.replace("orescranelift::sha256::", "crate::sha256::")
+    linkage = swap(linkage, "            let source = source?;\n", "            let source = source?;\n" + controls + "\n")
     for name in ("shared_names", "published_names"):
         linkage=linkage.replace("crate::nominal_frontend::" + name, "crate::frontend::nominal::" + name)
     linkage=linkage.replace('include_str!("../stdlib/', 'include_str!("../../../stdlib/')
     write("src/module_link.rs", linkage)
+
+    # `--check SOURCE --index FILE`: what atto-index stores about a program.
+    index = read("src/index_nominal_v1.rs")
+    for old, new in (("    index_declarations_v1::logical_unit,\n", ""),
+                     ("    nominal_frontend as nominal,\n};\nuse orescranelift::sha256::hex_digest;",
+                      "    frontend::nominal,\n    sha256::hex_digest,\n};"),
+                     ('"compiler":"atto-source.cranelift","compiler_version":"cranelift-',
+                      '"compiler":"atto-source.llvm","compiler_version":"llvm-'),
+                     ("pub(crate) fn emit(", "#[allow(dead_code)] // a command of Cranelift\npub(crate) fn emit(")):
+        index = swap(index, old, new)
+    unit = excerpt(read("src/index_declarations_v1.rs"), "pub(crate) fn logical_unit(", "\nfn scalar(")
+    index = swap(index, "fn quoted(value: &str)", unit.replace("pub(crate) ", "") + "\nfn quoted(value: &str)")
+    write("src/index_nominal_v1.rs", index)
+    write("src/sha256.rs", read("src/sha256.rs"))
 
     write("src/module_names.rs", read("src/module_names.rs"))
     if "SHARED_UNITS" in linkage:
@@ -208,8 +205,10 @@ def main():
 //! Native backends independently lower the checked source graph.
 mod frontend;
 mod functional_pipelines;
+mod index_nominal_v1;
 mod module_link;
 mod module_names;
+mod sha256;
 
 pub use frontend::nominal::{
     ActorSignature, ActorStateField, Binary, DoubleOp, Function, HttpOp, Instruction, ProcessOp,
@@ -233,6 +232,25 @@ pub fn read_single_file(path: &Path) -> Result<String, String> {
         return Err("E_COVERAGE_UNSUPPORTED: imported modules are not instrumented".into());
     }
     Ok(source)
+}
+
+/// What atto-index stores about the program at `path`: facts, and why it is
+/// refused if it is. `unit` names the file in the index.
+pub fn index_file(
+    path: &Path,
+    unit: &str,
+    compiler_git_sha: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    let mut bytes = Vec::new();
+    open_source_file(path)?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > 1024 * 1024 {
+        return Err("source exceeds 1 MiB limit".into());
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|_| "source is not valid UTF-8")?;
+    index_nominal_v1::check(path, source, unit, compiler_git_sha)
 }
 
 /// A refused program is compiled again with the files of its namespaces that
