@@ -269,6 +269,7 @@ struct AttoSavedTableV1 {
         int64_t epoch = 0;
         saved::Snapshot saved;
         std::deque<saved::Record> waiting;
+        uint64_t used = 0; // the number of its last message, on its shard
         bool more = false; // in the file, after these. Only in a table that shares its shards
     };
     struct Stop {
@@ -282,6 +283,7 @@ struct AttoSavedTableV1 {
         SavedCodeRef next;    // it changes to this one when it is no longer busy
         bool returns = false; // which is the one it had before
         uint64_t epoch = 1;
+        uint64_t messages = 0;
         bool busy = false;    // one thread works for it, or its lane runs
         bool running = false; // the lane has a message, or has ended it
         std::string key;      // of that message
@@ -693,15 +695,27 @@ struct AttoSavedTableV1 {
         }
         return count;
     }
-    /// A table keeps every key that has work, and some of the others.
+    /// A table keeps every key that has work, and those of the others that ran last.
     static void settle(Shard &shard, const std::string &key) {
         const auto found = shard.active.find(key);
         if (found == shard.active.end())
             return;
         if (!found->second.waiting.empty() || found->second.more)
             shard.schedule(key);
-        else if (shard.active.size() > idle_keys)
-            shard.active.erase(found);
+        found->second.used = ++shard.messages;
+        if (shard.active.size() <= idle_keys)
+            return;
+        size_t idle = 0;
+        auto oldest = shard.active.end();
+        for (auto one = shard.active.begin(); one != shard.active.end(); ++one) {
+            if (!one->second.waiting.empty() || one->second.more)
+                continue;
+            ++idle;
+            if (oldest == shard.active.end() || one->second.used < oldest->second.used)
+                oldest = one;
+        }
+        if (idle > idle_keys)
+            shard.active.erase(oldest);
     }
     /// Gives the sink outputs that are in the file. The shard is busy; the sink runs
     /// without the lock.
