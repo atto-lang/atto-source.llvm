@@ -44,8 +44,8 @@ class DeployType {
             (void)std::from_chars(image.sha256.data(), image.sha256.data() + 16, value, 16);
         return value;
     }
-    AttoDeployStatusV1 route(const MailImage &stable, const MailImage &candidate, uint32_t share, RolloutMoves *moves = nullptr) {
-        return deployed(upgrade_rollout(context_, stable.id, candidate.id, share, salt(candidate), rollout_, name_, argument_, drain_, moves));
+    AttoDeployStatusV1 route(const MailImage &stable, const MailImage &candidate, uint32_t share, RolloutMoves *moves = nullptr, const uint64_t *lose = nullptr) {
+        return deployed(upgrade_rollout(context_, stable.id, candidate.id, share, salt(candidate), rollout_, name_, argument_, drain_, moves, false, lose));
     }
     bool canary_runs() const {
         const auto phase = canary_.view(type_).phase;
@@ -108,6 +108,21 @@ class DeployType {
             routing.moved_to_stable = moves.to_stable;
         }
         share_ = request.candidate_bps;
+        ++epoch_;
+        return ATTO_DEPLOY_OK;
+    }
+    // Also possible after an abort or a canary: an actor whose state was carried back
+    // keeps the one from before the upgrade until the stable code has proven itself.
+    AttoDeployStatusV1 restore(const AttoDeployRequestV1 &request, AttoDeployRoutingReceiptV1 &routing) {
+        if (request.expected_epoch != epoch_)
+            return ATTO_DEPLOY_STALE_EPOCH;
+        RolloutMoves moves;
+        if (const auto status = route(*stable_, candidate_ ? *candidate_ : *stable_, 0, &moves, &request.lose_changes); status != ATTO_DEPLOY_OK)
+            return refuse(status, std::move(moves.why));
+        routing.moved_to_stable = moves.to_stable;
+        routing.restored = moves.restored;
+        routing.carried = moves.carried;
+        share_ = 0;
         ++epoch_;
         return ATTO_DEPLOY_OK;
     }
@@ -232,6 +247,8 @@ class DeployType {
             return traffic(request, routing);
         if (request.kind == ATTO_DEPLOY_OP_COMPARE)
             return compare(request);
+        if (request.kind == ATTO_DEPLOY_OP_RESTORE)
+            return restore(request, routing);
         if (request.expected_epoch != epoch_)
             return ATTO_DEPLOY_STALE_EPOCH;
         return request.kind == ATTO_DEPLOY_OP_PROMOTE ? promote() : abort();
@@ -343,7 +360,7 @@ class DeployType {
     }
 
   public:
-    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, arguments, reason, nullptr, drain, code, comparison};
+    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, arguments, reason, nullptr, drain, code, comparison, nullptr};
 
     DeployType(OresSourceRootContextV1 &context, std::string name, size_t type)
         : context_(context), name_(std::move(name)), type_(type), stable_(context.mail_images.front()), keep_stable_(*stable_) {

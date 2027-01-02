@@ -970,6 +970,12 @@
       "output_sha256": "de616a32d874c92ffb2f85e1974238ffe9154373f81d63510132d15562e989bf"
     },
     {
+      "source": "stdlib/std/fs.atto",
+      "output": "stdlib/std/fs.atto",
+      "source_sha256": "ee50fc245b3e7a4ab02cceb78bbbb8eb305713976ce33ce77db8b993d3a73f1e",
+      "output_sha256": "ee50fc245b3e7a4ab02cceb78bbbb8eb305713976ce33ce77db8b993d3a73f1e"
+    },
+    {
       "source": "stdlib/std/fs_api_policy.atto",
       "output": "stdlib/std/fs_api_policy.atto",
       "source_sha256": "ed98ed1158f52ac79dd8fde88dc81abd4f2185fc0eff21b94bca210a5d75c795",

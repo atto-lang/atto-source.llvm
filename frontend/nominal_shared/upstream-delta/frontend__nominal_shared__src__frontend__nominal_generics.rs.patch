@@ -1,13 +1,6 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_generics.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_generics.rs
-@@ -49,2 +49,3 @@
+@@ -59,2 +59,3 @@
      "Shared",
 +    "TaskFuture",
      "TryWriteResult",
-@@ -618,3 +619,5 @@
-         Expr::Task(ty, body) => {
--            visit(Node::Type(ty))?;
-+            if let Some(ty) = ty {
-+                visit(Node::Type(ty))?;
-+            }
-             walk_body(body, visit)

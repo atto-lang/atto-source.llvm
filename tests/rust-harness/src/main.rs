@@ -1428,6 +1428,10 @@ fn real_main() -> Result<(), String> {
             let usage = "usage: value-elif <compiler> <clang>";
             compiler_guests::value_elif(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
         }
+        Some("package-cycles") => {
+            let usage = "usage: package-cycles <compiler> <clang>";
+            compiler_guests::package_cycles(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
         Some("owned-factory-take") => {
             let usage = "usage: owned-factory-take <compiler> <clang> <root>";
             let root = path_arg(&args, 4, usage)?;
@@ -1512,7 +1516,7 @@ fn real_main() -> Result<(), String> {
             aot_driver(&driver, &compiler, &clang)
         }
         _ => Err(
-            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity|removed-rt-fail|value-elif|owned-factory-take|coverage-census|sql-metadata|admission|guarded-drops|field-borrows|pipe-directions|procedural-dispatch|module-contract|scalar-carrier|int-array-abi|runtime-libc-names|http-client> ..."
+            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity|removed-rt-fail|value-elif|owned-factory-take|package-cycles|coverage-census|sql-metadata|admission|guarded-drops|field-borrows|pipe-directions|procedural-dispatch|module-contract|scalar-carrier|int-array-abi|runtime-libc-names|http-client> ..."
                 .to_string(),
         ),
     }

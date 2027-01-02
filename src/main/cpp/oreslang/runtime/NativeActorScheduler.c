@@ -296,6 +296,9 @@ struct OresNativeActorScheduler {
     int retired;
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
     int schedule_controlled;
+    uint64_t control_deadline; /* 0 is none */
+    void (*control_expire)(void*);
+    void* control_context;
 #endif
     int priority_inheritance_enabled;
 #ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
@@ -796,6 +799,41 @@ static void controlled_time_locked(OresNativeActorScheduler* s) {
     }
     atto_schedule_record("C %llu", (unsigned long long)atto_schedule_clock_ns());
 }
+enum { TIME_NONE, TIME_TIMER, TIME_ACTOR_LIMIT, TIME_LIMIT };
+/* What the clock reaches next. An actor's timer on continuation slot 1 is the
+ * limit of its cleanup, and belongs to no receive. */
+static int controlled_next_time(const OresNativeActorScheduler* s) {
+    uint64_t timer = UINT64_MAX, limit = UINT64_MAX;
+    const OresTimerWheel* wheel = s->timer_wheel;
+    /* This runs at every step, so it looks at the timers and not at every wake. */
+    for (uint32_t i = 0, left = wheel ? wheel->size : 0; left; ++i) {
+        if (i == wheel->capacity) abort();
+        if (wheel->where[i] == ORES_TW_FREE) continue;
+        --left;
+        const uint64_t slot = wheel->payload[i] / s->wake_credits_per_actor;
+        const WakeCredit* w = &s->actors[slot].wakes[wheel->payload[i] % s->wake_credits_per_actor];
+        uint64_t* least = slot && w->ticket.continuation_slot == 1 ? &limit : &timer;
+        if (wheel->deadline[i] < *least) *least = wheel->deadline[i];
+    }
+    if (s->control_deadline && s->control_deadline < timer && s->control_deadline < limit)
+        return TIME_LIMIT;
+    if (limit < timer) return TIME_ACTOR_LIMIT;
+    return timer < UINT64_MAX ? TIME_TIMER : TIME_NONE;
+}
+/* Nothing can run before the limit, so time passes until then. */
+static void controlled_expire_locked(OresNativeActorScheduler* s) {
+    const int64_t time = ATTO_SCHEDULE_TIME;
+    const uint64_t now = timer_now_locked(s), deadline = s->control_deadline;
+    void (*const expire)(void*) = s->control_expire;
+    (void)atto_schedule_pick(&time, 1, 0);
+    atto_schedule_record("D -1 T -1");
+    if (deadline > now) atto_schedule_clock_advance(deadline - now);
+    atto_schedule_record("C %llu", (unsigned long long)atto_schedule_clock_ns());
+    s->control_deadline = 0;
+    unlock(s);
+    expire(s->control_context);
+    lock(s);
+}
 /* One carrier runs everything, so any lane with work could be the next one to
  * reach a carrier in a real run, and a timer could fire before any of them.
  * CONTROL and CLEANUP turns run no guest code and keep their priority. */
@@ -818,8 +856,9 @@ static int controlled_ready_locked(OresNativeActorScheduler* s, size_t* actor, i
          * before one that is ready to continue. */
         if (s->actors[0].rq_in[TURN_WAKE] && s->actors[0].rq_in[TURN_TASK]) lanes[count++] = ATTO_SCHEDULE_TASK;
         const int timers = s->timer_wheel && s->timer_wheel->size;
-        if (!count && (!timers || s->io_armed)) return 0;
-        if (timers) lanes[count++] = ATTO_SCHEDULE_TIME;
+        const int next = timers ? controlled_next_time(s) : TIME_NONE;
+        if (!count && (!timers || s->io_armed || next == TIME_LIMIT)) return 0;
+        if (timers && (!count || next == TIME_TIMER)) lanes[count++] = ATTO_SCHEDULE_TIME;
         const size_t chosen = atto_schedule_pick(lanes, count, preferred);
         char text[64 + (MAX_LANES + 2) * 8];
         int used = 0;
@@ -844,14 +883,20 @@ static void controlled_wait_locked(OresNativeActorScheduler* s) {
     if (s->io_armed) {
         const int timers = s->timer_wheel && s->timer_wheel->size;
         s->timer_keeper_waiting = 1;
-        io_keeper_park_locked(s, timers ? 20000000 : UINT64_MAX);
+        io_keeper_park_locked(s, timers || s->control_deadline ? 20000000 : UINT64_MAX);
         s->timer_keeper_waiting = 0;
-        if (timers && !s->runnable_lanes) {
+        if (!s->runnable_lanes && controlled_next_time(s) == TIME_LIMIT) {
+            controlled_expire_locked(s);
+        } else if (timers && !s->runnable_lanes) {
             const int64_t time = ATTO_SCHEDULE_TIME;
             (void)atto_schedule_pick(&time, 1, 0);
             atto_schedule_record("D -1 T -1");
             controlled_time_locked(s);
         }
+        return;
+    }
+    if (s->timer_wheel && s->timer_wheel->size) {
+        controlled_expire_locked(s); /* the only reason to get here with a timer */
         return;
     }
     const uint64_t epoch = atomic_load_explicit(&s->work_epoch, memory_order_relaxed);
@@ -865,6 +910,10 @@ static void controlled_wait_locked(OresNativeActorScheduler* s) {
     if (rc != 0 && rc != ETIMEDOUT) abort();
     if (rc == ETIMEDOUT && !s->retired
             && epoch == atomic_load_explicit(&s->work_epoch, memory_order_relaxed)) {
+        if (s->control_deadline) {
+            controlled_expire_locked(s);
+            return;
+        }
         unlock(s);
         atto_schedule_idle();
         lock(s);
@@ -873,6 +922,14 @@ static void controlled_wait_locked(OresNativeActorScheduler* s) {
 void ores_native_actor_scheduler_control_schedule(OresNativeActorScheduler* s) {
     lock(s);
     s->schedule_controlled = 1;
+    unlock(s);
+}
+void ores_native_actor_scheduler_control_limit(OresNativeActorScheduler* s,
+        uint64_t deadline_ns, void (*expire)(void*), void* context) {
+    lock(s);
+    s->control_deadline = deadline_ns;
+    s->control_expire = expire;
+    s->control_context = context;
     unlock(s);
 }
 #endif
@@ -4207,23 +4264,12 @@ int ores_native_actor_scheduler_reclaim_supervised_leaf_v1(
     return reclaimed;
 }
 
-/* A bound supervisor can reclaim a normally stopped leaf on its own CONTROL
- * carrier after trusted external heap/frame finalization. WAKE and retained
- * DATA are supported only after all scheduler-owned escrow is empty. */
-int ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
-        OresNativeActorScheduler* s, OresNativeActorRef supervisor, OresNativeActorRef actor) {
-    if (!s || executing_kind != TURN_CONTROL ||
-            !ores_native_actor_scheduler_is_current_actor(s, supervisor)) return 0;
-    lock(s);
-    int ok = !s->retired && s->wake_callback && s->cleanup_callback && !s->task_callback
-        && matching(s, supervisor) && matching(s, actor)
-        && supervisor.actor_slot != actor.actor_slot;
-    ActorLane* a = ok ? &s->actors[actor.actor_slot] : NULL;
-    if (ok) ok = a->retired && a->terminal_valid
+/* Requires scheduler lock. Nothing of a normally stopped actor is left: no turn,
+ * mail, task, wake, retained DATA, loan or waiter, and no child names it. */
+static int stopped_leaf_locked(const OresNativeActorScheduler* s, const ActorLane* a,
+                               OresNativeActorRef actor) {
+    int ok = a->retired && a->terminal_valid
         && a->terminal.kind == ORES_NATIVE_TERMINATION_STOPPED && a->supervisor_bound
-        && a->supervisor.scheduler_domain == supervisor.scheduler_domain
-        && a->supervisor.actor_slot == supervisor.actor_slot
-        && a->supervisor.generation == supervisor.generation
         && !a->failure_state && a->failure_next == RQ_NIL
         && a->failure_tail == RQ_NIL && !a->active && !a->carrier_owner_valid
         && !lane_has_work(a) && !a->wake_live && !a->wake_ready && !a->retained_live
@@ -4242,6 +4288,9 @@ int ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
             if (a->rq_in[k] || a->rq_next[k] != RQ_NIL || a->rq_prev[k] != RQ_NIL) ok = 0;
         for (size_t k = 0; k < s->wake_credits_per_actor; ++k) {
             const WakeCredit* w = &a->wakes[k];
+            /* The first free credit is always taken, so none after one that
+             * was never used was used either. Leave their pages untouched. */
+            if (w->state == WAKE_EMPTY && !w->generation) break;
             if (w->state != WAKE_EMPTY || w->timer || w->io_watch || w->channel_queue ||
                     w->critical_slot1 || s->scalar_join.waiter == w) ok = 0;
         }
@@ -4249,9 +4298,44 @@ int ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
             if (a->retained[k].state != RETAINED_EMPTY || a->retained[k].execution_id
                     || a->retained[k].cleanup_reserved) ok = 0;
     }
+    return ok;
+}
+
+/* A bound supervisor can reclaim a normally stopped leaf on its own CONTROL
+ * carrier after trusted external heap/frame finalization. WAKE and retained
+ * DATA are supported only after all scheduler-owned escrow is empty. */
+int ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
+        OresNativeActorScheduler* s, OresNativeActorRef supervisor, OresNativeActorRef actor) {
+    if (!s || executing_kind != TURN_CONTROL ||
+            !ores_native_actor_scheduler_is_current_actor(s, supervisor)) return 0;
+    lock(s);
+    int ok = !s->retired && s->wake_callback && s->cleanup_callback && !s->task_callback
+        && matching(s, supervisor) && matching(s, actor)
+        && supervisor.actor_slot != actor.actor_slot;
+    ActorLane* a = ok ? &s->actors[actor.actor_slot] : NULL;
+    if (ok) ok = a->supervisor.scheduler_domain == supervisor.scheduler_domain
+        && a->supervisor.actor_slot == supervisor.actor_slot
+        && a->supervisor.generation == supervisor.generation
+        && stopped_leaf_locked(s, a, actor);
     const int reclaimed = ok && reclaim_leaf_locked(s, a);
     unlock(s);
     return reclaimed;
+}
+
+int ores_native_actor_scheduler_reclaim_ended_leaf_v1(
+        OresNativeActorScheduler* s, OresNativeActorRef actor) {
+    if (!s || ores_native_actor_scheduler_is_current_actor(s, actor)) return 0;
+    lock(s);
+    int result = 0;
+    if (!s->retired && s->task_callback && matching(s, actor)) {
+        ActorLane* a = &s->actors[actor.actor_slot];
+        if (a->retired && a->active)
+            result = -1;
+        else if (!a->cooperate_handle && stopped_leaf_locked(s, a, actor))
+            result = reclaim_leaf_locked(s, a);
+    }
+    unlock(s);
+    return result;
 }
 
 #ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
