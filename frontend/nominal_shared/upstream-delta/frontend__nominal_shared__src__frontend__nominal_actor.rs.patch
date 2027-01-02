@@ -103,10 +103,12 @@
 @@ -258,6 +263,6 @@
              }
 -            if ty.owner() {
-+            if self.declarations.state_cells(ty).is_none() {
-                 return self.mail_state_array(index, ty, mutable);
-             }
+-                return self.mail_state_array(index, ty, mutable);
+-            }
 -            return Ok(self.mail_state_read(index, ty));
++            if matches!(ty, Ty::Class(_)) || self.declarations.state_cells(ty).is_none() {
++                return self.mail_state_owner(index, ty, mutable);
++            }
 +            return self.mail_state_read(index, ty);
          }
 @@ -601,6 +606,4 @@
@@ -152,6 +154,11 @@
 +            && self.member_suspends.is_none();
 +        if !(self.can_suspend() || ordinary) || self.state_guard.is_some() {
              return Err(error("task admission requires suspendable owner scope"));
+@@ -837,3 +861,3 @@
+             in_init: false,
+-            state_arrays: BTreeMap::new(),
++            state_owners: BTreeMap::new(),
+             state_guard: None,
 @@ -855,2 +879,4 @@
              loan_control_depth: 0,
 +            task_blocks: 0,

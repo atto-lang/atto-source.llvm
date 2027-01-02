@@ -266,7 +266,10 @@ process would run as `after_restart`. Both are a digest or `host`, the built-in
 version. `stable_code` and `candidate_code` are what the compiler says that the
 code of this actor type is, and `main_code` the same for the code outside the
 actors. They are left out when the process does not know them, as for cohorts of
-source actors and tenants. `unconfirmed_starts` appears when starts have been counted. The reply to
+source actors and tenants. `runtime_code` is the digest of the runtime that the program was
+built with, which no image can change. `scripts/runtime-code.sh` prints it for a checkout: it
+covers the runtime's sources, both C compilers and the flags of the build, but not the linker.
+`unconfirmed_starts` appears when starts have been counted. The reply to
 `promote` has the same lines. After a canary has started, `canary`,
 `canary_step`, `canary_samples` (in this step) and `canary_failures` follow. A held canary
 also has `canary_waiting`: 1 when its step has passed and can be released. Another

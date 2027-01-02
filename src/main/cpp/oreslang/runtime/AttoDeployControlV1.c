@@ -741,6 +741,9 @@ static void inspect(AttoDeployControlV1* c, Reply* r) {
     head(r, ATTO_DEPLOY_OK);
     put(r, "pid\t%ld\nheld_canary\t1\nrollout_key\t1\ndrain_policy\t1\ncompare\t1\nrestore\t1\nimages\t%zu\n", (long)getpid(), atto_deploy_control_images_v1(c));
     put_code(r, "main_code", c->main_code_known ? c->main_code : NULL);
+#ifdef ATTO_RUNTIME_CODE
+    put(r, "runtime_code\t%s\n", ATTO_RUNTIME_CODE);   /* of scripts/runtime-code.sh */
+#endif
     for (size_t i = 0; i < c->count; ++i) {
         const Cohort* e = &c->cohorts[i];
         AttoDeployHealthReportV1 h = {0};

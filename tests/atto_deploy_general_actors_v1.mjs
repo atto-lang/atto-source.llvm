@@ -82,6 +82,9 @@ class Crew extends Running {
   async kill() { this.child.kill('SIGKILL'); await this.exit; }
 }
 const all = (version) => Array(8).fill(version);
+// The digest of the runtime that this checkout gives a program, as the harness builds it.
+const runtime = async (env) => (await run('bash', [join(root, 'scripts/runtime-code.sh')],
+  { encoding: 'utf8', env: { ...process.env, SANITIZE: sanitize, ATTO_ACTOR_BOUNDARY: '1', ...env } })).stdout.trim();
 const count = (versions, version) => versions.filter((each) => each === version).length;
 const digest = (name) => images[name].sha256;
 
@@ -120,6 +123,7 @@ const scenarios = {
   },
   async 'a version is built from its source'(app) {
     writeFileSync(join(work, 'broken.atto'), 'define module crew as\n');
+    assert.match(await app.deploy(0, 'inspect'), new RegExp(`^runtime_code\\t${await runtime()}$`, 'm'), 'the runtime of this checkout');
     await app.worker(2, 'stage', ...fromSource('broken'));
     await app.worker(1, 'stage', ...fromSource('otherState'));
     assert.deepEqual([(await app.inspect()).candidate, (await app.inspect()).images], ['none', '0']);
@@ -337,7 +341,7 @@ scenarios['the types that a new source changes are found and deployed'] = async 
   const read = async (...args) => {
     const { stdout } = await run(client, ['changed', ...args, ...compiler], { encoding: 'utf8' });
     return Object.fromEntries(stdout.trim().split('\n').slice(1).map((line) => line.split('\t'))
-      .map(([state, name]) => (state === 'main' ? [state, name] : [name, state])));
+      .map(([state, name]) => (['main', 'runtime'].includes(state) ? [state, name] : [name, state])));
   };
   const changed = (from, to) => read('--from', join(work, `${from}.atto`), '--source', join(work, `${to}.atto`));
   const runs = (to) => read('--socket', app.socket, '--source', join(work, `${to}.atto`)); // compared with the process
@@ -358,6 +362,9 @@ scenarios['the types that a new source changes are found and deployed'] = async 
   assert.deepEqual(await read('--from', join(work, 'crew.atto'), '--source', join(folder, 'other.atto')), { Worker: 'unchanged', Late: 'unchanged', main: 'unchanged' });
   if (forImages !== forProgram) return app.finish(); // another compiler than the program's
   assert.deepEqual(await runs('crew'), { Worker: 'unchanged', Late: 'unchanged', main: 'unchanged' });
+  const withRuntime = async (env) => read('--socket', app.socket, '--source', join(work, 'crew.atto'), '--runtime', await runtime(env));
+  assert.deepEqual(await withRuntime(), { Worker: 'unchanged', Late: 'unchanged', main: 'unchanged', runtime: 'unchanged' });
+  assert.equal((await withRuntime({ ATTO_ACTOR_BOUNDARY: '0' })).runtime, 'changed', 'another build of the runtime');
   // Deploying what it names is the whole release.
   await app.work();
   const release = await runs('state');
