@@ -3363,7 +3363,7 @@ extern "C" int32_t ores_source_http_root_exchange_request_id(OresSourceHttpHandl
     auto* c = root_exchange(handle); return c ? root_put_text(c->metadata.request_id, out) : ORES_HTTP_DENIED;
 }
 extern "C" int32_t ores_source_http_root_exchange_server_timing(OresSourceHttpHandleV1 handle, OresSourceStringHandleV1* out) {
-    auto* c = root_exchange(handle); return c ? root_put_text(c->metadata.server_timing, out) : ORES_HTTP_DENIED;
+    auto* c = root_exchange(handle); return c ? root_put_text({}, out) : ORES_HTTP_DENIED;
 }
 extern "C" int32_t ores_source_http_root_exchange_admitted_ns(OresSourceHttpHandleV1 handle, int64_t* out) {
     auto* c = root_exchange(handle); return c ? root_put_int(c->metadata.admitted_ns, out) : ORES_HTTP_DENIED;

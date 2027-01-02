@@ -30,11 +30,11 @@ struct NativeHttpTextResponse {
 struct NativeHttpRequestMetadata {
     std::vector<std::string> path;
     NativeHttpResponseHeaders headers, params, query;
-    std::string operation_id, request_id, server_timing;
+    std::string operation_id, request_id;
     std::int64_t pipeline_id = 0, contract_id = 0;
     std::uint64_t admitted_ns = 0, accept_ready_ns = 0, http_queued_ns = 0, move_to_claim_ns = 0;
     std::uint64_t mailbox_admitted_ns = 0;
-    bool measure_timing = false;
+    bool measure_timing = false, timing_measured = false;
     http_client::Pool* client_pool = nullptr;
     http_client::Downstream downstream;
 };
