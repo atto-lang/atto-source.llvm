@@ -61,7 +61,7 @@ define actor Client as
 end
 pub susp fnc main(): int {
   val client = await spawn Client();
-  for (let int i = 0; i < 100; set i <- i + 1) { client.send(i + 6).unwrap(); }
+  for (let int i = 0; i < 100; set i <- i + 1) { client.send(i + 6); }
   stop! client;
   await client.get_done();
   return 42;

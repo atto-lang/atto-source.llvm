@@ -2,7 +2,7 @@
 // flags: --threads 1
 // flags: --threads 8
 define class Add implements UnaryRequest<int> as pub val int n; end
-define actor Adder receives Add sends int as
+define serial actor Adder receives Add sends int as
   state { let int base = 0; }
   init(int base): void using state.write { self.handle_state(critical-write |s| -> { s.base = base; }); return; }
   receive(ActorMail<Add> mail): void using state.read {
