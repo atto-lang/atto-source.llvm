@@ -9,10 +9,10 @@ Safety invariants:
 - A moved value carries no active loan.
 - Suspension cannot retain an active shared/exclusive loan.
 
-`tests/formal_ownership_loan_model.py` independently exhausts the same finite
+`tests/rust-harness/src/loan_model.rs` independently exhausts the same finite
 transition system and injects an intentionally invalid suspend-with-borrow
-transition as a negative control. CTest runs the Python checker by default.
-Run manually with `python3 tests/formal_ownership_loan_model.py`.
+transition as a negative control. CTest runs it as
+`formal_native_ownership_loan_safety`.
 
 For a separate TLC check, use a pinned TLA+ tools installation and invoke
 `java -cp tla2tools.jar tlc2.TLC -config NativeOwnershipLoans.cfg NativeOwnershipLoans.tla`
