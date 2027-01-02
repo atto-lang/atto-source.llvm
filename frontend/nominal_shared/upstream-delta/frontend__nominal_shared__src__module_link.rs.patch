@@ -25,17 +25,33 @@
 +        "std/json_text_object" => Some(include_str!("../../../stdlib/std/json_text_object.atto")),
 +        "alloc/string" => Some(include_str!("../../../stdlib/alloc/string.atto")),
          _ => None,
-@@ -277,3 +277,3 @@
+@@ -263,3 +263,3 @@
+     // Only a module may have a dotted name, and a name of another package has
+-    // its namespace in front. An alias is always one identifier.
++    // its namespace in front.
+     let dotted = kind == LinkedImportKind::Module && !namespace
+@@ -271,3 +271,9 @@
+     };
+-    if !valid_export || !alias.is_none_or(valid_identifier) {
++    let valid_alias = match alias {
++        // A library file can also be used through its full name, `std.future`.
++        Some(alias) if namespace => crate::module_names::valid(alias),
++        Some(alias) => valid_identifier(alias),
++        None => true,
++    };
++    if !valid_export || !valid_alias {
+         return Err("E_LINK_IMPORT_NAME".into());
+@@ -277,3 +283,3 @@
      {
 -        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());
 +        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed sum constructors are reserved import identifiers".into());
      }
-@@ -1401,3 +1401,3 @@
+@@ -1401,3 +1407,3 @@
      };
 -    crate::nominal_frontend::published_names(&body).ok()
 +    crate::frontend::nominal::published_names(&body).ok()
  }
-@@ -1553,20 +1553,3 @@
+@@ -1553,20 +1559,3 @@
  
 -/// Link explicitly named public scalar helpers and modules in a manifest-backed
 -/// single-package source graph. The resulting validated graph is lowered
@@ -57,22 +73,22 @@
 -
 +/// Resolve the named nominal source graph.
  pub(crate) fn load_nominal_linked_units(
-@@ -1859,3 +1842,3 @@
+@@ -1859,3 +1848,3 @@
          if let Some(reads) = &mut self.reads {
 -            let hash = source.map(|text| orescranelift::sha256::hex_digest(text.as_bytes()));
 +            let hash = source.map(|text| crate::sha256::hex_digest(text.as_bytes()));
              reads.insert(path.to_path_buf(), hash);
-@@ -1956,3 +1939,3 @@
+@@ -1956,3 +1945,3 @@
                  // A file that does not parse is loaded, which reports why.
 -                let names = crate::nominal_frontend::shared_names(&body);
 +                let names = crate::frontend::nominal::shared_names(&body);
                  if names.is_ok_and(|names| !names.iter().any(|name| used.contains(name))) {
-@@ -2040,3 +2023,3 @@
+@@ -2040,3 +2029,3 @@
                  compiler_owned: true,
 -                source: include_str!("../stdlib/std/host_env.atto").into(),
 +                source: include_str!("../../../stdlib/std/host_env.atto").into(),
                  imports: Vec::new(),
-@@ -2225,2 +2208,3 @@
+@@ -2225,2 +2214,3 @@
              let source = source?;
 +            crate::frontend::reject_source_unicode_controls(&source)?;
              let source = match offered(&source) {
