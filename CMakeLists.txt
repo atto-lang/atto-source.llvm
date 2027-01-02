@@ -1885,6 +1885,16 @@ if(BUILD_TESTING)
     add_test(NAME native_namespace_package_identity_source_only
         COMMAND oreslang-native-namespace-package-index-test)
     set_tests_properties(native_namespace_package_identity_source_only PROPERTIES TIMEOUT 15)
+    # The [toolchain] table in both C++ manifest readers, with the cases of atto-spec.
+    add_executable(oreslang-toolchain-table-test tests/toolchain_table_test.cpp)
+    target_include_directories(oreslang-toolchain-table-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-toolchain-table-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME native_toolchain_table
+        COMMAND oreslang-toolchain-table-test
+            "${CMAKE_CURRENT_SOURCE_DIR}/nominal-compiler/tests/fixtures/toolchain-requirements-v1.json")
+    set_tests_properties(native_toolchain_table PROPERTIES TIMEOUT 30)
 
     # ACTUAL production Parser.cpp boundary, not the source-only graph's
     # synthetic Program fixtures. No native namespace guest/IR is enabled.

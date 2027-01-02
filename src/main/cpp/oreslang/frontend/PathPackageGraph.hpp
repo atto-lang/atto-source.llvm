@@ -2,6 +2,7 @@
 
 #include "oreslang/frontend/ProjectRootImport.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
+#include "oreslang/ToolchainTable.hpp"
 #include <algorithm>
 #include <map>
 #include <optional>
@@ -118,6 +119,12 @@ class PathPackageGraph {
                 throw std::runtime_error("E_PACKAGE_MANIFEST: duplicate key");
             }
         }
+        for (const auto& [tool, wanted] : PathPackageGraph::table(result, "toolchain")) {
+            if (!toolchain_table::known_key(tool))
+                throw std::runtime_error("E_PACKAGE_MANIFEST: unknown [toolchain] key '" + tool + "'; only attoc and atto are allowed");
+            if (!toolchain_table::requirement(quoted(wanted)))
+                throw std::runtime_error("E_PACKAGE_MANIFEST: [toolchain]." + tool + " " + std::string(toolchain_table::RequirementHelp));
+        }
         return result;
     }
     static const Table& table(const Tables& values, const std::string& key) {
@@ -182,7 +189,7 @@ class PathPackageGraph {
         for (const auto& [name, values] : manifest) {
             (void)values;
             if (name != "" && name != "package" && name != "project" && name != "source" && name != "entrypoints" &&
-                    name != "dependencies" && name != "namespaces" && name != "exports")
+                    name != "dependencies" && name != "namespaces" && name != "exports" && name != "toolchain")
                 throw std::runtime_error("E_PACKAGE_MANIFEST: unsupported table");
         }
         for (const auto& [name, value] : table(manifest, "dependencies")) {
@@ -281,7 +288,8 @@ public:
             if (!marker.empty()) {
                 if (marker.filename() != ".atto.pkg.toml") return std::nullopt;
                 const auto text = read_manifest(marker);
-                if (text.find("[package]") == std::string::npos && text.find("[dependencies]") == std::string::npos)
+                if (text.find("[package]") == std::string::npos && text.find("[dependencies]") == std::string::npos &&
+                        text.find("[toolchain]") == std::string::npos)
                     return std::nullopt;
                 const auto manifest = tables(text);
                 const auto& identity = table(manifest, "package");
