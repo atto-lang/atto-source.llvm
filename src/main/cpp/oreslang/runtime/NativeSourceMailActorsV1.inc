@@ -614,6 +614,7 @@ struct MailActor {
     std::map<int64_t, LocalActor *, std::greater<>> children; // newest first
     bool has_behavior = false;
     int64_t behavior_tag = 0;
+    bool temporary = false;
     bool configured = false;
     bool failure_observed = false;
     size_t restart_limit = mail_restarts;
@@ -1325,12 +1326,24 @@ void mail_start_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
 }
 void mail_count_failure(OresSourceRootContextV1 &context, MailActor &mail) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    mail.restart_admitted = false;
+    if (mail.temporary || (mail.configured && context.supervisor_failed)) return;
     auto &history = mail.configured ? context.supervisor_restarts : mail.failures;
     const auto now = now_ns();
     while (!history.empty() && now - history.front() >= mail.restart_window)
         history.pop_front();
     mail.restart_admitted = history.size() < mail.restart_limit;
-    if (mail.restart_admitted) history.push_back(now);
+    if (mail.restart_admitted) {
+        history.push_back(now);
+    } else if (mail.configured) {
+        // Close admission before another lane can request a restart.
+        context.supervisor_failed = true;
+        for (auto it = context.actors.rbegin(); it != context.actors.rend(); ++it) {
+            auto &peer = it->second;
+            if (peer.mail && peer.mail.get() != &mail && peer.mail->configured && !peer.mail->ended)
+                mail_stop_locked(context, peer);
+        }
+    }
 }
 // A receive panicked, or its wait could not be kept: no cleanup runs in the actor.
 void mail_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
