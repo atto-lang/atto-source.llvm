@@ -28,13 +28,17 @@ struct Budget {
         return true;
     }
 };
+// Only these may contain a value of their own type: each one was made before the next.
+bool may_repeat(const OresSourceValueNodeV2 &node) {
+    return node.kind == ORES_SOURCE_VALUE_FUNCTION || node.kind == ORES_SOURCE_VALUE_ERROR;
+}
 bool validate(const OresSourceValueLayoutV2 &layout, uint64_t index, size_t depth,
               std::array<uint8_t, max_layout_nodes> &states) {
     if (index >= layout.node_count || depth > max_layout_depth)
         return false;
     const auto &node = layout.nodes[index];
     if (states[index])
-        return states[index] == 2;
+        return states[index] == 2 || may_repeat(node);
     if (node.reserved || node.child_begin > layout.edge_count || node.child_count > layout.edge_count - node.child_begin)
         return false;
     switch (node.kind) {
@@ -79,10 +83,7 @@ bool validate(const OresSourceValueLayoutV2 &layout, uint64_t index, size_t dept
     states[index] = 1;
     for (uint64_t i = 0; i < node.child_count; ++i) {
         const auto child = layout.edges[node.child_begin + i];
-        // Only these may contain a value of their own type: each one was made before the next.
-        if ((node.kind == ORES_SOURCE_VALUE_FUNCTION || node.kind == ORES_SOURCE_VALUE_ERROR) && states[child] == 1)
-            continue;
-        if (!validate(layout, child, depth + 1, states))
+        if (!(may_repeat(node) && states[child] == 1) && !validate(layout, child, depth + 1, states))
             return false;
     }
     states[index] = 2;
