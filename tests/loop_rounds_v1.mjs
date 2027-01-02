@@ -15,6 +15,9 @@ const expected = {
   control: ['thrown 100000 h99999', 'climbed 210000', 'caught 75000 last even 149998'],
   codepoints: ['calls 1340000 rounds 1440000', 'field 65 local 66 later 201'],
   fields: ['freed true kept true n150'],
+  objects: ['main 70000 70000 w70000 70000 w69999!', 'plain 70000 w70000 70000 w69999! w1 1 w0!'],
+  arrays: ['main 51040 51040 t17000 34001 2.5 3 8', 'sizes 40000', 'caught 400', 'sometimes 3 36999',
+    'nested 36037 36000'],
 };
 let passed = 0;
 await Promise.all(Object.entries(expected).map(async ([name, lines]) => {

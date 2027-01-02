@@ -1,0 +1,44 @@
+// Loops that replace an object of numbers and text. A call has room for 65,536 objects.
+define class Num as
+  pub let int n;
+  let int steps;
+  pub constructor(int n) { self.n = n; self.steps = 0; }
+  pub more(): Num { return new Num(self.n + 1); }
+  pub step(): void { self.steps = self.steps + 1; }
+  pub sum(): int { return self.n + self.steps; }
+end
+define class Word as
+  pub let String text;
+  pub let int at;
+  pub let String last;
+  pub constructor(String text, int at, String last) {
+    self.text = text; self.at = at; self.last = last;
+  }
+  pub more(): Word {
+    return new Word("w" + to_string(self.at + 1), self.at + 1, self.text + "!");
+  }
+  pub shown(): String { return self.text + " " + to_string(self.at) + " " + self.last; }
+end
+fnc plain(): String {
+  let Num a = new Num(0);
+  let Word b = new Word("w0", 0, "none");
+  let Word kept = new Word("w0", 0, "none");
+  for (let int i = 0; i < 70000; set i <- i + 1) {
+    set a <- a.more();
+    set b <- b.more();
+    if i == 40000 do set kept <- kept.more(); fi
+  }
+  return to_string(a.n) + " " + b.shown() + " " + kept.shown();
+}
+define actor Work as
+  receive(ActorMail<int> mail): void { stdio.println("plain " + plain()); }
+end
+pub susp fnc main(): int {
+  let Num a = new Num(0);
+  let Num b = new Num(0);
+  let Word c = new Word("w0", 0, "none");
+  for (let int i = 0; i < 70000; set i <- i + 1) { set a <- a.more(); set b <- a; set c <- c.more(); }
+  stdio.println("main " + to_string(a.n) + " " + to_string(b.n) + " " + c.shown());
+  val work = spawn Work(); work.send(0);
+  return 0;
+}

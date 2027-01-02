@@ -4381,7 +4381,19 @@ impl ArrayFreeTypes {
             .is_some_and(|free| *free)
     }
 }
+/// A class whose fields are numbers, text and arrays of numbers, so that a loop can build an
+/// object of it again after it freed its round.
+#[derive(Clone, Copy)]
+pub struct PlainClass {
+    pub fields: usize,
+    /// The fields that hold text, those that own an array, and those that may change.
+    pub text: u64,
+    pub arrays: u64,
+    pub writable: u64,
+}
 pub struct Program {
+    /// Per class, its fields if they are that simple.
+    pub plain_classes: Vec<Option<PlainClass>>,
     /// The types of the locals, by statement. Empty in an ordinary build.
     local_types: names::LocalTypes,
     builtin_calls: names::BuiltinCalls,
@@ -4805,6 +4817,36 @@ impl Declarations {
     }
     fn is_list(&self, ty: Ty) -> bool {
         matches!(ty, Ty::Array(id) if self.lists.borrow().contains(&id))
+    }
+    fn plain_class(&self, class: &Class) -> Option<PlainClass> {
+        if class.inverted || class.store.is_some() || class.rows.is_some() {
+            return None;
+        }
+        let mut plain = PlainClass {
+            fields: class.fields.len(),
+            text: 0,
+            arrays: 0,
+            writable: 0,
+        };
+        for (index, field) in class.fields.iter().enumerate() {
+            match field.ty {
+                Ty::Int | Ty::Double | Ty::Bool | Ty::Enum(_) | Ty::ActorRef(_) => {}
+                Ty::Text => plain.text |= 1 << index,
+                Ty::Array(id)
+                    if matches!(
+                        self.array_element(id),
+                        Ty::Int | Ty::Double | Ty::Bool | Ty::Enum(_)
+                    ) =>
+                {
+                    plain.arrays |= 1 << index;
+                }
+                _ => return None,
+            }
+            if field.mutable {
+                plain.writable |= 1 << index;
+            }
+        }
+        Some(plain)
     }
     fn flat_shape(&self, ty: Ty) -> Option<FlatShape> {
         let Ty::Class(class) = ty else {
@@ -6829,6 +6871,8 @@ struct Checker<'a> {
     uses_durable_calls: bool,
     uses_env: bool,
     tail_initial_reads: usize,
+    /// Waits for a channel, a stream or a select. A loop that has one runs for as
+    /// long as there is input, so its rounds free what they made if they can.
     channel_reads: usize,
     tasks: Vec<TaskSignature>,
     lambdas: Vec<function::Lambda>,
@@ -13333,8 +13377,12 @@ fn checked_units(
     let error_layouts = declarations.error_layouts();
     let (widths, widths_with_errors) = (declarations.widths(false), declarations.widths(true));
     let array_free = declarations.array_free_types();
+    let plain_classes = declarations.classes.iter();
+    let plain_classes = plain_classes.map(|class| declarations.plain_class(class));
+    let plain_classes = plain_classes.collect();
     let threads = declarations.thread_entries.take();
     Ok(entry.map(|entry| Program {
+        plain_classes,
         local_types: declarations.local_types.take(),
         builtin_calls: declarations.builtin_calls.take(),
         function_values: declarations.function_values.take(),

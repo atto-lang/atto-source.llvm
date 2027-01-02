@@ -14,3 +14,19 @@
 -pub(crate) enum CliOp {
 +pub enum CliOp {
      Bytes(BytesOp, u64),
+@@ -442,2 +442,3 @@
+         }
++        self.channel_reads += 1;
+         let stream = self.expression(scope, stream)?;
+@@ -445,3 +446,2 @@
+         if let Ty::Channel(id) = stream.ty {
+-            self.channel_reads += 1;
+             let ty = self.declarations.channel_types.borrow()[id];
+@@ -478,2 +478,3 @@
+         self.expire_local_loans(scope)?;
++        self.channel_reads += 1;
+         let (_, result, option) = self.cli_line_type();
+@@ -530,2 +531,3 @@
+         self.expire_local_loans(scope)?;
++        self.channel_reads += 1;
+         let mut selected = Vec::new();
