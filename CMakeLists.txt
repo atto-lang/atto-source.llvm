@@ -10476,12 +10476,21 @@ if(BUILD_TESTING)
     # core/alloc/std library units (stdlib/LIBRARIES.txt): real native
     # compile + link + run of every tests/atto_libraries guest.
     if(ORE_RT_AOT_CLANG)
-        add_test(NAME native_atto_libraries_v1
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/atto_libraries_v1.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>"
-                --clang "${ORE_RT_AOT_CLANG}")
-        set_tests_properties(native_atto_libraries_v1 PROPERTIES TIMEOUT 300)
+        foreach(set IN ITEMS libraries alloc-collections)
+            set(name native_atto_libraries_v1)
+            if(set STREQUAL "alloc-collections")
+                set(name native_alloc_collections_real_guest)
+            endif()
+            add_test(NAME ${name}
+                COMMAND "${ORES_CARGO_EXECUTABLE}" run --quiet --release --locked
+                    --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/tools/conformance/Cargo.toml"
+                    --target-dir "${CMAKE_CURRENT_BINARY_DIR}/conformance-target"
+                    -- library --set ${set}
+                    --compiler "$<TARGET_FILE:oreslang-llvmc>"
+                    --clang "${ORE_RT_AOT_CLANG}")
+            # The first run also compiles the tool.
+            set_tests_properties(${name} PROPERTIES TIMEOUT 300)
+        endforeach()
     endif()
     add_executable(oreslang-allocator-provider-v1-test
         tests/allocator_provider_v1_test.c

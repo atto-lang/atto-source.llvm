@@ -24,34 +24,17 @@ and `new_map`, `capacity`, `get`, `get_or`,
 
 ## Admission and unsupported boundaries
 
-`map` now compiles and runs natively; see `docs/KEYED_INT_MAP_CANDIDATE.md`. The
-rest of this section still applies to `bitset` and `linked_list`.
+`bitset` and `map` compile and run natively, and programs can import them as
+`atto.alloc/bitset` and `atto.alloc/map`. See also `docs/KEYED_INT_MAP_CANDIDATE.md`.
 
-The compiler-owned LLVM source registry now **registers** these three
-`.atto` modules, and the exact-byte Rust generator pins their Git blob IDs.
-The generated C++17 includes and registry probe test unit identity, canonical
-`atto.alloc/*` plus legacy `alloc/*` spelling, and allocator-provider
-requirements. This is SOURCE / REGISTRY evidence only.
+`linked_list` cannot be imported. It implements generic interfaces, and the C++ compiler
+refuses that (`NATIVE_CLASS_INHERITANCE_UNSUPPORTED`). Once it compiles, add it to
+`stdlib/LIBRARIES.txt` and make its guest expect exit 42.
 
-The important missing gate is still **actual native guest execution**.
-The current native parser, class constructor and ownership/type lowering for
-`Array<int>`, typed `Option`/`Result`, and container methods have not
-been demonstrated with these new modules. A successful source embedding or
-C++ registry probe is never proof that the guest can import and execute them.
-
-Before promoting this draft:
-
-1. Add an exact-head native `oreslang-llvmc` compiler run importing
-   `atto.alloc/bitset`, `atto.alloc/linked_list` and `atto.alloc/map`.
-2. Resolve actual compiler diagnostics without host-language emulation or a
-   more permissive unsigned allocator fallback.
-3. Link compiler-emitted IR to the explicit native Array allocation provider;
-   execute values in guest programs and compare with the deterministic
-   behavioral vectors. Prove failure is clean, with no IR on rejection.
-4. Run native sanitizer, freestanding-provider rejection, and ownership
-   move/drop tests on the same immutable commit.
-5. Mark zero-step runner jobs and host/source-only results `NOT_EXECUTED`;
-   never claim native/JIT/AOT parity from those results.
+The CTest `native_alloc_collections_real_guest` compiles, links and runs the guests in
+`tests/fixtures/alloc-collections-v1`. It also checks that `linked_list`, an unknown
+module, a path with `..`, and the map on two freestanding targets are refused without
+any output.
 
 The source implementations are independently owned by this compiler and
 need not match Java's text or internal algorithm.

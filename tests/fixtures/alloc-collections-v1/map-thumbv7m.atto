@@ -1,0 +1,4 @@
+// flags: --library-profile=core --target=thumbv7m-none-eabi
+// expect-error: freestanding alloc/* requires an explicit allocator provider
+import module map from "atto.alloc/map";
+pub fnc main(): int { return map.new_map(3).len(); }

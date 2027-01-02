@@ -6,8 +6,8 @@
 
 LLVM's nominal compiler runs the shared map. This C++ compiler compiles and runs it too. These guests link the record, string and array runtimes and exit 42 at `-O0` and `-O2`:
 
-- `tests/atto_libraries/llvm_alloc_map.atto`: every value returned by `try_insert`, `get` and `remove`, plus capacity and slot reuse. It runs in `tests/atto_libraries_v1.py`.
-- `tests/atto_libraries/llvm_alloc_map_keyed.atto`: the two-map predicates. It runs in the same script.
+- `tests/atto_libraries/llvm_alloc_map.atto`: every value returned by `try_insert`, `get` and `remove`, plus capacity and slot reuse. It runs in the CTest `native_atto_libraries_v1`.
+- `tests/atto_libraries/llvm_alloc_map_keyed.atto`: the two-map predicates. It runs in the same test.
 - `tests/fixtures/alloc-collections-v1/map.atto` and `map-keyed.atto`, and the two `map-keyed-native-*` variants, which spell out the owner type as `map.IntMap`.
 
 `try_insert` returns `Result<Option<int>, String>`: `Ok(None)` for a new key, `Ok(Some(previous))` for a replaced value, and `Err("CapacityExceeded")` when the map is full.

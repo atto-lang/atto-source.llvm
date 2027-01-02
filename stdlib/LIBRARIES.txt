@@ -35,6 +35,7 @@ std    sync         stdlib/std/sync.atto             any
 std    telemetry    stdlib/std/telemetry.atto        any
 alloc  heap         stdlib/alloc/heap.atto           any  none
 alloc  region       stdlib/alloc/region.atto         any  none
+alloc  bitset       stdlib/policy/alloc/bitset.atto  any  allocator
 alloc  map          stdlib/alloc/map.atto            any  allocator
 core   utf8_width_v1 stdlib/core/utf8_width_v1.atto any
 core   budget_growth_v2 stdlib/core/budget_growth_v2.atto any none

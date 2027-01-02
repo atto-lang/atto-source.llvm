@@ -33,7 +33,7 @@ import module path from "atto.std/path";
   `loop`, local `Array<int>`). The public API, not the source, is the
   cross-backend parity boundary.
 
-Tests: `tests/atto_libraries_v1.py` compiles, links and runs every
+Tests: the `library` command of `tools/conformance` compiles, links and runs every
 `tests/atto_libraries/*.atto` guest natively (ctest `native_atto_libraries_v1`).
 
 `assert.ores`, `net/` and the `*_policy.atto` files are source candidates that

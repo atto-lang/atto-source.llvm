@@ -17,6 +17,7 @@ cargo run --locked --manifest-path tools/conformance/Cargo.toml -- COMMAND [OPTI
 | `trace-validate` | recorded actor traces | no |
 | `trace-probe` | traces written by `oreslang-actor-trace-test` | that program |
 | `smoke` | three small programs, with digests of every file used | yes |
+| `library` | the guest programs of the compiler's own library, in `tests/atto_libraries` or `tests/fixtures/alloc-collections-v1` | yes |
 | `assertions` | the scalar `std/assert` cases | no |
 | `branches` | the reported control-flow graph of a branch on a constant, and the guest | yes |
 

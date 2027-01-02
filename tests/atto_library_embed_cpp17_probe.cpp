@@ -32,13 +32,15 @@ int main() {
         return 2;
     // Newly embedded alloc modules are exactly the same units under the
     // canonical and historical import spellings, not duplicated runtime code.
-    // bitset/linked_list are unregistered source candidates
-    // (stdlib/policy/alloc) until classes lower natively.
-    for (const auto* path : {"bitset", "linked_list"}) {
+    for (const auto* path : {"bitset", "map"}) {
         const std::string name(path);
-        assert(find_alloc_library_source("atto.alloc/" + name) == nullptr);
-        assert(find_alloc_library_source("alloc/" + name) == nullptr);
+        const auto* source = find_alloc_library_source("atto.alloc/" + name);
+        assert(source != nullptr);
+        assert(find_alloc_library_source("alloc/" + name) == source);
     }
+    // linked_list implements generic interfaces, which this compiler cannot lower yet.
+    assert(find_alloc_library_source("atto.alloc/linked_list") == nullptr);
+    assert(find_alloc_library_source("alloc/linked_list") == nullptr);
     assert(!core_closure_admitted(
         {core_provider_bit(CoreProviderRequirement::Allocator), false}, 0));
     assert(core_closure_admitted(

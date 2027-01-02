@@ -1,4 +1,6 @@
-// expect-exit: 42
+// expect-error: unknown compiler-owned alloc module
+// linked_list implements generic interfaces, which the C++ compiler cannot compile yet.
+// When it can: add the module to stdlib/LIBRARIES.txt and expect exit 42 here.
 import module linked_list from "atto.alloc/linked_list";
 pub fnc main(): int {
   let mut list = linked_list.new_linked_list();
