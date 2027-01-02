@@ -5748,6 +5748,7 @@ static int32_t start_channel_operation(PendingKind kind, int64_t channel, int64_
     started_queue(*owned, kind).push_back(id);
     context.started_channels.insert(channel);
     ATTO_SCHEDULE_RECORD("T %lld %lld", (long long)caller.task, (long long)id);
+    ATTO_SCHEDULE_RECORD("K %lld %d %lld", (long long)id, static_cast<int>(kind), (long long)channel);
     notify_local_waits(context);
     *out_future = id;
     return ORES_SOURCE_OP_OK;
