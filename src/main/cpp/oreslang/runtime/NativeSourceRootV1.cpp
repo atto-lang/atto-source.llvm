@@ -938,6 +938,7 @@ struct OresSourceRootContextV1 {
     std::mutex mailbox_mutex;
     struct Watch { int64_t actor; uint64_t incarnation; bool detached; };
     std::vector<Watch> mail_watches;
+    std::map<std::string, int64_t> mail_names;
     std::vector<OresSourceGenericActorDescriptorV1> descriptors;
     std::vector<OresSourceGenericActorDescriptorV2> descriptors_v2;
     std::vector<OresSourcePipeActorDescriptorV1> pipe_descriptors;
@@ -6570,6 +6571,48 @@ extern "C" int32_t ores_source_mail_report(int64_t report, uint64_t what, int64_
         *out = statuses[static_cast<size_t>(index)] - '0';
     return ORES_SOURCE_OP_OK;
 }
+extern "C" int32_t ores_source_mail_bind(int64_t remove, int64_t id, int64_t key, int64_t *out) {
+    int64_t caller = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller, pending, true);
+    if (!context || !out || pending->kind != PendingKind::none) return ORES_SOURCE_OP_DENIED;
+    auto *actor = mail_target(*context, id);
+    const auto name = string_value(key);
+    if (!actor || !name) return ORES_SOURCE_OP_DENIED;
+    std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+    auto &names = context->mail_names;
+    *out = 0;
+    if (name->empty() || name->size() > 128 || actor->mail->ended) return ORES_SOURCE_OP_OK;
+    if (remove) {
+        auto it = names.find(*name);
+        if (it != names.end() && it->second == id) { names.erase(it); *out = 1; }
+    } else if (!actor->mail->stopping && names.size() < 256) {
+        *out = names.emplace(*name, id).second;
+    }
+    return ORES_SOURCE_OP_OK;
+}
+extern "C" int32_t ores_source_mail_lookup(int64_t id, int64_t key, int64_t *out, OresSourceErrorV1 *error) {
+    int64_t caller = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller, pending, true);
+    if (!context || !out || !error || pending->kind != PendingKind::none) return ORES_SOURCE_OP_DENIED;
+    auto *actor = mail_target(*context, id);
+    const auto name = string_value(key);
+    if (!actor || !name) return ORES_SOURCE_OP_DENIED;
+    {
+        std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+        auto it = context->mail_names.find(*name);
+        if (it != context->mail_names.end()) {
+            const auto &other = context->actors.at(it->second).mail;
+            if (!other->ended && !other->stopping && other->type == actor->mail->type) {
+                *out = it->second;
+                return ORES_SOURCE_OP_OK;
+            }
+        }
+    }
+    return failure({ORES_SOURCE_SEND_TERMINATED, "actor unavailable"}, error);
+}
+
 // Watch ids are opaque, root-local and never reused. Each handle retains
 // only an id and an epoch. No observers are installed on the target lane.
 extern "C" int32_t ores_source_mail_observe(int64_t mode, int64_t handle, int64_t *out) {

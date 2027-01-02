@@ -1190,6 +1190,10 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     mail_stop_children_locked(context, mail);
     if (!mail.dropped) // a slot that was never spawned did nothing
         mail_event(context, &actor, mail.code.image.get(), mail.forced && !failed ? MailEventKind::cancel : MailEventKind::stop);
+    for (auto it = context.mail_names.begin(); it != context.mail_names.end();) {
+        if (it->second == actor.id) it = context.mail_names.erase(it);
+        else ++it;
+    }
     mail.terminal_failure = failed;
     mail.ended = mail.stopping = true;
     mail.route = mail.code = {};
