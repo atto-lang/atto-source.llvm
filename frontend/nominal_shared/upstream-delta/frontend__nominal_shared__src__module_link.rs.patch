@@ -5,7 +5,7 @@
 -use crate::functional_pipelines::{Fn as ScalarFn, LinkedImportKind, LinkedUnit};
 +use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
  use crate::open_source_file;
-@@ -55,8 +55,8 @@
+@@ -68,8 +68,8 @@
          "core/budget_growth_v2" | "alloc/budget_growth_v2" => {
 -            Some(include_str!("../stdlib/core/budget_growth_v2.atto"))
 +            Some(include_str!("../../../stdlib/core/budget_growth_v2.atto"))
@@ -18,24 +18,55 @@
 +        }
 +        "core/utf8_width_v1" => Some(include_str!("../../../stdlib/core/utf8_width_v1.atto")),
          // These compiler-owned namespace interfaces carry only a trusted
-@@ -69,4 +69,4 @@
+@@ -79,4 +79,4 @@
          "std/db/sqlite" => Some("define pub module sqlite as end"),
 -        "std/json_text_object" => Some(include_str!("../stdlib/std/json_text_object.atto")),
 -        "alloc/string" => Some(include_str!("../stdlib/alloc/string.atto")),
 +        "std/json_text_object" => Some(include_str!("../../../stdlib/std/json_text_object.atto")),
 +        "alloc/string" => Some(include_str!("../../../stdlib/alloc/string.atto")),
          _ => None,
-@@ -265,3 +265,3 @@
+@@ -94,5 +94,16 @@
+     let selector = specifier.strip_prefix("atto.").unwrap_or(specifier);
+-    let selector = selector.strip_suffix(".atto").unwrap_or(selector);
++    let selector = match selector.strip_suffix(".atto").unwrap_or(selector) {
++        // The specification and the other compilers call this file std.task.
++        "std/task" => "alloc/task",
++        selector => selector,
++    };
+     let found = SHARED_UNITS.binary_search_by_key(&selector, |(name, _)| name);
+     found.ok().map(|index| SHARED_UNITS[index])
++}
++
++/// The one module of a library file that has no module `name`.
++fn only_module(source: &str, name: &str) -> Result<Option<String>, String> {
++    let modules = declared_names(source)?.1;
++    let other = modules.len() == 1 && !modules.contains(name);
++    Ok(other.then(|| modules.into_iter().next()).flatten())
+ }
+@@ -277,3 +288,3 @@
      {
 -        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());
 +        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed sum constructors are reserved import identifiers".into());
      }
-@@ -1274,3 +1274,3 @@
+@@ -337,2 +348,7 @@
+     };
++    // `import task from std.task;` names the file. Its module has another name.
++    let only_module = match shared_unit {
++        Some((_, source)) if namespace => only_module(source, exported_name)?,
++        _ => None,
++    };
+     if !package
+@@ -351,3 +367,3 @@
+         kind,
+-        exported_name: exported_name.to_owned(),
++        exported_name: only_module.unwrap_or_else(|| exported_name.to_owned()),
+         local_name: local_name.to_owned(),
+@@ -1401,3 +1417,3 @@
      };
 -    crate::nominal_frontend::published_names(&body).ok()
 +    crate::frontend::nominal::published_names(&body).ok()
  }
-@@ -1420,20 +1420,3 @@
+@@ -1553,20 +1569,3 @@
  
 -/// Link explicitly named public scalar helpers and modules in a manifest-backed
 -/// single-package source graph. The resulting validated graph is lowered
@@ -57,87 +88,22 @@
 -
 +/// Resolve the named nominal source graph.
  pub(crate) fn load_nominal_linked_units(
-@@ -1443,39 +1426,4 @@
-     let max = MAX_NOMINAL_MODULE_BYTES;
--    let (body, units, _) = load_source_graph(entry_path, source, max, false, None)?;
-+    let (body, units, _) = load_source_graph(entry_path, source, max, false)?;
-     Ok((body, units))
--}
--
--/// The files that a program was read from besides its own, each with the SHA-256
--/// of what was read, or `None` when it could not be read.
--pub(crate) type Reads = std::collections::BTreeMap<PathBuf, Option<String>>;
--
--/// As the ordinary loaders, for the index: notes in `reads` what was read, also
--/// when loading fails. With `siblings`, as `load_with_namespaces`.
--pub(crate) fn load_for_index(
--    entry_path: &Path,
--    source: &str,
--    siblings: bool,
--    reads: &mut Reads,
--) -> Result<WholeProgram, String> {
--    let header = source_with_import_header(source)?;
--    if header.is_none() && !siblings {
--        return Ok(WholeProgram {
--            body: source.to_owned(),
--            units: Vec::new(),
--            siblings: Vec::new(),
--        });
--    }
--    let header = header.unwrap_or(ImportHeader {
--        source: Cow::Borrowed(source),
--        offsets: Vec::new(),
--        reexports: Vec::new(),
--    });
--    let max = MAX_NOMINAL_MODULE_BYTES;
--    let (body, units, siblings) =
--        load_source_graph(entry_path, header, max, siblings, Some(reads))?;
--    Ok(WholeProgram {
--        body,
--        units,
--        siblings,
--    })
- }
-@@ -1505,3 +1453,3 @@
-     let (body, units, siblings) =
--        load_source_graph(entry_path, header, MAX_NOMINAL_MODULE_BYTES, true, None)?;
-+        load_source_graph(entry_path, header, MAX_NOMINAL_MODULE_BYTES, true)?;
-     Ok((!siblings.is_empty()).then_some(WholeProgram {
-@@ -1518,3 +1466,2 @@
-     whole_namespaces: bool,
--    reads: Option<&mut Reads>,
- ) -> Result<(String, Vec<LinkedUnit>, Vec<PathBuf>), String> {
-@@ -1554,3 +1501,2 @@
-         module_bytes,
--        reads,
-     };
-@@ -1711,3 +1657,2 @@
-     module_bytes: u64,
--    reads: Option<&'a mut Reads>,
- }
-@@ -1715,8 +1660,2 @@
- impl SourceGraph<'_> {
--    fn note_read(&mut self, path: &Path, source: Option<&str>) {
--        if let Some(reads) = &mut self.reads {
+@@ -1859,3 +1858,3 @@
+         if let Some(reads) = &mut self.reads {
 -            let hash = source.map(|text| orescranelift::sha256::hex_digest(text.as_bytes()));
--            reads.insert(path.to_path_buf(), hash);
--        }
--    }
-     /// A namespace holds at most one module of a given name, whichever files of
-@@ -1814,3 +1753,3 @@
++            let hash = source.map(|text| crate::sha256::hex_digest(text.as_bytes()));
+             reads.insert(path.to_path_buf(), hash);
+@@ -1956,3 +1955,3 @@
                  // A file that does not parse is loaded, which reports why.
 -                let names = crate::nominal_frontend::shared_names(&body);
 +                let names = crate::frontend::nominal::shared_names(&body);
                  if names.is_ok_and(|names| !names.iter().any(|name| used.contains(name))) {
-@@ -1825,3 +1764,2 @@
-                 }
--                self.note_read(&file.path, Some(&file.source));
-                 self.admit_module_names(package, &file.path, &file.source)?;
-@@ -2066,5 +2004,4 @@
-             }
--            let source = load_bounded(&path, self.module_bytes);
--            self.note_read(&path, source.as_deref().ok());
--            let source = source?;
-+            let source = load_bounded(&path, self.module_bytes)?;
+@@ -2040,3 +2039,3 @@
+                 compiler_owned: true,
+-                source: include_str!("../stdlib/std/host_env.atto").into(),
++                source: include_str!("../../../stdlib/std/host_env.atto").into(),
+                 imports: Vec::new(),
+@@ -2225,2 +2224,3 @@
+             let source = source?;
 +            crate::frontend::reject_source_unicode_controls(&source)?;
-             let scope = self.admit_module_names(owner, &path, &source)?;
+             let source = match offered(&source) {

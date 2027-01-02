@@ -56,8 +56,65 @@ static void binary_owner_transfer() {
         require(ores_source_bytes_close(restored));
     }
 }
+static int64_t text(std::string_view value) { return ores_string_region_owned_copy(value.data(), value.size()); }
+static bool reads(int64_t handle, std::string_view expected) {
+    const char *bytes = nullptr;
+    size_t length = 0;
+    return ores_string_region_view(handle, &bytes, &length) && std::string_view(bytes, length) == expected;
+}
+// Copies a value into a new generation of records, as a task that takes it over does.
+static int64_t copied(const OresSourceValueLayoutV2 &layout, int64_t value) {
+    FrozenValue frozen;
+    require(ores::source_transfer::freeze(layout, nullptr, value, frozen));
+    require(ores_record_region_end() == 0 && ores_string_region_end() == 0);
+    require(ores_record_region_begin() == 0 && ores_string_region_begin(0) == 0);
+    int64_t restored = 0;
+    require(ores::source_transfer::thaw(layout, nullptr, frozen, restored));
+    return restored;
+}
+static void errors_and_functions() {
+    constexpr int64_t error = INT64_C(1) << 25, has_fields = INT64_C(1) << 61;
+    // Class 1 adds nothing. Class 2 adds an int and the error that caused it.
+    const OresSourceValueNodeV2 error_nodes[] = {
+        {ORES_SOURCE_VALUE_ERROR, 0, error, 0, 2, 0},
+        {ORES_SOURCE_VALUE_RECORD, 0, error, 2, 2, 0},
+        {ORES_SOURCE_VALUE_RECORD, 0, error, 2, 5, 0},
+        {ORES_SOURCE_VALUE_INT, 0, 0, 0, 0, 0},
+        {ORES_SOURCE_VALUE_STRING, 0, 0, 0, 0, 0}};
+    const uint64_t error_edges[] = {1, 2, 3, 4, 3, 3, 0};
+    OresSourceValueLayoutV2 errors{error_nodes, 5, error_edges, 7, 0};
+    require(ores::source_transfer::valid_layout(errors));
+    require(ores_record_region_begin() == 0 && ores_string_region_begin(0) == 0);
+    const int64_t cause[] = {INT64_C(1) << 32, text("lost")};
+    const int64_t whole[] = {has_fields | INT64_C(2) << 32, text("failed"), 2, 7, ores_record_new(error, 2, cause)};
+    const auto received = copied(errors, ores_record_new(error, 5, whole));
+    require(reads(ores_record_get(received, error, 1), "failed") && ores_record_get(received, error, 3) == 7);
+    const auto inner = ores_record_get(received, error, 4);
+    require(ores_record_get(inner, error, 0) == INT64_C(1) << 32 && reads(ores_record_get(inner, error, 1), "lost"));
+    const int64_t unknown[] = {has_fields | INT64_C(3) << 32, text("no such class"), 0};
+    FrozenValue refused;
+    require(!ores::source_transfer::freeze(errors, nullptr, ores_record_new(error, 3, unknown), refused));
+    // One function adds a number, the other one calls a function that it keeps.
+    const OresSourceValueNodeV2 function_nodes[] = {{ORES_SOURCE_VALUE_FUNCTION, 0, 0, 0, 2, 0},
+                                                    {ORES_SOURCE_VALUE_RECORD, 0, 300, 2, 1, 0},
+                                                    {ORES_SOURCE_VALUE_RECORD, 0, 301, 3, 1, 0},
+                                                    {ORES_SOURCE_VALUE_INT, 0, 0, 0, 0, 0}};
+    const uint64_t function_edges[] = {1, 2, 3, 0};
+    OresSourceValueLayoutV2 functions{function_nodes, 4, function_edges, 4, 0};
+    require(ores::source_transfer::valid_layout(functions));
+    const int64_t adds[] = {5};
+    const int64_t keeps[] = {ores_record_new(300, 1, adds)};
+    const auto outer = copied(functions, ores_record_new(301, 1, keeps));
+    require(ores_record_get(ores_record_get(outer, 301, 0), 300, 0) == 5);
+    // A record may not contain itself without a function or an error in between.
+    const uint64_t cycle[] = {1, 2, 3, 2};
+    functions.edges = cycle;
+    require(!ores::source_transfer::valid_layout(functions));
+    require(ores_record_region_end() == 0 && ores_string_region_end() == 0);
+}
 int main() {
     binary_owner_transfer();
+    errors_and_functions();
     require(ores::source_transfer::valid_layout(layout));
     auto bad = layout;
     const uint64_t cycle[] = {0, 2, 4, 3, 4, 5, 6};

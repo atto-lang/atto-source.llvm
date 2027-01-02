@@ -17,6 +17,7 @@ import { change, clang, image, option, program, root, run, sanitize, work } from
 const programs = join(root, 'tests/fixtures/saved-actors-v1');
 const ledger = readFileSync(join(programs, 'ledger.atto'), 'utf8');
 const shelf = readFileSync(join(programs, 'shelf.atto'), 'utf8');
+const notes = readFileSync(join(programs, 'notes.atto'), 'utf8');
 const names = [['s.log', 's.history'], ['String log', 'String history'], ['s.count', 's.total'], ['int count', 'int total'],
   ['let bool odd = false;', 'let bool odd = false;\n    let String tag = "v2";']];
 const up = 'upgrade from (String log, int count, bool odd) as |old, s| -> { s.history = old.log; s.total = old.count; s.odd = old.odd; }';
@@ -41,12 +42,53 @@ const versions = {
   on_start(): void using state.write {
     self.announce();`]),
   // The deploys of tests/saved_actor_host_v1_test.cpp.
-  Slow: change(ledger, ['    if text eq "long"', "    if text eq \"slow\" do await process.sleep_async(60000); fi\n    if text eq \"long\""]),
+  Slow: change(ledger, ['    if text eq "long"', "    if text eq \"slow\" do await process.sleep_async(60000); fi\n    if text eq \"long\""],
+    ['    if text eq "throw" do', `    if text eq "stuck" do
+      val late = task<int> {
+        try { await process.sleep_async(60000); }
+        finally { await process.sleep_async(60000); }
+        return 1;
+      };
+      await process.sleep_async(20);
+      throw! new Error("asked to fail");
+    fi
+    if text eq "throw" do`]),
   Faulty: change(ledger, ...names, blocks(up, down), ['    if text eq "long"', "    if text eq \"six\" do panic! new Error(\"a new fault\"); fi\n    if text eq \"long\""]),
   SlowStart: change(ledger, ['  on_start(): void using state.write {', '  susp on_start(): void using state.write {\n    await process.sleep_async(60000);']),
   Counter: change(ledger, ['actor Ledger', 'actor Counter']),
   ShelfV1: shelf,
   ShelfMore: change(shelf, ['new InvertedArray<Row>();\n', 'new InvertedArray<Row>();\n    let int extra = 1;\n']),
+  NotesV1: notes,
+  // Its arrays have other names, and others are there from the start or gone.
+  NotesMoved: change(notes, ['s.words', 's.texts'], ['s.items', 's.list'], [/  state \{[^}]*\}\n/.exec(notes)[0], `  state {
+    let InvertedArray<Item> list = new InvertedArray<Item>();
+    let Array<int> ids = new Array<int>();
+    let Array<double> sums = new Array<double>();
+    let double total = -0.0;
+    let Array<String> texts = new Array<String>();
+    let Mark mark = Mark.None;
+  }
+  upgrade from (double total, Mark mark, Array<String> words, Array<double> sums, InvertedArray<Item> items, int extra) as |old, s| -> {
+    s.texts = take! old.words;
+    s.list = take! old.items;
+    drop! old.extra;
+  }
+  upgrade from (double total, Mark mark, Array<String> words, Array<double> sums, InvertedArray<Item> items) as |old, s| -> {
+    s.texts = take! old.words;
+    s.list = take! old.items;
+  }
+  downgrade to (double total, Mark mark, Array<String> words, Array<double> sums, InvertedArray<Item> items, int extra) as |cur, s| -> {
+    s.words = take! cur.texts;
+    s.items = take! cur.list;
+    s.extra = 2;
+    drop! cur.ids;
+  }
+`]),
+  // These compile, and no table takes them yet.
+  Boxed: change(ledger, ['define actor Ledger', 'define class Box as\n  pub let String name;\n  pub constructor(String name) { self.name = name; }\nend\ndefine durable actor Ledger'],
+    ['let bool odd = false;', 'let bool odd = false;\n    let Box box = new Box("a");']),
+  Maybe: change(ledger, ['define actor Ledger', 'define durable actor Ledger'], ['let bool odd = false;', 'let bool odd = false;\n    let Option<int> maybe = None;']),
+  NotesMore: change(notes, ['new InvertedArray<Item>();\n', 'new InvertedArray<Item>();\n    let int extra = 1;\n']),
 };
 // Three processes send and run messages on one file. They are killed, or stand still until
 // the others have taken their shards and then go on. Every accepted message runs once.
@@ -102,6 +144,38 @@ async function share(binary, file, times) {
   for (const one of ran) assert(tried.has(one), `${one} ran and was not sent`);
   console.log(`PASS shared shards: ${times - frozen} kills, ${frozen} times frozen, ${accepted.size} messages`);
 }
+// Kill a program that tells and runs messages, and start it again on its file.
+async function killed(what, hosts, check, file, kills, rest = []) {
+  const accepted = {}, tried = {};
+  const answers = hosts.map(() => 0), gains = hosts.map(() => 0); // each begins at message 0, so a slow one may only repeat
+  for (let i = 0; i < kills; ++i) {
+    const [command, ...first] = hosts[i % hosts.length];
+    const child = spawn(command, [...first, file, ...rest], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let text = '', killer;
+    child.stdout.setEncoding('utf8').on('data', (part) => {
+      text += part;
+      killer ??= setTimeout(() => child.kill('SIGKILL'), 5 + 37 * i % 200); // it has begun
+    });
+    const signal = await new Promise((done) => child.on('close', (code, signal) => done(signal ?? code)));
+    assert.equal(signal, 'SIGKILL');
+    for (const line of text.split('\n').slice(0, -1)) {
+      const [key, n] = line.replace('?', '').split(' ');
+      const into = line[0] === '?' ? tried : accepted;
+      if (into === accepted) {
+        ++answers[i % hosts.length];
+        if (Number(n) >= (into[key] ?? 0)) ++gains[i % hosts.length];
+      }
+      into[key] = Math.max(into[key] ?? 0, Number(n) + 1);
+    }
+  }
+  assert(!kills || answers.every((count) => count > 0), `messages accepted by each host: ${answers}`);
+  const { stdout } = await run(check[0], [...check.slice(1), file, ...rest]);
+  for (const line of stdout.trim().split('\n')) {
+    const [key, count] = line.split(' ');
+    assert(Number(count) >= (accepted[key] ?? 0) && Number(count) <= (tried[key] ?? 0), `${key}: ${accepted[key]} accepted, ${tried[key]} tried, ${count} ran`);
+  }
+  console.log(`PASS ${what}: ${kills} kills, ${answers.join(' + ')} messages accepted, ${gains.join(' + ')} of them new, by key ${stdout.trim().split('\n').join(', ')}`);
+}
 try {
   const host = join(work, 'host.o');
   const flags = sanitize === '0' ? ['-O2'] : ['-O1', '-g', sanitize === 'thread' ? '-fsanitize=thread' : '-fsanitize=address,undefined'];
@@ -127,37 +201,11 @@ try {
     assert.match(stdout, /^the task cleaned up$/m);
     process.stdout.write(`carriers=${carriers} ${stdout}`);
   }));
-  // Kill a program that tells and runs messages, and start it again on its file.
-  const file = join(work, 'killed.db'), accepted = {}, tried = {};
   const kills = Number(option('kills', '20'));
   const hosts = [[binary], ...(option('also') ? [option('also').split(' ')] : [])];
-  const answers = hosts.map(() => 0), gains = hosts.map(() => 0); // each begins at message 0, so a slow one may only repeat
-  for (let i = 0; i < kills; ++i) {
-    const child = spawn(hosts[i % hosts.length][0], [...hosts[i % hosts.length].slice(1), 'crash', file], { stdio: ['ignore', 'pipe', 'inherit'] });
-    let text = '', killer;
-    child.stdout.setEncoding('utf8').on('data', (part) => {
-      text += part;
-      killer ??= setTimeout(() => child.kill('SIGKILL'), 5 + 37 * i % 200); // it has begun
-    });
-    const signal = await new Promise((done) => child.on('close', (code, signal) => done(signal ?? code)));
-    assert.equal(signal, 'SIGKILL');
-    for (const line of text.split('\n').slice(0, -1)) {
-      const [key, n] = line.replace('?', '').split(' ');
-      const into = line[0] === '?' ? tried : accepted;
-      if (into === accepted) {
-        ++answers[i % hosts.length];
-        if (Number(n) >= (into[key] ?? 0)) ++gains[i % hosts.length];
-      }
-      into[key] = Math.max(into[key] ?? 0, Number(n) + 1);
-    }
-  }
-  assert(!kills || answers.every((count) => count > 0), `messages accepted by each host: ${answers}`);
-  const { stdout } = await run(binary, ['check', file]);
-  for (const line of stdout.trim().split('\n')) {
-    const [key, count] = line.split(' ');
-    assert(Number(count) >= (accepted[key] ?? 0) && Number(count) <= tried[key], `${key}: ${accepted[key]} accepted, ${tried[key]} tried, ${count} ran`);
-  }
-  console.log(`PASS saved actor host: ${kills} kills, ${answers.join(' + ')} messages accepted, ${gains.join(' + ')} of them new, by key ${stdout.trim().split('\n').join(', ')}`);
+  await killed('saved actor host', hosts.map((host) => [...host, 'crash']), [binary, 'check'], join(work, 'killed.db'), kills);
+  // Its arrays go from one version to the other and back meanwhile.
+  await killed('arrays in two versions', [[binary, 'crash-arrays']], [binary, 'check-arrays'], join(work, 'arrays.db'), kills, list.filter((one) => one.startsWith('Notes')));
   await share(binary, join(work, 'shared.db'), Number(option('sharing', '10')));
   const cuts = option('power-cuts');
   if (cuts)

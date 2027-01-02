@@ -17,11 +17,11 @@ define actor Source<messages=PipeMessages> as
     receive(ActorMail<PipeMessages> m) {
         do match m.value over {
             on Signal.Data as n {
-                count = count + n;
+                set count <- count + n;
                 self.forward(Signal.Data(count));
             }
             on Signal.Result as n {
-                count = count + n;
+                set count <- count + n;
             }
         }
         return count;
@@ -33,11 +33,11 @@ define actor Transform<messages=PipeMessages> as
     receive(ActorMail<PipeMessages> m) {
         do match m.value over {
             on Signal.Data as n {
-                value = n * 2;
+                set value <- n * 2;
                 self.forward(Signal.Data(value));
             }
             on Signal.Result as n {
-                value = n + 1;
+                set value <- n + 1;
                 self.backward(Signal.Result(value));
             }
         }
@@ -50,11 +50,11 @@ define actor Sink<messages=PipeMessages> as
     receive(ActorMail<PipeMessages> m) {
         do match m.value over {
             on Signal.Data as n {
-                value = n + 3;
+                set value <- n + 3;
                 self.backward(Signal.Result(value));
             }
             on Signal.Result as n {
-                value = n;
+                set value <- n;
             }
         }
         return value;

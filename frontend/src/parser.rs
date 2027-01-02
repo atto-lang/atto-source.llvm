@@ -455,6 +455,11 @@ fn take_init_error(pos: Pos) -> Diagnostic {
 
 type R<T> = Result<T, Diagnostic>;
 
+/// A variable gets a new value only with `set a <- b`.
+pub(crate) fn assign_needs_arrow(pos: Pos, name: &str) -> Diagnostic {
+    Diagnostic::new(pos, "E_ASSIGN_NEEDS_ARROW", format!("write `set {name} <- value` to give a variable a new value"))
+}
+
 fn unsupported(pos: Pos, what: &str) -> Diagnostic {
     Diagnostic::new(pos, "E_UNSUPPORTED", format!("{what} is not supported by the browser compiler yet"))
 }
@@ -794,11 +799,15 @@ impl Parser {
                 self.expect(Tok::Comma, "',' between Result type arguments")?;
                 let bad = self.parse_type()?;
                 self.expect(Tok::Gt, "'>' after Result types")?;
-                if good != Type::Int || bad != Type::Str {
+                let named = |t: Type, want: &str| matches!(t, Type::Named(i) if self.type_names[i as usize].0 == want);
+                if named(good, "Ack") && named(bad, "SendError") {
+                    Type::Named(self.type_name(SEND_RESULT.to_string(), pos))
+                } else if good != Type::Int || bad != Type::Str {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
-                        "browser ADT v1 admits only Result<int,string>"));
+                        "browser ADT v1 admits only Result<int,string> and Result<Ack,SendError>"));
+                } else {
+                    Type::ResultIntStr
                 }
-                Type::ResultIntStr
             },
             "bool" | "boolean" => Type::Bool,
             "void" => Type::Void,
@@ -2656,12 +2665,8 @@ impl Parser {
                 && *self.peek_at(2) == Tok::Assign =>
             {
                 self.advance();
-                let stmt = self.parse_simple_assign()?;
-                if *self.peek() == Tok::Assign {
-                    return Err(unsupported(self.pos(), "chained assignment"));
-                }
-                self.terminator()?;
-                Ok(stmt)
+                let (name, _) = self.ident("a variable name")?;
+                Err(assign_needs_arrow(pos, &name))
             }
             Some("guard") => self.parse_guard(),
             Some("if") => self.parse_if(false),
@@ -2797,10 +2802,7 @@ impl Parser {
                         Ok(value)
                     };
                     return match e.kind {
-                        ExprKind::Var(name) => {
-                            let value = value_of(self)?;
-                            Ok(Stmt::Assign { name, value, arrow: false, pos })
-                        }
+                        ExprKind::Var(name) => Err(assign_needs_arrow(pos, &name)),
                         ExprKind::Member(target, field) => {
                             let value = value_of(self)?;
                             Ok(Stmt::FieldAssign {
@@ -4166,8 +4168,12 @@ impl Parser {
                 init,
                 pos,
             }))
+        } else if self.is_word("set") && self.set_arrow_ahead() {
+            Some(Box::new(self.parse_set_arrow()?))
         } else {
-            Some(Box::new(self.parse_simple_assign()?))
+            self.eat_word("set");
+            let (name, at) = self.ident("a variable name")?;
+            return Err(assign_needs_arrow(at, &name));
         };
         self.expect(Tok::Semi, "';'")?;
         let cond = if *self.peek() == Tok::Semi {
@@ -4190,9 +4196,7 @@ impl Parser {
                 } else if self.eat(&Tok::MinusMinus) {
                     Some(Box::new(incr(name, upos, BinOp::Sub)))
                 } else {
-                    self.expect(Tok::Assign, "'++', '--' or '='")?;
-                    let value = self.parse_expr()?;
-                    Some(Box::new(Stmt::Assign { name, value, arrow: false, pos: upos }))
+                    return Err(assign_needs_arrow(upos, &name));
                 }
             }
         };
@@ -4228,14 +4232,6 @@ impl Parser {
         self.expect(Tok::Minus, "'-'")?;
         let value = self.parse_expr()?;
         Ok(Stmt::Assign { name, value, arrow: true, pos })
-    }
-
-    fn parse_simple_assign(&mut self) -> R<Stmt> {
-        let pos = self.pos();
-        let (name, _) = self.ident("a variable name")?;
-        self.expect(Tok::Assign, "'='")?;
-        let value = self.parse_expr()?;
-        Ok(Stmt::Assign { name, value, arrow: false, pos })
     }
 
     // ---------------------------------------------------------- expressions

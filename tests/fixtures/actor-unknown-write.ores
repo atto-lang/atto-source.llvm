@@ -1,7 +1,7 @@
 define serial actor Counter as {
   state { let value: int = 40; }
   pub fnc on_message(int message): int {
-    ghost = 41;
+    set ghost <- 41;
     return self.handle_state(critical-read |s| -> s.value);
   }
 }

@@ -37,16 +37,14 @@ struct SavedCode {
     }
 };
 using SavedCodeRef = std::shared_ptr<const SavedCode>;
-bool saved_array(const std::vector<saved::Field> &fields) {
-    return std::any_of(fields.begin(), fields.end(), [](const auto &field) { return !field.type->columns.empty(); });
-}
 /// As OresSourceMailActorDescriptorV1::state_kinds, except that a bool is an int.
 std::vector<uint64_t> saved_kinds(const std::vector<saved::Field> &fields) {
     std::vector<uint64_t> kinds;
     for (const auto &field : fields) {
         for (const bool text : field.type->text_cells)
             kinds.push_back(text ? ORES_SOURCE_MAIL_STATE_TEXT : ORES_SOURCE_MAIL_STATE_INT);
-        kinds.insert(kinds.end(), field.type->columns.size(), ORES_SOURCE_MAIL_STATE_ARRAY);
+        for (const auto &column : field.type->columns)
+            kinds.push_back(column.type->kind == saved::Type::Kind::text ? ORES_SOURCE_MAIL_STATE_TEXT_ARRAY : ORES_SOURCE_MAIL_STATE_ARRAY);
     }
     return kinds;
 }
@@ -121,7 +119,7 @@ void saved_fill(SavedTurn &turn, const std::vector<saved::Field> &fields, const 
             ++at;
         }
         for (const auto &column : values[i].columns) {
-            fits = fits && turn.arrays->load(array++, column);
+            fits = fits && turn.arrays->load(array++, column.numbers, column.texts);
             ++at;
         }
     }
@@ -142,7 +140,10 @@ std::vector<saved::Value> saved_values(const MailActor &mail, const std::vector<
             ++at;
         }
         for (size_t column = 0; column < fields[i].type->columns.size(); ++column, ++at)
-            values[i].columns.push_back(mail.arrays->elements(array++));
+            if (fields[i].type->columns[column].type->kind == saved::Type::Kind::text)
+                values[i].columns.emplace_back(mail.arrays->texts(array++));
+            else
+                values[i].columns.emplace_back(mail.arrays->elements(array++));
     }
     return values;
 }
@@ -163,8 +164,7 @@ LocalActor &saved_lane(OresSourceRootContextV1 &context, const SavedCode &code) 
         !(entry.ref = spawn_registered_actor_locked(context, parent, false)).scheduler_domain)
         throw saved::Error("the runtime refuses another actor");
     entry.id = context.new_handle();
-    const auto id = entry.id;
-    auto &lane = context.actors.emplace(id, std::move(entry)).first->second;
+    auto &lane = context.add_actor(std::move(entry));
     context.mail_slots[lane.ref.actor_slot] = &lane;
     return lane;
 }
@@ -177,7 +177,7 @@ void saved_lane_code(OresSourceRootContextV1 &context, LocalActor &actor, const 
 /// Ends a turn that waits: nothing of it is kept. One that has ended stays as it is.
 void saved_lane_cancel(OresSourceRootContextV1 &context, LocalActor &actor) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-    if (!actor.mail->spawned)
+    if (!actor.mail->life.spawned())
         return;
     actor.mail->lane->cancelled = true;
     mail_kick_locked(context, actor);
@@ -187,7 +187,7 @@ void saved_lane_start(OresSourceRootContextV1 &context, LocalActor &actor, Saved
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     auto &mail = *actor.mail;
     auto &lane = *mail.lane;
-    require(!mail.spawned && !mail.ended && mail.frames.empty() && mail.inbox.empty());
+    require(!mail.life.spawned() && !mail.life.ended() && mail.frames.empty() && mail.inbox.empty());
     lane.failed = nullptr;
     lane.cancelled = false;
     lane.outputs.clear();
@@ -205,7 +205,6 @@ void saved_lane_start(OresSourceRootContextV1 &context, LocalActor &actor, Saved
         mail.code.descriptor = &lane.before;
     }
     mail.settled.clear();
-    mail.started = !turn.first;
     mail.start_counted = turn.first;
     context.mail_outstanding += turn.first;
     if (turn.message) {
@@ -215,13 +214,13 @@ void saved_lane_start(OresSourceRootContextV1 &context, LocalActor &actor, Saved
         ++context.mail_outstanding;
         mail.inbox.push_back(std::move(*turn.message));
     }
-    mail.spawned = true;
+    mail.life.load(turn.first);
     mail_kick_locked(context, actor);
 }
 /// False if it has not ended by then. Without a time it waits for the end.
 bool saved_lane_wait(OresSourceRootContextV1 &context, LocalActor &actor, std::optional<std::chrono::milliseconds> wait) {
     std::unique_lock<std::mutex> lock(context.mailbox_mutex);
-    const auto rests = [&] { return !actor.mail->spawned; };
+    const auto rests = [&] { return !actor.mail->life.spawned(); };
     if (wait)
         return actor.mail->lane->rested.wait_for(lock, *wait, rests);
     actor.mail->lane->rested.wait(lock, rests);
@@ -353,7 +352,6 @@ struct AttoSavedTableV1 {
     // While it does, guarded by `mutex_`: for a key of which shard, and with which version.
     const Shard *starting_ = nullptr;
     SavedCodeRef starting_code_;
-    std::string warning_;
     const int64_t remember_ms_; // negative: for ever
     struct Forgetting { // one pass over the old messages, now and then
         int64_t next_ms = 0;
@@ -528,14 +526,13 @@ struct AttoSavedTableV1 {
         const auto is = [](const saved::Field &field, const auto &pair) { return field.name == pair.first && field.type->name == pair.second; };
         const auto by_block = [&](const AttoSourceMailMigrationV1 &block, const SavedCode &owner, MailPlan plan,
                                   const std::vector<saved::Field> &before, const std::vector<saved::Value> &values) {
-            if (saved_array(before) || saved_array(fields))
-                throw saved::Error("a migration block cannot carry an array");
             saved_fill(turn, before, values);
             plan.hook = &block.hook;
             plan.owner = owner.image.get();
             turn.before = saved_kinds(before);
             turn.move = std::make_unique<MailMove>();
             turn.move->old = std::move(turn.memory);
+            turn.move->old_arrays = std::move(turn.arrays);
             turn.move->plan = std::move(plan);
             turn.move->to = {MailLease(*to->image), to->descriptor};
             saved_make(turn, saved_kinds(fields));
@@ -595,8 +592,13 @@ struct AttoSavedTableV1 {
             const auto &made = to->schema->fields[i];
             if (known[i])
                 continue;
-            if (!made.has_default)
-                throw saved::Error("the new field " + fields[i].name + " has no literal to start from, and no migration block gives it a value");
+            const bool array = !fields[i].type->columns.empty();
+            if (array ? made.default_word != 1 : !made.has_default)
+                throw saved::Error("the new field " + fields[i].name + " has no value to start from, and no migration block gives it a value");
+            if (array) { // it starts without elements
+                values[i].columns.resize(fields[i].type->columns.size());
+                continue;
+            }
             values[i].cells.resize(fields[i].type->text_cells.size());
             if (fields[i].type->text_cells.at(0))
                 values[i].cells[0].text.assign(made.default_bytes ? made.default_text : "", made.default_bytes);
@@ -644,11 +646,9 @@ struct AttoSavedTableV1 {
         for (const auto &group : store_.saved_states(tenant_, domain_, actor_))
             try {
                 (void)load(code, group.schema, group.sample);
-            } catch (const saved::Error &failure) {
+            } catch (const saved::Error &) {
                 if (shards_.empty() ? !opens_anyway : std::any_of(shards_.begin(), shards_.end(), [&](const auto &shard) { return reads(shard.code, group); }))
                     throw;
-                if (shards_.empty())
-                    warning_ = std::to_string(group.actors) + " keys were saved by a version that is not loaded, and stop until it is staged again: " + failure.what();
             }
         for (const auto &group : store_.waiting_messages(tenant_, domain_, actor_))
             if (const auto mail = saved::decode_mail(group.greatest); !code->ordinal(mail.kind))
@@ -867,7 +867,18 @@ struct AttoSavedTableV1 {
             } catch (const std::exception &) { // the others wait for the end of the lease, then
             }
     }
-    const std::string &warning() const { return warning_; }
+    /// What the version that all shards run cannot read.
+    std::string warning() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::string out;
+        for (const auto &group : store_.saved_states(tenant_, domain_, actor_))
+            try {
+                (void)load(shards_[0].code, group.schema, group.sample);
+            } catch (const saved::Error &failure) {
+                out = std::to_string(group.actors) + " keys were saved by a version that is not loaded, and stop until it is staged again: " + failure.what();
+            }
+        return out;
+    }
     AttoSavedStatusV1 share() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!share_)
@@ -1434,7 +1445,9 @@ AttoSavedStatusV1 atto_saved_table_open(AttoSavedHostV1 *host, const AttoSavedTa
         deploy->serve(**out, chosen.version);
         if (atto_deploy_control_add_target_v1(options->deploy, name, options->actor, &SavedDeploy::operations, deploy) != ATTO_DEPLOY_OK)
             throw saved::Error(std::string("`atto deploy` does not take this table: the name ") + name + " is used already, or not one of letters, digits, dots, _ and -");
-        if (const auto &warning = (*out)->warning(); !warning.empty())
+        if (atto_deploy_control_take_back_v1(options->deploy, name) != ATTO_DEPLOY_OK)
+            passed_over += std::string(passed_over.empty() ? "" : "; ") + "a version that was being tried is not usable";
+        if (const auto warning = (*out)->warning(); !warning.empty())
             passed_over += (passed_over.empty() ? "" : "; ") + warning;
         saved_error = passed_over;
         return ATTO_SAVED_OK;

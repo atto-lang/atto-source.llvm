@@ -99,7 +99,8 @@ class SavedDeploy {
             return ATTO_DEPLOY_BUSY;
         if (const auto left = moving())
             return refuse(ATTO_DEPLOY_BUSY, std::to_string(left) + " shards still run a message of the old version");
-        stable_ = candidate_;
+        // Not earlier: a message that no version can run would end a canary that is not at fault.
+        (void)table_->retry(std::exchange(stable_, candidate_));
         return settled();
     }
     AttoDeployStatusV1 abort() {
@@ -179,6 +180,8 @@ class SavedDeploy {
         }
         if (request.kind == ATTO_DEPLOY_OP_COMPARE)
             return refuse(ATTO_DEPLOY_INVALID_ARGUMENT, "the versions of saved actors cannot be compared");
+        if (request.kind == ATTO_DEPLOY_OP_RESTORE)
+            return refuse(ATTO_DEPLOY_INVALID_ARGUMENT, "saved actors keep no state from before an upgrade");
         if (canary)
             return refuse(ATTO_DEPLOY_BUSY, "a canary is running");
         switch (request.kind) {
@@ -231,6 +234,14 @@ class SavedDeploy {
             return ATTO_DEPLOY_BUSY; // the file may be readable later
         }
     }
+    // An earlier process tried this version. `retire` converts what it saved, as after an abort.
+    static AttoDeployStatusV1 take_back(void *target, AttoActorImageV1 *image) {
+        auto &deploy = self(target);
+        return deploy.guarded(ATTO_DEPLOY_INCOMPATIBLE, [&] {
+            deploy.table_->admit(id(image));
+            return ATTO_DEPLOY_OK;
+        });
+    }
     static uint64_t epoch(void *target) { return self(target).epoch_; }
     static AttoDeployStatusV1 health(void *target, AttoDeployHealthReportV1 *out) {
         auto &deploy = self(target);
@@ -275,7 +286,7 @@ class SavedDeploy {
     }
 
   public:
-    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, nullptr, reason, "shard", nullptr, code, nullptr};
+    static constexpr AttoDeployTargetV1 operations{load, retire, epoch, health, tick, issue, submit, status, nullptr, reason, "shard", nullptr, code, nullptr, take_back};
 
     SavedDeploy(AttoSavedHostV1 &host, std::string actor) : host_(host), actor_(std::move(actor)) {
         if (atto_deploy_receipts_open_v1(&receipts_) != ATTO_DEPLOY_OK)

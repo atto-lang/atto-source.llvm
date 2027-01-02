@@ -216,6 +216,7 @@ class Compiler {
   std::vector<Activation> loops_;
   std::size_t steps_ = 0;
   bool dry_ = false, selects_ = false;  // dry: check only, no commits, writes or output
+  bool angle_ = false;  // inside a guard, where a bare > closes the policy list
 
   const Token& token() const { return tokens_[at_]; }
   bool next_is(std::size_t ahead, std::string_view text) const {
@@ -308,17 +309,18 @@ class Compiler {
     return saved;
   }
   void restore(const Vars& saved) { if (scope_) scope_->proven = saved; }
+  bool relation(const std::string& op) const { return is(op) && !(angle_ && op == ">"); }
   Expr comparison() {
     const auto start = at_;
     const auto left = sum();
     for (const std::string op : {"==", "!=", "<=", ">=", "<", ">"}) {
-      if (!is(op)) continue;
+      if (!relation(op)) continue;
       operation();
       const auto from = at_;
       const auto right = sum();
       if (op != "==" && op != "!=") expect_type(start, type_of(left), Ty::Int);
       expect_type(from, type_of(right), type_of(left));
-      if (any({"==", "!=", "<=", ">=", "<", ">"})) fail("SYNTAX", "comparisons do not chain");
+      if (any({"==", "!=", "<=", ">=", "<"}) || relation(">")) fail("SYNTAX", "comparisons do not chain");
       return node(Op::Compare, left, right, op);
     }
     return left;
@@ -388,7 +390,13 @@ class Compiler {
     if (token().kind == Kind::Int) return node(Op::Lit, {}, {}, std::to_string(number(kMax, "TYPE")));
     if (eat("true")) return leaf(Op::Flag, 0, Ty::Bool, true);
     if (eat("false")) return leaf(Op::Flag, 0, Ty::Bool, false);
-    if (eat("(")) { auto e = expr(); need(")"); return e; }
+    if (eat("(")) {
+      const bool angle = std::exchange(angle_, false);
+      auto e = expr();
+      angle_ = angle;
+      need(")");
+      return e;
+    }
     if (eat("if")) {
       const auto c = condition();
       need("then");
@@ -430,20 +438,39 @@ class Compiler {
     expect_type(from, type_of(e), Ty::Bool);
     return e;
   }
+  // A `do if` on one line, which opens its body with `then`.
+  bool prefixed() const { return is("do") && next_is(1, "if") && token().line == tokens_[at_ + 1].line; }
+  // Opens the body of an `if`. True for `do`, false for the older `then`.
+  bool opener(bool prefixed) {
+    if (prefixed) need("then");
+    else if (eat("do")) return true;
+    else if (!eat("then")) fail("SYNTAX", "expected do or then");
+    return false;
+  }
+  // The optional `do` of `else do`, which belongs to `if ... do` only.
+  void else_do(bool marked) {
+    if (!is("do") || prefixed()) return;
+    if (!marked) fail("SYNTAX", "else do needs if ... do");
+    if (token().line != tokens_[at_ - 1].line) fail("SYNTAX", "do after else belongs on the same line");
+    ++at_;
+  }
   Expr block() {
     enter();
     Expr e;
     if (eat("return") || eat("^")) {
       e = expr();
       need(";");
-    } else if (eat("if")) {
+    } else if (is("if") || prefixed()) {
+      const bool prefix = eat("do");
+      ++at_;
       const auto c = condition();
-      need("then");
+      const bool marked = opener(prefix);
       auto saved = assume(c, true);
       const auto a = block();
       restore(saved);
       const bool has_else = eat("else");
-      if (!has_else) need("fi");
+      if (has_else) else_do(marked);
+      else need("fi");
       saved = assume(c, false);
       const auto from = at_;
       const auto b = block();
@@ -498,7 +525,8 @@ class Compiler {
         need("=");
         n = duration();
       } else if (key == "guard") {
-        fail_at(at, "UNSUPPORTED", "guard policies are not in this profile");
+        need("=");
+        n = guard();
       } else if (!combination) {
         fail_at(at, "POLICY", "unknown policy " + key);
       }
@@ -509,7 +537,18 @@ class Compiler {
     const auto rl = seen.count("rl") ? seen["rl"] : 0;
     if (rl == 0 && (seen.count("per") || seen.count("burst"))) fail_at(open, "POLICY", "per and burst require rl");
     if (seen.count("burst") && seen["burst"] > rl) fail_at(open, "POLICY", "burst cannot exceed rl");
+    if (seen.count("guard") && seen["guard"] == 0) return {group, 0};
     return {group, seen.count("count") ? seen["count"] : seen.count("limit") ? seen["limit"] : usual};
+  }
+  // The value of a guard, read once when the select starts.
+  std::uint64_t guard() {
+    operators_ = 0;
+    angle_ = true;
+    const auto at = at_;
+    const auto e = expr();
+    angle_ = false;
+    if (type_of(e) != Ty::Bool) fail_at(at, "TYPE", "a guard is a bool, and a comparison with > needs parentheses");
+    return static_cast<std::uint64_t>(decide(at, e, "guard is not known"));
   }
   std::size_t channel() {
     const auto at = at_;
@@ -677,7 +716,7 @@ class Compiler {
     return c.text.find(' ') == std::string::npos || c.text[0] == 'h' ? c : helper("  return " + c.text + ";\n", c.vars);
   }
   Code branch(const Code& l, const std::string& op, const Code& r, const Code& yes, const Code& no) {
-    return helper("  if " + l.text + " " + op + " " + r.text + " then return " + yes.text + "; fi\n  return " + no.text + ";\n",
+    return helper("  if " + l.text + " " + op + " " + r.text + " do return " + yes.text + "; fi\n  return " + no.text + ";\n",
                   join(join(l.vars, r.vars), join(yes.vars, no.vars)));
   }
   Code choose(const Expr& e, const Taken& taken, Code yes, Code no) {
@@ -803,7 +842,8 @@ class Compiler {
     const auto& site = sites_[id];
     if (dry_) return lower({}, {}, site.type);
     if (!site.winner && std::all_of(site.arms.begin(), site.arms.end(), [&](const Arm& arm) { return counters_[arm.wins] >= arm.limit; }))
-      fail_at(at, "EXHAUSTED", "every arm of this select has reached its limit");
+      fail_at(at, "EXHAUSTED", std::any_of(site.arms.begin(), site.arms.end(), [](const Arm& arm) { return arm.limit == 0; })
+        ? "every arm of this select has a false guard or has reached its limit" : "every arm of this select has reached its limit");
     if (!site.winner) fail_at(at, "NEVER_READY", "no arm of this select can ever commit");
     return lower(site.arms[site.winner->first].body, site.winner->second, site.type);
   }
@@ -906,10 +946,10 @@ class Compiler {
   }
 
   // The value a loop depends on. A dry pass only checks, so any value will do.
-  std::int64_t decide(std::size_t at, const Expr& e) const {
+  std::int64_t decide(std::size_t at, const Expr& e, const std::string& problem = "loop cannot be followed") const {
     if (dry_) return 0;
     const auto n = evaluate(e, {});
-    if (!n) fail_at(at, "UNSUPPORTED", "this value overflows, so the loop cannot be followed");
+    if (!n) fail_at(at, "UNSUPPORTED", "this value overflows, so the " + problem);
     return *n;
   }
   std::int64_t bound() {
@@ -998,11 +1038,11 @@ class Compiler {
     if (any({"loop", "while", "for"})) { loop(); eat(";"); return Exit::None; }
     if (any({"break", "continue"})) return leave(true);
     if (is("if") || (is("do") && next_is(1, "if"))) {
-      eat("do");
+      const bool prefix = eat("do");
       const auto from = ++at_;
       const auto c = condition();
       const std::string close = eat("{") ? "}" : "fi";
-      if (close == "fi") need("then");
+      if (close == "fi") opener(prefix);
       if (!any({"break", "continue"})) fail("UNSUPPORTED", "a statement if can only break or continue in this profile");
       const auto exit = leave(decide(from, c) != 0);
       need(close);

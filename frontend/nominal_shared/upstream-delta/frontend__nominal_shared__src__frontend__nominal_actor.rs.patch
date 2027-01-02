@@ -95,39 +95,3 @@
 +    pub init_layouts: Vec<ActorValueLayout>,
 +    pub init_actor_mask: u64,
  }
-@@ -627,5 +627,15 @@
-                 match name {
--                    "request" => {
--                        let [message] = args else {
--                            return Err(error("actor request arity"));
-+                    "request" | "ask" => {
-+                        let (message, timeout) = match args {
-+                            [message] => (message, None),
-+                            [message, Expr::NamedArg(label, value)]
-+                                if name == "ask" && label == "timeout_ms" =>
-+                            {
-+                                (message, Some(value))
-+                            }
-+                            _ => {
-+                                return Err(error(
-+                                    "expected message and optional timeout_ms on ask",
-+                                ));
-+                            }
-                         };
-@@ -648,2 +658,6 @@
-                         };
-+                        let mut operands = vec![receiver.value, message];
-+                        if let Some(timeout) = timeout {
-+                            operands.push(self.expression(scope, timeout)?.expect(Ty::Int, false)?);
-+                        }
-                         Ok(self.cli_value(
-@@ -659,3 +673,3 @@
-                             },
--                            vec![receiver.value, message],
-+                            operands,
-                         ))
-@@ -673,3 +687,3 @@
-             }
--            Ty::GenericMail(_) | Ty::UnionMail(_) if name == "respond_with" => {
-+            Ty::GenericMail(_) | Ty::UnionMail(_) if matches!(name, "respond_with" | "reply") => {
-                 let actor = self

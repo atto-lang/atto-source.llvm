@@ -111,6 +111,10 @@ describe('transactions over event-sourced actors', {concurrency: 4, timeout: 120
     rmSync(dir, {recursive: true, force: true});
   });
 
+  test('several programs can open a new file at the same moment', async () => {
+    assert.equal((await run(await host, ['together', dir])).stdout, '0\n');
+  });
+
   test('all actors change, and a repeat changes nothing', async () => {
     let owner = await accounts();
     const done = await owner.commit('t', [0, withdraw(5)], [1, deposit(5)]);

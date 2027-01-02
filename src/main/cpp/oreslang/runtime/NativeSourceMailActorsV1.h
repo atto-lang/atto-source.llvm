@@ -24,7 +24,14 @@ typedef struct {
  * that does not know a bit refuses the program. */
 /* HOSTED: the actor is durable or calls `self.send`, so only a host may start it,
  * as a saved actor. */
-enum { ORES_SOURCE_MAIL_ACTOR_SERIAL = 1, ORES_SOURCE_MAIL_ACTOR_ISOLATED = 2, ATTO_SOURCE_MAIL_ACTOR_HOSTED = 4 };
+/* CONVERSES: the actor implements a protocol. Only whoever started it talks to
+ * it, so it stops when that task or turn ends. */
+enum {
+    ORES_SOURCE_MAIL_ACTOR_SERIAL = 1,
+    ORES_SOURCE_MAIL_ACTOR_ISOLATED = 2,
+    ATTO_SOURCE_MAIL_ACTOR_HOSTED = 4,
+    ATTO_SOURCE_MAIL_ACTOR_CONVERSES = 8
+};
 typedef struct {
     uint32_t abi_version, struct_size;
     const char *name_utf8;
@@ -47,6 +54,16 @@ int32_t ores_source_mail_spawn(uint64_t descriptor, const int64_t *args, uint64_
                                const OresSourceValueAccessV2 *access, uint64_t under_workers, int64_t *out_actor);
 /* OK writes the accepted sequence. ERROR reports FULL, CLOSED or TERMINATED;
  * nothing was admitted. */
+/* A message that waits for its answer. OK writes a future for
+ * ores_source_cli_actor_await_request and ores_source_cli_actor_request_result_v2,
+ * also when the actor refuses the message. `reply` describes the answer. With
+ * `limited` the caller waits at most `timeout_ms`. */
+int32_t atto_source_mail_request_v1(int64_t actor, uint64_t message, int64_t payload, const OresSourceValueAccessV2 *access,
+                                    const OresSourceValueLayoutV2 *reply, uint64_t limited, int64_t timeout_ms, int64_t *out_future);
+/* The answer of the running receive. Its caller gets it when the receive ends
+ * without a failure. ERROR when it has one already. */
+int32_t atto_source_mail_reply_v1(int64_t value, const OresSourceValueLayoutV2 *layout, const OresSourceValueAccessV2 *access,
+                                  OresSourceErrorV1 *error);
 int32_t ores_source_mail_send(int64_t actor, uint64_t message, int64_t payload, const OresSourceValueAccessV2 *access,
                               int64_t *out_sequence, OresSourceErrorV1 *error);
 /* 1 while a start hook runs for an incarnation after the first, which sees
@@ -63,9 +80,15 @@ void atto_source_mail_site_v1(const uint8_t *sites, uint64_t row);
 /* As above, right before the running code fails in statement `row`, or passes
  * on the failure of a callee. The first call of a turn or hook counts. Reasons:
  * 1 throw, 2 raise, 3 panic, 4 overflow, 5 division by zero, 6 shift count,
- * 7 out of bounds, 8 anything else. A guest that can catch a failure must not
- * call this: the turn would keep the reason of a failure it has handled. */
+ * 7 out of bounds, 8 anything else. */
 void atto_source_mail_fault_v1(const uint8_t *sites, uint64_t row, uint64_t reason);
+/* As above, where the running code goes on from a failure: first thing in the
+ * `catch` that statement `row` has, or after its `trap!`. The turn forgets the
+ * failure. Code that fails on, such as a `catch` of another type, must not call it. */
+void atto_source_mail_caught_v1(const uint8_t *sites, uint64_t row);
+/* As above, right before the running code returns to the runtime to wait in
+ * statement `row`. */
+void atto_source_mail_wait_v1(const uint8_t *sites, uint64_t row);
 /* ActorSlot: reserve opens the mailbox, start runs the actor once, and drop
  * ends a slot that was never started. */
 int32_t ores_source_mail_reserve(uint64_t descriptor, int64_t *out_actor);

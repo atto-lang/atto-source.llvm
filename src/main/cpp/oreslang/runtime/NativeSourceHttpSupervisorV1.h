@@ -58,6 +58,15 @@ _Static_assert(offsetof(OresSourceHttpActorDescriptorV1, heap_slots) == 48, "HTT
 uint64_t oreslang_source_http_actor_count(void);
 int32_t oreslang_source_http_actor_descriptor(uint64_t index, uint64_t out_size,
     OresSourceHttpActorDescriptorV1* out);
+/* `name:type;` for every state field of each descriptor, in cell order. Two
+ * compiled versions of an actor share their heap only if this text is equal.
+ * `?` stands for a type that cannot be kept. Only a program that takes new
+ * actor code while it runs reads this table. */
+typedef struct {
+    const char* text;
+    uint64_t bytes;
+} AttoSourceHttpStateV1;
+extern const AttoSourceHttpStateV1 atto_source_http_state_table_v1[];
 
 enum {
     ORES_SOURCE_HTTP_ROOT_FAILED = 0,

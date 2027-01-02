@@ -648,6 +648,51 @@ void atto_actor_changes_what_it_keeps() {
     says(late.actor, add(1), "2  ? new41 low", 1);
     CHECK(host.snapshot(v.handle).actor_restarts == 0);
 }
+
+// lists.atto and lists_blocks.atto keep arrays. The second one has blocks that move, copy and drop those of the first.
+void atto_actor_takes_its_arrays_along() {
+    const LoadedGuest first = load("atto_typed_lists"), next = load("atto_typed_lists_blocks");
+    if (!first.module || !next.module) return;
+    const ActorTypes types(read_file(g_root + "/atto_typed_lists/actors.json"), digest_of("atto_typed_lists"));
+    TenantVmHost host;
+    VmSpec s = spec("lists", first);
+    s.limits.restart_backoff_ms = 0;
+    auto v = host.open(s);
+    REQUIRE_OK(v);
+    ServiceQueue queue; // plays the log
+    auto log = host.spawn_service(v.handle, 0, queue, 0);
+    REQUIRE_OK(log);
+    auto lists = host.spawn_actor(v.handle, 1);
+    REQUIRE_OK(lists);
+    const auto upgrade = [&](const LoadedGuest& to, Status want) {
+        CHECK_STATUS(host.upgrade(v.handle, {to.module, to.owner, to.contract}, std::chrono::milliseconds(5000)).status, want);
+    };
+    const auto says = [&](int number, const std::string& text) {
+        CHECK_STATUS(host.call(lists.actor, types.to_frame(1, "int", std::to_string(number))).get().status, Status::Ok);
+        ServiceMail mail;
+        CHECK(queue.take(mail));
+        const std::string got = types.message_from_frame(0, mail.payload.data(), mail.payload.size());
+        const std::string want = "{\"type\":\"Seen\",\"value\":{\"text\":\"" + text + "\"}}";
+        if (got != want) {
+            std::fprintf(stderr, "  FAIL got %s, want %s\n", got.c_str(), want.c_str());
+            ++failures;
+        }
+    };
+    CHECK_STATUS(host.call(lists.actor, types.to_frame(1, "init", "[{\"ActorRef\": 0}]", {{log.actor.guest_ref(), 0}})).get().status, Status::Ok);
+    says(-1, "   0");
+    upgrade(next, Status::Ok); // without elements
+    says(-1, "    0");
+    upgrade(first, Status::Ok);
+    says(4, "4, é4, y 4");
+    says(7, "4,7, é4,é7, yn 11");
+    upgrade(next, Status::Ok);
+    says(-1, "4,7, 4,7, é4,é7,  110");
+    says(1, "4,7, 4,7,1, é4,é7, +1, 110"); // the copy is another array
+    upgrade(first, Status::Ok);
+    says(-1, "4,7,1, é4,é7,  11");
+    says(2, "4,7,1,2, é4,é7,é2, y 13");
+    CHECK(host.snapshot(v.handle).actor_restarts == 0);
+}
 #endif
 
 // ------------------------------------------------------------- real source
@@ -1059,6 +1104,7 @@ const Case cases[] = {
     {"typed_atto_actors_start_and_message_each_other", typed_atto_actors_start_and_message_each_other},
     {"atto_actor_goes_on_with_another_version", atto_actor_goes_on_with_another_version},
     {"atto_actor_changes_what_it_keeps", atto_actor_changes_what_it_keeps},
+    {"atto_actor_takes_its_arrays_along", atto_actor_takes_its_arrays_along},
 #endif
 #if defined(TENANT_VM_HAVE_ATTO)
     {"atto_actor_state_is_private_and_durable", atto_actor_state_is_private_and_durable},

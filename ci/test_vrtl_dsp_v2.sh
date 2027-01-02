@@ -24,8 +24,8 @@ run_guest() {
 cat > "$work/set-positive.atto" <<'ATTO'
 pub fnc update(int n): int {
     let int q = 1;
-    if n eq 1 then set q = q + 40; fi
-    if n eq 0 then set q = q + 100; fi
+    if n eq 1 then set q <- q + 40; fi
+    if n eq 0 then set q <- q + 100; fi
     return q;
 }
 pub fnc main(): int {
@@ -37,10 +37,10 @@ pub fnc main(): int {
 ATTO
 run_guest set-positive
 for invalid in \
-  'const q = 1; set q = 2;' \
-  'set q = 2;' \
-  'let int q = 1; set q = true;' \
-  'let int q = 1; let int r = 2; set q = r = 3;'; do
+  'const q = 1; set q <- 2;' \
+  'set q <- 2;' \
+  'let int q = 1; set q <- true;' \
+  'let int q = 1; let int r = 2; set q <- r <- 3;'; do
   printf 'pub fnc main(): int { %s return 42; }\n' "$invalid" > "$work/set-negative.atto"
   rm -f "$work/negative" "$work/negative.ll" "$work/negative.err"
   if "$compiler" "$work/set-negative.atto" -o "$work/negative.ll" --emit-llvm 2> "$work/negative.err"; then
