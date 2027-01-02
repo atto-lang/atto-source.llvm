@@ -17,6 +17,7 @@ import { change, clang, image, option, program, root, run, sanitize, work } from
 const programs = join(root, 'tests/fixtures/saved-actors-v1');
 const ledger = readFileSync(join(programs, 'ledger.atto'), 'utf8');
 const shelf = readFileSync(join(programs, 'shelf.atto'), 'utf8');
+const notes = readFileSync(join(programs, 'notes.atto'), 'utf8');
 const names = [['s.log', 's.history'], ['String log', 'String history'], ['s.count', 's.total'], ['int count', 'int total'],
   ['let bool odd = false;', 'let bool odd = false;\n    let String tag = "v2";']];
 const up = 'upgrade from (String log, int count, bool odd) as |old, s| -> { s.history = old.log; s.total = old.count; s.odd = old.odd; }';
@@ -41,12 +42,24 @@ const versions = {
   on_start(): void using state.write {
     self.announce();`]),
   // The deploys of tests/saved_actor_host_v1_test.cpp.
-  Slow: change(ledger, ['    if text eq "long"', "    if text eq \"slow\" do await process.sleep_async(60000); fi\n    if text eq \"long\""]),
+  Slow: change(ledger, ['    if text eq "long"', "    if text eq \"slow\" do await process.sleep_async(60000); fi\n    if text eq \"long\""],
+    ['    if text eq "throw" do', `    if text eq "stuck" do
+      val late = task<int> {
+        try { await process.sleep_async(60000); }
+        finally { await process.sleep_async(60000); }
+        return 1;
+      };
+      await process.sleep_async(20);
+      throw! new Error("asked to fail");
+    fi
+    if text eq "throw" do`]),
   Faulty: change(ledger, ...names, blocks(up, down), ['    if text eq "long"', "    if text eq \"six\" do panic! new Error(\"a new fault\"); fi\n    if text eq \"long\""]),
   SlowStart: change(ledger, ['  on_start(): void using state.write {', '  susp on_start(): void using state.write {\n    await process.sleep_async(60000);']),
   Counter: change(ledger, ['actor Ledger', 'actor Counter']),
   ShelfV1: shelf,
   ShelfMore: change(shelf, ['new InvertedArray<Row>();\n', 'new InvertedArray<Row>();\n    let int extra = 1;\n']),
+  NotesV1: notes,
+  NotesMore: change(notes, ['new InvertedArray<Item>();\n', 'new InvertedArray<Item>();\n    let int extra = 1;\n']),
 };
 // Three processes send and run messages on one file. They are killed, or stand still until
 // the others have taken their shards and then go on. Every accepted message runs once.

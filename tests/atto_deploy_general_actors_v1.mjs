@@ -60,7 +60,7 @@ class Crew extends Running {
     this.send('all');
     const job = ++this.jobs;
     const done = await this.until_(`job ${job} is not done`, () => {
-      const found = this.lines.map((line) => /^(\w+) worker (\d) job (\d+)$/.exec(line)).filter((match) => match && Number(match[3]) === job);
+      const found = this.lines.slice(this.forgotten).map((line) => /^(\w+) worker (\d) job (\d+)$/.exec(line)).filter((match) => match && Number(match[3]) === job);
       return found.length >= 8 && found;
     });
     assert.deepEqual(done.map((match) => match[2]).sort(), ['0', '1', '2', '3', '4', '5', '6', '7'], 'every worker did its job once and kept its count');
@@ -165,6 +165,62 @@ const scenarios = {
     await app.worker(1, 'rollback');
     await app.worker(0, 'promote');
     assert.deepEqual(await app.work(), all('v2'));
+    await app.finish();
+  },
+  async 'a rollback to the state from before the upgrade'(app) {
+    const back = async (code, lose, counts) => {
+      const before = await app.inspect(), said = await app.worker(code, 'rollback', '--lose-changes', String(lose));
+      if (counts) for (const [key, value] of Object.entries(counts)) assert.match(said, new RegExp(`^${key}\t${value}$`, 'm'));
+      else assert.deepEqual(await app.inspect(), before, 'a refused request changes nothing');
+      return said;
+    };
+    await app.work();
+    // The way back in the code is not needed for it.
+    await app.stage(0, images.oneWay);
+    await app.worker(0, 'traffic', '--percent', '100');
+    for (let n = 0; n < 3; ++n) assert.deepEqual(await app.work(), all('v2'));
+    await app.worker(1, 'rollback');
+    assert.match(await back(1, 2), /actor \d+ has changed its state 3 times since the upgrade/);
+    assert.deepEqual(await app.work(), all('v2'), 'none went back');
+    await back(0, 4, { restored: 8, carried: 0, moved_to_stable: 8 });
+    Object.assign(app, { jobs: 1, forgotten: app.lines.length }); // the four others
+    assert.deepEqual(await app.work(), all('v1'));
+    assert.equal((await app.inspect()).on_candidate, '0');
+    await back(0, 0, { restored: 0, carried: 0, moved_to_stable: 0 });
+    // An actor that started on the new version has no earlier state.
+    await app.worker(0, 'traffic', '--percent', '100');
+    app.send('new'); await app.line('v2 worker 8 job 1');
+    assert.match(await back(1, 9), /has none from before the upgrade/);
+    await back(1, 0);
+    await app.finish();
+  },
+  async 'the state from before the upgrade after a plain rollback'(app) {
+    await app.work();
+    await app.stage(0, images.state);
+    await app.worker(0, 'traffic', '--percent', '50');
+    const moved = Number((await app.inspect()).on_candidate);
+    await app.work();
+    await app.worker(0, 'traffic', '--percent', '100');
+    app.send('new'); await app.line('v2 worker 8 job 1');
+    await app.work();
+    await app.worker(0, 'rollback');
+    await app.worker(0, 'abort');
+    assert.deepEqual(await app.work(), all('v1'), 'the work since is kept');
+    await app.worker(1, 'rollback', '--lose-changes', '1');
+    const said = await app.worker(0, 'rollback', '--lose-changes', '3');
+    assert.match(said, /^restored\t8$/m);
+    // Those that moved first were given their state one job earlier.
+    const before = app.lines.length;
+    app.send('all');
+    const jobs = await app.until_('no jobs', () => {
+      const last = app.lines.slice(before).map((line) => /^v1 worker \d job (\d+)$/.exec(line)?.[1]).filter(Boolean);
+      return last.length === 8 && last;
+    });
+    assert.deepEqual([jobs.filter((job) => job === '2').length, jobs.filter((job) => job === '3').length], [moved, 8 - moved]);
+    await app.stage(0, images.v2);
+    await app.worker(0, 'canary', '--steps', '100', '--samples', '1000', '--step-timeout', '60', '--wait', '0');
+    assert.match(await app.worker(2, 'rollback', '--lose-changes', '3'), /a canary is running/);
+    await app.worker(0, 'rollback');
     await app.finish();
   },
   async 'a canary promotes a good version'(app) {
@@ -723,7 +779,8 @@ const restarts = {
     const ended = together(apps, [apps[0]], 'canary', '--steps', '50,100', '--samples', '4', '--step-timeout', '3');
     await apps[0].until_('the first process does not wait', async () => (await apps[0].inspect()).canary_waiting === '1');
     const [waits, other] = [await apps[0].inspect(), await apps[1].inspect()];
-    assert.deepEqual([waits.canary_step, other.canary_step, other.canary_waiting], ['1/2', '1/2', '0'], 'the other process has not passed the step');
+    // One without an actor in this step has nothing to wait for. That is rare: 1 process in 256.
+    assert.deepEqual([waits.canary_step, other.canary_step, other.canary_waiting], ['1/2', '1/2', other.on_candidate === '0' ? '1' : '0'], 'the other process has not passed the step');
     ended.child.kill('SIGKILL');
     await ended.exit;
     for (const app of apps) {
