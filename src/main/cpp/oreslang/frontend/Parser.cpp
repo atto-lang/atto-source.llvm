@@ -3405,15 +3405,7 @@ public:
         std::optional<std::size_t> leading_module;
         if (token_.text == "import")
             fail("native contract imports require a validated cross-unit linker");
-        // An external mtd receive/init is an actor runtime-only entrypoint,
-        // not a free function, class method or native host export. Native
-        // declaration linker / actor-state MIR must verify its source unit
-        // before any LLVM IR is emitted. Explicit denial keeps parity tests
-        // honest until that implementation exists.
-        if (token_.text == "external" && peek_next().text == "mtd")
-            fail("DECLARED_ACTOR_CODEGEN_UNSUPPORTED: external runtime-only "
-                 "actor entrypoint needs manifest-verified receiver, state "
-                 "loan and mailbox MIR");
+        reject_historical_external_mtd();
         while (token_.text == "define" &&
                 (peek_next().text == "dimension" || peek_next().text == "unit"))
             quantity_declaration();
@@ -3430,6 +3422,7 @@ public:
                at_bare_type_alias() || at_denotation() ||
                 (token_.text == "pub" &&
                  (peek_next().text == "define" || peek_next().text == "declare"))) {
+            reject_historical_external_mtd();
             if (token_.text == "export") {
                 export_declaration(program);
                 continue;
@@ -3580,6 +3573,7 @@ public:
         }
         while (token_.kind != Kind::End
                 && !(wrapped_module && token_.text == module_closer)) {
+            reject_historical_external_mtd();
             if (token_.text == "export") {
                 // File-level export metadata must not be minted inside a
                 // module wrapper and treated as a root symbol capability.
@@ -7249,6 +7243,18 @@ private:
         // Dollar is not a guest identifier character, so source cannot forge
         // or directly call this compiler-owned extension lowering slot.
         return "$mtd$" + receiver + "$" + method;
+    }
+
+    // No backend accepts `external mtd`, for receive or for init. An attached
+    // init has no spelling yet, so the message must not suggest one.
+    void reject_historical_external_mtd() const {
+        Lexer look = lexer_;
+        Token word = token_;
+        while (word.text == "pub" || word.text == "define") word = look.next();
+        if (word.text == "external" && look.next().text == "mtd")
+            fail("E_HISTORICAL_FORM: 'external mtd' is historical (atto-spec OSF-10); "
+                 "write the mailbox handler as 'mtd (Foo f) receive(ActorMail<T> mail)'; "
+                 "an attached init has no spelling yet");
     }
 
     void parse_receiver_mtd(Program& program, bool exported) {

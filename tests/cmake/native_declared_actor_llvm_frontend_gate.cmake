@@ -113,9 +113,8 @@ foreach(source IN ITEMS "${BAD_NONLITERAL}" "${BAD_MULTIFUNCTION}")
   endif()
 endforeach()
 
-# Canonical explicit external receive is a privileged actor runtime hook;
-# neither a native free function nor an unverified host C entrypoint. It must
-# reject at the precise declared-actor gate with NO LLVM IR output.
+# 'external mtd' is a historical form (atto-spec OSF-10). The fixture keeps it
+# on purpose: it must be refused by name with NO LLVM IR output.
 execute_process(
   COMMAND "${COMPILER}" "${RECEIVE}"
   RESULT_VARIABLE denied_receive
@@ -125,9 +124,34 @@ execute_process(
 if("${denied_receive}" STREQUAL "0" OR NOT leaked_receive_ir STREQUAL "")
   message(FATAL_ERROR "unverified external actor receive escaped native codegen gate")
 endif()
-if(NOT receive_diagnostic MATCHES "DECLARED_ACTOR_CODEGEN_UNSUPPORTED")
-  message(FATAL_ERROR "missing typed external actor receive rejection: ${receive_diagnostic}")
+if(NOT receive_diagnostic MATCHES "E_HISTORICAL_FORM: 'external mtd' is historical")
+  message(FATAL_ERROR "missing historical external mtd rejection: ${receive_diagnostic}")
 endif()
+
+# The same holds for init, after another declaration, after define and pub,
+# and inside a module.
+set(historical_init "external mtd (Counter c) init(): void { return; }\n")
+set(historical_later "pub fnc main(): int { return 42; }\nexternal mtd (Counter c) receive(ActorMail<int> mail): void { return; }\n")
+set(historical_define "define external mtd (Counter c) receive(ActorMail<int> mail): void { return; }\n")
+set(historical_pub_define "pub define external mtd (Counter c) init(): void { return; }\n")
+set(historical_later_define "define class Box as\n  let int n = 1;\nend\ndefine pub external mtd (Counter c) init(): void { return; }\n")
+set(historical_module "define module Counters as\nexternal mtd (Counter c) init(): void { return; }\nend\n")
+foreach(form IN ITEMS init later define pub_define later_define module)
+  set(source "${OUTPUT_DIR}/historical-${form}.atto")
+  file(WRITE "${source}" "${historical_${form}}")
+  execute_process(
+    COMMAND "${COMPILER}" "${source}"
+    RESULT_VARIABLE rejected
+    OUTPUT_VARIABLE leaked_ir
+    ERROR_VARIABLE diagnostics
+  )
+  if("${rejected}" STREQUAL "0" OR NOT leaked_ir STREQUAL "")
+    message(FATAL_ERROR "historical external mtd compiled: ${form}")
+  endif()
+  if(NOT diagnostics MATCHES "E_HISTORICAL_FORM: 'external mtd' is historical")
+    message(FATAL_ERROR "missing historical external mtd rejection for ${form}: ${diagnostics}")
+  endif()
+endforeach()
 
 # Every constituent is a separate same-namespace source unit. Until
 # compiler-owned manifest/linking exists none may accidentally compile alone
