@@ -126,7 +126,10 @@ fn main() {
             .unwrap_or_else(|| fail(&format!("native stdout function missing: {signature}")))
     };
     let wait_body = body("static int wait_for_space(");
-    if !wait_body.contains("&& !atomic_load(&r->failed)") || !wait_body.contains("pthread_cond_wait(") {
+    let round_body = body("static int wait_for_writer(");
+    if [wait_body, round_body].iter().any(|wait| {
+        !wait.contains("&& !atomic_load(&r->failed)") || !wait.contains("pthread_cond_wait(")
+    }) {
         fail("a full stdout queue must stop waiting when the writer fails");
     }
     for forbidden in ["write(", "poll(", "sleep(", "pthread_join("] {

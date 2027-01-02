@@ -680,9 +680,8 @@ static int64_t print_to(int64_t handle, int64_t newline, int diagnostic) {
         value.data = value.owned;
         borrowed = 0;
     }
-    const int64_t status = enqueue(lane, value, newline != 0, NULL);
-    if (borrowed) lane->borrowed = atomic_load_explicit(&lane->head, memory_order_relaxed);
-    return status;
+    if (borrowed) lane->borrowed = atomic_load_explicit(&lane->head, memory_order_relaxed) + 1;
+    return enqueue(lane, value, newline != 0, NULL);
 }
 /* Text made only to be printed never becomes a guest value, so it takes no
  * string slot and none of the region's byte budget. */

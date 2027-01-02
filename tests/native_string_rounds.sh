@@ -63,7 +63,7 @@ numbered="cksum $(seq 0 99999 | sed 's/^/row /' | cksum)"
 passes printed "$numbered" <<'EOF' & pids+=($!)
 fnc label(int i): string { return "row " + i.to_string(); }
 pub fnc main(): int {
-    for (let int i = 0; i < 100000; i = i + 1) { stdio.println(label(i)); }
+    for (let int i = 0; i < 100000; set i <- i + 1) { stdio.println(label(i)); }
     return 0;
 }
 EOF
@@ -71,9 +71,9 @@ EOF
 passes quiet "" <<'EOF' & pids+=($!)
 pub fnc main(): int {
     let int n = 0;
-    for (let int i = 0; i < 100000; i = i + 1) {
+    for (let int i = 0; i < 100000; set i <- i + 1) {
         val string s = "a-b".replace_literal("-", i.to_string());
-        n = n + s.length;
+        set n <- n + s.length;
     }
     if (n == 688890) { return 0; }
     return 1;
@@ -84,8 +84,8 @@ digits="$(printf '0123456789%.0s' $(seq 512))"
 passes large "cksum $(for i in $(seq 0 2999); do echo "$digits$i"; done | cksum)" <<'EOF' & pids+=($!)
 pub fnc main(): int {
     let string big = "0123456789";
-    for (let int k = 0; k < 9; k = k + 1) { big = big + big; }
-    for (let int i = 0; i < 3000; i = i + 1) { stdio.println(big + i.to_string()); }
+    for (let int k = 0; k < 9; set k <- k + 1) { set big <- big + big; }
+    for (let int i = 0; i < 3000; set i <- i + 1) { stdio.println(big + i.to_string()); }
     return 0;
 }
 EOF
@@ -96,29 +96,29 @@ o299:389
 o299" <<'EOF' & pids+=($!)
 fnc inner(string outer): string {
     let string best = outer + "/";
-    for (let int j = 0; j < 400; j = j + 1) {
+    for (let int j = 0; j < 400; set j <- j + 1) {
         if (j == 7) { continue; }
         if (j == 390) { break; }
-        best = outer + ":" + j.to_string();
+        set best <- outer + ":" + j.to_string();
     }
     return best;
 }
 pub fnc main(): int {
     let string a = "first";
     let string b = "second";
-    for (let int i = 0; i < 100000; i = i + 1) {
+    for (let int i = 0; i < 100000; set i <- i + 1) {
         val string t = a;
-        a = b + "";
-        b = t + "";
-        if (i == 99990) { a = "n" + i.to_string(); }
+        set a <- b + "";
+        set b <- t + "";
+        if (i == 99990) { set a <- "n" + i.to_string(); }
     }
     stdio.println(a);
     stdio.println(b);
     let string outer = "";
     let string last = "";
-    for (let int i = 0; i < 300; i = i + 1) {
-        outer = "o" + i.to_string();
-        last = inner(outer);
+    for (let int i = 0; i < 300; set i <- i + 1) {
+        set outer <- "o" + i.to_string();
+        set last <- inner(outer);
     }
     stdio.println(last);
     stdio.println(outer);
@@ -132,9 +132,9 @@ late literal
 other " <<'EOF' & pids+=($!)
 pub fnc main(): int {
     let string kept = "none";
-    for (let int i = 0; i < 100000; i = i + 1) {
+    for (let int i = 0; i < 100000; set i <- i + 1) {
         val string n = i.to_string();
-        if (i == 70000) { kept = "late literal"; }
+        if (i == 70000) { set kept <- "late literal"; }
         if (i == 90000) { stdio.println("other " + kept + n); }
         if (i == 90001) { stdio.println(kept); }
     }
@@ -151,10 +151,10 @@ fnc find(int i): Option<string> { if (i < 0) { return None; } return Some("v" + 
 pub fnc main(): int {
     let int total = 0;
     let string last = "";
-    for (let int i = 0; i < 100000; i = i + 1) {
+    for (let int i = 0; i < 100000; set i <- i + 1) {
         val Item item = new Item("x" + i.to_string(), i);
-        total = total + item.name.length;
-        last = find(i).unwrap();
+        set total <- total + item.name.length;
+        set last <- find(i).unwrap();
     }
     stdio.println(total);
     stdio.println(last);
@@ -183,13 +183,13 @@ pub fnc main(): int {
     all.add(new Held("start"));
     val Array<string> xs = new Array<string>();
     let Option<string> kept = None;
-    for (let int i = 0; i < 1000; i = i + 1) { field.name = "b" + i.to_string(); val string junk = "junk" + i.to_string(); }
-    for (let int i = 0; i < 1000; i = i + 1) { rename(borrow! mut lent, "f", i); val string junk = "junk" + i.to_string(); }
-    for (let int i = 0; i < 1000; i = i + 1) { method.set(i); val string junk = "junk" + i.to_string(); }
-    for (let int i = 0; i < 1000; i = i + 1) { rename(borrow! mut all[0], "e", i); val string junk = "junk" + i.to_string(); }
-    for (let int i = 0; i < 1000; i = i + 1) { xs.add("a" + i.to_string()); val string junk = "junk" + i.to_string(); }
-    for (let int i = 0; i < 1000; i = i + 1) {
-        if (i == 5) { kept = Some("p" + i.to_string() + ",p6"); }
+    for (let int i = 0; i < 1000; set i <- i + 1) { field.name = "b" + i.to_string(); val string junk = "junk" + i.to_string(); }
+    for (let int i = 0; i < 1000; set i <- i + 1) { rename(borrow! mut lent, "f", i); val string junk = "junk" + i.to_string(); }
+    for (let int i = 0; i < 1000; set i <- i + 1) { method.set(i); val string junk = "junk" + i.to_string(); }
+    for (let int i = 0; i < 1000; set i <- i + 1) { rename(borrow! mut all[0], "e", i); val string junk = "junk" + i.to_string(); }
+    for (let int i = 0; i < 1000; set i <- i + 1) { xs.add("a" + i.to_string()); val string junk = "junk" + i.to_string(); }
+    for (let int i = 0; i < 1000; set i <- i + 1) {
+        if (i == 5) { set kept <- Some("p" + i.to_string() + ",p6"); }
         val string junk = "junk" + i.to_string();
     }
     val string after = "after" + field.name;
@@ -207,7 +207,7 @@ EOF
 stops held-in-array "9000" "more than 65536 strings in memory" <<'EOF' & pids+=($!)
 pub fnc main(): int {
     val Array<string> xs = new Array<string>();
-    for (let int i = 0; i < 70000; i = i + 1) {
+    for (let int i = 0; i < 70000; set i <- i + 1) {
         xs.add(i.to_string());
         if (i == 9000) { stdio.println(i); }
     }
@@ -217,8 +217,8 @@ EOF
 stops too-large "33554432" "more than 64 MiB of text in memory" <<'EOF' & pids+=($!)
 pub fnc main(): int {
     let string big = "0123456789abcdef";
-    for (let int k = 0; k < 30; k = k + 1) {
-        big = big + big;
+    for (let int k = 0; k < 30; set k <- k + 1) {
+        set big <- big + big;
         stdio.println(big.length);
     }
     return 0;
