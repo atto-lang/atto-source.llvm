@@ -7202,8 +7202,12 @@ extern "C" int32_t ores_source_mail_state_set(uint64_t field, int64_t value) {
     if (field >= mail->memory->fields())
         return ORES_SOURCE_OP_DENIED;
     const auto kind = (mail->move ? mail->move->to : mail->code).descriptor->state_kinds[field];
-    if (mail_is_array(kind))
-        return ORES_SOURCE_OP_DENIED;
+    if (mail_is_array(kind)) {
+        // Only a migration block does this. The value is the cell of the old array.
+        if (!mail->move || value < 0 || static_cast<uint64_t>(value) >= mail->move->plan.read.size())
+            return ORES_SOURCE_OP_DENIED;
+        return mail_carry_array(*mail, mail->move->plan.read[static_cast<size_t>(value)], field) ? ORES_SOURCE_OP_OK : ORES_SOURCE_OP_DENIED;
+    }
     if (kind != ORES_SOURCE_MAIL_STATE_TEXT) {
         if (kind == ORES_SOURCE_MAIL_STATE_BOOL && value != 0 && value != 1)
             return ORES_SOURCE_OP_DENIED;

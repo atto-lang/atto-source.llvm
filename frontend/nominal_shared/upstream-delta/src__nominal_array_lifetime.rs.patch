@@ -7,7 +7,7 @@
 +            | CliOp::ActorStop
 +            | CliOp::ActorAwaitDone
              | CliOp::MailRestarted
-@@ -423,3 +426,6 @@
+@@ -425,3 +428,6 @@
          match value {
 -            Guest::New(..) | Guest::ArrayNew(_) | Guest::TextSplit(..) => true,
 +            Guest::New(..)
@@ -15,17 +15,17 @@
 +            | Guest::TextSplit(..)
 +            | Guest::TextCodepoints(_) => true,
              Guest::Local(local) => self.fresh.contains(local),
-@@ -451,3 +457,2 @@
+@@ -453,3 +459,2 @@
              | Guest::TextLength(_)
 -            | Guest::TextCodepoints(_)
              | Guest::TextFromCodepoints(..)
-@@ -509,2 +514,5 @@
+@@ -511,2 +516,5 @@
              }
 +            // An object owns what its fields and elements hold, and what several
 +            // owners share never changes. So nothing else can reach the target.
 +            Guest::Field(_, _, owner) | Guest::ArrayGet(owner, _) => self.store_into(owner, stores),
              _ => stores.anywhere = true,
-@@ -589,3 +597,5 @@
+@@ -591,3 +599,5 @@
              Node::Code(_) => false,
 -            Node::Value(Guest::ArrayNew(_) | Guest::TextSplit(..)) => true,
 +            Node::Value(Guest::ArrayNew(_) | Guest::TextSplit(..) | Guest::TextCodepoints(_)) => {
