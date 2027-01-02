@@ -1827,8 +1827,11 @@ impl Parser {
             self.need(";")?;
             let spawn = Expr::Spawn(child, args, None, SupervisorSelection::InheritedLegacy);
             let ready = Expr::Prefix("await".into(), Box::new(spawn));
+            // Native continuation lowering requires an await at a statement boundary.
+            let slot = format!("$ready${root}${}", start.len());
+            start.push(Stmt::Let(slot.clone(), None, ready, BindingFlavor::Read));
             let bound = Expr::Call(Box::new(Expr::Name("$supervise".into())),
-                vec![ready, Expr::Int(allowed), Expr::Int(window)]);
+                vec![Expr::Name(slot), Expr::Int(allowed), Expr::Int(window)]);
             start.push(Stmt::Let(name, None, bound, BindingFlavor::Read));
         }
         self.need("end")?;
