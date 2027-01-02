@@ -13,9 +13,13 @@ extern "C" {
 int64_t ores_string_region_begin(int64_t console);
 /* Explicit hosted profile: bit 0 stdout, bit 1 shared stderr/metadata. */
 int64_t ores_string_region_begin_outputs(int64_t mask);
+/* The same for a compiled main. When the region is full, the program prints its
+ * queued output and the reason, then aborts. Other regions fail the turn. */
+int64_t ores_string_region_begin_guest(int64_t mask);
 int64_t ores_string_region_end(void);
 /* Frees the strings of one loop round that nothing uses any more, except those in
- * `kept`, which get new handles. Returns 1 if it freed or moved any. */
+ * `kept`, which get new handles. Shared literals stay, but may move too. Returns
+ * 1 if it freed or moved any. May wait until the writer has passed large text. */
 int64_t ores_string_region_mark(void);
 int32_t ores_string_region_release(int64_t mark, int64_t *kept, int64_t count);
 int32_t ores_string_region_is_healthy(void);

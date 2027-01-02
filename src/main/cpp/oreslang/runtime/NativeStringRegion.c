@@ -20,6 +20,7 @@
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
@@ -28,6 +29,8 @@
 #include <unistd.h>
 
 enum { STRING_LIMIT = 65536, BYTE_LIMIT = 64 * 1024 * 1024, OUTPUT_SLOTS = 1024 };
+/* In a program whose loops free text, the queue copies text up to this size. */
+enum { COPY_LIMIT = 4096 };
 _Static_assert(STRING_LIMIT <= ORES_REGION_SLOT_MASK, "string slots must fit the handle");
 typedef struct { const char *data; size_t size; char *owned; } String;
 enum { I64_TEXT = 20 };
@@ -38,6 +41,7 @@ typedef struct {
     int active, fd, original_flags, wake[2];
     pthread_t writer;
     _Atomic size_t head, tail;
+    size_t borrowed; /* records below this index may point at region text */
     _Atomic int failed, done;
     /* Backpressure: the producer waits here while its queue is full. */
     _Atomic int producer_waiting;
@@ -60,6 +64,8 @@ typedef struct {
     uint32_t *literals;
     size_t literal_count, literal_capacity;
     int active, mask, diagnostic_lane;
+    int guest;  /* a compiled main: see refuse_string */
+    int rounds; /* a mark was taken, so text can go before the region ends */
     OutputLane lanes[2];
     _Atomic int failed;
 } Region;
@@ -121,6 +127,18 @@ static int wait_for_space(OutputLane *r) {
     atomic_store(&r->producer_waiting, 0);
     if (pthread_mutex_unlock(&r->space_lock)) abort();
     return !atomic_load(&r->failed);
+}
+/* Park the same host main until the writer no longer needs the records below
+ * `index`. Returns 0 if the lane failed first; the writer may then still hold one. */
+static int wait_for_writer(OutputLane *r, size_t index) {
+    if (atomic_load(&r->tail) >= index) return 1;
+    if (pthread_mutex_lock(&r->space_lock)) abort();
+    atomic_store(&r->producer_waiting, 1);
+    while (atomic_load(&r->tail) < index && !atomic_load(&r->failed))
+        if (pthread_cond_wait(&r->space, &r->space_lock)) abort();
+    atomic_store(&r->producer_waiting, 0);
+    if (pthread_mutex_unlock(&r->space_lock)) abort();
+    return atomic_load(&r->tail) >= index;
 }
 static void write_queued(OutputLane *r) {
     sigset_t blocked;
@@ -270,6 +288,25 @@ int64_t ores_string_region_begin_outputs(int64_t mask) {
 int64_t ores_string_region_begin(int64_t console) {
     return ores_string_region_begin_outputs(console ? 1 : 0);
 }
+int64_t ores_string_region_begin_guest(int64_t mask) {
+    const int64_t status = ores_string_region_begin_outputs(mask);
+    if (!status) region.guest = 1;
+    return status;
+}
+/* A full region. A compiled program would run on with empty text and only fail
+ * at its end, so it stops here and says why. Hosts of other regions check the
+ * result of the turn. */
+static void refuse_string(Region *r, const char *why) {
+    const int first = !atomic_exchange(&r->failed, 1);
+    if (!r->guest || !first) return;
+    ores_string_panic_flush();
+    fprintf(stderr, "atto: stopped: %s\n", why);
+    abort();
+}
+static const char TOO_MANY[] = "more than 65536 strings in memory";
+static const char TOO_LARGE[] = "more than 64 MiB of text in memory";
+static const char NO_MEMORY[] = "no memory for another string";
+_Static_assert(STRING_LIMIT == 65536 && BYTE_LIMIT == 64 << 20, "the limits that the messages name");
 int64_t ores_string_region_begin_in(const AttoRegionMemoryV1 *memory) {
     const int64_t status = ores_string_region_begin(0);
     if (!status) region.memory = memory;
@@ -281,7 +318,10 @@ static int64_t current_handle(const Region* r, size_t slot) {
 }
 static int64_t publish(String value) {
     Region *r = &region;
-    if (!r->active || atomic_load(&r->failed) || r->count == STRING_LIMIT || value.size > BYTE_LIMIT - r->bytes) goto fail;
+    const char *why = NO_MEMORY;
+    if (!r->active || atomic_load(&r->failed)) goto fail;
+    if (r->count == STRING_LIMIT) { why = TOO_MANY; goto fail; }
+    if (value.size > BYTE_LIMIT - r->bytes) { why = TOO_LARGE; goto fail; }
     if (r->count == r->capacity) {
         size_t capacity = r->capacity ? r->capacity * 2 : 32;
         String *strings = atto_region_grow(r->memory, r->strings, r->count * sizeof *strings, capacity * sizeof *strings);
@@ -292,7 +332,9 @@ static int64_t publish(String value) {
     r->bytes += value.size;
     return current_handle(r, r->count);
 fail:
-    atto_region_give(r->memory, value.owned); atomic_store(&r->failed, 1); return 0;
+    atto_region_give(r->memory, value.owned);
+    if (r->active) refuse_string(r, why); else atomic_store(&r->failed, 1);
+    return 0;
 }
 static String lookup(int64_t handle) {
     Region *r = &region;
@@ -354,6 +396,16 @@ int64_t ores_string_static_literal(const char *data, int64_t size) {
     if (handle) { *entry = ores_region_handle_slot(handle); ++r->literal_count; }
     return handle;
 }
+static int is_literal(const Region *r, String value) {
+    return r->literal_count && !value.owned && *find_literal(r, value.data, value.size);
+}
+/* The table entry of a slot that holds a shared literal, or NULL. */
+static uint32_t *literal_entry(const Region *r, size_t slot) {
+    const String value = r->strings[slot - 1];
+    if (!r->literal_count || value.owned) return NULL;
+    uint32_t *entry = find_literal(r, value.data, value.size);
+    return *entry == slot ? entry : NULL;
+}
 int64_t ores_string_scalar_length(int64_t handle) {
     const String value = lookup(handle);
     if (atomic_load(&region.failed)) return 0;
@@ -385,12 +437,13 @@ invalid:
 }
 int64_t ores_string_region_owned_copy(const char* data, size_t size) {
     Region* r = &region;
-    if (!r->active || (size && !data) || size > BYTE_LIMIT - r->bytes) {
+    if (!r->active || (size && !data)) {
         atomic_store(&r->failed, 1);
         return 0;
     }
+    if (size > BYTE_LIMIT - r->bytes) { refuse_string(r, TOO_LARGE); return 0; }
     char* bytes = atto_region_take(r->memory, size ? size : 1);
-    if (!bytes) { atomic_store(&r->failed, 1); return 0; }
+    if (!bytes) { refuse_string(r, NO_MEMORY); return 0; }
     if (size) memcpy(bytes, data, size);
     return publish((String){bytes, size, bytes});
 }
@@ -398,11 +451,11 @@ int64_t ores_string_concat(int64_t left, int64_t right) {
     String a = lookup(left), b = lookup(right);
     if (atomic_load(&region.failed)) return 0;
     if (a.size > BYTE_LIMIT || b.size > BYTE_LIMIT - a.size || a.size + b.size > BYTE_LIMIT - region.bytes) {
-        atomic_store(&region.failed, 1); return 0;
+        refuse_string(&region, TOO_LARGE); return 0;
     }
     size_t size = a.size + b.size;
     char *bytes = atto_region_take(region.memory, size ? size : 1);
-    if (!bytes) { atomic_store(&region.failed, 1); return 0; }
+    if (!bytes) { refuse_string(&region, NO_MEMORY); return 0; }
     if (a.size) memcpy(bytes, a.data, a.size);
     if (b.size) memcpy(bytes + a.size, b.data, b.size);
     return publish((String){bytes, size, bytes});
@@ -498,6 +551,7 @@ static size_t next_literal(String source, String needle, size_t from) {
 int64_t ores_string_replace_literal(int64_t source, int64_t needle, int64_t replacement) {
     String text = lookup(source), pattern = lookup(needle), value = lookup(replacement);
     if (atomic_load(&region.failed)) return 0;
+    const char *why = NULL;
     if (!pattern.size) goto fail;
     if (pattern.size > text.size) return source;
     if (pattern.size > BYTE_LIMIT / text.size) goto fail;
@@ -511,9 +565,11 @@ int64_t ores_string_replace_literal(int64_t source, int64_t needle, int64_t repl
     if (!count) return source;
     size_t unchanged = text.size - count * pattern.size;
     size_t remaining = BYTE_LIMIT - region.bytes;
+    why = TOO_LARGE;
     if (unchanged > remaining || value.size > (remaining - unchanged) / count) goto fail;
     size_t length = unchanged + count * value.size;
     char *bytes = atto_region_take(region.memory, length ? length : 1);
+    why = NO_MEMORY;
     if (!bytes) goto fail;
     size_t written = 0;
     cursor = 0;
@@ -530,7 +586,7 @@ int64_t ores_string_replace_literal(int64_t source, int64_t needle, int64_t repl
     if (cursor < text.size) memcpy(bytes + written, text.data + cursor, text.size - cursor);
     return publish((String){bytes, length, bytes});
 fail:
-    atomic_store(&region.failed, 1);
+    if (why) refuse_string(&region, why); else atomic_store(&region.failed, 1);
     return 0;
 }
 /* Private, immediate-use read-only borrow. Neither pointer nor length
@@ -616,8 +672,17 @@ static int64_t print_to(int64_t handle, int64_t newline, int diagnostic) {
             value.size > 65536u - (size_t)newline)) {
         atomic_store(&region.failed, 1); return 1;
     }
-    value.owned = NULL; /* the region keeps it until every lane is drained */
-    return enqueue(lane, value, newline != 0, NULL);
+    value.owned = NULL;
+    /* The writer may still need the text after the loop round that made it. */
+    int borrowed = region.rounds && value.size && !is_literal(&region, value);
+    if (borrowed && value.size <= COPY_LIMIT && (value.owned = malloc(value.size))) {
+        memcpy(value.owned, value.data, value.size);
+        value.data = value.owned;
+        borrowed = 0;
+    }
+    const int64_t status = enqueue(lane, value, newline != 0, NULL);
+    if (borrowed) lane->borrowed = atomic_load_explicit(&lane->head, memory_order_relaxed);
+    return status;
 }
 /* Text made only to be printed never becomes a guest value, so it takes no
  * string slot and none of the region's byte budget. */
@@ -805,48 +870,51 @@ int ores_string_region_scratch_end(void) {
 
 /* One round of a loop: what it publishes after the mark goes when it ends. */
 int64_t ores_string_region_mark(void) {
-    const Region* r = &region;
-    return r->active ? current_handle(r, r->count) : -1;
+    Region* r = &region;
+    if (!r->active) return -1;
+    r->rounds = 1;
+    return current_handle(r, r->count);
 }
-/* The caller proves that no string from after the mark is used again, except the
- * `count` ones in `kept`. Those move down to the mark and get new handles there.
- * A mark of another scratch turn, or text that a writer thread may still read,
- * frees nothing. */
 int32_t ores_string_region_release(int64_t mark, int64_t *kept, int64_t count) {
     Region* r = &region;
     const size_t base = ores_region_handle_slot(mark);
-    if (mark < 0 || !r->active || r->mask || atomic_load(&r->failed) || base >= r->count ||
+    if (mark < 0 || !r->active || atomic_load(&r->failed) || base >= r->count ||
             (r->scratch_active && base < r->scratch_start) || mark != current_handle(r, base)) return 0;
+    for (int i = 0; i != 2; ++i)
+        if (r->lanes[i].active && !wait_for_writer(&r->lanes[i], r->lanes[i].borrowed)) return 0;
+    /* First, while every string is still there: a kept one may be a span of
+     * another that goes now. */
+    for (int64_t i = 0; i < count; ++i) {
+        const size_t slot = ores_region_handle_slot(kept[i]);
+        if (slot <= base || slot > r->count || kept[i] != current_handle(r, slot)) continue;
+        String* value = &r->strings[slot - 1];
+        if (value->owned || !value->size || literal_entry(r, slot)) continue;
+        char* owned = atto_region_take(r->memory, value->size);
+        if (!owned) { refuse_string(r, NO_MEMORY); return 0; }
+        memcpy(owned, value->data, value->size);
+        value->data = value->owned = owned;
+    }
     size_t top = base;
-    for (size_t from = base;;) {
-        /* The lowest kept string that is still to move. */
-        int64_t next = 0;
-        for (int64_t i = 0; i < count; ++i) {
-            const size_t slot = ores_region_handle_slot(kept[i]);
-            if (slot > from && kept[i] == current_handle(r, slot) && (!next || kept[i] < next)) next = kept[i];
+    for (size_t slot = base + 1; slot <= r->count; ++slot) {
+        /* A literal's slot is shared by every later evaluation, so it stays. */
+        uint32_t* entry = literal_entry(r, slot);
+        const String value = r->strings[slot - 1];
+        const int64_t handle = current_handle(r, slot);
+        int keep = entry != NULL;
+        for (int64_t i = 0; i < count; ++i)
+            if (kept[i] == handle) { kept[i] = -(int64_t)(top + 1); keep = 1; }
+        if (!keep) {
+            r->bytes -= value.size;
+            atto_region_give(r->memory, value.owned);
+            continue;
         }
-        if (!next) break;
-        from = ores_region_handle_slot(next);
-        String value = lookup(next);
-        if (atomic_load(&r->failed)) return 0;
-        if (!value.owned && value.size) {
-            /* It may be a span of a string that goes now. */
-            value.owned = atto_region_take(r->memory, value.size);
-            if (!value.owned) { atomic_store(&r->failed, 1); return 0; }
-            memcpy(value.owned, value.data, value.size);
-            value.data = value.owned;
-        }
-        r->strings[from - 1] = r->strings[top];
         r->strings[top++] = value;
-        for (int64_t i = 0; i < count; ++i) if (kept[i] == next) kept[i] = -(int64_t)top;
+        if (entry) *entry = (uint32_t)top;
     }
+    /* Only now, so that no new handle is taken for an old one above. */
     for (int64_t i = 0; i < count; ++i) if (kept[i] < 0) kept[i] = current_handle(r, (size_t)-kept[i]);
-    while (r->count > top) {
-        String* value = &r->strings[--r->count];
-        r->bytes -= value->size;
-        atto_region_give(r->memory, value->owned);
-        *value = (String){0};
-    }
+    for (size_t slot = top; slot < r->count; ++slot) r->strings[slot] = (String){0};
+    r->count = top;
     if (r->owned_count > base) r->owned_count = base;
     return 1;
 }

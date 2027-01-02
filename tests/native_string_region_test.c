@@ -4,9 +4,12 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -127,6 +130,95 @@ static void check_rounds(void) {
     assert(ores_string_region_release(start, NULL, 0));
     (void)ores_string_scalar_length(gone);
     assert(ores_string_region_end() == 1);
+}
+/* The same with output: printed text may still be waiting for the writer, and
+ * a shared literal keeps its slot, however late its first use. */
+static void print_rounds(void) {
+    enum { ROUNDS = 70000, LARGE = 9000 };
+    static char large[LARGE];
+    memset(large, 'x', sizeof large);
+    const int64_t older = ores_string_from_i64(42);
+    const int64_t mark = ores_string_region_mark();
+    int64_t kept[2] = {0, 0}, late = 0;
+    for (int64_t i = 0; i < ROUNDS; ++i) {
+        const int64_t number = ores_string_from_i64(i);
+        const int64_t line = ores_string_concat(number, ores_string_static_literal(";", 1));
+        assert(ores_string_print(line, 0) == 0);
+        if (i % 1000 == 0) { /* too large to copy, and its bytes change at once */
+            large[0] = (char)('a' + i / 1000 % 26);
+            assert(ores_string_print(ores_string_region_owned_copy(large, LARGE), 1) == 0);
+        }
+        if (i == 60000) kept[0] = ores_string_static_literal("late", 4);
+        kept[1] = line;
+        assert(ores_string_region_release(mark, kept, 2));
+        if (i == 60000) late = kept[0];
+        /* One kept line and one or two literals stay. */
+        assert(ores_string_region_mark() == mark + (i < 60000 ? 2 : 3));
+    }
+    assert(late && kept[0] == ores_string_static_literal("late", 4));
+    assert(text_is(kept[0], "late") && text_is(kept[1], "69999;") && text_is(older, "42"));
+}
+static void check_rounds_with_output(void) {
+    int output[2];
+    const int saved = dup(STDOUT_FILENO);
+    assert(saved >= 0 && pipe(output) == 0);
+    fflush(NULL);
+    const pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        assert(dup2(output[1], STDOUT_FILENO) == STDOUT_FILENO);
+        close(output[0]); close(output[1]);
+        assert(ores_string_region_begin(1) == 0);
+        print_rounds();
+        _exit((int)ores_string_region_end());
+    }
+    close(output[1]);
+    FILE* in = fdopen(output[0], "r");
+    assert(in);
+    for (int i = 0; i != 70000; ++i) {
+        int number = -1;
+        assert(fscanf(in, "%d;", &number) == 1 && number == i);
+        if (i % 1000) continue;
+        assert(fgetc(in) == 'a' + i / 1000 % 26);
+        for (int at = 1; at != 9000; ++at) assert(fgetc(in) == 'x');
+        assert(fgetc(in) == '\n');
+    }
+    assert(fgetc(in) == EOF);
+    fclose(in);
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    close(saved);
+}
+/* A full region stops a compiled program with a message, after its output. */
+static void check_full_guest_stops(void) {
+    for (int large = 0; large != 2; ++large) {
+        int output[2];
+        assert(pipe(output) == 0);
+        fflush(NULL);
+        const pid_t child = fork();
+        assert(child >= 0);
+        if (!child) {
+            const struct rlimit no_core = {0, 0};
+            (void)setrlimit(RLIMIT_CORE, &no_core);
+            (void)signal(SIGABRT, SIG_DFL);
+            assert(dup2(output[1], STDOUT_FILENO) == STDOUT_FILENO && dup2(output[1], STDERR_FILENO) == STDERR_FILENO);
+            close(output[0]); close(output[1]);
+            if (ores_string_region_begin_guest(1)) _exit(3);
+            (void)ores_string_print(ores_string_literal("before", 6), 1);
+            int64_t text = ores_string_literal("0123456789abcdef", 16);
+            for (int i = 0; i != 70000; ++i) text = large ? ores_string_concat(text, text) : ores_string_from_i64(i);
+            _exit(4);
+        }
+        close(output[1]);
+        char text[256] = {0};
+        size_t size = 0;
+        for (ssize_t got; (got = read(output[0], text + size, sizeof text - 1 - size)) > 0;) size += (size_t)got;
+        close(output[0]);
+        int status = 0;
+        assert(waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+        assert(!strcmp(text, large ? "before\natto: stopped: more than 64 MiB of text in memory\n"
+                                   : "before\natto: stopped: more than 65536 strings in memory\n"));
+    }
 }
 static void check_interleaved_scratch(void) {
     assert(ores_string_region_begin(0) == 0);
@@ -429,6 +521,8 @@ int main(void) {
     check_detached_region();
     check_root_scratch();
     check_rounds();
+    check_rounds_with_output();
+    check_full_guest_stops();
     check_interleaved_scratch();
     for (unsigned iteration = 0; iteration != 1000; ++iteration) {
         assert(ores_string_region_begin(0) == 0);

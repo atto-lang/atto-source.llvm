@@ -33,9 +33,12 @@ output after guest execution, and then deterministically frees the region.
 There is no tracing, reference counting or runtime evaluation of source code.
 
 The current limits are 65,536 descriptors and a conservative 64 MiB cumulative
-string-byte budget, counting literal and concatenation lengths. Exhaustion
-latches failure; the wrapper returns status 1 after cleanup. These are bounded
-implementation limits, not the final language-wide memory policy.
+string-byte budget, counting literal and concatenation lengths. A compiled
+program that exceeds one prints its queued output and the reason, for instance
+`atto: stopped: more than 65536 strings in memory`, and aborts with SIGABRT.
+Other regions, such as an actor turn, latch the failure and the turn fails.
+These are bounded implementation limits, not the final language-wide memory
+policy.
 
 Text made only to be printed uses neither. A printed int or bool is rendered
 inside its output record, and the joined text of a multi-argument print is
@@ -45,13 +48,31 @@ output, a literal in the source uses one descriptor however often it is
 evaluated, because its bytes are static. A loop may therefore print ints, bools
 and literals without a limit.
 
-Every other string that guest code creates still keeps its descriptor and bytes
-until root exit: concatenation, `to_string`, `replace_literal` and split
-results. A loop that creates more than 65,536 of them exits 1 without a
-message, even if it only prints them. So does a root program without console
-output that evaluates more than 65,536 literals. Releasing these earlier needs
-a language-level lifetime rule; the current allocator is not yet a long-running
-server string allocator.
+Every other string that guest code creates keeps its descriptor and bytes until
+the loop round that made it ends: concatenation, `to_string`, `replace_literal`
+and, without console output, a literal. A loop may therefore create any number
+of them. A program cannot observe this, because strings are immutable values.
+`NativeRecordRoundsV1.hpp` decides it on the finished LLVM module, together with
+the records of the round (see `NATIVE_SCALAR_SUMS.md`):
+
+- A local variable, or a field of a local object, that holds a string keeps it.
+  The runtime moves that string down and gives the variable its new handle.
+- Text in an `Option`, `Result` or class value that the round made goes with it.
+- The loop frees no text if a round puts a string anywhere else that may outlive
+  it: in an array, in an object through a loan or a method, or in an older class
+  value. The same holds if it calls `split`, or a function that the compiler
+  does not know.
+- It also frees no text if a round puts a string in a record while a variable
+  from before the loop keeps a record of that round.
+
+The output queue copies printed text of up to 4 KiB in such a program. For
+larger text the end of the round waits until the writer has written it.
+
+Strings outside a loop stay until the enclosing loop round ends or `main`
+returns, so deep recursion and arrays can still reach the limits. The current
+allocator is not yet a long-running server string allocator.
+
+Test: `tests/native_string_rounds.sh`.
 
 Leading console effects and local declarations lower in source order using
 compiler-owned anonymous slots. This preserves effects in initializers rather
