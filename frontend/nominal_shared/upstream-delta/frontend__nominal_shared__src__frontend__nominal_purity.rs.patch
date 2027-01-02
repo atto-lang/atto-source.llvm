@@ -23,7 +23,7 @@
 +                self.calls.extend(outside);
              }
 @@ -500,2 +505,64 @@
- 
+
 +/// Marks every function that starts tasks, or gets one from a call, because its
 +/// scope ends them. An ordinary function has no scope: what it starts belongs to
 +/// the suspending function that called it, so there has to be one.
@@ -91,4 +91,4 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;
- 
+
