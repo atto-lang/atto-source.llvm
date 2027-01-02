@@ -2,6 +2,7 @@
 // Stage B: bounded native file/manifest resolver. Not a multi-file linker.
 // Strict TOML v1 subset: unsupported syntax must fail, never be reinterpreted.
 #include "oreslang/imports/ImportPathPolicy.hpp"
+#include "oreslang/ToolchainTable.hpp"
 #include <fstream>
 #include <map>
 #include <limits>
@@ -127,6 +128,7 @@ inline std::map<std::string,std::string> restricted_manifest_fields(const fs::pa
     std::istringstream input(read_bounded_text(manifest));
     std::string line,section;
     std::size_t count=0;
+    const bool package=manifest.filename()==".atto.pkg.toml";
     while(std::getline(input,line)){
         if(++count>8192||line.size()>4096)throw std::invalid_argument("manifest line limit exceeded");
         if(!line.empty()&&line.back()=='\r')line.pop_back();
@@ -138,7 +140,8 @@ inline std::map<std::string,std::string> restricted_manifest_fields(const fs::pa
                 throw std::invalid_argument("unsupported TOML table syntax");
             section=stripped.substr(1,stripped.size()-2);
             if(section!="package"&&section!="source"&&section!="dependencies"&&
-               section!="entrypoints"&&section!="project"&&section!="install")
+               section!="entrypoints"&&section!="project"&&section!="install"&&
+               !(package&&section=="toolchain"))
                 throw std::invalid_argument("unsupported TOML table: "+section);
             if(!seen_tables.insert(section).second)
                 throw std::invalid_argument("duplicate TOML table");
@@ -226,6 +229,9 @@ inline SourceConfig read_project(const fs::path& source,
     // Even metadata not yet needed by the linker is part of admission.
     for(const auto& name:{"package.name","package.version","project.name","project.version"})
         (void)one(name);
+    for(const std::string tool:{"attoc","atto"})
+        if(const auto wanted=one("toolchain."+tool);wanted&&!toolchain_table::requirement(*wanted))
+            throw std::invalid_argument("[toolchain]."+tool+" "+std::string(toolchain_table::RequirementHelp));
     if(auto explicit_root=one("project.root")){
         if(result.package_manifest && *explicit_root!=".")
             throw std::invalid_argument("package project.root cannot override manifest root");
@@ -304,6 +310,7 @@ inline SourceConfig read_project(const fs::path& source,
         if(key=="schema_version"||key=="package.name"||key=="package.version"||
            key=="project.name"||key=="project.version"||key=="project.root"||
            key=="entrypoints.main"||key=="source.roots"||key=="source.import_paths"||
+           key=="toolchain.attoc"||key=="toolchain.atto"||
            (result.package_manifest&&starts(key,"dependencies.")))continue;
         throw std::invalid_argument("unsupported project manifest field: "+key);
     }
