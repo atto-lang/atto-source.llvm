@@ -300,7 +300,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4615,20 +4620,23 @@
+@@ -4615,20 +4620,22 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -335,39 +335,38 @@
 +    pub serial: bool,
 +    pub unary: bool,
 +    /// It implements a protocol, so only whoever started it may talk to it.
-+    #[allow(dead_code)]
 +    pub converses: bool,
 +    pub function: usize,
 +    pub fields: Vec<ActorStateField>,
 +    pub init: Option<usize>,
      /// Whether `init` runs each time the actor starts, as a lone `on_start`
-@@ -4636,4 +4644,4 @@
+@@ -4636,4 +4643,4 @@
      #[allow(dead_code)]
 -    pub(crate) starts_again: bool,
 -    pub(crate) retire: Option<usize>,
 +    pub starts_again: bool,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -6414,2 +6422,3 @@
+@@ -6414,2 +6421,3 @@
                      unary: actor.unary,
 +                    converses: actor.converses,
                      function: index,
-@@ -12797,3 +12806,3 @@
+@@ -12797,3 +12805,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -12804,3 +12813,3 @@
+@@ -12804,3 +12812,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -12819,3 +12828,3 @@
+@@ -12819,3 +12827,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -13292,2 +13301,30 @@
+@@ -13292,2 +13300,30 @@
      #[test]
 +    fn an_actor_says_whether_it_implements_a_protocol() {
 +        let program = parse(

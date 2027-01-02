@@ -4634,7 +4634,6 @@ pub struct ActorSignature {
     pub serial: bool,
     pub unary: bool,
     /// It implements a protocol, so only whoever started it may talk to it.
-    #[allow(dead_code)]
     pub converses: bool,
     pub function: usize,
     pub fields: Vec<ActorStateField>,

@@ -90,6 +90,7 @@ describe('requests to event-sourced actors', {concurrency: 4, timeout: 120_000},
     const any = list => list[Math.floor(Math.random() * list.length)];
     const change = key => account(key, ...any([deposit(1 + Math.floor(Math.random() * 9)), withdraw(1 + Math.floor(Math.random() * 20)), deposit(0)]));
     const requests = keys.map(key => list('submit', 'open', account(key, ...open(key))));
+    requests.push(list('submit', 'open', account('ada', ...open('bob')))); // The random ones have a conflict only most of the time.
     for (let i = 0; i < 300; ++i) {
       const kind = Math.random();
       if (kind < 0.1) requests.push(any(requests)); // a repeat

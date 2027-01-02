@@ -1,7 +1,8 @@
 #pragma once
 // A service that calls web servers for tenants. A tenant can reach only what its grant allows, and nothing without one.
 //
-// The guest declares an actor of any name that receives this class, and never answers it itself:
+// A guest that awaits `get` of std.http has the kind `atto.std.http`, and nothing to declare. Open the service for that
+// kind. Another guest declares an actor of any name that receives this class, and never answers it itself:
 //
 //   define class HttpHeader as pub val String name; pub val String value; end
 //   define class HttpCall as pub val int id; pub val String method; pub val String url;

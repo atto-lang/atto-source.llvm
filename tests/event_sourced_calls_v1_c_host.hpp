@@ -13,6 +13,7 @@ struct Journal : atto::event_sourced_v1::Store {
                                            const atto::event_sourced_v1::Bytes& reply) override { return ask(), Store::cancel(stream, epoch, name, reply); }
 };
 #define ATTO_EVENT_SOURCED_FILE Journal
+#define ATTO_EVENT_SOURCED_NODES "event_sourced_calls_v1_c_nodes.hpp"
 #define ATTO_EVENT_SOURCED_PROBE probe_
 static atto::event_sourced_v1::Probe probe_;
 #include "EventSourcedHostV1.cpp"
@@ -29,8 +30,10 @@ public:
         std::vector<Input> paths;
         for (const std::string& file : files) paths.push_back(in(file));
         const std::string tenant = "default";
-        store_ = files.size() == 1 ? atto_event_sourced_store_open_v1(paths[0], in(tenant), error)
-                                   : atto_event_sourced_store_open_several_v1(paths.data(), static_cast<std::int64_t>(paths.size()), in(tenant), error);
+        const auto count = static_cast<std::int64_t>(paths.size());
+        store_ = count == 1 ? atto_event_sourced_store_open_v1(paths[0], in(tenant), error)
+                 : std::getenv("ES_NODES") ? atto_event_sourced_store_open_several_nodes_v1(paths.data(), count, error)
+                                           : atto_event_sourced_store_open_several_v1(paths.data(), count, in(tenant), error);
         if (!store_) fail(error);
     }
     ~Calls() {

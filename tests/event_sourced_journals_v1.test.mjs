@@ -1,6 +1,7 @@
 // Transfers between event-sourced actors that live in different journals.
 //   ATTO_LLVM=path/to/atto-llvm node --test tests/event_sourced_journals_v1.test.mjs
-// ES_HOST=c does them through the C interface.
+// ES_HOST=c does them through the C interface. With ES_NODES=1 too, it opens the files as if
+// they were groups of computers.
 import {after, describe, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -179,6 +180,11 @@ describe('transactions between journals', {concurrency: 4, timeout: 300_000}, ()
       assert.deepEqual(balances(files), {[a]: 35, [b]: 162, [c]: 103}, where);
       assert.equal(await next.close(), 0);
     })));
+  });
+
+  test('groups with different tenants are refused', {skip: !process.env.ES_NODES}, async () => {
+    const host = await start([fresh('.db'), fresh('.other-tenant')].join());
+    assert.notEqual(await host.close(), 0);
   });
 
   test('the home of an open transfer can be in use at that moment', async () => {
