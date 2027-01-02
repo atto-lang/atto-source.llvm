@@ -1,0 +1,17 @@
+// Shows the last line of a file in the folder that the app named, and tries two others.
+import namespace fs from std.fs;
+fnc show(String name): void {
+  let opened = fs.open_text_tail(name, 1);
+  if opened.is_err() do
+    stdio.println("refused");
+    return;
+  fi
+  let tail = opened.unwrap();
+  stdio.println("read " + tail.initial_at(0));
+}
+pub susp fnc main(): int {
+  show("notes.txt");
+  show("sub/../notes.txt");
+  show(process.arg(0));
+  return 0;
+}
