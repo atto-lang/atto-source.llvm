@@ -196,7 +196,7 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
             return Err(bad(i,"nested scopes and control flow are outside contextual scalar profile"));
         }
         // Explicit set is a standalone reassignment of an existing scalar let.
-        // Only the already checked legacy assignment lowering is reused.
+        // `set` stays in the output: without it `n <- 9` would read as `n < -9`.
         let boundary = i==main_at+1 || is(&t,i-1,Tok::Semi);
         if boundary && w(&t,i)==Some("let") && is(&t,i+2,Tok::Assign) {
             let name=w(&t,i+1).ok_or_else(|| bad(i,"scalar let name required"))?;
@@ -210,7 +210,6 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
                 || !(is(&t,i+2,Tok::Lt) && is(&t,i+3,Tok::Minus)) {
                 return Err(bad(i,"set requires an existing writable scalar binding"));
             }
-            i+=1; continue;
         }
         // Immutable stored binding. The source alias has no scalar value
         // representation; only its generated, typed capture slot does.
