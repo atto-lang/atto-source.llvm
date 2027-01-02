@@ -35,6 +35,9 @@ on:
       - tests/saved_actor_v1_test.cpp
       - tests/saved_actor_host_v1_test.cpp
       - tests/saved_actor_host_v1.mjs
+      - tests/app_host_v1_test.c
+      - tests/app_host_v1.mjs
+      - tests/fixtures/app-host-v1/**
       - tests/fixtures/saved-actors-v1/**
       - .github/workflows/general-actor-upgrade-v1.yml
   schedule:
@@ -108,6 +111,10 @@ jobs:
           "$RUNNER_TEMP/saved-actor-v1-test"
           ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/saved_actor_host_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Run a program inside an app
+        run: |
+          node tests/app_host_v1.mjs --android "$ANDROID_NDK_LATEST_HOME" \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Keep what a receive creates in its actor's heap
         run: |
           node tests/general_actor_heap_v1.mjs \
@@ -177,3 +184,5 @@ jobs:
         run: |
           node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
             --compiler _cranelift/target/debug/attoc-cranelift --emit emit-hosted-nominal-object-v1 --sanitize ${{ matrix.sanitize }}
+          node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
