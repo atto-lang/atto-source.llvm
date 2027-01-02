@@ -41,7 +41,17 @@ const versions = {
   on_start(): void using state.write {
     self.announce();`]),
   // The deploys of tests/saved_actor_host_v1_test.cpp.
-  Slow: change(ledger, ['    if text eq "long"', "    if text eq \"slow\" do await process.sleep_async(60000); fi\n    if text eq \"long\""]),
+  Slow: change(ledger, ['    if text eq "long"', "    if text eq \"slow\" do await process.sleep_async(60000); fi\n    if text eq \"long\""],
+    ['    if text eq "throw" do', `    if text eq "stuck" do
+      val late = task<int> {
+        try { await process.sleep_async(60000); }
+        finally { await process.sleep_async(60000); }
+        return 1;
+      };
+      await process.sleep_async(20);
+      throw! new Error("asked to fail");
+    fi
+    if text eq "throw" do`]),
   Faulty: change(ledger, ...names, blocks(up, down), ['    if text eq "long"', "    if text eq \"six\" do panic! new Error(\"a new fault\"); fi\n    if text eq \"long\""]),
   SlowStart: change(ledger, ['  on_start(): void using state.write {', '  susp on_start(): void using state.write {\n    await process.sleep_async(60000);']),
   Counter: change(ledger, ['actor Ledger', 'actor Counter']),
