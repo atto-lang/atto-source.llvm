@@ -5,9 +5,9 @@
   "profiles": [
     "llvm-native"
   ],
-  "canonical_contract": "ores-truffle-oreslang/oreslang-platform-conformance:contracts/otel-five-backend-v1.json",
-  "fixture_git_blob": "c22a8841b868cd89dd4cb720435d9585fbbb05cc",
-  "library_git_blob": "6a1b9b940f10e4b273ae2b02be5cfff5e0572afc",
+  "canonical_contract": "atto-lang/atto-platform-conformance:contracts/otel-five-backend-v1.json",
+  "fixture_git_blob": "bb9060177d40cf8908e616295d87cb1c44f4825c",
+  "library_git_blob": "5167b229d071da24a278a35539bfcfcf1301f96b",
   "current_status": "PARTIAL_NATIVE_STRING_CONSOLE_UNVERIFIED",
   "blocking_capabilities": [
     "String/console subset does not prove complete imported Span library class/loop/JSON/integer execution",

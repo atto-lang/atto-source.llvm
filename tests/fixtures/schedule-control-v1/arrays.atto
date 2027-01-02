@@ -26,7 +26,7 @@ define actor Shelf as
     val int sum = self.handle_state(critical-read |s| -> {
       let int sum = 0;
       let int i = 0;
-      while i < s.counts.size do sum = sum + s.counts[i]; i++; done
+      while i < s.counts.size do set sum <- sum + s.counts[i]; i++; done
       return sum;
     });
     self.handle_state(critical-write |s| -> { s.sum = sum; });
@@ -34,7 +34,7 @@ define actor Shelf as
     val int two = self.handle_state(critical-read |s| -> {
       let int two = 0;
       let int i = 0;
-      while i < 2 do two = two + s.counts[i]; i++; done
+      while i < 2 do set two <- two + s.counts[i]; i++; done
       return two;
     });
     self.handle_state(critical-write |s| -> { s.items.push(new Item(two)); });

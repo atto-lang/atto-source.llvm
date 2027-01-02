@@ -132,3 +132,24 @@ single little-endian u32 length (at most 1048576) and exactly that many
 bytes through EOF before publishing anything. Close stdin after sending
 exactly the declared input. Never run this entry under tenant permissions.
 See atto-platform-conformance/native-buffer-v1 for compiled guest tests.
+
+### Compiler-only buffer checker
+
+Hosted emitters can check the same complete call as the LLVM IR frontend.
+Build the standalone tool or a checker object from this repository.
+
+```sh
+c++ -std=c++17 -Isrc/main/cpp native-deps/buffer-check.cpp -o buffer-check
+c++ -std=c++17 -Isrc/main/cpp -DATTO_BUFFER_LIBRARY -fPIC -c native-deps/buffer-check.cpp -o buffer.o
+sh native-deps/check-buffer.sh
+```
+
+The tool accepts the exact command above with an absolute .atto file.
+Success writes one ASCII line containing the signature, package, symbol
+and digest separated by single spaces. Require an exact match including
+the final LF and successful exit. The object exports
+`extern "C" int atto_check_buffer_v1(int, const char *const *) noexcept`
+with the same arguments including argv[0] and zero on success. Both
+interfaces validate the complete source through EOF before emission.
+Neither reads a manifest nor opens a native image. Keep host tools out
+of tenant builds. Defining ATTO_TENANT_ONLY rejects all requests.

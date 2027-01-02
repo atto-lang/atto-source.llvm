@@ -6,7 +6,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "library/ores.core/collections.atto"
-EXPECTED_BLOB = "c5d6659dda078736cb170d5c1d59fc04e700d023"
+EXPECTED_BLOB = "a2e6d5f953ba51fd874ac8d67a2200ae2cee2f25"
 KINDS = ("array", "vector", "list")
 OPERATIONS = ("map", "filter", "reduce")
 
