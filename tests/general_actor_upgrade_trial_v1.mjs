@@ -312,6 +312,39 @@ const scenarios = {
     app.send('add'); await app.line('v1 10010 33');
     await app.finish();
   },
+  async 'a write to one element is a change'(app, images) {
+    app.send('add'); await app.line('v1 1 11');
+    const id = await app.load(images.shelf2), { id: actor } = await app.actor('Shelf');
+    await app.done(`publish ${actor} ${id} 1`, 'ok generation=2');
+    await app.adopted('Shelf', 2);
+    app.send('touch'); await app.line('v2 10001 11');
+    // The line can come before the turn is counted.
+    while ((await app.actor('Shelf')).changes !== 1) await new Promise((done) => setTimeout(done, 5));
+    await app.done(`restore ${actor} 2 0`, 'error 9 ROLLBACK_UNAVAILABLE');
+    await app.done(`restore ${actor} 2 1`, 'ok generation=3');
+    await app.adopted('Shelf', 3);
+    app.send('add'); await app.line('v1 10004 22');
+    await app.finish();
+  },
+  // The upgrade goes on without the way back, and says so. Much less memory than
+  // launch gives would fail a turn first, which needs a second copy of the array too.
+  async 'arrays that are too large are not kept'(app, images) {
+    app.send('add'); await app.line('v1 1 11');
+    const id = await app.load(images.shelf2), { id: actor } = await app.actor('Shelf');
+    const short = 'has no room to keep its state from before the upgrade';
+    let round = 1;
+    for (; !app.errors.includes(short); ++round) {
+      assert(round < 40, 'memory never became short');
+      app.send('grow'); await app.line(`v${round % 2 ? 1 : 2} 1 ${round * 40000 + 11}`);
+      await app.done(`publish ${actor} ${round % 2 ? id : 1} ${round}`, `ok generation=${round + 1}`);
+      await app.adopted('Shelf', round + 1);
+      await app.ask(`accept ${actor} ${round + 1}`);
+    }
+    assert(!(await app.actor('Shelf')).kept);
+    app.send('touch'); await app.line(`v${round % 2 ? 1 : 2} 10001 ${(round - 1) * 40000 + 11}`);
+    await app.finish();
+    assert(!app.errors.includes('restarted'), app.errors);
+  },
   async 'migrated arrays are kept too'(app, images) {
     app.send('add'); await app.line('v1 1 11');
     app.send('add'); await app.line('v1 10004 22');
@@ -416,8 +449,9 @@ const launch = {
   'nothing is kept without a trial': ['--actor-trial-ms', '0', '--actor-trial-receives', '0'],
   // Enough for the store, and short before a round's text is too long for a line of input.
   'kept states go when memory is short': ['--actor-heaps-total-bytes', String(3 << 18)],
+  'arrays that are too large are not kept': ['--actor-heaps-total-bytes', String(14 << 16)],
 };
-const programs = { 'arrays are kept too': 'shelf', 'migrated arrays are kept too': 'shelf', 'mail that only failed code reads is lost aloud': 'desk', 'late mail that the kept code cannot read is lost with the way back': 'desk' };
+const programs = { 'arrays are kept too': 'shelf', 'a write to one element is a change': 'shelf', 'arrays that are too large are not kept': 'shelf', 'migrated arrays are kept too': 'shelf', 'mail that only failed code reads is lost aloud': 'desk', 'late mail that the kept code cannot read is lost with the way back': 'desk' };
 
 try {
   const store = await program('store', store1); // also compiles the runtime that the others share
