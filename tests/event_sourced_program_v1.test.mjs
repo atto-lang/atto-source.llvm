@@ -115,26 +115,33 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
   });
 
   test('killed at random moments, it never loses, repeats or halves a transfer', async () => {
-    const db = fresh('.db'), path = await transfers;
-    let kills = 0, most = 0, seen = [];
-    for (; kills < 400 && seen.length < expected.lines.length; ++kills) {
-      const {lines} = await start(path, ['--journal', db],
-        // While it starts and repeats old steps, or in the middle of new ones.
-        kills % 4 === 0 ? {lines: 0, after: Math.random() * 60} : {lines: seen.length + Math.floor(Math.random() * 2), after: Math.random() * 4});
-      assert.deepEqual(lines, expected.lines.slice(0, lines.length), 'every answer stays the same');
-      if (lines.length > seen.length) seen = lines;
-      if (!existsSync(db)) continue;
-      let now;
-      try { now = stored(db); } catch (error) { if (/no such table/.test(error.message)) continue; throw error; }
-      assert(now.operations >= most, 'an operation is lost');
-      most = now.operations;
-      assert.equal(now.half, 0, 'one account has the transfer and the other one does not');
-      // Each account gets its first 100 in a step of its own.
-      assert.equal(sum(now.balances) % 100, 0, 'money appeared or disappeared');
+    const path = await transfers;
+    let kills = 0;
+    // A fast computer finishes after a few kills, and then starts over with a new journal.
+    for (let journals = 0; kills < 40; ++journals) {
+      assert(journals < 40, `only ${kills} kills`);
+      const db = fresh('.db');
+      let most = 0, seen = [];
+      while (seen.length < expected.lines.length) {
+        const {code, lines} = await start(path, ['--journal', db],
+          // While it starts and repeats old steps, or in the middle of new ones.
+          kills % 4 === 0 ? {lines: 0, after: Math.random() * 60} : {lines: seen.length + Math.floor(Math.random() * 2), after: Math.random() * 4});
+        if (code === 'SIGKILL') ++kills;
+        else assert.equal(code, 0);
+        assert.deepEqual(lines, expected.lines.slice(0, lines.length), 'every answer stays the same');
+        if (lines.length > seen.length) seen = lines;
+        if (!existsSync(db)) continue;
+        let now;
+        try { now = stored(db); } catch (error) { if (/no such table/.test(error.message)) continue; throw error; }
+        assert(now.operations >= most, 'an operation is lost');
+        most = now.operations;
+        assert.equal(now.half, 0, 'one account has the transfer and the other one does not');
+        // Each account gets its first 100 in a step of its own.
+        assert.equal(sum(now.balances) % 100, 0, 'money appeared or disappeared');
+      }
+      assert.equal((await start(path, ['--journal', db])).code, 0);
+      assert.deepEqual(stored(db), {balances: expected.balances, operations: 88, half: 0});
     }
-    assert(kills > 15 && seen.length === expected.lines.length, `${kills} kills, ${seen.length} answers`);
-    assert.equal((await start(path, ['--journal', db])).code, 0);
-    assert.deepEqual(stored(db), {balances: expected.balances, operations: 88, half: 0});
   });
 
   test('two running programs share the actors', async () => {
