@@ -215,7 +215,7 @@ int upgrade_restore(OresSourceRootContextV1 &context, int64_t id, uint64_t chang
     if (found == context.actors.end() || !found->second.mail)
         return ATTO_UPGRADE_BAD_MEMBER;
     auto &mail = *found->second.mail;
-    if (mail.ended || mail.stopping || mail.dropped)
+    if (mail.life.ended() || mail.stopping || mail.life.given_up())
         return ATTO_UPGRADE_BAD_MEMBER;
     if (mail.generation != generation || generation == UINT64_MAX)
         return ATTO_UPGRADE_STALE_GENERATION;
@@ -240,7 +240,7 @@ void mail_accept_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
 int upgrade_accept(OresSourceRootContextV1 &context, int64_t id, uint64_t generation) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     const auto found = context.actors.find(id);
-    if (found == context.actors.end() || !found->second.mail || found->second.mail->ended || found->second.mail->dropped)
+    if (found == context.actors.end() || !found->second.mail || found->second.mail->life.ended() || found->second.mail->life.given_up())
         return ATTO_UPGRADE_BAD_MEMBER;
     if (found->second.mail->generation != generation)
         return ATTO_UPGRADE_STALE_GENERATION;
@@ -253,7 +253,7 @@ int upgrade_publish(OresSourceRootContextV1 &context, int64_t id, uint64_t image
     if (found == context.actors.end() || !found->second.mail)
         return ATTO_UPGRADE_BAD_MEMBER;
     auto &mail = *found->second.mail;
-    if (mail.ended || mail.stopping || mail.dropped)
+    if (mail.life.ended() || mail.stopping || mail.life.given_up())
         return ATTO_UPGRADE_BAD_MEMBER;
     if (mail.generation != generation || generation == UINT64_MAX)
         return ATTO_UPGRADE_STALE_GENERATION;
@@ -318,7 +318,7 @@ int upgrade_rollout(OresSourceRootContextV1 &context, uint64_t stable, uint64_t 
     };
     std::map<std::pair<const MailImage *, const MailImage *>, bool> possible;
     for (auto &[id, actor] : context.actors) {
-        if (!actor.mail || actor.mail->type != number || actor.mail->ended || actor.mail->stopping || actor.mail->dropped)
+        if (!actor.mail || actor.mail->type != number || actor.mail->life.ended() || actor.mail->stopping || actor.mail->life.given_up())
             continue;
         const auto *from = actor.mail->route.image.get();
         const auto &to = rollout_image_locked(*next, actor);
@@ -399,10 +399,10 @@ void mail_expire_drains(OresSourceRootContextV1 &context) {
     context.mail_drain_check = UINT64_MAX;
     for (auto &[id, actor] : context.actors) {
         (void)id;
-        if (!actor.mail || (!actor.mail->moving && !actor.mail->unread) || actor.mail->ended)
+        if (!actor.mail || (!actor.mail->moving && !actor.mail->unread) || actor.mail->life.ended())
             continue;
         auto &mail = *actor.mail;
-        if (!mail.spawned) // a reserved slot has nothing to drain yet
+        if (!mail.life.spawned()) // a reserved slot has nothing to drain yet
             mail.drain_deadline = now + context.config.actor_drain_ns;
         if (!mail.move && now >= mail.drain_deadline && mail.drain_cancel && !mail.cancelling) {
             mail.cancelling = true;
@@ -513,7 +513,7 @@ class ActorControl {
     void list_actors(OresSourceRootContextV1 &context) {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         for (const auto &[id, actor] : context.actors) {
-            if (!actor.mail || actor.mail->ended || actor.mail->dropped)
+            if (!actor.mail || actor.mail->life.ended() || actor.mail->life.given_up())
                 continue;
             const auto &mail = *actor.mail;
             output_ += "actor " + std::to_string(id) + " " + mail.name + " image=" + std::to_string(mail.route.image.get()->id) +
@@ -546,7 +546,7 @@ class ActorControl {
         const auto &rollout = *found->second;
         size_t moved = 0, waiting = 0, failed = 0, other = 0;
         for (const auto &[id, actor] : context.actors) {
-            if (!actor.mail || actor.mail->type != type->second || actor.mail->ended || actor.mail->dropped)
+            if (!actor.mail || actor.mail->type != type->second || actor.mail->life.ended() || actor.mail->life.given_up())
                 continue;
             const auto &mail = *actor.mail;
             ++(mail.adopted != mail.generation ? waiting
