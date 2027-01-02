@@ -67,6 +67,23 @@ void app_block_signals() {
         require(sigdelset(&blocked, signal) == 0);
     require(pthread_sigmask(SIG_BLOCK, &blocked, nullptr) == 0);
 }
+// An app has no useful working folder, and another library may change it. So the app names
+// the folder for the guest's files.
+std::string app_folder(const char *path) {
+    if (!path || path[0] != '/')
+        throw std::runtime_error("--folder needs an absolute path");
+    const std::unique_ptr<char, decltype(&std::free)> real(::realpath(path, nullptr), &std::free);
+    if (!real)
+        app_refuse("the folder of an Atto process");
+    struct stat what;
+    if (::stat(real.get(), &what) < 0)
+        app_refuse("the folder of an Atto process");
+    if (!S_ISDIR(what.st_mode)) {
+        errno = ENOTDIR;
+        app_refuse("the folder of an Atto process");
+    }
+    return real.get();
+}
 void *app_main(void *raw) {
     auto &app = *static_cast<AttoAppV1 *>(raw);
     app_block_signals();
@@ -97,14 +114,16 @@ int32_t atto_app_start_v1(int32_t count, const char *const *arguments, AttoAppV1
         return EBUSY;
     int status = EINVAL;
     try {
+        const bool has_folder = count && arguments[0] && std::string_view(arguments[0]) == "--folder";
+        std::string folder = has_folder ? app_folder(count > 1 ? arguments[1] : nullptr) : working_folder();
         std::vector<std::string> copies{"atto-app"};
-        copies.insert(copies.end(), arguments, arguments + count);
+        copies.insert(copies.end(), arguments + (has_folder ? 2 : 0), arguments + count);
         std::vector<char *> values;
         for (auto &copy : copies)
             values.push_back(copy.data());
         values.push_back(nullptr);
         auto app = std::make_unique<AttoAppV1>();
-        app->context = std::make_unique<OresSourceRootContextV1>(options(static_cast<int>(copies.size()), values.data()));
+        app->context = std::make_unique<OresSourceRootContextV1>(options(static_cast<int>(copies.size()), values.data(), std::move(folder)));
 #if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
         open_files(*app->context);
 #endif

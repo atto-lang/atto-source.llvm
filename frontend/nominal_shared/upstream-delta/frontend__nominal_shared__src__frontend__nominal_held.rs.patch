@@ -10,26 +10,23 @@
 -                walk_value(Place::Elsewhere, value, visit)?;
 +                walk_value(Place::Field, value, visit)?;
              }
-@@ -171,3 +173,3 @@
-             }
--            Instruction::Protect(body, _, _, cleanup) => {
-+            Instruction::Protect(body, _, _, cleanup, _) => {
-                 walk(body, visit)?;
-@@ -203,3 +205,5 @@
+@@ -278,3 +280,5 @@
      held: BTreeSet<usize>,
 -    /// A task, a response or another operation of the runtime.
 +    /// A task that the program started.
 +    task: bool,
 +    /// A response or another operation of the runtime.
      runtime: bool,
-@@ -212,2 +216,3 @@
+@@ -287,2 +291,3 @@
          self.held.extend(&other.held);
 +        self.task |= other.task;
          self.runtime |= other.runtime;
-@@ -242,10 +247,15 @@
-                 Value::SuspCall(function, _) => self.results[*function].clone(),
--                _ => unknown,
-+                Value::HeldAwait(_, _, calls) => {
+@@ -318,16 +323,14 @@
+                 Value::HeldAwait(_, _, calls) => {
+-                    let mut all = Origin::default();
+-                    for (_, function, _) in calls {
+-                        all.add(&self.results[*function]);
+-                    }
 +                    self.results_of(calls.iter().map(|(_, function, _)| *function))
 +                }
 +                Value::Http(..) | Value::Cli(..) => unknown,
@@ -37,8 +34,9 @@
 +                    let kept = self.of(body, kept);
 +                    let mut all = self.results_of(kept.held.iter().copied());
 +                    all.unknown |= kept.unknown || kept.runtime || kept.task;
-+                    all
-+                }
+                     all
+                 }
+-                _ => unknown,
              },
              Value::InterfaceCall(targets, _, _) => {
 -                let mut all = Origin::default();
@@ -48,7 +46,7 @@
 -                all
 +                self.results_of(targets.list().into_iter().map(|(_, function)| function))
              }
-@@ -259,7 +269,3 @@
+@@ -341,7 +344,3 @@
              }
 -            Value::Http(..)
 -            | Value::Cli(..)
@@ -57,7 +55,7 @@
 -            | Value::TaskSpawnV3(..) => Origin {
 +            Value::Http(..) | Value::Cli(..) => Origin {
                  runtime: true,
-@@ -267,4 +273,15 @@
+@@ -349,4 +348,15 @@
              },
 +            Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..) => Origin {
 +                task: true,
@@ -73,12 +71,12 @@
 +        }
 +        all
      }
-@@ -291,3 +308,3 @@
+@@ -373,3 +383,3 @@
              Place::Result => self.results.get_mut(body),
 -            Place::Elements(_) | Place::Elsewhere => None,
 +            Place::Elements(_) | Place::Field | Place::Elsewhere => None,
          };
-@@ -334,2 +351,7 @@
+@@ -422,2 +432,7 @@
      pub(super) dispatch: bool,
 +    /// A task is awaited through a `Future`.
 +    pub(super) awaits_task: bool,
@@ -86,14 +84,14 @@
 +    pub(super) discards_task: bool,
 +    pub(super) discards_response: bool,
  }
-@@ -351,2 +373,6 @@
+@@ -448,2 +463,6 @@
      let mut runtime = false;
 +    let mut responses = false;
 +    let mut spawns = false;
 +    let mut cancels = false;
 +    let mut needs = Needs::default();
      for function in &mut bodies {
-@@ -354,4 +380,11 @@
+@@ -451,4 +470,11 @@
              held.extend(target(value));
 -            // A task has a type of its own, so only a response is also a `Future`.
              runtime |= matches!(value, Value::Http(..));
@@ -106,7 +104,7 @@
 +            );
 +            cancels |= matches!(value, Value::Cli(CliOp::TaskCancel, _));
              Ok(())
-@@ -359,8 +392,7 @@
+@@ -456,8 +482,7 @@
      }
 -    if held.is_empty() {
 -        return Ok(Needs {
@@ -120,7 +118,7 @@
 +    }
 +    needs.discards_response = false;
      let mut origins = Origins {
-@@ -392,3 +424,9 @@
+@@ -489,3 +514,9 @@
      }
 -    let mut needs = Needs::default();
 +    for (index, function) in bodies.iter_mut().enumerate().take(declared) {
@@ -131,7 +129,7 @@
 +        }
 +    }
      for (index, function) in bodies.iter_mut().enumerate() {
-@@ -396,4 +434,19 @@
+@@ -493,4 +524,19 @@
          let mut used = None;
 -        walk(&mut function.body, &mut |_, value| {
 +        walk(&mut function.body, &mut |place, value| {
@@ -152,7 +150,7 @@
 +                return Err(stored());
 +            }
              match value {
-@@ -403,2 +456,17 @@
+@@ -500,2 +546,17 @@
                          return Err(discarded());
 +                    }
 +                    if origin.task && !origin.runtime || spawns && !responses {
@@ -170,11 +168,11 @@
 +                             task can be cancelled",
 +                        ));
                      }
-@@ -414,2 +482,3 @@
+@@ -511,2 +572,3 @@
                  Value::Await(ty, awaited) => {
 +                    let direct = !matches!(**awaited, Value::Cli(..));
                      let future = match &mut **awaited {
-@@ -432,10 +501,23 @@
+@@ -529,10 +591,23 @@
                      if origin.held.is_empty() {
 -                        needs.awaits_runtime = true;
 +                        if origin.task && origin.runtime && responses {
@@ -204,7 +202,7 @@
 +                    if origin.runtime || origin.task {
 +                        return Err(either("this await may get"));
                      }
-@@ -471,2 +553,14 @@
+@@ -578,2 +653,14 @@
  }
 +fn either(what: &str) -> String {
 +    error(format!(
