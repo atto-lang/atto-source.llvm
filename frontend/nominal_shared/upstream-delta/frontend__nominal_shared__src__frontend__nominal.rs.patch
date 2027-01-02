@@ -63,7 +63,12 @@
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -1455,5 +1458,19 @@
+@@ -514,2 +517,4 @@
+     suspends: bool,
++    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
++    finally: bool,
+ }
+@@ -1455,5 +1460,19 @@
              if self.eat("[") {
 -                let index = self.expr(0, depth + 1)?;
 -                self.need("]")?;
@@ -86,7 +91,7 @@
 +                    value = Expr::Index(Box::new(value), Box::new(start));
 +                }
                  continue;
-@@ -1777,2 +1794,34 @@
+@@ -1777,2 +1796,34 @@
              return Ok(Stmt::Let(name, None, value, flavor));
 +        }
 +        // An immutable, nonempty fixed literal has the same bounded native
@@ -121,36 +126,50 @@
 +            let value = Expr::Call(Box::new(Expr::Name("tuple".into())), items);
 +            return Ok(Stmt::Let(name, Some(ty), value, BindingFlavor::Read));
          }
-@@ -3467,3 +3516,3 @@
+@@ -2006,2 +2057,3 @@
+                             suspends: true,
++                            finally: true,
+                         },
+@@ -2104,2 +2156,3 @@
+                 suspends,
++                finally: false,
+             });
+@@ -2126,2 +2179,3 @@
+             suspends,
++            finally: false,
+         })
+@@ -3467,3 +3521,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3636,6 @@
+@@ -3587,6 +3641,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
++/// The schemas of `Result` types start here, those of `Option` types below.
++pub const RESULT_SCHEMAS: i64 = 1 << 21;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
  
  impl Ty {
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3716,3 @@
+@@ -3667,3 +3723,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +3724,3 @@
+@@ -3675,3 +3731,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3753,3 @@
+@@ -3704,3 +3760,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3759,9 @@
+@@ -3710,9 +3766,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -165,7 +184,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +3845,10 @@
+@@ -3796,10 +3852,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -182,17 +201,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +3858,3 @@
+@@ -3809,3 +3865,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3842,3 +3891,3 @@
+@@ -3834,4 +3890,4 @@
+     /// Statements, then the locals that keep the pending exit and its value
+-    /// while the cleanup runs, then the cleanup.
+-    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
++    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
++    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
+     Return(Option<Value>),
+@@ -3842,3 +3898,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3852,17 +3901,17 @@
+@@ -3848,3 +3904,3 @@
+         }
+-        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
++        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
+         _ => false,
+@@ -3852,17 +3908,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -224,27 +255,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +3920,3 @@
+@@ -3871,3 +3927,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +3928,3 @@
+@@ -3879,3 +3935,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +3940,3 @@
+@@ -3891,3 +3947,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +3945,3 @@
+@@ -3896,3 +3952,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +3952,35 @@
+@@ -3903,35 +3959,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -309,7 +340,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4184,21 @@
+@@ -4135,21 +4191,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -349,17 +380,22 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4507,3 +4556,3 @@
+@@ -4348,3 +4404,3 @@
+             Ty::Option(index) => Some((1 << 20) + index as i64),
+-            Ty::Result(index) => Some((1 << 21) + index as i64),
++            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
+             _ => None,
+@@ -4507,3 +4563,3 @@
              }
 -            if name == "Array" {
 +            if name == "Array" || (name == "Vector" && !self.class_names.contains_key(&(unit, name.clone()))) {
                  let [element] = ty.args.as_slice() else {
-@@ -6124,2 +6173,4 @@
+@@ -6124,2 +6180,4 @@
  struct Binding {
 +    // Absolute offset and checked length slots for a borrowed range.
 +    window: Option<(usize, usize)>,
      ty: Ty,
-@@ -6148,2 +6199,11 @@
+@@ -6148,2 +6206,11 @@
  type Scope = HashMap<String, Binding>;
 +
 +struct ArrayWindow {
@@ -371,11 +407,11 @@
 +}
 +
  /// Formals are bound first, so a method's receiver is always local 0.
-@@ -6695,2 +6755,3 @@
+@@ -6695,2 +6762,3 @@
              Binding {
 +                window: None,
                  ty,
-@@ -6718,2 +6779,9 @@
+@@ -6718,2 +6786,9 @@
      fn local<'a>(scope: &'a Scope, name: &str) -> Result<&'a Binding, String> {
 +        let binding = Self::live_binding(scope, name)?;
 +        if binding.window.is_some() {
@@ -385,7 +421,30 @@
 +    }
 +    fn live_binding<'a>(scope: &'a Scope, name: &str) -> Result<&'a Binding, String> {
          let binding = scope
-@@ -7286,2 +7354,274 @@
+@@ -6961,5 +7036,5 @@
+         let before = on_exit.clone();
+-        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
++        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
+         if let Some(handle) = ends {
+-            cleanup.push(Instruction::Eval(Value::Cli(
++            code.push(Instruction::Eval(Value::Cli(
+                 CliOp::TaskScopeClose,
+@@ -7004,3 +7079,9 @@
+         self.record_exceptional_ownership(scope);
+-        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
++        result.push(Instruction::Protect(
++            body,
++            pending[0],
++            pending[1],
++            code,
++            cleanup.finally,
++        ));
+         Ok(body_returns || cleanup_ends)
+@@ -7038,2 +7119,3 @@
+             suspends: true,
++            finally: false,
+         };
+@@ -7286,2 +7368,274 @@
      }
 +    // Only pure integer arithmetic may be duplicated by the range checks.
 +    fn window_operand(&mut self, scope: &mut Scope, expr: &Expr) -> Result<Value, String> {
@@ -660,18 +719,24 @@
 +    }
 +
      fn array_get(
-@@ -7954,2 +8294,5 @@
+@@ -7954,2 +8308,5 @@
          if let Some(value) = self.enum_literal(scope, expr)? {
 +            return Ok(value);
 +        }
 +        if let Some(value) = self.window_read(scope, expr)? {
              return Ok(value);
-@@ -9436,3 +9779,3 @@
+@@ -9339,2 +9696,5 @@
+                                 self.uses_text = true;
++                            }
++                            if let Some(audit) = &mut self.audit {
++                                audit.may_throw(scope);
+                             }
+@@ -9436,3 +9796,3 @@
                              }
 -                            "add" => {
 +                            "add" | "push" => {
                                  let [element] = args else {
-@@ -10347,2 +10690,9 @@
+@@ -10347,2 +10707,9 @@
                  Stmt::Let(name, annotation, expression, flavor) => {
 +                    if let Some(window) = self.window_plan(scope, expression, "bind")? {
 +                        if annotation.is_some() || flavor.rebinds() {
@@ -681,22 +746,22 @@
 +                        continue;
 +                    }
                      let (expression, lent) = arrow::lent(expression);
-@@ -11289,3 +11639,3 @@
+@@ -11289,3 +11656,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11646,3 @@
+@@ -11296,3 +11663,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11661,3 @@
+@@ -11311,3 +11678,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12491,2 +12841,48 @@
+@@ -12491,2 +12858,48 @@
      #[test]
 +    fn every_case_of_a_match_may_reply_once() {
 +        let actor = |body: &str| {
