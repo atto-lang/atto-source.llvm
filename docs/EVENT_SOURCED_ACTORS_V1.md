@@ -94,8 +94,9 @@ out/native-cli --journal bank-1.db --journal bank-2.db --journal bank-3.db
 - **Older programs must not open one of several journals.** They would start an account again
   that lives in another one. They refuse such a file, because its `user_version` is 16. A group
   of computers cannot tell, so first update every program that uses it.
-- One of the actors decides for all. If the program stops in the middle, the others wait, and
-  the next command for one of them finishes the transaction there.
+- One of the actors decides for all. If the program stops in the middle, the others wait. The
+  next command for one of them finishes the transaction. Without one, any running program does
+  it after 5 to 10 seconds.
 - For a moment, one actor has changed and another one has not.
 
 ## From C++

@@ -4,6 +4,7 @@
 // "lose N" makes SQLite undo everything at the end of the Nth step of a shared commit. "together N" answers
 // the next N requests in one call, and "commits" gives the number of commits until now.
 // "busy N" makes the Nth promise or cancellation from now fail, and nothing of it is stored.
+// "finish" ends open transfers, see Journals::finish_open(), and gives their number.
 // "stop WHEN N" ends the program the Nth time that it gets to this step of a transaction.
 #include <sqlite3.h>
 
@@ -79,6 +80,10 @@ int main(int count, char** args) {
         }
         if (line.rfind("stop ", 0) == 0) {
             std::istringstream(line.substr(5)) >> stop >> left;
+            continue;
+        }
+        if (line == "finish") {
+            std::cout << calls.finish_open() << std::endl;
             continue;
         }
         if (line == "commits") {

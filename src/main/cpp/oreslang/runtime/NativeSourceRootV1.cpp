@@ -807,6 +807,7 @@ struct LocalActor {
     bool prepared = false, initialized = false, init_completed = false, spawn_consumed = false, retired = false;
     bool termination_failed = false;
     std::optional<Failure> init_error;
+    std::optional<Failure> end_error; // why a general actor failed for good
     OresNativeWakeTicket init_waiter{};
     OresRecordRegionRootHolder *records = nullptr;
     OresDetachedStringRegion *strings = nullptr;
@@ -4041,6 +4042,9 @@ bool host_rests(OresSourceRootContextV1 &context) {
     open_vm(context);
     require(ores_native_actor_scheduler_try_send(context.scheduler, context.root, 0) ==
                 ORES_NATIVE_SEND_ACCEPTED);
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+    watch_open_transfers(context);
+#endif
     uint64_t cleanup_deadline = 0;
     bool rests = false; // an idle app should not wake a phone a hundred times a second
     std::unique_lock<std::mutex> lock(context.finish_mutex);
@@ -5250,6 +5254,24 @@ extern "C" int32_t ores_source_cli_actor_await_done(int64_t actor, int64_t pc) {
     pending->pc = pc;
     pending->owner_task = caller_id;
     return complete_local_pending_locked(*context, *pending) ? ORES_SOURCE_AWAIT_READY : ORES_SOURCE_AWAIT_PARKED;
+}
+extern "C" int32_t ores_source_cli_actor_done_result_v2(OresSourceErrorV1 *error) {
+    int64_t caller_id = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller_id, pending, true);
+    if (!context || !error || caller_id < 0 || pending->kind != PendingKind::actor_done || !pending->completed)
+        return ORES_SOURCE_OP_DENIED;
+    {
+        std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+        const auto &actor = context->actors.at(pending->future);
+        if (actor.mail && actor.end_error) {
+            auto &failed = caller_id ? active_task->operation_failure : context->terminal_failure;
+            failed = *actor.end_error;
+            *pending = {};
+            return failure(*failed, error);
+        }
+    }
+    return ores_source_cli_actor_done_result();
 }
 extern "C" int32_t ores_source_cli_actor_done_result(void) {
     int64_t caller_id = 0;
@@ -6503,9 +6525,16 @@ extern "C" int32_t ores_source_cli_cleanup_running(int64_t begins) {
         --running;
     return ORES_SOURCE_OP_OK;
 }
+extern "C" int32_t ores_source_cli_panicked(int64_t error) {
+    if (active_task && active_task->home && active_task->home->mail && !active_task->guest_error)
+        active_task->guest_error = guest_failure(error);
+    return ORES_SOURCE_OP_OK;
+}
 // A panic that ended a cleanup. It is the outcome of the frame already, unless
 // the frame was cancelled: that stays the outcome, so the panic is reported.
 extern "C" int32_t ores_source_cli_cleanup_failed(int64_t error) {
+    if (error > 0)
+        (void)ores_source_cli_panicked(error);
     auto *context = active_task ? active_task->owner : active;
     if (!context || !(active_task ? active_task->unwinding.active : active->unwinding.active))
         return ORES_SOURCE_OP_OK;
@@ -7265,8 +7294,12 @@ extern "C" int32_t ores_source_mail_state_set(uint64_t field, int64_t value) {
     if (field >= mail->memory->fields())
         return ORES_SOURCE_OP_DENIED;
     const auto kind = (mail->move ? mail->move->to : mail->code).descriptor->state_kinds[field];
-    if (mail_is_array(kind))
-        return ORES_SOURCE_OP_DENIED;
+    if (mail_is_array(kind)) {
+        // Only a migration block does this. The value is the cell of the old array.
+        if (!mail->move || value < 0 || static_cast<uint64_t>(value) >= mail->move->plan.read.size())
+            return ORES_SOURCE_OP_DENIED;
+        return mail_carry_array(*mail, mail->move->plan.read[static_cast<size_t>(value)], field) ? ORES_SOURCE_OP_OK : ORES_SOURCE_OP_DENIED;
+    }
     if (kind != ORES_SOURCE_MAIL_STATE_TEXT) {
         if (kind == ORES_SOURCE_MAIL_STATE_BOOL && value != 0 && value != 1)
             return ORES_SOURCE_OP_DENIED;
