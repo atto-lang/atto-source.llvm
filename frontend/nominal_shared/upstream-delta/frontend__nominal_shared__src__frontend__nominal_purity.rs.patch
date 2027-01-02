@@ -50,7 +50,7 @@
                          self.mail.push((self.site, *site));
 +                        self.mailed.broadcasts |= matches!(op, CliOp::MailBroadcast(_));
                      }
-@@ -579,3 +607,3 @@
+@@ -580,3 +608,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;

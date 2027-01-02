@@ -8,11 +8,11 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const manifestPath='tests/fixtures/std-metrics-json-zorde/expected-stdout.json';
-const manifestBlob='89816c963ae2cff3b3e2cd3b6c6f8c6b0bbcbb16';
+const manifestBlob='6615e9a745961c48593bfb371a5f06f8c93e4971';
 const fixtures={
   metrics:['360296191eb7ef368aef7dca555e6a9d9cbf9448',36],
   json:['cc6eb203b756ba3dbe4abb0adc76566bf3b9600d',36],
-  zorde:['d3a38b7fe93495c006ab45674dd985fc1aea061b',55],
+  zorde:['be35fa6a73d0465721f5f290a0f5561c9f8ac969',55],
 };
 const fail=(message)=>{throw new Error(message);};
 const require=(ok,message)=>{if(!ok)fail(message);};

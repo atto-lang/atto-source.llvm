@@ -52,7 +52,7 @@ fn everything_else_is_refused() {
         ("self.handle_state(critical-read |s| -> { set s.total <- 1; });", "E_READONLY"),
         ("self.handle_state(critical-read |s| -> { s.total += 1; });", "E_READONLY"),
         ("self.handle_state(critical-write |s| -> { s.limit = 1; });", "E_IMMUTABLE"),
-        ("self.handle_state(critical-write |s| -> { s = 1; });", "E_IMMUTABLE"),
+        ("self.handle_state(critical-write |s| -> { set s <- 1; });", "E_IMMUTABLE"),
         // the loan does not escape
         ("val x = self.handle_state(critical-read |s| -> s);", "E_ESCAPE"),
         ("self.handle_state(critical-write |s| -> { val x = s; });", "E_ESCAPE"),

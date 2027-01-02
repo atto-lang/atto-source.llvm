@@ -7,7 +7,7 @@ pub fnc main(): int {
   while (iteration < 128) {
     const worker = spawn Worker();
     await worker.get_done();
-    iteration = iteration + 1;
+    set iteration <- iteration + 1;
   }
   return iteration;
 }

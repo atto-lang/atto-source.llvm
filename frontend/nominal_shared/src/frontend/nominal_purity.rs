@@ -425,6 +425,7 @@ fn actor_cli(op: CliOp) -> bool {
                 | CliOp::MailTargets
                 | CliOp::MailBroadcast(..)
                 | CliOp::MailReport
+                | CliOp::MailOutput(_)
                 | CliOp::MailStateGet(_)
                 | CliOp::MailStateSet(_)
                 | CliOp::MailStateArray(..)

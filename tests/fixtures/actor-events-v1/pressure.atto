@@ -5,8 +5,8 @@ end
 pub fnc main(): int {
   val slow = spawn Slow();
   let int refused = 0;
-  for (let int i = 0; i < 700; i = i + 1) {
-    if slow.send(i).is_err() { refused = refused + 1; }
+  for (let int i = 0; i < 700; set i <- i + 1) {
+    if slow.send(i).is_err() { set refused <- refused + 1; }
   }
   if refused > 0 { stdio.println("refused some"); }
   return 0;

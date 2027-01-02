@@ -6218,6 +6218,8 @@ static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, ui
         return ORES_SOURCE_OP_DENIED;
     const auto &image = *mail_caller(context);
     const auto &descriptor = *image.descriptors[index];
+    if (descriptor.serial & ATTO_SOURCE_MAIL_ACTOR_HOSTED) // nothing would keep its state or take its outputs
+        return ORES_SOURCE_OP_DENIED;
     LocalActor entry;
     entry.init_values = std::move(values);
     entry.mail = std::make_shared<MailActor>();
@@ -6334,6 +6336,7 @@ static void mail_start(OresSourceRootContextV1 &context, LocalActor &actor, std:
         mail_key_code_locked(context, actor);
 #endif
     }
+    ATTO_BOUNDARY(*actor.mail, spawn(actor.mail->name, actor.mail->stopping));
     actor.mail->start_counted = true;
     ++context.mail_outstanding;
     ATTO_SCHEDULE_RECORD("G %lld %lld", (long long)(active_task ? active_task->id : 0), (long long)actor.id);
@@ -6650,6 +6653,18 @@ extern "C" int32_t ores_source_mail_state_assign(uint64_t array, int64_t region,
         return ORES_SOURCE_OP_DENIED;
     auto *source = reinterpret_cast<OresNativeIntArrayRegion *>(static_cast<uintptr_t>(region));
     return mail->arrays->assign(array, source, static_cast<uint64_t>(token)) ? ORES_SOURCE_OP_OK : ORES_SOURCE_OP_DENIED;
+}
+extern "C" int32_t atto_source_mail_output_v1(uint64_t kind, int64_t value) {
+    auto *mail = current_mail();
+    // Only a receive has a message that the output can be saved with.
+    if (!mail || !mail->lane || !mail->started || mail->move || mail->lane->outputs.size() == mail_outputs)
+        return ORES_SOURCE_OP_DENIED;
+    std::string_view text;
+    if (kind == ORES_SOURCE_MAIL_STATE_TEXT ? !mail_text(value, text)
+                                            : kind != ORES_SOURCE_MAIL_STATE_INT && (kind != ORES_SOURCE_MAIL_STATE_BOOL || value < 0 || value > 1))
+        return ORES_SOURCE_OP_DENIED;
+    mail->lane->outputs.push_back({kind, kind == ORES_SOURCE_MAIL_STATE_TEXT ? 0 : value, std::string(text)});
+    return ORES_SOURCE_OP_OK;
 }
 extern "C" int32_t ores_source_mail_state_set(uint64_t field, int64_t value) {
     auto *mail = current_mail();
