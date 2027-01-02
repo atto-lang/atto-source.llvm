@@ -996,6 +996,7 @@ struct OresSourceRootContextV1 {
     std::vector<size_t> free_slots;
     size_t mail_outstanding = 0; // accepted messages and start hooks not settled
     bool mail_failed = false;
+    size_t mail_unhandled = 0; // messages dropped because main failed or the program was stopped
     OresNativeWakeTicket drain_waiter{};
     std::map<int64_t, std::unique_ptr<Request>> requests;
     std::map<int64_t, std::unique_ptr<OresSourceTaskContextV1>> tasks;
@@ -3926,6 +3927,7 @@ bool host_rests(OresSourceRootContextV1 &context) {
 #if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
     close_files(context);
 #endif
+    mail_report_unhandled(context);
     close_vm(context);
     write_workers_receipt(context);
 #if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
