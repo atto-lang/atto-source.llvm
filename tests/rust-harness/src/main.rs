@@ -1,3 +1,4 @@
+mod admission;
 mod checked_i64;
 mod compiler_guests;
 #[cfg(unix)]
@@ -1136,7 +1137,7 @@ fn native_inline_self_arity(compiler: &Path, clang: &Path) -> Result<(), String>
             "typed-read-receiver-unsupported",
             "define class X as foo(self X):void {} end\n\
              pub fnc main():int{return 42;}\n",
-            "explicitly typed read self receiver unsupported",
+            "explicitly typed self receiver unsupported",
         ),
         (
             "duplicate-mutable-self",
@@ -1446,6 +1447,67 @@ fn real_main() -> Result<(), String> {
             let usage = "usage: sql-metadata <c++-compiler> <root>";
             host_checks::sql_metadata(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
         }
+        #[cfg(unix)]
+        Some("int-array-abi") => {
+            let usage = "usage: int-array-abi <clang> <root>";
+            host_checks::int_array_abi(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        #[cfg(unix)]
+        Some("runtime-libc-names") => {
+            let usage = "usage: runtime-libc-names <clang> <root>";
+            host_checks::runtime_libc_names(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        #[cfg(unix)]
+        Some("http-client") => host_checks::http_client(&path_arg(&args, 2, "usage: http-client <test>")?),
+        #[cfg(unix)]
+        Some("procedural-dispatch") => {
+            let usage = "usage: procedural-dispatch <compiler> <clang>";
+            compiler_guests::procedural_dispatch(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        Some("pipe-directions") => {
+            let usage = "usage: pipe-directions <compiler> <clang>";
+            compiler_guests::pipe_directions(&path_arg(&args, 2, usage)?, &path_arg(&args, 3, usage)?)
+        }
+        Some(name @ ("guarded-drops" | "scalar-carrier" | "field-borrows" | "module-contract")) => {
+            let usage = format!("usage: {name} <compiler> <clang> <root or fixtures>");
+            let (compiler, clang) = (path_arg(&args, 2, &usage)?, path_arg(&args, 3, &usage)?);
+            let folder = path_arg(&args, 4, &usage)?;
+            match name {
+                "guarded-drops" => compiler_guests::guarded_drops(&compiler, &clang, &folder),
+                "scalar-carrier" => compiler_guests::scalar_carrier(&compiler, &clang, &folder),
+                "field-borrows" => compiler_guests::field_borrows(&compiler, &clang, &folder),
+                _ => compiler_guests::module_contract(&compiler, &clang, &folder),
+            }
+        }
+        Some("admission") => {
+            let usage = "usage: admission <check> <compiler> [<fixture, cases or fixtures>]";
+            let check = args.get(2).ok_or(usage)?.as_str();
+            #[cfg(unix)]
+            if check == "sealed-permits-selftest" {
+                return admission::sealed_permits_selftest();
+            }
+            let compiler = path_arg(&args, 3, usage)?;
+            let input = || path_arg(&args, 4, usage);
+            match check {
+                "android-target" => admission::android_target(&compiler, &input()?),
+                "wasm32-target" => admission::wasm32_target(&compiler, &input()?),
+                "value-boundaries" => admission::value_boundaries(&compiler, &input()?),
+                "cpu-gpu-nb" => admission::cpu_gpu_nb(&compiler, &input()?),
+                "deployment-profiles" => admission::deployment_profiles(&compiler),
+                "build-profiles" => admission::build_profiles(&compiler),
+                "library-profiles" => admission::library_profiles(&compiler),
+                "functional-composition" => admission::functional_composition(&compiler, &input()?),
+                "scalar-effects" => admission::scalar_effects(&compiler),
+                "structural" => admission::structural(&compiler),
+                "member-namespace" => admission::member_namespace(&compiler),
+                "sealed-permits" => admission::sealed_permits(&compiler),
+                "result-source" => admission::result_source(&compiler),
+                "tuple-pipe" => admission::tuple_pipe(&compiler),
+                "otp-imports" => admission::otp_imports(&compiler, &input()?),
+                "template-comments" => admission::template_comments(&compiler),
+                _ => Err(format!("unknown check {check:?}; {usage}")),
+            }
+        }
         Some("aot-artifact-header-selftest") => aot_artifact_header_selftest(),
         Some("aot-driver") => {
             let driver = path_arg(&args, 2, "usage: aot-driver <driver> <compiler> <clang>")?;
@@ -1454,7 +1516,7 @@ fn real_main() -> Result<(), String> {
             aot_driver(&driver, &compiler, &clang)
         }
         _ => Err(
-            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity|removed-rt-fail|value-elif|owned-factory-take|package-cycles|coverage-census|sql-metadata> ..."
+            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity|removed-rt-fail|value-elif|owned-factory-take|package-cycles|coverage-census|sql-metadata|admission|guarded-drops|field-borrows|pipe-directions|procedural-dispatch|module-contract|scalar-carrier|int-array-abi|runtime-libc-names|http-client> ..."
                 .to_string(),
         ),
     }
