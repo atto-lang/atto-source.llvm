@@ -214,7 +214,7 @@ fn unit_record(header: &Header<'_>, outcome: &str, diagnostic: &str) -> String {
         false => format!(r#","dependencies":[{}]"#, files.join(",")),
     };
     format!(
-        r#"{{"kind":"unit","schema":"atto-index-facts-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.llvm","compiler_version":"llvm-nominal-sites-v7","compiler_git_sha":{},"outcome":"{outcome}","diagnostic":{diagnostic},"precision":"start-pos","lines":{}{dependencies}}}"#,
+        r#"{{"kind":"unit","schema":"atto-index-facts-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.llvm","compiler_version":"llvm-nominal-sites-v8","compiler_git_sha":{},"outcome":"{outcome}","diagnostic":{diagnostic},"precision":"start-pos","lines":{}{dependencies}}}"#,
         quoted(header.unit),
         hex_digest(header.source.as_bytes()),
         header.revision.map_or_else(|| "null".into(), quoted),

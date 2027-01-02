@@ -49,14 +49,14 @@
 +pub use names::{CONSTANTS, Flow, FunctionValue, Place, Range, Use, WRITES};
 +pub use namespace::{published_names, shared_names};
  #[path = "nominal_members.rs"]
-@@ -98,4 +103,4 @@
- mod waiting;
+@@ -100,4 +105,4 @@
+ mod waits;
 -pub(crate) use errors::ERROR_HAS_FIELDS;
 -pub(crate) use generic_actor::{
 +pub use errors::ERROR_HAS_FIELDS;
 +pub use generic_actor::{
      ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA,
-@@ -103,7 +108,7 @@
+@@ -105,7 +110,7 @@
  };
 -pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
 +pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
@@ -68,32 +68,32 @@
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
  
-@@ -404,2 +409,4 @@
+@@ -406,2 +411,4 @@
      durable: bool,
 +    /// Implements a protocol.
 +    converses: bool,
      /// Calls `self.send`, which only a host can take.
-@@ -473,3 +480,3 @@
+@@ -475,3 +482,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -2886,3 +2893,4 @@
+@@ -2906,3 +2913,4 @@
          // One client takes one step at a time, so its turns are serial anyway.
 -        let serial = serial || implemented.is_some();
 +        let converses = implemented.is_some();
 +        let serial = serial || converses;
          let mut one_way = None;
-@@ -3118,2 +3126,3 @@
+@@ -3138,2 +3146,3 @@
              pipe_contract,
 +            converses,
              isolated,
-@@ -3864,3 +3873,3 @@
+@@ -3884,3 +3893,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3985,7 +3994,7 @@
+@@ -4005,7 +4014,7 @@
  /// The schemas of `Result` types start here, those of `Option` types below.
 -pub(crate) const RESULT_SCHEMAS: i64 = 1 << 21;
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
@@ -104,22 +104,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -4066,3 +4075,3 @@
+@@ -4086,3 +4095,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -4074,3 +4083,3 @@
+@@ -4094,3 +4103,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -4103,3 +4112,3 @@
+@@ -4123,3 +4132,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -4109,9 +4118,9 @@
+@@ -4129,9 +4138,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -134,7 +134,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -4194,10 +4203,10 @@
+@@ -4215,10 +4224,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -151,17 +151,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -4207,3 +4216,3 @@
+@@ -4228,3 +4237,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -4240,3 +4249,3 @@
+@@ -4261,3 +4270,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -4250,20 +4259,20 @@
+@@ -4271,20 +4280,20 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -197,32 +197,32 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -4272,3 +4281,3 @@
+@@ -4293,3 +4302,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -4280,3 +4289,3 @@
+@@ -4301,3 +4310,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -4294,3 +4303,3 @@
+@@ -4315,3 +4324,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -4299,3 +4308,3 @@
+@@ -4320,3 +4329,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -4306,3 +4315,3 @@
+@@ -4327,3 +4336,3 @@
  }
 -pub(crate) struct Program {
 +pub struct Program {
      /// The types of the locals, by statement. Empty in an ordinary build.
-@@ -4312,39 +4321,39 @@
+@@ -4333,42 +4342,42 @@
      other_constants: HashSet<String>,
 -    pub(crate) functions: Vec<Function>,
 -    pub(crate) array_free: ArrayFreeTypes,
@@ -293,13 +293,17 @@
      #[allow(dead_code)]
 -    pub(crate) widths: Widths,
 +    pub widths: Widths,
+     /// The same for code that looks into errors.
+     #[allow(dead_code)]
+-    pub(crate) widths_with_errors: Widths,
++    pub widths_with_errors: Widths,
      /// For each function and then each task that suspends, how each local is laid
-@@ -4352,3 +4361,3 @@
+@@ -4376,3 +4385,3 @@
      #[allow(dead_code)]
 -    pub(crate) local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
 +    pub local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
      /// For each error class the fields that follow the message, in the same way. The
-@@ -4357,5 +4366,5 @@
+@@ -4381,5 +4390,5 @@
      #[allow(dead_code)]
 -    pub(crate) error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
 +    pub error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
@@ -307,7 +311,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4566,21 +4575,21 @@
+@@ -4590,20 +4599,20 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -333,7 +337,6 @@
 -    pub(crate) function: usize,
 -    pub(crate) fields: Vec<ActorStateField>,
 -    pub(crate) init: Option<usize>,
--    pub(crate) retire: Option<usize>,
 +pub struct ActorSignature {
 +    pub name: String,
 +    pub generic: Option<GenericActorSignature>,
@@ -345,9 +348,15 @@
 +    pub function: usize,
 +    pub fields: Vec<ActorStateField>,
 +    pub init: Option<usize>,
+     /// Whether `init` runs each time the actor starts, as a lone `on_start`
+@@ -4611,4 +4620,4 @@
+     #[allow(dead_code)]
+-    pub(crate) starts_again: bool,
+-    pub(crate) retire: Option<usize>,
++    pub starts_again: bool,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -6103,31 +6112,3 @@
+@@ -6131,31 +6140,3 @@
                      let reply = result.resolve_sent(unit, &reply)?;
 -                    let requests = result.union_members(message);
 -                    let allowed = result.union_members(reply);
@@ -380,12 +389,12 @@
 -                    }
 +                    let protocols = result.actor_protocols(message, reply)?;
                      if actor.unary && protocols.iter().any(|p| p.reply != reply) {
-@@ -6726,2 +6707,4 @@
+@@ -6755,2 +6736,4 @@
      reply_protocol: Option<usize>,
 +    /// The messages of the arms that are lowered next.
 +    message_arms: Vec<usize>,
      state_taken: HashSet<usize>,
-@@ -6729,5 +6712,5 @@
+@@ -6758,5 +6741,5 @@
      in_init: bool,
 -    /// Array fields the current state loan reads: their local, and whether
 -    /// the loan may write them.
@@ -394,7 +403,7 @@
 +    /// whether the loan may write them.
 +    state_owners: BTreeMap<usize, (usize, bool)>,
      state_guard: Option<(String, bool)>,
-@@ -6867,5 +6850,6 @@
+@@ -6896,5 +6879,6 @@
              reply_protocol: None,
 +            message_arms: Vec::new(),
              state_taken: HashSet::new(),
@@ -402,7 +411,7 @@
 -            state_arrays: BTreeMap::new(),
 +            state_owners: BTreeMap::new(),
              state_guard: None,
-@@ -8493,5 +8477,6 @@
+@@ -8552,5 +8536,6 @@
              let ty = output.ty;
 -            let mut instructions = self.bind_state_arrays();
 +            let (mut instructions, after) = self.bind_state_owners()?;
@@ -411,7 +420,7 @@
 -            let value = Value::StateGuard(instructions, Box::new(output.value));
 +            let value = Value::StateGuard(instructions, Box::new(output));
              Ok(if ty.owner() {
-@@ -9299,2 +9284,8 @@
+@@ -9361,2 +9346,8 @@
                  "copy!!" => {
 +                    if self.mail_actor().is_some() && self.state_guard.is_some() {
 +                        let inner = self.expression(scope, operand)?;
@@ -420,29 +429,29 @@
 +                            .ok_or_else(|| error("copy!! copies an object of the actor's state"));
 +                    }
                      let Expr::Member(receiver, name) = operand.as_ref() else {
-@@ -9504,2 +9495,5 @@
+@@ -9571,2 +9562,5 @@
                      } else if inner.ty.owner() {
 +                        if let Some(copy) = self.copied_state(inner, false)? {
 +                            return Ok(copy);
 +                        }
                          return Err(error("object copy requires typed copy lowering"));
-@@ -9945,2 +9939,5 @@
+@@ -10012,2 +10006,5 @@
          if let Some(value) = self.mail_output(scope, callee, args)? {
 +            return Ok(value);
 +        }
 +        if let Some(value) = self.mail_reply(scope, callee, args)? {
              return Ok(value);
-@@ -12520,3 +12517,3 @@
+@@ -12622,3 +12619,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -12527,3 +12524,3 @@
+@@ -12629,3 +12626,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -12542,3 +12539,3 @@
+@@ -12644,3 +12641,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(

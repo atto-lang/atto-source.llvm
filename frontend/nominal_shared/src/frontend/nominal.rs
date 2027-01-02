@@ -101,6 +101,8 @@ mod stream;
 mod targets;
 #[path = "nominal_waiting.rs"]
 mod waiting;
+#[path = "nominal_waits.rs"]
+mod waits;
 pub use errors::ERROR_HAS_FIELDS;
 pub use generic_actor::{
     ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA,
@@ -1297,7 +1299,9 @@ impl Parser {
                     if !future {
                         self.need("readch")?;
                     }
+                    let source = self.at;
                     let endpoint = self.expr(0, depth + 1)?;
+                    let until = self.at;
                     self.need(":")?;
                     self.eat("val");
                     let saved = self.at;
@@ -1308,8 +1312,11 @@ impl Parser {
                     } else {
                         (Some(candidate), self.name()?)
                     };
+                    let names = self.names_begin();
+                    self.names_selected(&binding, (source, until));
                     self.need("->")?;
                     let arm = self.expr(0, depth + 1)?;
+                    self.names_end(names);
                     arms.push(SelectArmSyntax {
                         future,
                         endpoint,
@@ -1419,9 +1426,12 @@ impl Parser {
             if !matches!(self.peek(), "readch" | "writech" | "select") {
                 self.try_value(depth)?
             } else if self.eat("writech") {
+                let start = self.at;
                 let channel = self.expr(0, depth + 1)?;
                 self.need(",")?;
+                let middle = self.at;
                 let value = self.expr(0, depth + 1)?;
+                self.names_written(start, middle);
                 Expr::TryChannelWrite(Box::new(channel), Box::new(value))
             } else {
                 self.need("readch")?;
@@ -2091,9 +2101,16 @@ impl Parser {
                 continue;
             }
             let statement = if matches!(self.peek(), "val" | "const" | "let") {
+                self.cover_binds(head);
                 let stmt = self.binding_decl()?;
                 self.need(";")?;
-                stmt
+                match self.cover_bound(head) {
+                    Some((before, after)) => {
+                        body.extend([before, stmt]);
+                        after
+                    }
+                    None => stmt,
+                }
             } else if let Some(assignment) = self.guard_assignment()? {
                 assignment
             } else if self.peek() == "self"
@@ -2255,7 +2272,6 @@ impl Parser {
             } else if let Some(statement) = self.return_match_blocks(depth)? {
                 statement
             } else if self.eat("return") || self.eat("^") {
-                self.cover_return();
                 let void = self.eat("void");
                 let value = if void || self.peek() == ";" {
                     None
@@ -2299,9 +2315,12 @@ impl Parser {
     }
     /// After the word `writech`.
     fn write_channel(&mut self) -> Result<Stmt, String> {
+        let start = self.at;
         let channel = self.expr(0, 0)?;
         self.need(",")?;
+        let middle = self.at;
         let value = self.expr(0, 0)?;
+        self.names_written(start, middle);
         self.need(";")?;
         Ok(Stmt::WriteChannel(channel, value))
     }
@@ -2490,8 +2509,9 @@ impl Parser {
             self.need(">")?;
         }
         let subject = self.at;
+        let reported = self.cover_binding(head);
         let target = self.expr(0, 0)?;
-        self.cover_match(head, subject);
+        self.cover_match(reported, subject);
         let statement = self.match_arms(target, depth)?;
         self.cover_close();
         Ok(statement)
@@ -4192,7 +4212,8 @@ pub enum Value {
     Await(Ty, Box<Value>),
     StateGuard(Vec<Instruction>, Box<Value>),
     ActorInline(Vec<Instruction>, Box<Value>),
-    /// Straight-line bindings, then a value. Never suspends.
+    /// Straight-line bindings, then a value. Suspends only as the operand of a
+    /// `trap!` that the scheduler runs.
     Block(Vec<Instruction>, Box<Value>),
     ArrayPop(i64, Box<Value>),
     /// A store and a row index. Only the checker holds one.
@@ -4356,6 +4377,9 @@ pub struct Program {
     pub actor_interfaces: Vec<ActorInterface>,
     #[allow(dead_code)]
     pub widths: Widths,
+    /// The same for code that looks into errors.
+    #[allow(dead_code)]
+    pub widths_with_errors: Widths,
     /// For each function and then each task that suspends, how each local is laid
     /// out. `None` if another host cannot put its values away and read them back.
     #[allow(dead_code)]
@@ -4591,6 +4615,10 @@ pub struct ActorSignature {
     pub function: usize,
     pub fields: Vec<ActorStateField>,
     pub init: Option<usize>,
+    /// Whether `init` runs each time the actor starts, as a lone `on_start`
+    /// does. In a general actor it always does and knows what to skip.
+    #[allow(dead_code)]
+    pub starts_again: bool,
     pub retire: Option<usize>,
     retire_effects: (bool, bool),
     receive_effects: (bool, bool),
@@ -6359,6 +6387,7 @@ impl Declarations {
                     unary: actor.unary,
                     function: index,
                     fields,
+                    starts_again: init.is_some() && !actor.init_written,
                     init,
                     retire,
                     retire_effects,
@@ -7928,6 +7957,36 @@ impl<'d> Checker<'d> {
         let field = fields.iter().position(|field| field.name == *name)?;
         Some((root, field))
     }
+    /// `object`, if all that is lent for writing of it are fields other than
+    /// `name`. Every other use of it is refused then, so nothing else can change
+    /// that field meanwhile: a loop over `object.rows` may read and set it.
+    fn beside_lent_fields(
+        &mut self,
+        scope: &Scope,
+        object: &Expr,
+        name: &str,
+    ) -> Option<TypedValue> {
+        let place = Expr::Member(Box::new(object.clone()), name.to_string());
+        let (root, field) = self.field_of_local(scope, &place)?;
+        let mut lent = scope
+            .values()
+            .filter(|other| other.borrows(root) && other.access == Access::Write)
+            .peekable();
+        lent.peek()?;
+        if !lent.all(|other| other.loan_field.is_some_and(|lent| lent != field)) {
+            return None;
+        }
+        let owner = scope.values().find(|binding| binding.index == root)?;
+        if self.capture_limit.is_some_and(|limit| root < limit) {
+            self.external_reads.insert(root);
+        }
+        let mut value = TypedValue::borrowed(owner.ty, Value::Local(root));
+        value.root = Some(root);
+        value.place = Some(root);
+        value.writable = owner.access == Access::Write
+            || (owner.access == Access::Own && owner.flavor.writable());
+        Some(value)
+    }
     /// Values that a plain store can move. Handles with their own retirement
     /// rules (sockets, bytes, channels) are not.
     fn exchangeable(&self, ty: Ty) -> bool {
@@ -9027,7 +9086,10 @@ impl<'d> Checker<'d> {
                 } else {
                     None
                 };
-                let receiver = if let Some(binding) = &direct
+                let receiver = if let Some(object) = self.beside_lent_fields(scope, receiver, name)
+                {
+                    object
+                } else if let Some(binding) = &direct
                     && !binding.moved_fields.is_empty()
                 {
                     let root = binding.loan_root.unwrap_or(binding.index);
@@ -9398,11 +9460,16 @@ impl<'d> Checker<'d> {
                             .find(|(_, f)| f.name == *field)
                             .ok_or_else(|| error("unknown moved field"))?;
                         let binding = Self::local(scope, name)?;
+                        if binding.moved_fields.contains(&index) {
+                            return Err(error(format!(
+                                "E_MOVED: field {name}.{} was moved",
+                                field.name
+                            )));
+                        }
                         if !field.ty.owner()
                             || (self.signature.owner != Some(class)
                                 && !self.opens(field.public, self.declarations.classes[class].unit))
                             || binding.access != Access::Own
-                            || binding.moved_fields.contains(&index)
                             || self.temporary_loans.contains(&binding.index)
                             || self.temporary_exclusive.contains(&binding.index)
                             || self.temporary_field_loans.contains(&(binding.index, index))
@@ -10900,7 +10967,14 @@ impl<'d> Checker<'d> {
         }
         Ok(())
     }
-    fn check_loop_backedge(&mut self, before: &Scope, after: &Scope) -> Result<(), String> {
+    /// What a round of a loop leaves must fit what the next one starts with. The
+    /// result frees the arrays that this round made for names that were empty.
+    fn check_loop_backedge(
+        &mut self,
+        before: &Scope,
+        after: &Scope,
+    ) -> Result<Vec<Instruction>, String> {
+        let mut refilled = Vec::new();
         for (name, original) in before {
             let Some(next) = after.get(name).filter(|next| next.index == original.index) else {
                 continue;
@@ -10911,6 +10985,18 @@ impl<'d> Checker<'d> {
             if (original.moved || original.loan_ended || self.set_in_each_round(name))
                 && matches!(original.ty, Ty::Class(_))
             {
+                continue;
+            }
+            // The name was empty when the round began, so nothing but this round
+            // used the array.
+            if original.moved
+                && !next.moved
+                && next.access == Access::Own
+                && !next.lender_gone
+                && next.lent_by().next().is_none()
+                && matches!(original.ty, Ty::Array(_))
+            {
+                refilled.push(next.index);
                 continue;
             }
             if !original.ty.owner()
@@ -10935,7 +11021,19 @@ impl<'d> Checker<'d> {
                 return Err(error("loop-carried owner move has no ownership join"));
             }
         }
-        Ok(())
+        refilled.sort_unstable();
+        Ok(refilled
+            .into_iter()
+            .map(|index| Instruction::DropArray(Value::Local(index)))
+            .collect())
+    }
+    /// The same for a `continue` that goes to the next round directly. Nothing
+    /// runs on the way there, so nothing can free an array.
+    fn check_loop_continue(&mut self, before: &Scope, after: &Scope) -> Result<(), String> {
+        if self.check_loop_backedge(before, after)?.is_empty() {
+            return Ok(());
+        }
+        Err(error("loop-carried owner move has no ownership join"))
     }
     fn can_scope_channel_loop(
         &self,
@@ -11693,7 +11791,10 @@ impl<'d> Checker<'d> {
                             let binding = scope.get_mut(local).expect("checked binding");
                             binding.moved_fields.remove(field);
                         }
-                        let receiver = self.expression(scope, receiver)?;
+                        let receiver = match self.beside_lent_fields(scope, receiver, name) {
+                            Some(object) => object,
+                            None => self.expression(scope, receiver)?,
+                        };
                         if let Some((local, field)) = &empty {
                             let binding = scope.get_mut(local).expect("checked binding");
                             binding.moved_fields.insert(*field);
@@ -11835,11 +11936,11 @@ impl<'d> Checker<'d> {
                     let body_end = (!body_terminates).then_some(body_scope);
                     let mut step_scope = loop_scope;
                     Self::join_arms(&mut step_scope, body_end.into_iter().chain(edges.continues));
-                    let (step, _) = self.statements(&mut step_scope, step)?;
+                    let (mut step, _) = self.statements(&mut step_scope, step)?;
                     self.loan_control_depth -= 1;
                     // A backedge must preserve live outer owners. A break
                     // may consume one, so its state is joined at loop exit.
-                    self.check_loop_backedge(&before, &step_scope)?;
+                    step.extend(self.check_loop_backedge(&before, &step_scope)?);
                     if let Some(audit) = &mut self.audit {
                         audit.loop_exit(&step_scope);
                         audit.leave_scope(&before, scope);
@@ -11862,7 +11963,7 @@ impl<'d> Checker<'d> {
                     let lent_field = self.field_of_local(scope, array);
                     let mut array = self.expression(scope, array)?;
                     let lent_field = lent_field
-                        .filter(|(root, _)| !*exclusive && array.root == Some(*root))
+                        .filter(|(root, _)| array.root == Some(*root))
                         .map(|(_, field)| field);
                     if *exclusive {
                         array = self.acquire_write(scope, array, &before)?;
@@ -11871,8 +11972,9 @@ impl<'d> Checker<'d> {
                         if let Some(audit) = &mut self.audit {
                             audit.unsupported("row loop outside bounded ownership observation");
                         }
+                        let store = (array, lent_field);
                         let code =
-                            self.row_statement(scope, name, *exclusive, array, class, body)?;
+                            self.row_statement(scope, name, *exclusive, store, class, body)?;
                         self.loan_control_depth -= 1;
                         result.push(code);
                         continue;
@@ -11946,7 +12048,7 @@ impl<'d> Checker<'d> {
                         }
                     }
                     self.enter_loop_edges();
-                    let (body, body_terminates) = self.arm(&mut loop_scope, body)?;
+                    let (mut body, body_terminates) = self.arm(&mut loop_scope, body)?;
                     if let Some(audit) = &mut self.audit {
                         audit.loop_exit(&loop_scope);
                         audit.leave_array_loop(&around, scope, array_index);
@@ -11954,10 +12056,10 @@ impl<'d> Checker<'d> {
                     let edges = self.leave_loop_edges(body_terminates)?;
                     self.loan_control_depth -= 1;
                     if !body_terminates {
-                        self.check_loop_backedge(scope, &loop_scope)?;
+                        body.extend(self.check_loop_backedge(scope, &loop_scope)?);
                     }
                     if let Some(continuing) = &edges.continues {
-                        self.check_loop_backedge(scope, continuing)?;
+                        self.check_loop_continue(scope, continuing)?;
                     }
                     if let Some(breaking) = &edges.breaks {
                         self.check_request_join(scope, scope, breaking)?;
@@ -11981,17 +12083,17 @@ impl<'d> Checker<'d> {
                     let channel_reads_before = self.channel_reads;
                     let body_local_start = self.locals;
                     self.enter_loop_edges();
-                    let (body, body_terminates) = self.arm(&mut inner, body)?;
+                    let (mut body, body_terminates) = self.arm(&mut inner, body)?;
                     if let Some(audit) = &mut self.audit {
                         audit.loop_exit(&inner);
                     }
                     let edges = self.leave_loop_edges(body_terminates)?;
                     self.loan_control_depth -= 1;
                     if !body_terminates {
-                        self.check_loop_backedge(scope, &inner)?;
+                        body.extend(self.check_loop_backedge(scope, &inner)?);
                     }
                     if let Some(continuing) = &edges.continues {
-                        self.check_loop_backedge(scope, continuing)?;
+                        self.check_loop_continue(scope, continuing)?;
                     }
                     // Only a `break` leads to the code after the loop.
                     Self::join_arms(scope, edges.breaks.into_iter());
@@ -12851,6 +12953,9 @@ fn checked_units(
     }
     // Errors that pass an `await` have a text, also when `main` is ordinary.
     uses_text |= uses_cli;
+    if uses_cli && !uses_http {
+        waits::bind(&declarations, &mut functions, &mut tasks)?;
+    }
     // A function joins the tasks it started before it returns. That scope is
     // part of the typed task runtime, which also carries array access.
     if functions
@@ -12893,7 +12998,7 @@ fn checked_units(
     let actor_interfaces = declarations.actor_interfaces()?;
     let local_layouts = declarations.local_layouts(&functions, &tasks);
     let error_layouts = declarations.error_layouts();
-    let widths = declarations.widths();
+    let (widths, widths_with_errors) = (declarations.widths(false), declarations.widths(true));
     let array_free = declarations.array_free_types();
     let threads = declarations.thread_entries.take();
     Ok(entry.map(|entry| Program {
@@ -12904,6 +13009,7 @@ fn checked_units(
         mail_actors,
         actor_interfaces,
         widths,
+        widths_with_errors,
         local_layouts,
         error_layouts,
         errors: declarations.error_identities(),
@@ -13867,6 +13973,34 @@ pub fnc main(): int { return 0; }";
         assert_eq!(
             [0, 1].map(|case| program.widths.part(schema, case)),
             [(2, 1), (1, 1)]
+        );
+    }
+
+    #[test]
+    fn an_error_has_words_for_whoever_looks_into_it() {
+        let source = "define class Far extends Error as pub val int at; pub val String name; end
+define class Away extends Far as pub val bool very; end
+define class Other extends Error as pub val String text; end
+fnc far(): Result<String, Far> { return Ok(\"\"); }
+pub fnc main(): int { return 0; }";
+        let program = parse(source, &[]).unwrap();
+        let (silent, widths) = (&program.widths, &program.widths_with_errors);
+        let (int, text) = (Ty::Int, Ty::Text);
+        // The code and the message, then `at`, `name`, `very` and `text`. The last one is at the place of `at`, but a string.
+        let error = [int, text, int, text, int, text];
+        assert_eq!(widths.words(Ty::Error), error);
+        assert_eq!(widths.words(Ty::ErrorClass(0)), error);
+        assert_eq!(silent.words(Ty::Error), [Ty::Error]);
+        let fields = |class: usize| (0..3).filter_map(move |at| widths.error_field(class, at));
+        assert_eq!(fields(0).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(fields(1).collect::<Vec<_>>(), [2, 3, 4]);
+        assert_eq!(fields(2).collect::<Vec<_>>(), [5]);
+        assert_eq!(silent.error_field(0, 0), None);
+        let result = program.functions[0].result;
+        let all = [[int, text].as_slice(), &error].concat();
+        assert_eq!(
+            (widths.words(result), silent.words(result)),
+            (all, vec![int, text])
         );
     }
 
