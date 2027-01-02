@@ -1,5 +1,5 @@
 define serial actor Worker as {
-  let total: int = 0;
+  state { let total: int = 0; }
   pub fnc on_message(int n): int {
     const temp: owned int = not_yet_declared + n;
     self.handle_state(critical-write |s| -> { s.total = temp; });

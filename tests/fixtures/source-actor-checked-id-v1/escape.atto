@@ -1,6 +1,6 @@
 // The by-value checked actor identity remains compiler-owned, not int data.
 define serial actor Worker as {
-  const base: int = 40;
+  state { val base: int = 40; }
   pub fnc on_message(int n): int { return self.handle_state(critical-read |s| -> s.base + n); }
 }
 pub fnc main(): int {

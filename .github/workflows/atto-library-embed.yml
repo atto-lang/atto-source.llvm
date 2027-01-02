@@ -52,7 +52,13 @@ jobs:
       - name: Build and execute C++17 source-registry probe
         run: |
           set -euo pipefail
-          c++ -std=c++17 -Isrc/main/cpp tests/atto_library_embed_cpp17_probe.cpp -o "$RUNNER_TEMP/atto-alloc-registry-probe"
+          # CoreLibrarySources.hpp includes this table, which CMake generates.
+          mkdir -p "$RUNNER_TEMP/library-table"
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.20)' 'project(library_table NONE)' \
+            "set(CMAKE_CURRENT_SOURCE_DIR \"$PWD\")" 'include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/AttoLibraryEmbed.cmake")' \
+            'atto_generate_library_table("${CMAKE_BINARY_DIR}/generated")' > "$RUNNER_TEMP/library-table/CMakeLists.txt"
+          cmake -S "$RUNNER_TEMP/library-table" -B "$RUNNER_TEMP/library-table/build"
+          c++ -std=c++17 -Isrc/main/cpp -I"$RUNNER_TEMP/library-table/build/generated" tests/atto_library_embed_cpp17_probe.cpp -o "$RUNNER_TEMP/atto-alloc-registry-probe"
           "$RUNNER_TEMP/atto-alloc-registry-probe"
           echo "ATTO_ALLOC_SOURCE_REGISTRY=EXECUTED"
           echo "COMPILER_BACKED_GUEST_EXECUTION=NOT_EXECUTED"

@@ -8,14 +8,14 @@ fnc price(int n): int { return n * rate(); }
 fnc label(int n): string { return "item " + to_string(n); }
 fnc unused(int n): int { return n + 1; }
 define actor Stock as
-  let int left = 9;
+  state { let int left = 9; }
   receive(ActorMail<int> mail): void using state.write {
     val int rest = self.handle_state(critical-write |s| -> { set s.left <- s.left - mail.value; return s.left; });
     stdio.println(label(rest));
   }
 end
 define actor Cart as
-  let int total = 0;
+  state { let int total = 0; }
   receive(ActorMail<int> mail): void using state.write {
     val int sum = self.handle_state(critical-write |s| -> { set s.total <- s.total + price(mail.value); return s.total; });
     stdio.println(label(sum));
@@ -79,7 +79,9 @@ fn an_edit_changes_every_type_that_can_reach_it_and_no_other() {
         ),
         ("log.send(1)", "log.send(\"1\")"),
     ];
-    let cases: &[(&str, &[(&str, &str)], &str)] = &[
+    /// What is edited, the replacements, and the types whose digest changes.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: &[Case] = &[
         ("nothing", &[], ""),
         (
             "a comment",

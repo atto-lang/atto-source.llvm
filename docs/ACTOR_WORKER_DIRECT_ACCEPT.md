@@ -40,9 +40,11 @@ define actor TcpWorker as
   // Exact type and capability-transfer syntax to be finalized.
   fnc run(listener: TcpListener) -> void
     loop
-      let connection = await listener.accept()
-      // The accepted connection is actor-owned, not supervisor-owned.
-      // Parse and forward using source std/net on this actor.
+      state {
+        let connection = await listener.accept()
+        // The accepted connection is actor-owned, not supervisor-owned.
+        // Parse and forward using source std/net on this actor.
+      }
     end
   end
 end
