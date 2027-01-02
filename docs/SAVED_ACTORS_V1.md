@@ -163,6 +163,8 @@ atto_deploy_control_started_v1(control);
   could not be taken back, and says why.
 - A shard that runs a message changes when the message has ended. Before `promote`
   succeeds, every shard has changed.
+- After `promote`, or a canary that passed, the keys that had stopped on the old version
+  are tried again. Until then they wait, so they do not count against the new one.
 - When traffic goes down, by hand or because a canary failed, nothing waits for the
   messages that still run on the new version. They are stopped, nothing of them is
   saved, and they run again on the old version. So do the messages on which the new
