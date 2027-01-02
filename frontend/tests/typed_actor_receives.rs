@@ -139,7 +139,7 @@ fn forged_void_payload_effect_does_not_bypass_parser_rejection() {
 #[test]
 fn suspension_aliases_share_the_existing_bounded_scalar_profile() {
     let mut canonical = None;
-    for spelling in ["suspends", "susp", "⧖", "∂"] {
+    for spelling in ["suspends", "susp", "async", "⧖", "∂"] {
         let source = ACTOR
             .replace("receive(ActorMail<int>", &format!("{spelling} receive(ActorMail<int>"))
             .replace("pub fnc main()", &format!("pub {spelling} fnc main()"));

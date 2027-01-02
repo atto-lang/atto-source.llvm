@@ -771,11 +771,11 @@ pub fn refinements(compiler: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The shared callback example has the old `=>` before its result type, so the
-/// parser stops there. Registering a callback is not lowered either.
+/// The parser stops at the first suspending function of the shared callback
+/// example. Registering a callback is not lowered either.
 pub fn callback_context(compiler: &Path, fixture: &Path) -> Result<(), String> {
     let gate = Gate::new(compiler)?;
     gate.accepts("control", &[], CONTROL, &[GUEST_MAIN])?;
     let source = fs::read_to_string(fixture).map_err(|e| format!("{}: {e}", fixture.display()))?;
-    gate.refuses("the callback example", &[], &source, 1, &["expected '->'"])
+    gate.refuses("the callback example", &[], &source, 1, &["native suspends declaration requires suspension-aware"])
 }

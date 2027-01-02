@@ -19,7 +19,7 @@ inline constexpr std::array<std::string_view,12> annotation{
 inline Row decode(Spelling e) {
     constexpr Row suspension = 1u << 3;
     if (e.form == Form::Prefix) {
-        if (e.token == "susp" || e.token == "suspends" || e.token == "⧖" || e.token == "∂")
+        if (e.token == "susp" || e.token == "suspends" || e.token == "async" || e.token == "⧖" || e.token == "∂")
             return suspension;
     } else if (e.form == Form::Trailing || e.form == Form::Annotation) {
         if (e.form == Form::Trailing && e.token == "susp") return suspension;

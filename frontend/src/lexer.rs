@@ -462,7 +462,20 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
         tok: Tok::Eof,
         pos: Pos { line, col },
     });
+    async_is_susp(&mut out);
     Ok(out)
+}
+
+/// `async` is another spelling of `susp` (atto-spec decision 2026-12-31). Iterators
+/// (`async gen*`) have a type of their own, so they keep the word.
+fn async_is_susp(tokens: &mut [Token]) {
+    for at in 0..tokens.len().saturating_sub(1) {
+        let modifies = matches!(&tokens[at + 1].tok, Tok::Ident(next) if next != "gen" && next != "generator")
+            && (at == 0 || tokens[at - 1].tok != Tok::Dot);
+        if modifies && matches!(&tokens[at].tok, Tok::Ident(word) if word == "async") {
+            tokens[at].tok = Tok::Ident("suspends".to_owned());
+        }
+    }
 }
 
 #[cfg(test)]

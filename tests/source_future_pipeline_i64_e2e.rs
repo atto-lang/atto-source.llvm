@@ -163,22 +163,22 @@ fn main() {
         "pipeline v1 execution requires an explicit rt take root");
 
     rejected(&compiler, &dir.0, "direct-async.ores",
-        r#"async fnc source(): int { return 21; }
+        r#"fnc source(): Future<int> { return task { return 21; }; }
 pub fnc main(): int { return source(); }
-"#, "async source call requires checked Future<int> pipeline lowering");
+"#, "Future<int> source call requires checked Future<int> pipeline lowering");
 
     rejected(&compiler, &dir.0, "bad-async-stage-param.ores",
-        r#"async fnc source(): int { return 21; }
-async fnc bad(bool value): int { return value; }
+        r#"fnc source(): Future<int> { return task { return 21; }; }
+fnc bad(bool value): Future<int> { return task { return value; }; }
 pub fnc main(): int {
     let Future<int> pending = rt take source() |> bad();
     let int result = await pending;
     return result;
 }
-"#, "native async Future<int> v1 callable must be capture-free");
+"#, "native Future<int> v1 callable must be capture-free");
 
     rejected(&compiler, &dir.0, "impure-stage.ores",
-        r#"async fnc source(): int { return 21; }
+        r#"fnc source(): Future<int> { return task { return 21; }; }
 fnc keep(int value): int { let int copy = value; return copy; }
 pub fnc main(): int {
     let Future<int> pending = rt take source() |> keep();
@@ -188,8 +188,8 @@ pub fnc main(): int {
 "#, "pipeline stage v1 requires one pure int -> int callable");
 
     rejected(&compiler, &dir.0, "async-stage-capture.ores",
-        r#"async fnc source(): int { return 21; }
-async fnc keep(int value): int { return value + missing; }
+        r#"fnc source(): Future<int> { return task { return 21; }; }
+fnc keep(int value): Future<int> { return task { return value + missing; }; }
 pub fnc main(): int {
     let Future<int> pending = rt take source() |> keep();
     let int result = await pending;
@@ -198,7 +198,7 @@ pub fnc main(): int {
 "#, "body may reference only its exact value-int parameter");
 
     rejected(&compiler, &dir.0, "extra-stage-arg.ores",
-        r#"async fnc source(): int { return 21; }
+        r#"fnc source(): Future<int> { return task { return 21; }; }
 fnc add(int value): int { return value + 1; }
 pub fnc main(): int {
     let Future<int> pending = rt take source() |> add(1);
@@ -208,7 +208,7 @@ pub fnc main(): int {
 "#, "pipeline stage requires no extra arguments");
 
     rejected(&compiler, &dir.0, "take-lifted.ores",
-        r#"async fnc source(): int { return 21; }
+        r#"fnc source(): Future<int> { return task { return 21; }; }
 fnc keep(int value): int { return value; }
 pub fnc main(): int {
     let Future<int> pending = rt take (source() |> keep()) |> keep();
@@ -218,7 +218,7 @@ pub fnc main(): int {
 "#, "taking an already-lifted pipeline is not yet supported");
 
     rejected(&compiler, &dir.0, "unawaited.ores",
-        r#"async fnc source(): int { return 21; }
+        r#"fnc source(): Future<int> { return task { return 21; }; }
 fnc keep(int value): int { return value; }
 pub fnc main(): int {
     let Future<int> pending = rt take source() |> keep();
@@ -228,7 +228,7 @@ pub fnc main(): int {
 
     let stages = std::iter::repeat(" |> keep()").take(129).collect::<String>();
     let too_many = format!(
-        "async fnc source(): int {{ return 1; }}\nfnc keep(int value): int {{ return value; }}\npub fnc main(): int {{\n let Future<int> pending = rt take source(){stages};\n let int result = await pending;\n return result;\n}}\n");
+        "fnc source(): Future<int> {{ return task {{ return 1; }}; }}\nfnc keep(int value): int {{ return value; }}\npub fnc main(): int {{\n let Future<int> pending = rt take source(){stages};\n let int result = await pending;\n return result;\n}}\n");
     rejected(&compiler, &dir.0, "too-many.ores", &too_many,
         "Future pipeline exceeds 128 stages");
 

@@ -41,7 +41,7 @@ Publication is atomic across the staged chain, matching the Java/Graal `CheckedF
 
 The branch now contains a deliberately narrow first source path built on the existing scheduler-backed scalar Task runtime:
 
-- one private, zero-argument `async fnc` returning a capture-free pure `int` expression;
+- one private, zero-argument `fnc source(): Future<int> { return task { return …; }; }` with a capture-free pure `int` expression. (`async fnc` is another spelling of `susp fnc`, so a call of one gives an `int`);
 - one `Future<int>` pipeline in synchronous zero-argument `main`;
 - an **explicit consuming root**: `rt take source() |> stage()`;
 - one or more pure synchronous unary `int -> int` stages;
