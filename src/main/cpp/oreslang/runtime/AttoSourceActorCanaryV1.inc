@@ -43,7 +43,7 @@ class ActorCanaries {
     static uint64_t members_locked(const OresSourceRootContextV1 &context, size_t type, const MailRollout &rollout) {
         uint64_t count = 0;
         for (const auto &[id, actor] : context.actors)
-            count += actor.mail && actor.mail->type == type && !actor.mail->ended && !actor.mail->dropped &&
+            count += actor.mail && actor.mail->type == type && !actor.mail->life.ended() && !actor.mail->life.given_up() &&
                      rollout_chosen_locked(actor, rollout.salt, rollout.argument, rollout.share);
         return count;
     }

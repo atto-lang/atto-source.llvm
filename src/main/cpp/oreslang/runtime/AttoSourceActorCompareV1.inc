@@ -95,7 +95,7 @@ std::unique_ptr<LocalActor> mail_hidden(OresSourceRootContextV1 &context, const 
     mail.hidden = true;
     mail.name = actor.mail->name;
     mail.type = actor.mail->type;
-    mail.spawned = mail.started = true;
+    mail.life.load(false);
     mail.code = sample.code;
     mail.memory = atto::runtime::ActorMemory::create(state);
     const auto &to = *sample.comparison->candidate;

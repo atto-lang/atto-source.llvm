@@ -19,7 +19,9 @@ on:
       - tests/general_actor_upgrade_trial_v1.mjs
       - tests/general_actor_upgrade_rules_v1.mjs
       - tests/atto_deploy_general_actors_v1.mjs
+      - tests/atto_deploy_load_v1.mjs
       - tests/atto_deploy_release_v1.mjs
+      - tests/general_actor_compare_v1.mjs
       - tests/fixtures/general-actor-upgrade-v1/**
       - tests/schedule_control_v1.mjs
       - tests/fixtures/schedule-control-v1/**
@@ -151,7 +153,7 @@ jobs:
       matrix:
         sanitize: ["0", "1"]
     env:
-      DEPLOY_COMMIT: aa3af2cc7cab3902e10904391ce449fa404eb529
+      DEPLOY_COMMIT: f83bc7f1c8c06377fa1e7043aaf1123ab4109a43
       # Also builds images for processes of this compiler, and says who sends what.
       CRANELIFT_COMMIT: 46da201a7ca0887798f8e765f659d308339c1fb5
       # The list of edits that must or may change an actor's code, the same for every compiler.
@@ -207,4 +209,13 @@ jobs:
           node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
             --compiler _cranelift/target/debug/attoc-cranelift --emit emit-hosted-nominal-object-v1 --sanitize ${{ matrix.sanitize }}
           node tests/atto_deploy_release_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
+      - name: Answer HTTP requests while versions change
+        if: matrix.sanitize == '0'
+        run: |
+          node tests/atto_deploy_load_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
+            --compiler nominal-compiler/target/release/atto-llvm --cycles 10
+      - name: Compare a new version on real messages
+        run: |
+          node tests/general_actor_compare_v1.mjs --deploy "$RUNNER_TEMP/deploy/debug/atto-deploy" \
             --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}

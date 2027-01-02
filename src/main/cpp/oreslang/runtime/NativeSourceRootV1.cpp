@@ -172,15 +172,15 @@ class Fd {
         return value_ >= 0;
     }
 };
-std::optional<std::string> absolute_path(std::string_view input) {
+// A relative path is beneath `folder`.
+std::optional<std::string> absolute_path(std::string_view input, const std::string &folder) {
     if (input.empty() || input.find('\0') != std::string_view::npos || input.size() > 4096)
         return std::nullopt;
     std::string path(input);
     if (path.front() != '/') {
-        std::array<char, 4096> current{};
-        if (!::getcwd(current.data(), current.size()))
+        if (folder.empty())
             return std::nullopt;
-        path = std::string(current.data()) + "/" + path;
+        path = folder + "/" + path;
     }
     std::string normalized;
     size_t index = 1;
@@ -489,7 +489,7 @@ void grant_files(ProcessOptions &options, std::string &lines, std::string_view l
     for (size_t at = 0;;) {
         const auto comma = list.find(',', at);
         const auto part = list.substr(at, comma == std::string_view::npos ? comma : comma - at);
-        const auto path = part == "." ? options.files.root : absolute_path(part).value_or("");
+        const auto path = part == "." ? options.files.root : absolute_path(part, options.files.root).value_or("");
         if (path.empty())
             throw std::runtime_error("a file permission needs paths without \"..\", and commas only between them");
         if (paths) {
@@ -531,9 +531,9 @@ void grant_env(std::vector<std::string> &scopes, std::string_view list) {
         at = comma + 1;
     }
 }
-ProcessOptions options(int argc, char **argv) {
+ProcessOptions options(int argc, char **argv, std::string folder = working_folder()) {
     ProcessOptions result;
-    result.files.root = working_folder();
+    result.files.root = std::move(folder);
     if (const char *strict = std::getenv("ATTO_REQUIRE_EXPLICIT_SUPERVISOR")) {
         const std::string_view value(strict);
         if (value != "0" && value != "1")
@@ -555,7 +555,7 @@ ProcessOptions options(int argc, char **argv) {
     if (const char *receipt = std::getenv("ATTO_WORKERS_RECEIPT")) {
         if (receipt[0] != '/')
             throw std::runtime_error("E_SPAWN_POLICY: invalid ATTO_WORKERS_RECEIPT");
-        result.workers_receipt = absolute_path(receipt);
+        result.workers_receipt = absolute_path(receipt, working_folder());
         if (!result.workers_receipt)
             throw std::runtime_error("E_SPAWN_POLICY: invalid ATTO_WORKERS_RECEIPT");
     }
@@ -1107,7 +1107,7 @@ bool denied(const std::set<std::string> &paths, const std::string &path) {
 }
 std::optional<std::string> authorized_path(OresSourceRootContextV1 &context, int64_t value, Failure &error) {
     const auto text = string_value(value);
-    const auto path = text ? absolute_path(*text) : std::nullopt;
+    const auto path = text ? absolute_path(*text, context.config.files.root) : std::nullopt;
     if (!path || !context.config.allowed_paths.count(*path) || denied(context.config.denied_paths, *path)) {
         error = io_failure(EACCES, "file capability not authorized");
         return std::nullopt;
@@ -3721,7 +3721,7 @@ void expire_cleanup(OresSourceRootContextV1 &context) {
     }
     for (auto &[id, actor] : context.actors) {
         (void)id;
-        if (actor.mail && actor.mail->forced && !actor.mail->ended)
+        if (actor.mail && actor.mail->life.shut())
             mail_kick_locked(context, actor); // its lane drops the frames
     }
 }
@@ -6594,18 +6594,18 @@ static void mail_sender_event([[maybe_unused]] OresSourceRootContextV1 &context,
 // `values` are the arguments of an actor that was reserved without them.
 static void mail_start(OresSourceRootContextV1 &context, LocalActor &actor, std::vector<ores::source_transfer::FrozenValue> *values) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-    actor.mail->spawned = true;
+    if (actor.mail->life.given_up() || actor.mail->life.ended())
+        return; // the program ends
     --context.mail_unspawned;
+    actor.mail->life.spawn(actor.mail->stopping);
     mail_sender_event(context, MailEventKind::spawn, actor.id);
-    if (actor.mail->ended || actor.mail->forced)
-        return;
     if (values) {
         actor.init_values = std::move(*values);
 #if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
         mail_key_code_locked(context, actor);
 #endif
     }
-    ATTO_BOUNDARY(*actor.mail, spawn(actor.mail->name, actor.mail->stopping));
+    ATTO_BOUNDARY_LIFE(*actor.mail, spawn(actor.mail->name, actor.mail->stopping));
     actor.mail->start_counted = true;
     ++context.mail_outstanding;
     ATTO_SCHEDULE_RECORD("G %lld %lld", (long long)(active_task ? active_task->id : 0), (long long)actor.id);
@@ -6644,6 +6644,11 @@ static LocalActor *mail_target(OresSourceRootContextV1 &context, int64_t id) {
     const auto found = context.actors.find(id);
     return found == context.actors.end() || !found->second.mail || found->second.mail->lane ? nullptr : &found->second;
 }
+static bool mail_startable(OresSourceRootContextV1 &context, const LocalActor &actor) {
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    // When the program ends it gives every slot up, also one that is about to start.
+    return context.retiring || (!actor.mail->life.spawned() && !actor.mail->life.given_up());
+}
 // A slot is an actor whose mailbox is open and whose start is still to come.
 extern "C" int32_t ores_source_mail_reserve(uint64_t index, int64_t *out) {
     int64_t caller = 0;
@@ -6666,7 +6671,7 @@ extern "C" int32_t ores_source_mail_start(int64_t id, const int64_t *args, uint6
     auto *actor = context && pending->kind == PendingKind::none ? mail_target(*context, id) : nullptr;
     const auto *descriptor = actor ? mail_caller(*context)->find(actor->mail->type) : nullptr;
     std::vector<ores::source_transfer::FrozenValue> values;
-    if (!descriptor || actor->mail->spawned || actor->mail->dropped ||
+    if (!descriptor || !mail_startable(*context, *actor) ||
         !mail_init_values(*descriptor, args, count, access, values))
         return ORES_SOURCE_OP_DENIED;
     mail_start(*context, *actor, &values);
@@ -6709,7 +6714,7 @@ static bool mail_admit(OresSourceRootContextV1 &context, LocalActor &actor, uint
     const auto most = context.config.actor_mailbox_bytes;
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-        if (mail.ended || mail.dropped)
+        if (mail.life.ended() || mail.life.given_up())
             refused = {ORES_SOURCE_SEND_TERMINATED, "TERMINATED: actor " + mail.name + " has ended"};
         else if (mail.stopping)
             refused = {ORES_SOURCE_SEND_CLOSED, "CLOSED: actor " + mail.name + " is stopping"};
@@ -6858,7 +6863,7 @@ extern "C" int32_t ores_source_mail_report(int64_t report, uint64_t what, int64_
 }
 extern "C" int32_t ores_source_mail_restarted(int64_t *out) {
     auto *mail = current_mail();
-    if (!mail || !out || mail->started)
+    if (!mail || !out || !mail->life.starts())
         return ORES_SOURCE_OP_DENIED;
     *out = mail->restarted;
     return ORES_SOURCE_OP_OK;
@@ -6926,7 +6931,7 @@ extern "C" int32_t ores_source_mail_state_assign(uint64_t array, int64_t region,
 extern "C" int32_t atto_source_mail_output_v1(uint64_t kind, int64_t value) {
     auto *mail = current_mail();
     // Only a receive has a message that the output can be saved with.
-    if (!mail || !mail->lane || !mail->started || mail->move || mail->lane->outputs.size() == mail_outputs)
+    if (!mail || !mail->lane || !mail_past_start(*mail) || mail->move || mail->lane->outputs.size() == mail_outputs)
         return ORES_SOURCE_OP_DENIED;
     std::string_view text;
     if (kind == ORES_SOURCE_MAIL_STATE_TEXT ? !mail_text(value, text)

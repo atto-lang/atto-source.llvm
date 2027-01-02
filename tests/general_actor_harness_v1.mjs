@@ -54,6 +54,12 @@ export async function program(name, source, edit) {
   return join(work, name, 'native-cli');
 }
 
+export async function server(name, source) {
+  await run('bash', [join(root, 'scripts/build-native-source-http.sh'), await compile(name, source, forProgram), join(work, name)],
+    { env: { ...process.env, ATTO_ACTOR_UPGRADE: '1', SANITIZE: sanitize, CLANG: clang, CXX: clang.replace(/clang(?=(-\d+)?$)/, 'clang++') }, maxBuffer: 1 << 26 });
+  return join(work, name, 'native-http-server');
+}
+
 // The running program: its lines, and the operator's end of the socket.
 export class Running {
   constructor(binary, carriers, options = [], control = ['--actor-control-fd', '3']) {
@@ -71,6 +77,7 @@ export class Running {
     split(this.child.stdout, this.lines);
     split(this.child.stdio[3], this.answers);
     this.child.stdio[3].on('error', () => {});
+    this.child.stdin.on('error', () => {}); // a write to a program that was killed would hide why
     this.child.stderr.setEncoding('utf8').on('data', (text) => { this.errors += text; });
     this.exit = new Promise((done) => this.child.on('close', (code, signal) => { this.closed = true; this.wake(); done(code ?? signal); }));
   }
