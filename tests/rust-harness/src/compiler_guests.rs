@@ -237,7 +237,7 @@ pub fn package_cycles(compiler: &Path, clang: &Path) -> Result<(), String> {
         )
     };
     write("app/.atto.pkg.toml", &package("app", &[("lib", "lib")], "base", "base.atto"))?;
-    // The library uses a file of the app that imports nothing: files may not form a cycle.
+    // The library uses a file of the app that imports nothing, so only the packages form a cycle.
     write("app/base.atto", "namespace base; define pub module Base as pub fnc next(int n):int{return n+1;} end")?;
     // The library's own file with the same path must not take its place.
     write("lib/base.atto", "namespace base; define pub module Base as pub fnc next(int n):int{return n+900;} end")?;
