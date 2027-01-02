@@ -94,8 +94,10 @@ class Recovery {
 public:
     Recovery(Inbox &db, I expected_epoch) : store(db) {
         store.takeover(expected_epoch);
-        for (auto id : store.actors())
+        for (auto id : store.actors()) {
+            if (store.transactional(id)) continue;
             workers.emplace_back(id,std::make_unique<Dispatch>(store,id));
+    }
     }
     // Can be called even after losing database authority. Check every actor.
     bool reap() {
@@ -123,4 +125,30 @@ public:
         return result;
     }
 };
+
+// Run independently of physical worker callbacks. A full target only delays
+// its own relay. The host supplies a pure decision function by logical ID.
+struct TurnRound {
+    size_t relayed = 0, processed = 0;
+    std::vector<I> blocked;
+};
+template<class Decide> TurnRound pump_turns(Inbox &store, Decide decide) {
+    TurnRound round;
+    const auto ids = store.actors();
+    for (I id : ids) {
+        if (!store.transactional(id)) continue;
+        try {
+            if (store.atomic_turn(id,[&](I state, I value) {
+                return decide(id,state,value);
+            })) ++round.processed;
+        } catch (const Inbox::OutboxFull &) {
+            round.blocked.push_back(id);
+        }
+    }
+    for (I id : ids) {
+        if (store.relay_one(id, false)) ++round.relayed;
+        else if (store.pending_for(id)) round.blocked.push_back(id);
+    }
+    return round;
+}
 } // namespace atto::theatre

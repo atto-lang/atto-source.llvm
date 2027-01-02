@@ -256,10 +256,81 @@ static void late(const char *path) {
     std::cout << "PASS timeout pin, physical retirement, concurrent epoch loss and reconciliation\n";
 }
 
+static void turns(const char *path) {
+    using Decision = Inbox::Decision;
+    auto die = [&](bool after) {
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child) {
+            Inbox a(path,7,5);
+            a.takeover(after ? 10 : 9);
+            if (!after) {
+                a.register_actor(600,3,0);
+                a.register_actor(700,3,0);
+                a.bind("turn.output",700);
+                a.admit(a.bind("turn.input",600),3001,42);
+            }
+            assert(a.checkpoint(600) == 0 && a.inspect(600)->value == 42);
+            auto b = a.resolve("turn.output");
+            if (after) {
+                auto stale = b;
+                ++stale.revision;
+                rejects([&] {
+                    a.atomic_turn(600,[&](I,I) {
+                        return Decision{99,{{b,99},{stale,100}}};
+                    });
+                }, "stale binding");
+                assert(!a.relay_one(700) && a.checkpoint(600) == 0 && a.inspect(600));
+            }
+            assert(a.atomic_turn(600,[&](I state,I value) {
+                if (!after) crash();
+                return Decision{state+value,{{b,1},{b,2}}};
+            }));
+            crash();
+        }
+        int status = 0;
+        assert(waitpid(child,&status,0) == child && WIFSIGNALED(status)
+               && WTERMSIG(status) == SIGKILL);
+    };
+    die(false);
+    die(true);
+    Inbox a(path,7,5);
+    a.takeover(11);
+    rejects([&]{ a.start(700); }, "transactional handler required");
+    assert(a.checkpoint(600) == 42 && !a.inspect(600));
+    auto b = a.resolve("turn.output");
+    for (int i=0; i<128; ++i) a.admit(b,5000+i,0);
+    a.transfer_address(b,600);
+    rejects([&]{ a.relay_one(700); }, "mailbox full");
+    assert(!a.relay_one(700,false) && a.pending_for(700));
+    auto add = [](I s,I v) { return Decision{s+v,{}}; };
+    for (int i=0; i<128; ++i) assert(a.atomic_turn(700,add));
+    assert(a.relay_one(700) && a.relay_one(700) && !a.relay_one(700));
+    assert(!a.inspect(600) && a.inspect(700)->value == 1);
+    assert(a.atomic_turn(700,add) && a.inspect(700)->value == 2);
+    Inbox successor(path,7,5);
+    rejects([&]{
+        a.atomic_turn(700,[&](I s,I v) {
+            successor.takeover(12);
+            return add(s,v);
+        });
+    }, "stale controller");
+    assert(successor.checkpoint(700) == 1 && successor.atomic_turn(700,add));
+    assert(successor.checkpoint(700) == 3 && !successor.inspect(700));
+    successor.admit(successor.resolve("turn.input"),6001,4);
+    auto step = pump_turns(successor,[&](I id,I state,I value) {
+        assert(id == 600);
+        return add(state,value);
+    });
+    assert(step.processed == 1 && successor.checkpoint(600) == 46);
+    std::cout << "PASS atomic turns, rollback, crash, transfer, backpressure and stale owner\n";
+}
+
 int main(int argc, char **argv) {
     assert(argc == 3);
     std::string mode = argv[1];
     const char *path = argv[2];
+    if (mode == "turns") { turns(path); return 0; }
     if (mode == "late") { late(path); return 0; }
     if (mode == "recover") { recover(path); return 0; }
     if (mode == "verify") { verify(path); race(path); return 0; }

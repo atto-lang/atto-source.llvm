@@ -95,3 +95,31 @@ terminal receipt and reports the failure. A takeover still leaves the original
 delivery uncertain. Resolve that outcome using independent evidence before
 retrying. The Linux tests observe the actual native receipt while the handler
 is held, after retirement, and after a separate process takes over mid-turn.
+
+## Atomic scalar turns
+
+Register an actor with an explicit initial scalar, for example
+`controller.register_actor(600,3,0)`. This persists its execution mode in the
+same transaction as registration. Omitting the third argument retains ordinary
+ticket delivery. Deploy compatible controllers before opting in. Older binaries
+do not know about this mode and must stay fenced after upgrade.
+
+After takeover, run `pump_turns(controller, decide)` on the serialized host
+controller alongside ordinary recovery. The callback takes logical ID, current
+scalar state and input payload. Return an Inbox::Decision with the next scalar
+and up to 32 outputs, each containing a scoped binding and scalar payload.
+Provide a compatible pure handler for each registered type. Computation runs
+outside the database transaction and may repeat. Never perform I/O, send
+messages directly or mutate guest memory inside the callback.
+
+The commit verifies epoch, input and destination revisions, then records
+the checkpoint, input completion and ordered outputs together. On failure
+the input stays queued. An output belongs to the actor selected at commit.
+Each relay transaction enqueues and removes one output together. Negative
+message IDs are internal. A full target retains pending work. Each sender
+can hold 128 pending outputs. Inspect blocked IDs and continue pumping even
+when no input completed. A cycle of full queues needs intervention.
+
+These guarantees apply within one database. There is no external sink,
+distributed transaction or arbitrary heap snapshot. Ordinary handlers still
+use ticket settlement and uncertain-outcome recovery.
