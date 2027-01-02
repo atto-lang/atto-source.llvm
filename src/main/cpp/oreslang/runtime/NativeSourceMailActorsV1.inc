@@ -29,6 +29,10 @@ std::vector<bool> mail_array_kinds(const uint64_t *kinds, size_t count) {
             text.push_back(kinds[i] == ORES_SOURCE_MAIL_STATE_TEXT_ARRAY);
     return text;
 }
+// Which array of its actor is in this cell?
+size_t mail_array_at(const uint64_t *kinds, size_t cell) {
+    return static_cast<size_t>(std::count_if(kinds, kinds + cell, mail_is_array));
+}
 // The text in the arrays of one incarnation. Each element has its own copy in
 // the actor's heap. Until the turn ends, both the text that it wrote and the
 // committed text that it replaced are there.
@@ -137,8 +141,9 @@ class MailArrays {
         bool exchange(size_t at, OresNativeIntArrayRegion *region, OresNativeIntArrayHandle token) {
             return oreslang_int_array_try_exchange(region_, tokens_[at], region, token) == ORES_NATIVE_ARRAY_OK;
         }
-        bool copy(size_t at, const Copy &from) {
-            return oreslang_int_array_try_copy_from(from.region_, from.tokens_[at], region_, tokens_[at]) ==
+        bool copy(size_t at, const Copy &from) { return copy(at, from, at); }
+        bool copy(size_t at, const Copy &from, size_t other) {
+            return oreslang_int_array_try_copy_from(from.region_, from.tokens_[other], region_, tokens_[at]) ==
                    ORES_NATIVE_ARRAY_OK;
         }
     };
@@ -170,6 +175,23 @@ class MailArrays {
                 return false;
         }
         changed_[at] = true;
+        return true;
+    }
+    // Fills an empty array of text with text(0) to text(count - 1).
+    template <typename Text> bool take_texts(size_t at, size_t count, Text text) {
+        // Elements without text first, as for the next incarnation. Then each text.
+        Copy empty;
+        if (!empty.open(1, nullptr) || oreslang_int_array_try_reserve(empty.region(), empty.tokens()[0], count) != ORES_NATIVE_ARRAY_OK)
+            return false;
+        for (size_t i = 0; i < count; ++i)
+            if (oreslang_int_array_try_add(empty.region(), empty.tokens()[0], 0) != ORES_NATIVE_ARRAY_OK)
+                return false;
+        if (!live_.copy(at, empty, 0))
+            return false;
+        const auto &view = *atto_int_array_view(live_.region(), live_.tokens()[at]);
+        for (size_t i = 0; i < count; ++i)
+            if (!texts_.take(text(i), view.values[i]))
+                return false;
         return true;
     }
 
@@ -346,27 +368,22 @@ class MailArrays {
     }
     // Fills an array that is empty and that no turn has seen. An array of text takes `texts`.
     bool load(size_t at, const std::vector<int64_t> &elements, const std::vector<std::string> &texts) {
-        if (text_[at]) {
-            // Elements without text first, as for the next incarnation. Then each text.
-            Copy empty;
-            if (!empty.open(1, nullptr) || oreslang_int_array_try_reserve(empty.region(), empty.tokens()[0], texts.size()) != ORES_NATIVE_ARRAY_OK)
-                return false;
-            for (size_t i = 0; i < texts.size(); ++i)
-                if (oreslang_int_array_try_add(empty.region(), empty.tokens()[0], 0) != ORES_NATIVE_ARRAY_OK)
-                    return false;
-            if (oreslang_int_array_try_copy_from(empty.region(), empty.tokens()[0], live_.region(), live_.tokens()[at]) != ORES_NATIVE_ARRAY_OK)
-                return false;
-            const auto &view = *atto_int_array_view(live_.region(), live_.tokens()[at]);
-            for (size_t i = 0; i < texts.size(); ++i)
-                if (!texts_.take(texts[i], view.values[i]))
-                    return false;
-            return true;
-        }
+        if (text_[at])
+            return take_texts(at, texts.size(), [&](size_t i) { return std::string_view(texts[i]); });
         if (oreslang_int_array_try_reserve(live_.region(), live_.tokens()[at], elements.size()) != ORES_NATIVE_ARRAY_OK)
             return false;
         return std::all_of(elements.begin(), elements.end(), [&](int64_t element) {
             return oreslang_int_array_try_add(live_.region(), live_.tokens()[at], element) == ORES_NATIVE_ARRAY_OK;
         });
+    }
+    // Copies array `from` of another heap into an array that is empty and that no turn has seen.
+    bool carry(size_t at, const MailArrays &other, size_t from) {
+        const auto &view = *atto_int_array_view(other.live_.region(), other.live_.tokens()[from]);
+        if (text_[at] != other.text_[from] || atto_int_array_view(live_.region(), live_.tokens()[at])->length)
+            return false;
+        if (!text_[at])
+            return live_.copy(at, other.live_, from);
+        return take_texts(at, view.length, [&](size_t i) { return other.texts_.view(view.values[i]); });
     }
     void rollback() {
         for (size_t i = 0; i < size(); ++i)
@@ -566,6 +583,7 @@ struct MailMove {
     uint64_t generation = 0;
     MailPlan plan;
     std::unique_ptr<atto::runtime::ActorMemory> old;
+    std::unique_ptr<MailArrays> old_arrays; // in `old`, so they go first
     bool forward = false; // away from code that failed for good (mail_fall_forward)
     bool late = false;    // the time for the change was over: what only the old code can read is lost with the switch
 };
@@ -659,6 +677,7 @@ struct MailActor {
     size_t receives = 0, tickets = 0;
     bool unwinding = false; // it ends or recovers, and the lane has marked the frames
     MailAfter after = MailAfter::nothing;  // not nothing: it recovers from a throw or raise
+    std::optional<Failure> cause;          // of its last failure, if that was an error with a text
     bool cleanup_over = false;             // that cleanup ran out of time, or panicked
     OresNativeWakeTicket limit{};          // the timer of that cleanup
     uint64_t limits = 0;                   // such timers so far
@@ -1150,6 +1169,28 @@ void mail_pass_down_locked(OresSourceRootContextV1 &context) {
     next->mail->down = MailDown::due;
     mail_kick_locked(context, *next);
 }
+// An empty state for this code. The actor has no heap afterwards if there is no room.
+void mail_make_state(MailActor &mail, const OresSourceMailActorDescriptorV1 &descriptor) {
+    const auto arrays = mail_array_kinds(descriptor.state_kinds, descriptor.state_count);
+    mail.memory = atto::runtime::ActorMemory::create(descriptor.state_count);
+    if (!mail.memory || arrays.empty())
+        return;
+    mail.arrays = MailArrays::open(arrays, *mail.memory);
+    if (!mail.arrays)
+        mail.memory.reset();
+}
+// A migration has built this state.
+void mail_settle_state(MailActor &mail) {
+    mail.memory->commit(mail_is_text(mail));
+    if (mail.arrays)
+        mail.arrays->commit();
+}
+// Carries the array in cell `from` of the old state to cell `to` of the new one.
+bool mail_carry_array(MailActor &mail, size_t from, size_t to) {
+    const auto *before = mail.code.descriptor->state_kinds, *after = mail.move->to.descriptor->state_kinds;
+    return mail.arrays && mail.move->old_arrays && before[from] == after[to] &&
+           mail.arrays->carry(mail_array_at(after, to), *mail.move->old_arrays, mail_array_at(before, from));
+}
 // A turn of a saved actor failed. The saved state stands.
 void mail_lane_failed(OresSourceRootContextV1 &context, LocalActor &actor, const char *what) {
     auto &mail = *actor.mail;
@@ -1170,7 +1211,7 @@ void mail_lane_failed(OresSourceRootContextV1 &context, LocalActor &actor, const
 void mail_lane_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) {
     auto &mail = *actor.mail;
     if (done)
-        mail.memory->commit(mail_is_text(mail));
+        mail_settle_state(mail);
     mail.code = mail.move->to;
     mail.move.reset();
     if (!done)
@@ -1204,6 +1245,8 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     mail.arrays.reset();
     mail.memory.reset();
     mail.trial.reset();
+    const std::string why = failed && mail.cause && !mail.cause->message.empty() ? ": " + mail.cause->message : "";
+    mail.cause.reset();
     std::unique_lock<std::mutex> guard(context.mailbox_mutex);
     const bool ran = mail.life.spawned(), cancelled = mail.life.shut() && !failed;
     mail.life.over(failed);
@@ -1232,8 +1275,11 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     actor.init_values = decltype(actor.init_values)();
     if (!actor.init_completed) {
         actor.init_completed = true;
-        actor.init_error = Failure{failed ? EIO : ECANCELED, "actor " + mail.name + (failed ? " failed to start" : " stopped before it was ready")};
-    }
+        actor.init_error = Failure{failed ? EIO : ECANCELED, "actor " + mail.name + (failed ? " failed to start" + why : " stopped before it was ready")};
+        if (failed)
+            actor.end_error = actor.init_error;
+    } else if (failed)
+        actor.end_error = Failure{EIO, "actor " + mail.name + " failed" + why};
     actor.termination_failed = failed;
     if (failed) {
         context.mail_failed = true;
@@ -1442,6 +1488,8 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
             if (task.pending.kind != PendingKind::none || (status == ORES_SOURCE_ROOT_COMPLETED && !task.scope_stack.empty()) ||
                 !mail_fits(mail))
                 status = ORES_SOURCE_ROOT_FAILED;
+            if (role != MailRole::task && (status == ORES_SOURCE_ROOT_THROWN || status == ORES_SOURCE_ROOT_RAISED))
+                task.guest_error = guest_failure(value); // while its regions are attached
             if (role == MailRole::task)
                 mail_keep_result(task, status, value);
             else
@@ -1493,8 +1541,11 @@ void mail_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
         mail_task_finish(context, actor, id, status);
         return;
     }
-    if (const auto *const child = mail_unheard(mail, id); child && (status == ORES_SOURCE_ROOT_COMPLETED || child->panicked))
+    auto cause = std::move(frame.task->guest_error);
+    if (const auto *const child = mail_unheard(mail, id); child && (status == ORES_SOURCE_ROOT_COMPLETED || child->panicked)) {
         status = child->panicked ? ORES_SOURCE_ROOT_FAILED : ORES_SOURCE_ROOT_THROWN;
+        cause = child->panicked ? child->guest_error : child->error;
+    }
     const auto ran = std::move(frame.image); // keeps the image loaded until its result is counted
     auto sample = mail.sample && mail.sample->frame == id ? std::move(mail.sample) : nullptr;
     const auto fault = frame.task->fault;
@@ -1514,6 +1565,7 @@ void mail_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
         return;
     }
     if (status != ORES_SOURCE_ROOT_COMPLETED) {
+        mail.cause = std::move(cause);
         mail_fails(context, mail);
         mail_failure_event(context, actor, *ran.get(), fault);
         {

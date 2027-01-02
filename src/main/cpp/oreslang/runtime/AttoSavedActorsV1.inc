@@ -37,9 +37,6 @@ struct SavedCode {
     }
 };
 using SavedCodeRef = std::shared_ptr<const SavedCode>;
-bool saved_array(const std::vector<saved::Field> &fields) {
-    return std::any_of(fields.begin(), fields.end(), [](const auto &field) { return !field.type->columns.empty(); });
-}
 /// As OresSourceMailActorDescriptorV1::state_kinds, except that a bool is an int.
 std::vector<uint64_t> saved_kinds(const std::vector<saved::Field> &fields) {
     std::vector<uint64_t> kinds;
@@ -529,14 +526,13 @@ struct AttoSavedTableV1 {
         const auto is = [](const saved::Field &field, const auto &pair) { return field.name == pair.first && field.type->name == pair.second; };
         const auto by_block = [&](const AttoSourceMailMigrationV1 &block, const SavedCode &owner, MailPlan plan,
                                   const std::vector<saved::Field> &before, const std::vector<saved::Value> &values) {
-            if (saved_array(before) || saved_array(fields))
-                throw saved::Error("a migration block cannot carry an array");
             saved_fill(turn, before, values);
             plan.hook = &block.hook;
             plan.owner = owner.image.get();
             turn.before = saved_kinds(before);
             turn.move = std::make_unique<MailMove>();
             turn.move->old = std::move(turn.memory);
+            turn.move->old_arrays = std::move(turn.arrays);
             turn.move->plan = std::move(plan);
             turn.move->to = {MailLease(*to->image), to->descriptor};
             saved_make(turn, saved_kinds(fields));
@@ -596,8 +592,13 @@ struct AttoSavedTableV1 {
             const auto &made = to->schema->fields[i];
             if (known[i])
                 continue;
-            if (!made.has_default)
-                throw saved::Error("the new field " + fields[i].name + " has no literal to start from, and no migration block gives it a value");
+            const bool array = !fields[i].type->columns.empty();
+            if (array ? made.default_word != 1 : !made.has_default)
+                throw saved::Error("the new field " + fields[i].name + " has no value to start from, and no migration block gives it a value");
+            if (array) { // it starts without elements
+                values[i].columns.resize(fields[i].type->columns.size());
+                continue;
+            }
             values[i].cells.resize(fields[i].type->text_cells.size());
             if (fields[i].type->text_cells.at(0))
                 values[i].cells[0].text.assign(made.default_bytes ? made.default_text : "", made.default_bytes);
