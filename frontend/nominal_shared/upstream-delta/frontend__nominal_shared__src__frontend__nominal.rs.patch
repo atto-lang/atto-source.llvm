@@ -654,6 +654,16 @@
                          (Ty::Row(row), Some(Ty::Class(class))) if row == class => value.ty,
 +                        _ if as_future => value.ty,
                          (found, annotation) => annotation.unwrap_or(found),
+@@ -10528,2 +10719,9 @@
+                     }
++                    if self.declarations.is_report(value.ty)
++                        && !liveness::reads_binding(&body[statement_index + 1..], name)
++                    {
++                        return Err(error(format!(
++                            "E_UNUSED: a DeliveryReport must be used (binding {name})"
++                        )));
++                    }
+                     let value = self.coerce(value, ty)?;
 @@ -10594,2 +10785,3 @@
                      scope.get_mut(name).expect("checked binding").named_loan = root.is_some();
 +                    scope.get_mut(name).expect("checked binding").task_as_future = as_future;

@@ -10717,6 +10717,13 @@ impl<'d> Checker<'d> {
                             "incomplete pipe or deferred emit is outside the connected profile",
                         ));
                     }
+                    if self.declarations.is_report(value.ty)
+                        && !liveness::reads_binding(&body[statement_index + 1..], name)
+                    {
+                        return Err(error(format!(
+                            "E_UNUSED: a DeliveryReport must be used (binding {name})"
+                        )));
+                    }
                     let value = self.coerce(value, ty)?;
                     // A function value never changes, so a second name may share it.
                     let shared = matches!(ty, Ty::Function(_)) && value.access == Access::Read;

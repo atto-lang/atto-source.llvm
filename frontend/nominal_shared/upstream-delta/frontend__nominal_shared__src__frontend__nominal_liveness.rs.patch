@@ -1,0 +1,12 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_liveness.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_liveness.rs
+@@ -447,2 +447,9 @@
+ }
++/// A report bound in this block must have a possible use before it
++/// is overwritten or goes out of scope. Reuse the loan checker's
++/// control-flow walk, including reads inside guarded callbacks.
++pub(super) fn reads_binding(rest: &[Stmt], name: &str) -> bool {
++    needed(rest, name, Needs::default().of(name))
++}
++
+ impl Checker<'_> {
