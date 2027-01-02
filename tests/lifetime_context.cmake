@@ -107,3 +107,51 @@ pub fnc main(): int {
 }" ok)
 probe(unsupported-direct-use "${view}
 pub fnc main(): int { val x = new Item(); return read(x); }" E_BORROW)
+
+set(identity "${items}
+fnc view(Item x): Borrow<Item> { return x; }")
+set(forward "${identity}
+fnc pass_view<lt! a>(Borrow<Item, lt=a> x): Borrow<Item, lt=a> { return view(x); }")
+probe(view-direct "${identity}
+pub fnc main(): int { val x = new Item(); val v = view(x); return v.value + x.value; }" ok)
+probe(forward-last-use "${forward}
+pub fnc main(): int {
+    let mut x = new Item();
+    val v = pass_view(x);
+    val old = v.value;
+    set x.value <- 22;
+    return old + x.value - 1;
+}" ok)
+probe(forward-write "${forward}
+pub fnc main(): int {
+    let mut x = new Item();
+    val v = pass_view(x);
+    set x.value <- 22;
+    return v.value;
+}" E_BORROW)
+probe(forward-drop "${forward}
+pub fnc main(): int {
+    let mut x = new Item();
+    val v = pass_view(x);
+    drop! x;
+    return v.value;
+}" E_BORROW)
+probe(drop-after-read "${forward}
+pub fnc main(): int {
+    val x = new Item();
+    val v = pass_view(x);
+    val old = v.value;
+    drop! x;
+    return old + 21;
+}" ok)
+probe(cyclic-view "${items}
+fnc a(Item x): Borrow<Item> { return b(x); }
+fnc b(Item x): Borrow<Item> { return a(x); }
+pub fnc main(): int { return 42; }" E_LIFETIME)
+probe(unverified-forward "${items}
+fnc a(Item x): Borrow<Item> { return b(x); }
+fnc b(Item x): int { return x.value; }
+pub fnc main(): int { return 42; }" E_LIFETIME)
+probe(wrong-view-local "${identity}
+define class Other as pub let int value = 42; end
+pub fnc main(): int { val x = new Other(); val v = view(x); return v.value; }" E_BORROW)

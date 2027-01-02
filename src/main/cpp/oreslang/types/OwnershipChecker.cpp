@@ -1165,7 +1165,7 @@ void validate_i64_ownership(Program& program) {
             const auto loan = acquire(loan_expression, exclusive ? Mode::BorrowMut : Mode::Borrow, state);
             const auto& owner = state.at(loan.name);
             if (owner.class_name != binding.class_name || owner.record_view)
-                reject(loan_expression, "native class loan requires a class owner or an incoming loan");
+                reject(loan_expression, "E_BORROW: native class loan requires a class owner or an incoming loan");
             entry.class_name = binding.class_name;
             entry.mode = exclusive ? Mode::BorrowMut : Mode::Borrow;
             entry.incoming_borrow = true;

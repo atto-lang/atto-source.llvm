@@ -4040,6 +4040,7 @@ public:
             fail("first AOT continuation slice requires exactly one standalone suspend function");
         }
         program.sum_types = std::move(sum_types_);
+        lower_class_views(program);
         return program;
     }
 
@@ -8308,6 +8309,78 @@ private:
         methods_.push_back(std::move(body));
     }
 
+    // A private, single-input identity view has no work beyond reborrowing
+    // its input. Prove the entire forwarding chain before inlining any call.
+    // This keeps the original place, loan ticket and last-use checks and
+    // never represents a loan as a transferable record or a raw address.
+    std::unordered_map<std::string, std::string> class_views_;
+
+    static bool single_view_argument(const Expression& call) {
+        return call.kind == Expression::Kind::Call && call.arguments.size() == 1 &&
+            !call.type_arguments_present &&
+            (call.argument_names.empty() || call.argument_names.front().empty());
+    }
+
+    void lower_class_views(Program& program) {
+        for (const auto& fn : program.functions)
+            for (const auto& binding : fn.locals) {
+                if (!binding.move_class || binding.name.rfind("$dropped_", 0) != 0) continue;
+                const auto type = std::find_if(program.classes.begin(), program.classes.end(),
+                    [&](const ClassDecl& c) { return c.name == binding.class_name; });
+                if (type == program.classes.end() ||
+                        std::any_of(type->fields.begin(), type->fields.end(), [](const ClassField& f) {
+                            return f.int_array || !f.class_name.empty() || !f.shared_class.empty() ||
+                                !f.sum_type.empty() || f.scalar_type != ScalarType::I64;
+                        }))
+                    fail("E_UNSUPPORTED: drop requires a flat class with only int fields");
+            }
+        if (class_views_.empty()) return;
+        if (!program.imports.empty() || !program.exports.empty() || !program.module.empty() ||
+                !program.namespace_name.empty())
+            fail("E_UNSUPPORTED: native identity views require a standalone file");
+        std::unordered_map<std::string, std::string> types;
+        for (const auto& fn : program.functions) {
+            if (!class_views_.count(fn.name)) continue;
+            if (!types.emplace(fn.name, fn.return_class).second)
+                fail("E_LIFETIME: ambiguous native view declaration");
+            if (std::none_of(program.classes.begin(), program.classes.end(),
+                    [&](const ClassDecl& c) { return c.name == fn.return_class; }))
+                fail("E_LIFETIME: view requires a declared class");
+        }
+        std::unordered_set<std::string> verified;
+        for (const auto& entry : class_views_) {
+            std::unordered_set<std::string> path;
+            auto name = entry.first;
+            while (!name.empty() && !verified.count(name)) {
+                if (!path.insert(name).second) fail("E_LIFETIME: cyclic view forwarding");
+                const auto& next = class_views_.at(name);
+                if (!next.empty() && (!types.count(next) || types.at(next) != types.at(name)))
+                    fail("E_LIFETIME: forwarding must preserve the input class and its loan");
+                name = next;
+            }
+            verified.insert(path.begin(), path.end());
+        }
+        for (auto& fn : program.functions) {
+            for (auto& binding : fn.locals) {
+                auto& call = binding.initializer;
+                if (!call || call->kind != Expression::Kind::Call || !types.count(call->name)) continue;
+                if (!binding.inferred_scalar || binding.assignable || !single_view_argument(*call) ||
+                        call->arguments.front()->kind != Expression::Kind::Variable)
+                    fail("E_BORROW: bind an identity view of a named class owner to a fixed local");
+                auto loan = make_expression(Expression::Kind::Borrow, call->offset);
+                loan->left = std::move(call->arguments.front());
+                binding.class_name = types.at(call->name);
+                binding.inferred_scalar = binding.owner_mutable = false;
+                binding.named_class_loan = true;
+                call = std::move(loan);
+            }
+        }
+        // Unsupported uses still name the inline-only function and fail
+        // ordinary callable resolution. Never emit a callable owner ABI.
+        program.functions.erase(std::remove_if(program.functions.begin(), program.functions.end(),
+            [&](const Function& fn) { return class_views_.count(fn.name); }), program.functions.end());
+    }
+
     // Lifetime parameters have a namespace independent of type parameters.
     // Only an explicitly named lt= argument can refer to one.
     struct BorrowType {
@@ -8839,6 +8912,21 @@ private:
             const auto* root = result && result->kind == K::Field ? result->left.get() : result;
             if (root && root->kind == K::Variable && root->name != result_origin)
                 fail("E_LIFETIME: returned view does not borrow from '" + result_origin + "'");
+            if (!value.borrowed_scalar_result && result && value.parameters.size() == 1 &&
+                    value.generic_parameters.empty() && value.name != "main" &&
+                    value.return_class == value.parameters.front().class_name) {
+                std::string forward;
+                if (single_view_argument(*result)) {
+                    forward = result->name;
+                    root = result->arguments.front().get();
+                }
+                if (!root || root->kind != K::Variable || root->name != result_origin ||
+                        (result->kind != K::Variable && forward.empty()))
+                    fail("E_LIFETIME: identity views must preserve the incoming owner");
+                if (!class_views_.emplace(value.name, forward).second)
+                    fail("E_LIFETIME: duplicate native identity view");
+                return value;
+            }
             // An i64 field read can use the existing scalar ABI while the
             // source is kept borrowed in the caller. Never send a class view
             // through the owning record-result path.
@@ -9239,7 +9327,31 @@ private:
                 token_.text == "int" || token_.text == "bool" ||
                 token_.text == "string" || token_.text == "String" ||
                 token_.text == "@" || token_.text == "mut" || token_.text == "stdio" ||
-                (token_.text == "process" && peek_next().text == ".") || array_effect_ahead()) {
+                (token_.text == "process" && peek_next().text == ".") || array_effect_ahead() ||
+                (token_.text == "drop" && peek_next().text == "!")) {
+            if (token_.text == "drop") {
+                // A flat stack object of scalar fields has no cleanup code.
+                // Dropping it is a move into an inaccessible local, preserving
+                // the same loan and moved-state checks as an explicit take.
+                LocalBinding dropped;
+                dropped.offset = token_.offset;
+                if (peek_next().offset != token_.offset + 4) fail("expected drop!");
+                advance(); require("!");
+                dropped.move_source = identifier();
+                require(";");
+                const auto from = std::find_if(value.locals.begin(), value.locals.end(),
+                    [&](const LocalBinding& local) { return local.name == dropped.move_source; });
+                if (from == value.locals.end())
+                    fail("E_UNSUPPORTED: native drop requires a local class owner");
+                if (from->new_class) dropped.class_name = from->class_name;
+                else if (from->initializer && from->initializer->kind == Expression::Kind::RecordConstruct)
+                    dropped.class_name = from->initializer->name;
+                else fail("E_UNSUPPORTED: native drop requires a constructed class owner");
+                dropped.name = "$dropped_" + std::to_string(dropped.offset);
+                dropped.move_class = true;
+                value.locals.push_back(std::move(dropped));
+                continue;
+            }
             if (stored_scalar_ahead()) {
                 // This deliberately consumes the entire remaining function.
                 // No post-definition statements, shadowing, suspension,
@@ -19047,6 +19159,12 @@ private:
                     throw std::runtime_error(
                         "native inferred scalar cannot reinterpret a nominal/aggregate/borrow handle in '" +
                         fn.name + "' at byte " + std::to_string(expr.offset) + " expression '" + expr.name + "'");
+                if (expr.kind == K::Field && expr.left && expr.left->kind == K::Variable) {
+                    // Only a checked scalar leaf can be read this way. Its
+                    // receiver remains nominal and is checked by ownership.
+                    const auto path = expr.left->name + "." + expr.name;
+                    if (scalar_types.count(path) && !scalar_types.count(path + ".$element")) return;
+                }
                 if (expr.kind == K::Variable) {
                     for (const auto& source : fn.locals)
                         if (source.name == expr.name &&
