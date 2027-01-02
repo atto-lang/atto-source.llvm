@@ -13,6 +13,14 @@ enum {
     ORES_SOURCE_VALUE_ARRAY = 8,
     ORES_SOURCE_VALUE_BYTES = 9,
     ORES_SOURCE_VALUE_CHANNEL = 10,
+    /* An error: a record of its code word, its message and, for a class with fields, a count
+     * and then those fields. The upper half of the code word, without bit 61, is the number of
+     * the class from 1. Child n-1 is the whole record of class n. An error may hold an error,
+     * so this kind may close a cycle too. */
+    ORES_SOURCE_VALUE_ERROR = 11,
+    /* A function value. Its children are the records it can be, which have different schemas.
+     * A function may keep another one of the same type, so this kind may close a cycle. */
+    ORES_SOURCE_VALUE_FUNCTION = 12,
     ORES_SOURCE_ACTOR_ABI_V2 = 2
 };
 typedef struct {
@@ -110,6 +118,10 @@ int32_t ores_source_cli_task_scope_finish(int64_t scope, int64_t pc);
 /* The running function returns this task, so its caller's scope takes it over. A
    task that the function did not start stays where it is. */
 int32_t ores_source_cli_task_hand_over(int64_t future);
+/* The program stores this task in a field, a list or another value. It then belongs to the
+   nearest `task scope` block, or else to the running frame, and not to the function that stored it.
+   A block waits for it and passes its failure on. Its result can still be awaited afterwards. */
+int32_t ores_source_cli_task_keep(int64_t future);
 /* A `task scope` block. Closing it waits for the children, and cancels them first
    if the body failed. A failed child stops the body on its failure edge. */
 int32_t ores_source_cli_task_scope_open(int64_t* scope);

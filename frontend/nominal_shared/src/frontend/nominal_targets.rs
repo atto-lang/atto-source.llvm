@@ -740,11 +740,13 @@ impl Checker<'_> {
         code: &mut Vec<Instruction>,
     ) -> Result<Option<Stmt>, String> {
         let mut statement = statement.clone();
+        let ran = self.try_statement(scope, &mut statement, code)?;
         let (Stmt::Let(_, _, value, _)
         | Stmt::TupleLet(_, value, _)
         | Stmt::Set(_, value)
         | Stmt::InitField(_, value)
         | Stmt::Eval(value)
+        | Stmt::Give(value)
         | Stmt::Return(Some(value))
         | Stmt::Panic(value)
         | Stmt::Throw(value)
@@ -755,7 +757,7 @@ impl Checker<'_> {
         else {
             return Ok(None);
         };
-        let (mut moved, mut effects) = (false, false);
+        let (mut moved, mut effects) = (ran, false);
         self.hoist_early(scope, value, code, &mut moved, &mut effects)?;
         Ok(moved.then_some(statement))
     }
@@ -822,6 +824,10 @@ impl Checker<'_> {
                 if !matches!(op.as_str(), "&&" | "and" | "||" | "or" | "|>" | "pipe") =>
             {
                 vec![left, right]
+            }
+            Expr::Try(_) => {
+                *effects = true;
+                return Ok(());
             }
             // Only the condition always runs.
             Expr::Choose(test, _, _) => vec![test],

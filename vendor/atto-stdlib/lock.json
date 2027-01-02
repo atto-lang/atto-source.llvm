@@ -103,6 +103,12 @@
       "output_sha256": "b6d8f6dc4c082ab853d377f9e552aaf853661b3637e8d6ac83fa42061e528da7"
     },
     {
+      "source": "stdlib/alloc/callable.atto",
+      "output": "stdlib/alloc/callable.atto",
+      "source_sha256": "08d42a0bc29169cfb3f5f239d4239bd551699d638ad1d3e1662662393cb80eaa",
+      "output_sha256": "08d42a0bc29169cfb3f5f239d4239bd551699d638ad1d3e1662662393cb80eaa"
+    },
+    {
       "source": "stdlib/alloc/contracts.atto",
       "output": "stdlib/alloc/contracts.atto",
       "source_sha256": "2abca4028255cc6968d9cc6b21e93239fec08a9b5ec0f1aced78073dd75b5a08",
@@ -306,6 +312,12 @@
       "output": "stdlib/alloc/string_builder.atto",
       "source_sha256": "0fc9d6f4ffcda865db84e7da0f448773918a4e064fede211ad8e880dc7e20dba",
       "output_sha256": "0fc9d6f4ffcda865db84e7da0f448773918a4e064fede211ad8e880dc7e20dba"
+    },
+    {
+      "source": "stdlib/alloc/string_methods.atto",
+      "output": "stdlib/alloc/string_methods.atto",
+      "source_sha256": "f937210a2775ffc42c7c831390c84dcfdb16fb23bdb752c6e1dc391a166f0d47",
+      "output_sha256": "f937210a2775ffc42c7c831390c84dcfdb16fb23bdb752c6e1dc391a166f0d47"
     },
     {
       "source": "stdlib/alloc/task.atto",
@@ -562,6 +574,12 @@
       "output": "stdlib/core/index_bounds.atto",
       "source_sha256": "1d77143ee666a536c3110c464762a00097954ad1ae22c14365739f7e06b5f0be",
       "output_sha256": "1d77143ee666a536c3110c464762a00097954ad1ae22c14365739f7e06b5f0be"
+    },
+    {
+      "source": "stdlib/core/int_methods.atto",
+      "output": "stdlib/core/int_methods.atto",
+      "source_sha256": "3edeffbfc10823287da6bd1efe524fc8669ab4c8862270af2842cb8f662db66a",
+      "output_sha256": "3edeffbfc10823287da6bd1efe524fc8669ab4c8862270af2842cb8f662db66a"
     },
     {
       "source": "stdlib/core/integer.atto",
@@ -962,6 +980,12 @@
       "output": "stdlib/std/crypto_envelope.atto",
       "source_sha256": "26b1d85db8612f80be66ccd8b6983c47a74fa95e66eafde57ac3d15fcce468b8",
       "output_sha256": "26b1d85db8612f80be66ccd8b6983c47a74fa95e66eafde57ac3d15fcce468b8"
+    },
+    {
+      "source": "stdlib/std/distributed/transaction.atto",
+      "output": "stdlib/std/distributed/transaction.atto",
+      "source_sha256": "27115799dca3fd4dc59213fc90f2781cbf22ce0a8a92bfc78576d3d8b74c091d",
+      "output_sha256": "27115799dca3fd4dc59213fc90f2781cbf22ce0a8a92bfc78576d3d8b74c091d"
     },
     {
       "source": "stdlib/std/env.atto",

@@ -1805,10 +1805,13 @@ fn cli() -> Result<(), String> {
                     [option] if option == "--sanitize-address" => true,
                     _ => return Err("E_ARGS: unknown nominal LLVM emission option".into()),
                 };
-                let program = nominal_frontend::parse_file(std::path::Path::new(src))?;
-                let ir = if sanitize_address {
+                let (program, actors) = nominal_frontend::parse_file_with_actors(std::path::Path::new(src))?;
+                let mut ir = if sanitize_address {
                     nominal_native::emit_with_address_sanitizer(&program, true)?
                 } else { nominal_native::emit(&program)? };
+                if program.uses_durable_calls || !actors.is_empty() {
+                    event_sourced_native::add_to_program(&mut ir, &actors)?;
+                }
                 let (stage, mut file) = OutputStage::create(std::path::Path::new(src), std::path::Path::new(out))?;
                 file.write_all(ir.as_bytes()).map_err(|e| format!("E_OUTPUT: {e}"))?;
                 file.flush().map_err(|e| format!("E_OUTPUT: {e}"))?;
@@ -2021,12 +2024,54 @@ fn main() {
     if args.first().is_some_and(|a| a == "--diagnostic-format=jsonl") {
         std::process::exit(portable_diagnostics_v1::run(&args));
     }
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--check") && args.get(2).is_some_and(|a| a == "--index") {
+        std::process::exit(write_index(&args));
+    }
     if args.first().is_some_and(|a| a == "--check" || a == "--permission-check=runtime") {
         std::process::exit(launcher_check::run(&args));
     }
     if let Err(e) = cli() {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+/// How atto-index asks every compiler for facts (its docs/FACTS_V1.md). Gives 1
+/// for a program that is refused, whose file says why, and 2 without a file.
+#[cfg(atto_nominal_graph)]
+fn write_index(args: &[String]) -> i32 {
+    let (path, out, unit, revision) = match args {
+        [_, path, _, out, flag, unit] if flag == "--index-unit" => (path, out, unit, None),
+        [_, path, _, out, flag, unit, commit, sha]
+            if flag == "--index-unit"
+                && commit == "--compiler-git-sha"
+                && sha.len() == 40
+                && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            (path, out, unit, Some(sha.as_str()))
+        }
+        _ => {
+            eprintln!("E_ARGS: --check SOURCE.atto --index NEW_FILE --index-unit UNIT [--compiler-git-sha SHA]");
+            return 2;
+        }
+    };
+    let written = nominal_frontend::index_file(std::path::Path::new(path), unit, revision).and_then(|(facts, why)| {
+        std::fs::File::create_new(out)
+            .and_then(|mut file| file.write_all(facts.as_bytes()))
+            .map_err(|e| format!("E_OUTPUT: {e}"))?;
+        Ok(why)
+    });
+    match written {
+        Ok(None) => 0,
+        Ok(Some(why)) => {
+            eprintln!("{why}");
+            1
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            2
+        }
     }
 }
 
