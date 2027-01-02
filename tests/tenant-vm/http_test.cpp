@@ -346,7 +346,7 @@ void relays(const std::string& guest, Server& server) {
     host.tell(relayer, 1, "init", "[{\"ActorRef\": 0}]", {http});
     for (const auto& [from, want] : std::vector<std::pair<std::string, std::string>>{
              {server.at("/hello"), "200 hello"}, {server.at("/missing"), "404 no"}, {"http://10.0.0.1/", "permission_denied"}, {"x", "invalid_request"}}) {
-        host.tell(relayer, 1, "Relay", "{\"from\": \"" + from + "\", \"to\": \"" + server.at("/seen") + "\"}");
+        host.tell(relayer, 1, "Relay", "{\"source\": \"" + from + "\", \"to\": \"" + server.at("/seen") + "\"}");
         CHECK(ores_vm_c_wait_idle(host.host, vm, 5000) == ORES_VM_C_OK);
         std::lock_guard<std::mutex> lock(seen_mutex);
         SAME(seen, want);
