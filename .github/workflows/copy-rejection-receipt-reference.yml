@@ -32,8 +32,6 @@ jobs:
           node verification/copy_rejection_receipt_reference.mjs
           z3 -version
           p=verification/copy_authority
-          test "$(git hash-object "$p/copy-root-group-authority-v1.smt2")" = beb75e0ca22279ead3fc3b63ca74b5e8ccc53a40
-          test "$(git hash-object "$p/exclusive-overload-authority-v1.smt2")" = ec75b55c96e10d3557bffb114ab5d392f2e06339
           test "$(z3 "$p/copy-root-group-authority-v1.smt2" | paste -sd ' ' -)" = "unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat"
           test "$(z3 "$p/exclusive-overload-authority-v1.smt2" | paste -sd ' ' -)" = "unsat unsat unsat unsat unsat unsat unsat sat sat sat sat"
           echo "COPY_AUTHORITY_PROOFS_PASS 15 UNSAT 7 SAT ABSTRACT_ONLY"

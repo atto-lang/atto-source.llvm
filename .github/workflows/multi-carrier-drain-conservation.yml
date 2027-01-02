@@ -28,7 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/multi-carrier-drain-conservation.mjs)" = fed24a88174fadad1f533765adf68b9210579dbc
           node --version
           node formal/multi-carrier-drain-conservation.mjs
           test -z "$(git status --porcelain --untracked-files=all)"

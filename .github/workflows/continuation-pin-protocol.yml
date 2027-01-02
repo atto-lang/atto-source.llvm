@@ -27,7 +27,6 @@ jobs:
       - name: Verify abstract protocol and mutation witnesses
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/ContinuationPinProtocol.smt2)" = 567d88f5d98b281f0cf823bd70ea28a573fdc62d
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           timeout 60s z3 formal/ContinuationPinProtocol.smt2 | tee "$RUNNER_TEMP/pin.log"

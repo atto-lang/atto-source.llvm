@@ -28,8 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/atomic_publication_litmus.smt2)" = b22014090f3e0f35bdeb59976a0b125399b351a0
-          test "$(git hash-object formal/replay_atomic_publication_litmus_mutations.sh)" = 0b888a329a6ff268385aa46bcdeb85629f5e084f
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

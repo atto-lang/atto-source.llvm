@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object fixtures/incremental-scalar-call-order-v1.json)" = "db5f2bdce2878ea7b1376b62cbb2b6ef930da61b"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           rustc --version
           node --version

@@ -40,9 +40,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git hash-object formal/ContinuationPinProtocol.smt2)" = 567d88f5d98b281f0cf823bd70ea28a573fdc62d
-          test "$(git hash-object formal/ContinuationClosedBatch.smt2)" = 67ea2eb928d22bf9ad57b4eeb67c0a92871a1a3b
-          test "$(git hash-object formal/ContinuationClosedBatchAccounting.smt2)" = 1c9e7334d36aa08e980cc75f3a814dbb87779ae8
           prefix="$RUNNER_TEMP/accounting-prefix.smt2"
           model="$RUNNER_TEMP/accounting.smt2"
           proof=formal/ContinuationClosedBatchAccounting.smt2

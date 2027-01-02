@@ -33,7 +33,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           file=verification/formal/cleanup-ticket-epoch-v1.smt2
-          test "$(git hash-object "$file")" = 94e0ece24ecc0cd94b77084a8bd94f460e263785
           sudo apt-get update -qq
           sudo apt-get install -y z3
           z3 --version

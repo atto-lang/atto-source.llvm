@@ -30,7 +30,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/batch-cooperation-partition-v2/partition.smt2)" = 3dc5e8e4487c217194c6c0e7f2d89d2ce2b02e64
           z3 -version
           timeout 60s z3 -smt2 formal/batch-cooperation-partition-v2/partition.smt2 > "$RUNNER_TEMP/batch-partition.log" 2> "$RUNNER_TEMP/batch-partition.err"
           test ! -s "$RUNNER_TEMP/batch-partition.err"

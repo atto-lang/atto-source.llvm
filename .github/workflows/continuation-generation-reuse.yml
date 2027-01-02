@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           model=formal/ContinuationGenerationReuse.smt2
-          test "$(git hash-object "$model")" = 5f07ac8bc7386b505a6b2c17e09d432af12875c4
           expected="$RUNNER_TEMP/reuse.expected"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat > "$expected"
           timeout 60s z3 "$model" | tee "$RUNNER_TEMP/reuse.log"

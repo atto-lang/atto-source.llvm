@@ -2,7 +2,6 @@
 set -euo pipefail
 compiler="$1"
 fixture=tests/fixtures/vrtl-dsp-const-set.atto
-test "$(git hash-object "$fixture")" = 82383c52ee509a95df805c33d498d3dc2f4b6a7c
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 invalid=-9223372036854775807

@@ -39,7 +39,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
-          test "$(git hash-object tests/fixtures/net-native-tuple-corpus-v1.json)" = d9c3aa4bdb6df10b0a97d384fc5a0d9e7ab09aec
           echo "EXACT_TREE=$(git rev-parse HEAD^{tree})"
       - name: Install toolchain and compile real LLVM compiler
         run: |

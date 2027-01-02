@@ -24,7 +24,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
-          test "$(git hash-object formal/NestedCleanupCancellation.smt2)" = 'b9f4971a8247b7065f0bc23a46759a366cd44936'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

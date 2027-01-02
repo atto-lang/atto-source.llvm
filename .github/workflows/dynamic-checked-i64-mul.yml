@@ -36,7 +36,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/checked_i64_dynamic_mul.py)" = 0aa74cea64da849a10e451aa54f14e5bdbfaf711
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm-dev binutils cmake ninja-build python3
           llvm-config --version

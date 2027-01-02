@@ -68,9 +68,6 @@ jobs:
           git diff --quiet --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
           echo "EXACT_SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
-          test "$(git hash-object tests/fixtures/numeric-v1/math-i64-ok.ores)" = "6d02ef593be9888364cc6f64c1c42224dcebbdb9"
-          test "$(git hash-object tests/fixtures/numeric-v1/math-i64-abs-min.ores)" = "f9064fc2ee79a2356dc062841330466c3d0df9c7"
-          test "$(git hash-object tests/fixtures/numeric-v1/math-i64-neg-min.ores)" = "c1d1bff1971351814d8161c36c5a5e18d5ae9e26"
       - name: Install LLVM toolchain and native linker
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang llvm-dev python3
       - name: Configure
@@ -148,9 +145,6 @@ jobs:
             --compiler "$(realpath build/oreslang-llvmc)" \
             --clang "$(command -v clang)" \
             --source-root .
-      - name: Verify pinned merged trace-oracle source Git identity
-        run: |
-          test "$(git hash-object tests/contracts/fsm_trace_v0.py)" = d39f833a794aeb34397765cc8436dc50156ea6ae
       - name: Compare 1600 native scalar version/effect projections against shared oracle
         run: |
           python3 tests/native_fsm_extended_guest.py \

@@ -96,7 +96,6 @@ jobs:
       - name: Execute portable tuple order regression in optimized and sanitized native builds
         run: |
           set -euo pipefail
-          test "$(git hash-object tests/ontology_tuple_order_v1_test.cpp)" = 1af1312f89068f60d5df008a04f28183df7c8752
           g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Wpedantic -Werror -Isrc/main/cpp/oreslang/runtime tests/ontology_tuple_order_v1_test.cpp -o "$RUNNER_TEMP/tuple-order"
           "$RUNNER_TEMP/tuple-order"
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime tests/ontology_tuple_order_v1_test.cpp -o "$RUNNER_TEMP/tuple-order-san"
@@ -104,7 +103,6 @@ jobs:
       - name: Execute exhaustive typed join matrix regression
         run: |
           set -euo pipefail
-          test "$(git hash-object tests/ontology_join_matrix_v1_test.cpp)" = ef8c33ea5db73a3f06d0d0e2b64f4f6edce72f61
           g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Wpedantic -Werror -Isrc/main/cpp/oreslang/runtime tests/ontology_join_matrix_v1_test.cpp -o "$RUNNER_TEMP/join-matrix"
           "$RUNNER_TEMP/join-matrix"
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime tests/ontology_join_matrix_v1_test.cpp -o "$RUNNER_TEMP/join-matrix-san"

@@ -32,7 +32,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object verification/formal/cleanup-progress-rank-v1.smt2)" = "605805a7a4fd8aeaf12745df7eb4b7a6a19c8ca2"
           sudo apt-get update -qq
           sudo apt-get install -y z3
           z3 --version

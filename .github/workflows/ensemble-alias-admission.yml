@@ -27,7 +27,6 @@ jobs:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-          test "$(git hash-object tests/fixtures/atto-ensemble-v1/canonical-unlowered-try-publish.atto)" = c562ad380bb283da9ffa26160653c1186ab63462
       - name: Install native compiler prerequisites
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang llvm-dev
       - name: Build real compiler

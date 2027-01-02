@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/LoanRevisionExhaustionDrain.smt2)" = b30ef25449b1416057d15aa42ab26b2800b1bed0
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

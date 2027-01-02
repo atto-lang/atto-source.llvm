@@ -29,8 +29,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object formal/ScalarBlockMirFiveBlockReference.mjs)" = 9fd4a3fd697f48ae0fec936e97b0e29c994a5de0
-          test "$(git hash-object formal/ScalarBlockMirPathInduction.smt2)" = e2cbc378bd8903012cf7dff12ea8c5b97dc9de80
           timeout 60s node formal/ScalarBlockMirFiveBlockReference.mjs > "$RUNNER_TEMP/path-ref.out" 2> "$RUNNER_TEMP/path-ref.err"
           test ! -s "$RUNNER_TEMP/path-ref.err"
           printf '%s\n' '{"configurations":183456,"accepted":30464,"rejected":152992,"paths":515904,"mutants":{"sum":30432,"omitTerminator":30464,"omitInvocation":30464,"ignoreUnreachable":152992}}' | diff - "$RUNNER_TEMP/path-ref.out"

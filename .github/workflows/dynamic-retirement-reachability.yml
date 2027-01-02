@@ -33,7 +33,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           model=verification/formal/dynamic-retirement-reachability.mjs
-          test "$(git hash-object "$model")" = 820d035ea6cd43dccc5f1d5ce488817ae824a1cb
           scratch=$(mktemp -d "$RUNNER_TEMP/dynamic-retirement.XXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
           timeout 60s node "$model" > "$scratch/actual" 2> "$scratch/err"

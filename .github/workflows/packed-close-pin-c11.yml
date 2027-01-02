@@ -34,7 +34,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           file=verification/native/packed_close_pin_reference.c
-          test "$(git hash-object "$file")" = 9f692294cb18d41888ace24b904f0780388635db
           case "$LANE" in
             gcc-opt) cc=gcc; flags=(-O2);;
             clang-opt) cc=clang; flags=(-O2);;

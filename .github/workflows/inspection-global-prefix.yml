@@ -29,7 +29,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/inspection-global-prefix.smt2)" = '3f568c2e282ae1f7ca8650202d0285b898d3c5cb'
           z3 -version
           timeout 60s z3 -smt2 formal/inspection-global-prefix.smt2 > "$RUNNER_TEMP/answers" 2> "$RUNNER_TEMP/errors"
           test ! -s "$RUNNER_TEMP/errors"

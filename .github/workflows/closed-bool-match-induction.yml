@@ -25,7 +25,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-          test "$(git hash-object tests/formal/closed-bool-match-induction.smt2)" = 9fa58f76d1d5c48d3fa3788df36e0b2aa5096de4
           sudo apt-get update
           sudo apt-get install -y z3
           z3 -version

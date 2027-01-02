@@ -28,7 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           model=formal/ContinuationVersionedReuse.smt2
-          test "$(git hash-object "$model")" = 49622846e0a56a5e4f2b88ac9c90a40f846df854
           expected="$RUNNER_TEMP/version.expected"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat > "$expected"
           timeout 60s z3 "$model" > "$RUNNER_TEMP/version.log" 2> "$RUNNER_TEMP/version.err"

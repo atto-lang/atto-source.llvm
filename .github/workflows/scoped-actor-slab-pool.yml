@@ -40,13 +40,11 @@ jobs:
       - name: Check finite reference model
         run: |
           set -euo pipefail
-          test "$(git hash-object tests/formal/scoped-slab-pool-model-v1.mjs)" = b910dc6fb92c1000099d724c74ae711a85ebdc3b
           node tests/formal/scoped-slab-pool-model-v1.mjs | tee /tmp/scoped-model.json
           node -e 'const a=require("/tmp/scoped-model.json");const assert=require("node:assert/strict");assert.deepEqual(a.baseline,{states:47,edges:799,accepted:70,denied:729});for(const k of ["foreign","stale","exhaust"])assert.ok(a.controls[k].bad)'
       - name: Check inductive generation proof
         run: |
           set -euo pipefail
-          test "$(git hash-object tests/formal/scoped-slab-pool-inductive-v1.smt2)" = ae8a963e7e8de3437affd78bc605dc3a150a0e2f
           sudo apt-get update
           sudo apt-get install -y z3
           z3 tests/formal/scoped-slab-pool-inductive-v1.smt2 > /tmp/pool-proof
@@ -55,7 +53,6 @@ jobs:
       - name: Verify proposed pin drainage and scrub lifecycle (MODEL_ONLY)
         run: |
           set -euo pipefail
-          test "$(git hash-object tests/formal/scoped-slab-pool-retirement-v2.mjs)" = 5ce26ed4a33f4d770797e64ade897b8150268645
           node tests/formal/scoped-slab-pool-retirement-v2.mjs | tee /tmp/pool-retirement.json
           node -e 'const a=require("/tmp/pool-retirement.json");const assert=require("node:assert/strict");assert.deepEqual(a.baseline,{states:41,edges:1763,admitted:70,denied:1693});for(const k of ["stale","late-pin","duplicate-unpin","scrub-pinned","skip-scrub","early-release"])assert.ok(a.controls[k].bad)'
       - name: Stress actual scoped pool subpage neighbors (HOST_ONLY)

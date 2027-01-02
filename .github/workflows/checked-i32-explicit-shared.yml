@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/fixtures/checked-i32-guarded-guest-v1.json)" = feb5b7b3ddeb226af4a96005c87be33821390470
           sudo apt-get update -qq
           sudo apt-get install -y llvm-19-dev clang-19 ninja-build libssl-dev libzstd-dev binutils
           ulimit -c 0

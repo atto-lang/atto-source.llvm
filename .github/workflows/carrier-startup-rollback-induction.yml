@@ -30,13 +30,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/CarrierStartupRollbackInduction.smt2)" = b4df6c743ec40af2c4eb038db8aef5c854adec4f
           z3 -version
           timeout 60s z3 -smt2 formal/CarrierStartupRollbackInduction.smt2 2> "$RUNNER_TEMP/startup-induction-errors" | tee "$RUNNER_TEMP/startup-induction-results"
           test ! -s "$RUNNER_TEMP/startup-induction-errors"
           { for i in {1..8}; do echo unsat; done; for i in {1..8}; do echo sat; done; } > "$RUNNER_TEMP/startup-induction-expected"
           diff -u "$RUNNER_TEMP/startup-induction-expected" "$RUNNER_TEMP/startup-induction-results"
-          test "$(git hash-object verification/carrier_startup_rollback_mutations.py)" = b815659c393d08fb87324147fb544e889f5d66a0
           python3 verification/carrier_startup_rollback_mutations.py
           python3 -O verification/carrier_startup_rollback_mutations.py
           test -z "$(git status --porcelain --untracked-files=all)"

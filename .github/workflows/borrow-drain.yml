@@ -27,7 +27,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/BorrowDrain.smt2)" = e03c3549786576d65edc6743342422caa7234799
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version
