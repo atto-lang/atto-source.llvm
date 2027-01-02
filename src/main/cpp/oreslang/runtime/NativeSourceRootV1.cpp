@@ -2593,8 +2593,15 @@ void actor_turn(OresSourceRootContextV1 &context, size_t slot, uint64_t payload)
         actor = &context.actors.at(request->actor);
         uint64_t sequence = 0;
         require(actor->ref.actor_slot == slot && !request->started && !request->completed &&
-                ores_native_actor_scheduler_current_data_mail_sequence(context.scheduler, actor->ref, &sequence) &&
-                sequence == request->sequence);
+                ores_native_actor_scheduler_is_current_actor(context.scheduler, actor->ref));
+        // A stop may arrive after the scheduler took this message and before its turn began.
+        if (!ores_native_actor_scheduler_current_data_mail_sequence(context.scheduler, actor->ref, &sequence)) {
+            fail_request(context, *request, ORES_SOURCE_REQUEST_REPLY_ERROR, io_failure(ECANCELED, "actor stopped"));
+            if (request->abandoned)
+                context.requests.erase(found);
+            return;
+        }
+        require(sequence == request->sequence);
         request->started = true;
     }
     require(!active && !active_actor && !active_task);
