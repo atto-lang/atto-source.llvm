@@ -300,7 +300,8 @@ impl<'a> Effects<'a> {
                     CliOp::MailReserve(actor) => {
                         self.mailed.starts.insert(*actor);
                     }
-                    CliOp::MailSend(actor, message, _, site) => {
+                    CliOp::MailSend(actor, message, _, site)
+                    | CliOp::MailRequest(actor, message, site) => {
                         self.mail.push((self.site, *site));
                         self.mailed.sends.insert((*actor, *message));
                         self.placed.push((self.site, Reach::Send(*actor)));
@@ -452,6 +453,8 @@ fn actor_cli(op: CliOp) -> bool {
                 | CliOp::ActorStop
                 | CliOp::MailSpawn(..)
                 | CliOp::MailSend(..)
+                | CliOp::MailRequest(..)
+                | CliOp::MailReply(..)
                 | CliOp::MailReserve(_)
                 | CliOp::MailRestarted
                 | CliOp::MailStart(..)
@@ -474,6 +477,7 @@ fn outside_cli(op: CliOp) -> Option<&'static str> {
     }
     match op {
         CliOp::MailSend(..)
+        | CliOp::MailReply(..)
         | CliOp::MailStateGet(_)
         | CliOp::MailStateSet(_)
         | CliOp::MailStateArray(..)
@@ -485,6 +489,7 @@ fn outside_cli(op: CliOp) -> Option<&'static str> {
         | CliOp::ActorSpawnV2(..) => Some("starting an actor"),
         CliOp::ActorRequest
         | CliOp::ActorRequestV2(_)
+        | CliOp::MailRequest(..)
         | CliOp::ActorAwaitRequest(_)
         | CliOp::ActorAwaitRequestV2(_) => Some("a request to another actor"),
         CliOp::MailTargets | CliOp::MailBroadcast(_) => Some("a broadcast"),

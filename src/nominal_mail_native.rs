@@ -4,7 +4,7 @@ use super::actor_code::{ActorCode, Recorder};
 use super::actor_v2::{data, fill_layout, put32, put64, reloc_layout, LayoutData};
 use super::*;
 use crate::nominal_frontend::{
-    CliOp, MailActorProgram, Says, SupervisorSelection, SEND_ERROR_SCHEMA,
+    CliOp, MailActorProgram, Says, SupervisorSelection, REPLY_ERROR_SCHEMA, SEND_ERROR_SCHEMA,
 };
 use cranelift_module::DataId;
 
@@ -35,6 +35,9 @@ pub(super) struct MailImports<T> {
     state_set: T,
     /// Only in a program with `self.send`.
     output: Option<T>,
+    /// Only in a program where such an actor answers requests.
+    request: Option<T>,
+    reply: Option<T>,
     /// Only in a program that keeps arrays in actor state, so that every
     /// other program links with a runtime that has none.
     arrays: Option<StateArrayImports<T>>,
@@ -48,6 +51,10 @@ struct StateArrayImports<T> {
 impl MailImports<FuncId> {
     pub(super) fn declare(module: &mut IrModule, program: &Program) -> Result<Self, String> {
         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
+        let answers = program
+            .mail_actors
+            .iter()
+            .any(|actor| !actor.answers.is_empty());
         Ok(Self {
             spawn: import("ores_source_mail_spawn", 6)?,
             bounded_spawn: import("ores_source_mail_spawn_bounded", 7)?,
@@ -71,6 +78,12 @@ impl MailImports<FuncId> {
                 .iter()
                 .any(|actor| actor.outputs)
                 .then(|| import("atto_source_mail_output_v1", 2))
+                .transpose()?,
+            request: answers
+                .then(|| import("atto_source_mail_request_v1", 8))
+                .transpose()?,
+            reply: answers
+                .then(|| import("atto_source_mail_reply_v1", 4))
                 .transpose()?,
             arrays: program
                 .mail_actors
@@ -130,6 +143,8 @@ impl MailImports<FuncId> {
             state_get: r(self.state_get),
             state_set: r(self.state_set),
             output: self.output.map(&mut r),
+            request: self.request.map(&mut r),
+            reply: self.reply.map(&mut r),
             arrays: self.arrays.map(|arrays| StateArrayImports {
                 attach: r(arrays.attach),
                 touch: r(arrays.touch),
@@ -249,6 +264,12 @@ impl Lower<'_, '_> {
             None => status,
         }
     }
+    /// The layout of what message `ordinal` of an actor is answered with.
+    fn mail_answer(&mut self, actor: usize, ordinal: usize) -> Result<Value, String> {
+        let answers = self.value_layouts.answers.get(actor);
+        let layout = *answers.and_then(|all| all.get(ordinal)).ok_or("E_MAIL_ANSWER")?;
+        Ok(self.builder.ins().symbol_value(I64, layout))
+    }
     pub(super) fn mail_operation(&mut self, op: CliOp, args: Vec<Value>) -> Result<Value, String> {
         let runtime = self.imports.mail.ok_or("E_MAIL_ACTOR_RUNTIME")?;
         match op {
@@ -288,6 +309,32 @@ impl Lower<'_, '_> {
                     SEND_ERROR_SCHEMA,
                     true,
                 )
+            }
+            CliOp::MailRequest(actor, ordinal, site) => {
+                self.mail_site(site)?;
+                let (target, payload, limit) = match args.as_slice() {
+                    [target, payload] => (*target, *payload, None),
+                    [target, payload, limit] => (*target, *payload, Some(*limit)),
+                    _ => return Err("E_MAIL_REQUEST_ARITY".into()),
+                };
+                let access = self.value_access()?;
+                let reply = self.mail_answer(actor, ordinal)?;
+                let ordinal = constant(self.builder, ordinal as i64);
+                let limited = constant(self.builder, i64::from(limit.is_some()));
+                let limit = limit.unwrap_or(limited);
+                let request = runtime.request.ok_or("E_MAIL_ACTOR_RUNTIME")?;
+                let values = vec![target, ordinal, payload, access, reply, limited, limit];
+                Ok(self.http_out(request, values))
+            }
+            CliOp::MailReply(actor, ordinal, schema) => {
+                let [value] = args.as_slice() else {
+                    return Err("E_MAIL_REPLY_ARITY".into());
+                };
+                let access = self.value_access()?;
+                let layout = self.mail_answer(actor, ordinal)?;
+                let reply = runtime.reply.ok_or("E_MAIL_ACTOR_RUNTIME")?;
+                let values = vec![*value, layout, access];
+                self.cli_checked(reply, values, schema, REPLY_ERROR_SCHEMA, false)
             }
             CliOp::MailRestarted => Ok(self.http_out(runtime.restarted, vec![])),
             CliOp::MailReserve(ordinal) => {
@@ -514,11 +561,14 @@ pub(super) fn emit_descriptors(
         put64(&mut bytes, base + 48, actor.init.len() as u64);
         put64(&mut bytes, base + 64, actor.state_kinds.len() as u64);
         // How it takes its turns: 1 one message at a time, 2 on a carrier of its own,
-        // 4 only when a host starts it.
+        // 4 only when a host starts it. 8: it implements a protocol.
         put64(
             &mut bytes,
             base + 72,
-            u64::from(actor.serial) | u64::from(actor.isolated) << 1 | u64::from(actor.hosted) << 2,
+            u64::from(actor.serial)
+                | u64::from(actor.isolated) << 1
+                | u64::from(actor.hosted) << 2
+                | u64::from(actor.converses) << 3,
         );
         let name = data(
             module,

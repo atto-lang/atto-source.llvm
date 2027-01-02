@@ -724,6 +724,7 @@ struct Request {
     TransferValue payload;
     std::optional<TransferValue> reply;
     uint64_t protocol = 0;
+    const OresSourceValueLayoutV2 *reply_layout = nullptr; // in the code of the caller or of a request actor
     std::optional<ores::source_transfer::FrozenValue> payload_v2, reply_v2;
     std::optional<Failure> error;
     int64_t error_phase = 0;
@@ -741,7 +742,37 @@ struct MailLosses {
 };
 struct LocalActor;
 struct MailType;
+// What a receive owes to whoever sent a request: one outcome. It moves with the
+// message and then with the receive. Dropped anywhere, for whatever reason, it
+// tells the caller that no answer comes, so nobody can forget a caller.
+class MailAnswer {
+public:
+    using Lost = std::pair<int64_t, const char *>;
+    MailAnswer() = default;
+    MailAnswer(OresSourceRootContextV1 &context, int64_t request) : context_(&context), request_(request) {}
+    MailAnswer(MailAnswer &&other) noexcept
+        : why(other.why), context_(std::exchange(other.context_, nullptr)), request_(other.request_) {}
+    MailAnswer &operator=(MailAnswer &&other) noexcept {
+        if (this != &other) {
+            drop();
+            why = other.why;
+            context_ = std::exchange(other.context_, nullptr);
+            request_ = other.request_;
+        }
+        return *this;
+    }
+    ~MailAnswer() { drop(); }
+    // The caller has its outcome from elsewhere.
+    int64_t take() { return std::exchange(context_, nullptr) ? request_ : 0; }
+    const char *why = "actor stopped";
+
+private:
+    void drop() noexcept;
+    OresSourceRootContextV1 *context_ = nullptr;
+    int64_t request_ = 0;
+};
 struct MailMessage {
+    MailAnswer answer{}; // of a request
     uint64_t sequence = 0, ordinal = 0;
     const MailType *type = nullptr; // what it was sent as; only in a program that takes upgrades
     ores::source_transfer::FrozenValue payload;
@@ -955,6 +986,10 @@ struct OresSourceRootContextV1 {
     std::map<int64_t, std::unique_ptr<Statement>> statements;
 #endif
     Pending pending;
+    // Requests that lost their answer. The callback in which that happened tells
+    // their callers at its end. Declared before everything that holds an answer.
+    std::mutex answers_mutex;
+    std::vector<MailAnswer::Lost> lost_answers;
     std::mutex mailbox_mutex;
     std::vector<OresSourceGenericActorDescriptorV1> descriptors;
     std::vector<OresSourceGenericActorDescriptorV2> descriptors_v2;
@@ -1426,6 +1461,7 @@ void mail_force_locked(OresSourceRootContextV1 &context, LocalActor &actor);
 void mail_publish(OresSourceRootContextV1 &context, LocalActor &sender);
 void mail_discard(OresSourceRootContextV1 &context, LocalActor &sender);
 void mail_stop_locked(OresSourceRootContextV1 &context, LocalActor &actor);
+void mail_stop_conversations_locked(OresSourceRootContextV1 &context, int64_t owner);
 void mail_wait_locked(LocalActor &actor, OresNativeWakeTicket ticket);
 bool mail_drained_locked(OresSourceRootContextV1 &context);
 #include "AttoSourceActorPoolsV1.inc"
@@ -1438,6 +1474,12 @@ void publish_waiter(OresSourceRootContextV1 &context, OresNativeWakeTicket &tick
     const auto status = publish_wake(context, issued, outcome);
     require(status == ORES_NATIVE_WAKE_PUBLISHED || status == ORES_NATIVE_WAKE_PRODUCER_RETIRED ||
             status == ORES_NATIVE_WAKE_TARGET_RETIRED || context.cancellation.load(std::memory_order_acquire));
+}
+void MailAnswer::drop() noexcept {
+    if (auto *const context = std::exchange(context_, nullptr)) {
+        std::lock_guard<std::mutex> guard(context->answers_mutex);
+        context->lost_answers.emplace_back(request_, why);
+    }
 }
 void fail_request(OresSourceRootContextV1 &context, Request &request, int64_t phase, Failure error) {
     request.timed_out = request.timed_out || request.overdue();
@@ -2301,6 +2343,7 @@ void stop_request_actors_locked(OresSourceRootContextV1 &context, const OresSour
         if (!actor.mail && actor.owner_task == task.id && !actor.stopped)
             require(stop_actor_locked(context, actor));
     }
+    mail_stop_conversations_locked(context, task.id);
 }
 void actor_init_v2(OresSourceRootContextV1 &context, size_t slot) {
     LocalActor *actor = nullptr;
@@ -3310,6 +3353,39 @@ void task_turn(OresSourceTaskContextV1 &task, bool resume, bool cancelled) {
         erase_retired_task_locked(context, context.tasks.find(task.id));
     }
 }
+// Ends a request with what the actor answered, or with why it has no answer.
+void mail_answered_locked(OresSourceRootContextV1 &context, int64_t id, std::optional<ores::source_transfer::FrozenValue> reply,
+                          const char *why) {
+    const auto found = context.requests.find(id);
+    if (found == context.requests.end() || found->second->completed)
+        return;
+    auto &request = *found->second;
+    if (!reply)
+        fail_request(context, request, ORES_SOURCE_REQUEST_REPLY_ERROR, io_failure(ECANCELED, why));
+    else {
+        request.timed_out = request.timed_out || request.overdue();
+        request.reply_v2 = std::move(reply);
+        request.completed = true;
+        publish_waiter(context, request.waiter);
+    }
+    if (request.abandoned)
+        context.requests.erase(found);
+}
+struct MailAnswersTold {
+    OresSourceRootContextV1 &context;
+    ~MailAnswersTold() {
+        std::vector<MailAnswer::Lost> lost;
+        {
+            std::lock_guard<std::mutex> guard(context.answers_mutex);
+            lost.swap(context.lost_answers);
+        }
+        if (lost.empty())
+            return;
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        for (const auto &[id, why] : lost)
+            mail_answered_locked(context, id, std::nullopt, why);
+    }
+};
 void scheduled_task(void *raw, size_t slot, uint64_t handle) {
     auto &context = *static_cast<OresSourceRootContextV1 *>(raw);
     require(slot == 0);
@@ -3676,6 +3752,7 @@ void guest_turn(OresSourceRootContextV1 &context, bool resume) {
 }
 void data(void *raw, size_t slot, uint64_t payload) {
     auto &context = *static_cast<OresSourceRootContextV1 *>(raw);
+    const MailAnswersTold told{context};
     if (context.workers.scheduler_domain && slot == context.workers.actor_slot) {
         isolated_child_ended(context, static_cast<int64_t>(payload));
         return;
@@ -3697,6 +3774,7 @@ void data(void *raw, size_t slot, uint64_t payload) {
 }
 void wake(void *raw, size_t slot, OresNativeWakeTicket ticket, OresNativeWakeOutcome outcome) {
     auto &context = *static_cast<OresSourceRootContextV1 *>(raw);
+    const MailAnswersTold told{context};
     require(ores_native_actor_scheduler_is_current_wake(context.scheduler, ticket));
     if (slot < context.mail_slots.size() && context.mail_slots[slot]) {
         mail_wake(context, *context.mail_slots[slot], ticket, outcome);
@@ -5429,6 +5507,7 @@ static int32_t actor_request_v2(int64_t actor_id, uint64_t protocol, int64_t pay
     request->caller_task = task_id;
     request->actor = actor_id;
     request->protocol = protocol;
+    request->reply_layout = &signature->reply;
     ores::source_transfer::FrozenValue value;
     if (!ores::source_transfer::freeze_owned(signature->payload, access, payload, value))
         return ORES_SOURCE_OP_DENIED;
@@ -5488,8 +5567,7 @@ extern "C" int32_t ores_source_cli_actor_request_result_v2(const OresSourceValue
         !(found->second->completed || found->second->timed_out) || found->second->abandoned)
         return ORES_SOURCE_OP_DENIED;
     auto &request = *found->second;
-    const auto *descriptor = context->actors.at(request.actor).descriptor_v2;
-    if (!descriptor)
+    if (!request.reply_layout)
         return ORES_SOURCE_OP_DENIED;
     OresSourceRequestReceiptV1 receipt{};
     if (request.timed_out) {
@@ -5499,7 +5577,7 @@ extern "C" int32_t ores_source_cli_actor_request_result_v2(const OresSourceValue
             return ORES_SOURCE_OP_DENIED;
     } else if (request.reply_v2) {
         receipt.kind = ORES_SOURCE_REQUEST_OK;
-        if (!ores::source_transfer::thaw(descriptor->protocols[request.protocol].reply, access,
+        if (!ores::source_transfer::thaw(*request.reply_layout, access,
                                         *request.reply_v2, receipt.value))
             return ORES_SOURCE_OP_DENIED;
     } else {
@@ -6779,7 +6857,7 @@ extern "C" int32_t ores_source_mail_slot_drop(int64_t id) {
 }
 // Reserves room for one message, or says why the mailbox refuses it.
 static bool mail_admit(OresSourceRootContextV1 &context, LocalActor &actor, uint64_t ordinal, int64_t payload,
-                       const OresSourceValueAccessV2 *access, int64_t &sequence, Failure &refused) {
+                       const OresSourceValueAccessV2 *access, int64_t &sequence, Failure &refused, MailAnswer answer = {}) {
     auto &mail = *actor.mail;
     MailMessage message;
     message.ordinal = ordinal;
@@ -6820,6 +6898,7 @@ static bool mail_admit(OresSourceRootContextV1 &context, LocalActor &actor, uint
             mail_sender_event(context, MailEventKind::mailbox_pressure, actor.id);
         } else {
             message.sequence = mail.next_sequence++;
+            message.answer = std::move(answer);
 #if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
             message.image = mail_caller(context);
             message.site = mail_calling_site(context);
@@ -6862,6 +6941,60 @@ extern "C" int32_t ores_source_mail_send(int64_t id, uint64_t ordinal, int64_t p
     if (!actor || !mail_admit(*context, *actor, ordinal, payload, access, *out, refused))
         return ORES_SOURCE_OP_DENIED;
     return refused.code ? failure(refused, error) : ORES_SOURCE_OP_OK;
+}
+extern "C" int32_t atto_source_mail_request_v1(int64_t id, uint64_t ordinal, int64_t payload, const OresSourceValueAccessV2 *access,
+                                               const OresSourceValueLayoutV2 *reply, uint64_t limited, int64_t timeout_ms, int64_t *out) {
+    ATTO_MAIL_SITE_USE();
+    int64_t caller = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller, pending, true);
+    if (!context || !reply || !out || pending->kind != PendingKind::none)
+        return ORES_SOURCE_OP_DENIED;
+    auto *const actor = mail_target(*context, id);
+    if (!actor)
+        return ORES_SOURCE_OP_DENIED;
+    auto request = std::make_unique<Request>();
+    auto &bound = *request;
+    bound.caller_task = caller;
+    bound.actor = id;
+    bound.reply_layout = reply;
+    {
+        std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+        if (context->requests.size() >= max_handles)
+            return ORES_SOURCE_OP_DENIED;
+        *out = bound.id = context->new_handle();
+        context->requests.emplace(bound.id, std::move(request));
+        if (!admit_deadline(*context, bound, limited ? std::optional<int64_t>(timeout_ms) : std::nullopt))
+            return ORES_SOURCE_OP_OK;
+    }
+    // Nobody but this turn knows the request yet, and it cannot be answered
+    // before its message is in the mailbox.
+    Failure refused;
+    int64_t sequence = 0;
+    MailAnswer answer(*context, bound.id);
+    if (!mail_admit(*context, *actor, ordinal, payload, access, sequence, refused, std::move(answer)))
+        return ORES_SOURCE_OP_DENIED;
+    if (refused.code) {
+        std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+        fail_request(*context, bound, ORES_SOURCE_REQUEST_SEND_ERROR, std::move(refused));
+    }
+    return ORES_SOURCE_OP_OK;
+}
+extern "C" int32_t atto_source_mail_reply_v1(int64_t value, const OresSourceValueLayoutV2 *layout, const OresSourceValueAccessV2 *access,
+                                             OresSourceErrorV1 *error) {
+    auto *const mail = current_mail();
+    if (!mail || !layout || !error)
+        return ORES_SOURCE_OP_DENIED;
+    const auto frame = mail->frames.find(active_task->id);
+    if (frame == mail->frames.end() || frame->second.role != MailRole::receive)
+        return ORES_SOURCE_OP_DENIED;
+    if (frame->second.reply)
+        return failure(io_failure(EALREADY, "reply already staged"), error);
+    ores::source_transfer::FrozenValue frozen;
+    if (!ores::source_transfer::freeze_owned(*layout, access, value, frozen))
+        return ORES_SOURCE_OP_DENIED;
+    frame->second.reply = std::move(frozen);
+    return ORES_SOURCE_OP_OK;
 }
 // A target list is the text "actor:message,actor:message,...".
 static bool mail_next_target(std::string_view &entries, int64_t &actor, uint64_t &ordinal) {

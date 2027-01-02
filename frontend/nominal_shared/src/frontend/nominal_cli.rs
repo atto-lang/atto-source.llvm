@@ -108,6 +108,12 @@ pub enum CliOp {
     MailSpawn(usize, SupervisorSelection, Option<u32>, Option<u32>),
     /// The actor, the position of the message in its mail type, and the schema.
     MailSend(usize, usize, i64, Option<u32>),
+    /// A message that waits for its answer: the actor type, the message and the
+    /// statement. Two more operands than a send with a time limit, one without.
+    MailRequest(usize, usize, Option<u32>),
+    /// The answer of the receive that runs: the actor type, the message and the
+    /// schema of the result.
+    MailReply(usize, usize, i64),
     MailReserve(usize),
     /// Whether this start hook follows a restart, and whether its state
     /// writes then outlive the stored state.

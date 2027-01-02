@@ -748,11 +748,13 @@ fn task_refs(
         })
         .collect()
 }
-/// The data one function refers to: value layouts, and thread descriptors.
+/// The data one function refers to: value layouts, thread descriptors, and the
+/// layout of each answer, by general actor and message.
 #[derive(Default)]
 struct ValueLayouts {
     layouts: BTreeMap<ActorValueLayout, cranelift_codegen::ir::GlobalValue>,
     threads: Vec<cranelift_codegen::ir::GlobalValue>,
+    answers: Vec<Vec<cranelift_codegen::ir::GlobalValue>>,
 }
 type V2References = (
     BTreeMap<usize, FuncRef>,
@@ -769,7 +771,7 @@ fn v2_refs(
         .iter()
         .map(|(id, f)| (*id, module.declare_func_in_func(*f, &mut ctx.func)))
         .collect();
-    let layouts = graph
+    let layouts: BTreeMap<_, _> = graph
         .layouts
         .iter()
         .map(|(layout, data)| {
@@ -779,13 +781,21 @@ fn v2_refs(
             )
         })
         .collect();
+    let answers = (graph.program.mail_actors.iter())
+        .map(|actor| actor.answers.iter().map(|answer| layouts[answer]).collect())
+        .collect();
     let access = graph.array_access.map(|ids| ids.references(module, ctx));
     let threads = graph
         .threads
         .iter()
         .map(|data| module.declare_data_in_func(*data, &mut ctx.func))
         .collect();
-    (prepare, ValueLayouts { layouts, threads }, access)
+    let data = ValueLayouts {
+        layouts,
+        threads,
+        answers,
+    };
+    (prepare, data, access)
 }
 /// How one function gives back the array slots it used.
 #[derive(Clone, Copy)]
