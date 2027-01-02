@@ -2,7 +2,7 @@
 +++ b/src/nominal_native.rs
 @@ -1,2 +1,2 @@
 -//! Independent native code generation for the synchronous nominal graph.
-+//! Nominal graph SSA planning pinned from atto-source.cranelift b2fc9bf040d2.
++//! Nominal graph SSA planning pinned from atto-source.cranelift ab5492a5fc0d.
  //! Checked record/String ABI operations are shared with native runtimes; the
 @@ -4,15 +4,12 @@
  use crate::nominal_frontend::{
@@ -82,29 +82,29 @@
 -            crate::linked_native::count_to(builder, base, counter, CALLS_MAX);
 +            counted::count_to(builder, base, counter, CALLS_MAX);
          }
-@@ -2208,3 +2207,3 @@
+@@ -2198,3 +2197,3 @@
                  let counter = order[site as usize];
 -                crate::linked_native::count_hit(self.builder, base, counter);
 +                counted::count_hit(self.builder, base, counter);
              }
-@@ -2419,4 +2418,4 @@
+@@ -2409,4 +2408,4 @@
                  Instruction::Panic(error) => {
 -                    self.expression(error)?;
 -                    self.panic();
 +                    let value = self.expression(error)?;
 +                    self.panic_with(error, value);
                      return Ok(true);
-@@ -2710,3 +2709,3 @@
+@@ -2699,3 +2698,3 @@
  fn emit_function(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3056,3 +3055,3 @@
+@@ -3045,3 +3044,3 @@
  fn emit_wrapper(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3153,83 +3152,11 @@
+@@ -3142,83 +3141,11 @@
  
 -fn object_module() -> Result<ObjectModule, String> {
 -    let mut flags = settings::builder();
@@ -194,7 +194,7 @@
 +) -> Result<String, String> {
 +    emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
  }
-@@ -3238,8 +3165,5 @@
+@@ -3227,8 +3154,5 @@
  /// name and the SHA-256 of its code, as in `atto_source_mail_code_v1`.
 -#[allow(dead_code)] // used by the CLI, not the library build
  pub(crate) fn actor_code(program: &Program) -> Result<String, String> {
@@ -204,7 +204,7 @@
 -        .to_string())
 +    Ok(code.ok_or("E_ACTOR_CODE: the program has no general actors")?.to_string())
  }
-@@ -3248,7 +3172,6 @@
+@@ -3237,7 +3161,6 @@
      program: &Program,
 -    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 -) -> Result<Vec<u8>, String> {
@@ -216,7 +216,7 @@
 +) -> Result<String, String> {
 +    build(program, counters)?.0.finish_llvm(sanitize_address)
  }
-@@ -3257,8 +3180,5 @@
+@@ -3246,8 +3169,5 @@
      program: &Program,
 -    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 -) -> Result<(ObjectModule, Option<actor_code::ActorCode>), String> {
@@ -228,7 +228,7 @@
 +) -> Result<(IrModule, Option<actor_code::ActorCode>), String> {
 +    let mut module = IrModule::new();
      if module.target_config().pointer_type() != I64 {
-@@ -3530,3 +3450,10 @@
+@@ -3519,3 +3439,10 @@
              mail::emit_descriptors(&mut module, &graph, program)?;
 -            code = Some(mail::emit_code(&mut module, program)?);
 +            let mut recorder = actor_code::Recorder::default();

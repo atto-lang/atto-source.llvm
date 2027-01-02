@@ -1485,7 +1485,8 @@ impl RootLower<'_, '_, '_> {
             NioOp::Sleep => (imports.sleep, imports.sleep_result, false),
             NioOp::ThreadJoin(_) => (imports.thread_join, imports.thread_join_result, true),
             NioOp::DurableCall => {
-                let calls = self.lower.imports.durable_calls.as_ref().ok_or("E_EVENT_SOURCED_CALL_RUNTIME")?;
+                let calls = self.lower.imports.durable_calls.as_ref();
+                let calls = calls.ok_or("E_EVENT_SOURCED_CALL_RUNTIME")?;
                 (calls.call, calls.call_result, true)
             }
             NioOp::ReadText | NioOp::WriteText => {
@@ -2960,7 +2961,6 @@ fn local_reads(expression: &Guest, reads: &mut BTreeSet<usize>) {
         | Guest::ArrayGet(lhs, rhs)
         | Guest::ArrayGetCopy(_, lhs, rhs)
         | Guest::ProductIndex(_, _, lhs, rhs)
-        | Guest::SumUnwrapOr(_, lhs, rhs)
         | Guest::ArrayAdd(lhs, rhs, _)
         | Guest::FlatArrayAdd(_, lhs, rhs)
         | Guest::StartsWith(lhs, rhs)
@@ -4504,7 +4504,6 @@ fn http_expression_ops(value: &Guest, ops: &mut BTreeSet<HttpOp>) {
         | Guest::ArrayGet(a, b)
         | Guest::ArrayGetCopy(_, a, b)
         | Guest::ProductIndex(_, _, a, b)
-        | Guest::SumUnwrapOr(_, a, b)
         | Guest::ArrayAdd(a, b, _)
         | Guest::FlatArrayAdd(_, a, b)
         | Guest::StartsWith(a, b)

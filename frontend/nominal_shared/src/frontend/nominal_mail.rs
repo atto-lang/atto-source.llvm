@@ -978,7 +978,8 @@ impl Checker<'_> {
             {
                 if let Some(initial) = initial {
                     let value = self
-                        .expression_expected(&mut Scope::new(), initial, Some(field.ty))?
+                        .expression_expected(&mut Scope::new(), initial, Some(field.ty))
+                        .map(|value| self.share_copy_sum(value))?
                         .expect(field.ty, field.ty.owner())?;
                     let write = self.mail_state_write(actor, index, field.ty, value)?;
                     code.push(Instruction::Eval(write));
@@ -1738,7 +1739,8 @@ impl Checker<'_> {
         for (arg, ty) in args.iter().zip(types) {
             self.check_kept_targets(ty, arg)?;
             operands.push(
-                self.expression_expected(scope, arg, Some(ty))?
+                self.expression_expected(scope, arg, Some(ty))
+                    .map(|value| self.share_copy_sum(value))?
                     .expect(ty, ty.owner())?,
             );
         }

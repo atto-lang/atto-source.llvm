@@ -1,4 +1,4 @@
-// 8
+// E_ASSIGN_NEEDS_ARROW: write `set a <- value`
 define class Box as
   pub let int value;
   constructor(int value) { self.value = value; }
