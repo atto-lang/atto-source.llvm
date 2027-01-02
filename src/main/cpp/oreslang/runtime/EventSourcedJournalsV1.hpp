@@ -46,8 +46,9 @@ public:
     /// Writes into each journal which one it is, and of how many. Throws JOURNAL_ORDER if it
     /// was another one before, and HELD if another program does this at the moment.
     ///
-    /// A group of computers needs all of its nodes for the first transaction with another
-    /// journal. So this does one that changes nothing, and after that a majority is enough.
+    /// A group of computers needs all of its nodes for its first transaction. So this does one
+    /// that changes nothing, and after that a majority is enough. With one journal, a program
+    /// also starts without it, because commands for one actor need no transaction.
     void number() const {
         for (std::size_t i = 0; i < all_.size(); ++i) {
             Storage& store = *all_[i];
@@ -60,7 +61,11 @@ public:
             const Taken owner = store.take(stream);
             try {
                 sure([&] { return store.append(stream, owner.epoch, append); });
-                if (all_.size() > 1) sure([&] { return store.cancel(stream, owner.epoch, {"no transaction", {}}, {1}); });
+                try {
+                    sure([&] { return store.cancel(stream, owner.epoch, {"no transaction", {}}, {1}); });
+                } catch (const Error& error) {
+                    if (all_.size() > 1 || std::string_view(error.what()) != "JOURNAL_OUTDATED") throw;
+                }
             } catch (const Error& error) {
                 store.release(stream, owner.epoch);
                 if (std::string_view(error.what()) == "OPERATION_CONFLICT") fail("JOURNAL_ORDER: this is not journal " + place);

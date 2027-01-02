@@ -68,13 +68,31 @@ out/native-cli --journal /etc/bank/journal   # has journal.conf and the certific
 - The source stays the same. A program from this build also still takes a file.
 - After a crash of the program, the next one may have to wait for its actors until their lease
   ends. That is 5 seconds by default.
-- The first transaction of a new group needs all of its nodes. Until then, `commit` can answer
-  `Unavailable` with `JOURNAL_OUTDATED`. After that, a majority is enough.
+- The first transaction of a new group needs all of its nodes. A program does one that changes
+  nothing when it starts. So start it once while all nodes are up, and after that a majority
+  is enough. Otherwise, `commit` can answer `Unavailable` with `JOURNAL_OUTDATED`.
 - Without a majority of the nodes, the answer is `Unavailable`, or `OutcomeUnknown` if the
   command may be stored. Send it again with the same operation ID.
 - All commands of one transaction, with their events, must fit in 4,096 bytes. Otherwise the
   answer is `Fault`, and nothing is stored.
 - The commands are stored one after the other here, and not together as in a file.
+
+### Actors in several journals
+
+Give `--journal` more than once, and the actors are spread over the files or groups:
+
+```sh
+out/native-cli --journal bank-1.db --journal bank-2.db --journal bank-3.db
+```
+
+- `transaction.commit` stays the same, also if the actors are in different journals. All of
+  them change, or none does.
+- **Always give the same journals in the same order.** The name of an actor decides where it
+  lives. Each journal stores its own number, so a program does not start with another order.
+  You cannot add a journal later yet.
+- One of the actors decides for all. If the program stops in the middle, the others wait, and
+  the next command for one of them finishes the transaction there.
+- For a moment, one actor has changed and another one has not.
 
 ## From C++
 
