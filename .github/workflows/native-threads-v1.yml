@@ -16,6 +16,7 @@ on:
       - tests/fixtures/actor-pools-v1/**
       - tests/fixtures/actor-tasks-v1/**
       - tests/fixtures/enum-actors-v1/**
+      - tests/fixtures/option-state-v1/**
       - tests/fixtures/protocol-actors-v1/**
       - tests/fixtures/task-scope-v1/**
       - tests/fixtures/expect-v1/**
@@ -23,6 +24,7 @@ on:
       - tests/fixtures/taken-mail-v1/**
       - tests/fixtures/susp-function-values-v1/**
       - tests/fixtures/lambda-variables-v1/**
+      - tests/fixtures/if-forms-v1/**
       - .github/workflows/native-threads-v1.yml
 permissions:
   contents: read
@@ -47,10 +49,11 @@ jobs:
       - name: Run the thread and task programs
         env:
           SANITIZE: ${{ matrix.sanitize }}
+          ATTO_ACTOR_BOUNDARY: "1" # stop at what the shared supervisor state machines do not allow
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang libsqlite3-dev
           cargo build --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           scripts/test-native-threads.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/threads"
-          scripts/test-native-programs.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/programs" tasks-v1 actor-pools-v1 actor-tasks-v1 enum-actors-v1 protocol-actors-v1 task-scope-v1 expect-v1 contracts-v1 taken-mail-v1 susp-function-values-v1 lambda-variables-v1
+          scripts/test-native-programs.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/programs" tasks-v1 actor-pools-v1 actor-tasks-v1 waiting-hooks-v1 enum-actors-v1 option-state-v1 protocol-actors-v1 task-scope-v1 expect-v1 contracts-v1 taken-mail-v1 susp-function-values-v1 lambda-variables-v1 if-forms-v1

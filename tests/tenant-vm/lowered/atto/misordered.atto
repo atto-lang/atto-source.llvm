@@ -4,7 +4,7 @@ fnc next_in_order(int seen, int n): int {
   return 9223372036854775807 + n;
 }
 define serial actor Ordered as {
-  let seen: int = 0;
+  state { let int seen = 0; }
   pub fnc on_message(int n): int {
     self.handle_state(critical-write |s| -> { s.seen = next_in_order(s.seen, n); });
     return self.handle_state(critical-read |s| -> s.seen);

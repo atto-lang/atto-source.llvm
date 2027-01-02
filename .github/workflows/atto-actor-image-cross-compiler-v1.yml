@@ -46,7 +46,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: atto-lang/atto-source.cranelift
-          ref: ${{ inputs.cranelift_ref || 'e9f192f179270fa52afe514bf35f81d73772676c' }}
+          ref: ${{ inputs.cranelift_ref || '1e7a0283ca1930092cb27b1c3e786d38f940f9b4' }}
           path: _cranelift
           persist-credentials: false
       - name: atto-polyglot-actors

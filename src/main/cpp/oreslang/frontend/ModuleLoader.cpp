@@ -80,6 +80,8 @@ public:
     Program run(const std::string& path, std::string text, SourceIdentity identity) {
         read_bytes = text.size();
         package_graph = frontend::PathPackageGraph::discover(fs::canonical(path));
+        if (package_graph)
+            for (const auto& warning : package_graph->warnings()) std::cerr << warning << '\n';
         visit(fs::canonical(path), std::move(text), identity, 0, false,
               frontend::CompilerLibraryTier::Core, root_provider_bits);
         // Defense in depth: the old module linker must never silently ignore

@@ -11,7 +11,7 @@ pub fnc main(): int {
   let int k = 0;
   while k < 5 {
     let mut C c = new C();
-    k = k + bump(rt mut borrow c);
+    set k <- k + bump(rt mut borrow c);
     let mut C d = rt take c;
     if d.x > 9 { break; }
   }
