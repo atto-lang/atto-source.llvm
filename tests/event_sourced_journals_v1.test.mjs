@@ -143,6 +143,87 @@ describe('transactions between journals', {concurrency: 4, timeout: 300_000}, ()
     })));
   });
 
+  test('a transfer that a program left open ends, although nobody asks for its actors', async () => {
+    await Promise.all(['after-prepare', 'before-decision', 'after-decision'].flatMap(step => [false, true].map(async busy => {
+      const files = three(), where = `${step}, ${busy}`, moved = step === 'after-decision';
+      const transfer = amount => [account(a, ...withdraw(amount + 1)), account(b, ...deposit(amount)), account(c, ...deposit(1))];
+      const left = async (operation, amount) => {
+        const bank = await start(files.join());
+        bank.stop(step);
+        assert.equal(await bank.commit(operation, ...transfer(amount)), undefined);
+        assert.equal(await bank.close(), 9);
+        assert.equal(waiting(files).length, 2, where);
+      };
+      await (await opened(files, a, b, c)).close();
+      await left('t', 60);
+      const next = await start(files.join());
+      if (busy) assert.equal(await next.submit('now', account(a, ...withdraw(1000))), poor, where); // It has the home open.
+      // The first look could have found a transfer that is still going on.
+      assert.equal(await next.finish(), 0, where);
+      assert.equal(waiting(files).length, 2, where);
+      assert.equal(await next.finish(), 2, where);
+      assert.deepEqual(waiting(files), [], where);
+      assert.deepEqual(balances(files), moved ? {[a]: 39, [b]: 160, [c]: 101} : {[a]: 100, [b]: 100, [c]: 100}, where);
+      assert.equal(await next.finish(), 0, where);
+      // The same actors wait for something else now, so their time begins again.
+      await left('u', 1);
+      assert.equal(await next.finish(), 0, where);
+      for (const key of [b, c]) assert.equal(await patient(() => next.submit('ask', account(key, ...withdraw(1000)))), poor, where);
+      await left('v', 1);
+      assert.equal(await next.finish(), 0, where);
+      assert.equal(await next.finish(), 2, where);
+      // And a repeat gets the answer that holds.
+      for (const [operation, amount] of [['t', 60], ['u', 1], ['v', 1]])
+        assert.equal(await patient(() => next.commit(operation, ...transfer(amount))), done, where);
+      assert.deepEqual(balances(files), {[a]: 35, [b]: 162, [c]: 103}, where);
+      assert.equal(await next.close(), 0);
+    })));
+  });
+
+  test('an open transfer that cannot end now does not stop the others', async () => {
+    const files = three(), bank = await opened(files, a, b, b2, c);
+    await bank.close();
+    for (const [operation, key] of [['t', b], ['u', b2]]) {
+      const one = await start(files.join());
+      one.stop('after-prepare');
+      assert.equal(await one.commit(operation, account(a, ...withdraw(1)), account(key, ...deposit(1))), undefined);
+      await one.close();
+    }
+    const next = await start(files.join());
+    assert.equal(await next.finish(), 0);
+    next.busy(1); // The home of the first one does not answer.
+    assert.equal(await next.finish(), 0);
+    assert.equal(waiting(files).length, 2);
+    for (let i = 0; i < 5; ++i) assert.equal(await next.finish(), 0); // It is left alone for a while.
+    assert.equal(await next.finish(), 1); // The one behind it comes first,
+    assert.equal(await next.finish(), 1); // and then the first one again.
+    assert.deepEqual(waiting(files), []);
+    assert.deepEqual(balances(files), {[a]: 100, [b]: 100, [b2]: 100, [c]: 100});
+    assert.equal(await next.close(), 0);
+  });
+
+  test('many open transfers end, some at a time', async () => {
+    const files = three().slice(0, 2), keys = Array.from({length: 320}, (_, i) => `k${i}`);
+    const home = keys.find(key => place(key, 2) === 0), others = keys.filter(key => place(key, 2) === 1);
+    const bank = await start(files.join());
+    await bank.together([home, ...others].map(key => list('submit', 'open', account(key, ...open(key)))));
+    await bank.close();
+    for (let i = 0; i < others.length; i += 60) {
+      const one = await start(files.join());
+      one.stop('after-decision');
+      assert.equal(await one.commit(`t${i}`, account(home, ...deposit(1)), ...others.slice(i, i + 60).map(key => account(key, ...deposit(1)))), undefined);
+      await one.close();
+    }
+    assert(others.length > 128);
+    assert.equal(waiting(files).length, others.length);
+    const next = await start(files.join()), ended = [];
+    while (waiting(files).length && ended.length < 12) ended.push(await next.finish());
+    assert.equal(ended.reduce((sum, n) => sum + n, 0), others.length, String(ended));
+    assert(ended.every(n => n <= 64), String(ended));
+    for (const key of others) assert.equal(await next.submit('look', account(key, ...withdraw(2))), poor);
+    assert.equal(await next.close(), 0);
+  });
+
   test('after a try that was given up, every actor still knows the operation ID', async () => {
     const conflict = list('conflict', ''), unavailable = /^11:unavailable.*NO_MAJORITY$/, id = 't'.repeat(128); // the longest
     const used = async (bank, ...keys) => { for (const key of keys) assert.equal(await bank.submit(id, account(key, ...deposit(50))), conflict, key); };
