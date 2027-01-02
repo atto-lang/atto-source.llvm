@@ -24,7 +24,11 @@ enum {
     /* A Future. It goes to the task that reads the value, which may await it but
      * only observes it: when that task ends first, the Future goes back. */
     ORES_SOURCE_VALUE_FUTURE = 13,
-    ORES_SOURCE_ACTOR_ABI_V2 = 2
+    ORES_SOURCE_ACTOR_ABI_V2 = 2,
+    /* Bits of `serial`. CONVERSES: the actor implements a protocol, so it stops
+     * when the task or turn that started it ends. */
+    ATTO_SOURCE_ACTOR_SERIAL_V2 = 1,
+    ATTO_SOURCE_ACTOR_CONVERSES_V2 = 2
 };
 typedef struct {
     uint32_t kind, reserved;
