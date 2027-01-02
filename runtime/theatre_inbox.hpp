@@ -7,9 +7,14 @@ namespace atto::theatre {
 // Trusted host API. Authenticate the tenant, operation and actor externally.
 // One scope per database. All operations lock the same metadata row first.
 struct Binding { std::string name; I actor, revision, tenant, ns; };
+// Stable ABI descriptor encoded as lowercase hex. The trusted deployment
+// selects a compatible executable. A descriptor is not an authorization token.
+struct SeedActor { I id; std::vector<std::string> names; };
+struct TurnImage { int kind; std::string layout; };
 struct Head { I id, value, sequence, attempt; std::string phase; };
 
 class Inbox {
+    const std::optional<TurnImage> image;
     Store db;
     I tenant, ns, epoch = 0;
     static void validate(const std::string &s) {
@@ -19,7 +24,8 @@ class Inbox {
                                || c == '.' || c == '_', "invalid address");
     }
     Row lock() {
-        auto r = db.sql("SELECT tenant,ns,epoch,serial_no FROM theatre_v1 WHERE singleton=1"
+        auto r = db.sql(std::string("SELECT tenant,ns,epoch,serial_no FROM ") +
+                        (image ? "theatre_managed_v1" : "theatre_v1") + " WHERE singleton=1"
 #ifdef ATTO_THEATRE_PG
                         " FOR UPDATE"
 #endif
@@ -40,7 +46,7 @@ class Inbox {
             require(epoch > 0 && number(meta[2]) == epoch, "stale controller");
             I serial = number(meta[3]);
             require(serial >= 0 && serial < std::numeric_limits<I>::max(), "sequence exhausted");
-            db.sql("UPDATE theatre_v1 SET serial_no=$1", {str(++serial)});
+            db.sql(image ? "UPDATE theatre_managed_v1 SET serial_no=$1" : "UPDATE theatre_v1 SET serial_no=$1", {str(++serial)});
             return f(serial);
         });
     }
@@ -67,6 +73,14 @@ class Inbox {
         auto &r = rows.front();
         return Head{number(r[0]), number(r[1]), number(r[2]), number(r[3]), r[4]};
     }
+    void create_turn_tables() {
+        db.sql("CREATE TABLE IF NOT EXISTS theatre_checkpoint(actor BIGINT PRIMARY KEY,"
+               "scalar_value BIGINT NOT NULL,last_mid BIGINT NOT NULL)");
+        db.sql("CREATE TABLE IF NOT EXISTS theatre_outbox(turn_no BIGINT NOT NULL,"
+               "ordinal INTEGER NOT NULL,sender BIGINT NOT NULL,target BIGINT NOT NULL,"
+               "alias TEXT NOT NULL,revision BIGINT NOT NULL,payload BIGINT NOT NULL,"
+               "PRIMARY KEY(turn_no,ordinal))");
+    }
     bool uses_turns(I actor) {
         return !db.sql("SELECT actor FROM theatre_checkpoint WHERE actor=$1",{str(actor)}).empty();
     }
@@ -87,11 +101,23 @@ class Inbox {
     }
 public:
     // Provision is explicit. Recovery must never silently create an empty ledger.
-    Inbox(const std::string &location, I tenant_id, I namespace_id, bool provision=false)
-        : db(location, provision), tenant(tenant_id), ns(namespace_id) {
+    Inbox(const std::string &location, I tenant_id, I namespace_id, bool provision=false,
+          std::optional<TurnImage> deployment = {},
+          const std::vector<SeedActor> &seed = {})
+        : image(std::move(deployment)), db(location, provision, image.has_value()), tenant(tenant_id), ns(namespace_id) {
         require(tenant > 0 && ns > 0, "invalid scope");
+        if (image) {
+            const auto &layout = image->layout;
+            require(image->kind >= 0 && !layout.empty() && layout.size() <= 1024 &&
+                    layout.size()%2 == 0 && layout.find_first_not_of("0123456789abcdef") ==
+                    std::string::npos, "invalid image");
+        }
+        if (provision && image) require(!seed.empty() && seed.size() <= 32, "actor inventory required");
+        else require(seed.empty(), "seed only for managed provisioning");
         if (provision) db.transaction([&] {
-            db.sql("CREATE TABLE theatre_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),"
+            // A legacy controller must never silently consume a managed ledger.
+            db.sql(std::string("CREATE TABLE ") + (image ? "theatre_managed_v1" : "theatre_v1") +
+                "(singleton INTEGER PRIMARY KEY CHECK(singleton=1),"
                 "tenant BIGINT NOT NULL,ns BIGINT NOT NULL,epoch BIGINT NOT NULL,serial_no BIGINT NOT NULL)");
             db.sql("CREATE TABLE theatre_actor(actor BIGINT PRIMARY KEY,kind INTEGER NOT NULL)");
             db.sql("CREATE TABLE theatre_name(alias TEXT PRIMARY KEY,actor BIGINT NOT NULL,"
@@ -101,31 +127,61 @@ public:
                 "seq BIGINT UNIQUE NOT NULL,attempt BIGINT NOT NULL,phase TEXT NOT NULL "
                 "CHECK(phase IN ('queued','started','uncertain','done')))");
             db.sql("CREATE INDEX theatre_fifo ON theatre_mail(actor,seq) WHERE phase<>'done'");
-            db.sql("INSERT INTO theatre_v1 VALUES(1,$1,$2,0,0)", {str(tenant),str(ns)});
+            db.sql(image ? "INSERT INTO theatre_managed_v1 VALUES(1,$1,$2,0,0)" :
+                           "INSERT INTO theatre_v1 VALUES(1,$1,$2,0,0)", {str(tenant),str(ns)});
+            if (image) {
+                create_turn_tables();
+                I revision = 0;
+                for (const auto &actor : seed) {
+                    require(actor.id > 0, "invalid actor");
+                    db.sql("INSERT INTO theatre_actor VALUES($1,$2)",{str(actor.id),str(image->kind)});
+                    db.sql("INSERT INTO theatre_checkpoint VALUES($1,0,0)",{str(actor.id)});
+                    for (const auto &name : actor.names) {
+                        validate(name);
+                        require(++revision <= 256, "address registry full");
+                        db.sql("INSERT INTO theatre_name VALUES($1,$2,$3)",
+                               {name,str(actor.id),str(revision)});
+                    }
+                }
+                db.sql("UPDATE theatre_managed_v1 SET serial_no=$1",{str(revision)});
+                db.sql("CREATE TABLE theatre_image(kind INTEGER NOT NULL,layout TEXT NOT NULL)");
+                db.sql("INSERT INTO theatre_image VALUES($1,$2)",{str(image->kind),image->layout});
+            }
             return 0;
         });
-        (void)observed_epoch();
+        const auto current_epoch = observed_epoch();
+        if (image) claim(current_epoch);
     }
     I observed_epoch() { return db.transaction([&] { return number(lock()[2]); }); }
     I owner_epoch() const { return epoch; }
     I tenant_id() const { return tenant; }
     // Call only after Director has fenced the prior worker or confirmed it dead.
     void takeover(I expected) {
+        require(!image, "managed director owns takeover");
+        claim(expected);
+    }
+private:
+    void claim(I expected) {
         epoch = db.transaction([&] {
             require(expected >= 0 && expected < std::numeric_limits<I>::max()
                     && number(lock()[2]) == expected, "lost takeover");
-            // Additive upgrade under the same scope lock as takeover.
-            db.sql("CREATE TABLE IF NOT EXISTS theatre_checkpoint(actor BIGINT PRIMARY KEY,"
-                   "scalar_value BIGINT NOT NULL,last_mid BIGINT NOT NULL)");
-            db.sql("CREATE TABLE IF NOT EXISTS theatre_outbox(turn_no BIGINT NOT NULL,"
-                   "ordinal INTEGER NOT NULL,sender BIGINT NOT NULL,target BIGINT NOT NULL,"
-                   "alias TEXT NOT NULL,revision BIGINT NOT NULL,payload BIGINT NOT NULL,"
-                   "PRIMARY KEY(turn_no,ordinal))");
-            db.sql("UPDATE theatre_v1 SET epoch=$1", {str(expected+1)});
+            if (!image) create_turn_tables();
+            if (image) {
+                // Never recreate missing outbox or checkpoint tables on recovery.
+                (void)db.sql("SELECT turn_no,ordinal FROM theatre_outbox LIMIT 0");
+                require(db.sql("SELECT kind,layout FROM theatre_image") ==
+                        Rows{{str(image->kind),image->layout}}, "incompatible image");
+                require(db.sql("SELECT a.actor FROM theatre_actor a LEFT JOIN theatre_checkpoint c "
+                               "ON a.actor=c.actor WHERE c.actor IS NULL OR a.kind<>$1 LIMIT 1",
+                               {str(image->kind)}).empty(), "incompatible inventory");
+            }
+            db.sql(image ? "UPDATE theatre_managed_v1 SET epoch=$1" :
+                           "UPDATE theatre_v1 SET epoch=$1", {str(expected+1)});
             db.sql("UPDATE theatre_mail SET phase='uncertain' WHERE phase='started'");
             return expected+1;
         });
     }
+public:
     std::vector<I> actors() {
         return read([&] {
             std::vector<I> result;
@@ -140,6 +196,7 @@ public:
     }
     void register_actor(I actor, int kind, std::optional<I> initial_state = {}) {
         require(actor > 0 && kind >= 0, "invalid actor");
+        require(!image, "managed actor inventory is sealed");
         change([&](I) {
             require(number(db.sql("SELECT count(*) FROM theatre_actor").at(0).at(0)) < 32,
                     "native slot limit");
