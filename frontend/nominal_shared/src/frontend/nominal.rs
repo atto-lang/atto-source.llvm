@@ -1247,7 +1247,8 @@ impl Parser {
                     if values.len() > MAX_ARGUMENTS {
                         return Err(error("list element limit"));
                     }
-                    if !self.eat(",") {
+                    // A comma can follow the last element too.
+                    if !self.eat(",") || self.peek() == "]" {
                         break;
                     }
                 }
@@ -1509,6 +1510,14 @@ impl Parser {
             let after = self.at;
             if let Some(arguments) = self.call_type_arguments(&value) {
                 value = Expr::Generic(Box::new(value), arguments);
+            }
+            if self.braced_case(&value) {
+                self.at += 1;
+                value = self
+                    .variant_fields(value, depth)?
+                    .map_err(|_| error("enum fields"))?;
+                self.need(")")?;
+                continue;
             }
             if self.peek() == "(" {
                 let mut args = self.arguments(depth + 1)?;
@@ -4072,6 +4081,7 @@ pub struct Program {
     pub uses_channel_probe: bool,
     pub uses_nio: bool,
     pub uses_files: bool,
+    pub uses_durable_calls: bool,
     pub uses_cleanup: bool,
     pub uses_pop: bool,
     pub uses_codepoints: bool,
@@ -6394,6 +6404,7 @@ struct Checker<'a> {
     uses_channel_probe: bool,
     uses_nio: bool,
     uses_files: bool,
+    uses_durable_calls: bool,
     tail_initial_reads: usize,
     channel_reads: usize,
     tasks: Vec<TaskSignature>,
@@ -6522,6 +6533,7 @@ impl<'d> Checker<'d> {
             uses_channel_probe: false,
             uses_nio: false,
             uses_files: false,
+            uses_durable_calls: false,
             tail_initial_reads: 0,
             channel_reads: 0,
             tasks: Vec::new(),
@@ -11899,6 +11911,7 @@ fn checked_units(
     let mut uses_channel_probe = false;
     let mut uses_nio = false;
     let mut uses_files = false;
+    let mut uses_durable_calls = false;
     let mut uses_cleanup = false;
     let mut tasks = Vec::new();
     let mut lambdas = Vec::new();
@@ -11989,6 +12002,7 @@ fn checked_units(
         uses_channel_probe |= checker.uses_channel_probe;
         uses_nio |= checker.uses_nio;
         uses_files |= checker.uses_files;
+        uses_durable_calls |= checker.uses_durable_calls;
         uses_cleanup |= checker.uses_cleanup;
         tasks.extend(checker.tasks);
         lambdas.extend(checker.lambdas);
@@ -12087,6 +12101,7 @@ fn checked_units(
         uses_channel_probe,
         uses_nio,
         uses_files,
+        uses_durable_calls,
         uses_cleanup,
         uses_pop,
         uses_codepoints,

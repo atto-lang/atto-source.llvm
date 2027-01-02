@@ -1,0 +1,40 @@
+// Opens four accounts with 100 each and moves money between them, 40 times. Every step has
+// an operation ID of its own, so the program can be stopped anywhere and started again.
+import class BankAccount from "./bank_account.atto";
+import enum AccountCommand from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+fnc shown(transaction.CommitResult result): String {
+  return match result over
+    on Committed -> "committed",
+    on Refused { refusals } -> "refused " + to_string(refusals.get(0).index) + " " + refusals.get(0).reason,
+    on Conflict -> "conflict",
+    on Fault { reason } -> "fault " + reason,
+    on Unavailable { reason } -> "unavailable " + reason,
+    on OutcomeUnknown -> "unknown"
+  end;
+}
+
+fnc account(int number): BankAccount {
+  return BankAccount.ref_for("account-" + to_string(number));
+}
+
+pub susp fnc main(): int {
+  for (let int i = 0; i < 4; set i <- i + 1) {
+    const opened = await transaction.submit("open", account(i).command(AccountCommand.Open({ owner: "Zoë " + to_string(i) })));
+    stdio.println("open " + to_string(i) + " " + shown(opened));
+    const paid = await transaction.submit("first", account(i).command(AccountCommand.Deposit({ amount: 100 })));
+    stdio.println("first " + to_string(i) + " " + shown(paid));
+  }
+  for (let int i = 0; i < 40; set i <- i + 1) {
+    const from = i % 4;
+    const to = (from + 1 + i % 3) % 4;
+    const amount = (i * 37) % 90 + 1;
+    const moved = await transaction.commit("transfer-" + to_string(i), [
+      account(from).command(AccountCommand.Withdraw({ amount: amount })),
+      account(to).command(AccountCommand.Deposit({ amount: amount })),
+    ]);
+    stdio.println("transfer " + to_string(i) + " " + shown(moved));
+  }
+  return 0;
+}

@@ -5,9 +5,10 @@ use super::*;
 
 /// Operations of the host that only one file of the library may call: the
 /// name, the operation and that file. Everybody else calls the file.
-const HOST_OPERATIONS: [(&str, &str, &str); 2] = [
+const HOST_OPERATIONS: [(&str, &str, &str); 3] = [
     ("host_fs", "read_text", "atto.std/fs"),
     ("host_fs", "write_text", "atto.std/fs"),
+    ("host_actors", "call", "atto.std/distributed/transaction"),
 ];
 
 pub const NIO_PAIR_SCHEMA: i64 = (1 << 25) + 8;
@@ -39,6 +40,8 @@ pub enum NioOp {
     Sleep,
     ReadText,
     WriteText,
+    /// Commands for event-sourced actors, and the answer, both as text.
+    DurableCall,
     /// The result type of the joined thread.
     ThreadJoin(usize),
 }
@@ -115,7 +118,11 @@ impl Checker<'_> {
                     "E_HOST_OPERATION: only {file} can call {alias}.{name}, so import that file"
                 )));
             }
-            self.uses_files = true;
+            if alias == "host_fs" {
+                self.uses_files = true;
+            } else {
+                self.uses_durable_calls = true;
+            }
         }
         let (ty, op, params): (_, _, &[_]) = match (alias.as_str(), name.as_str()) {
             ("host_fs", "read_text") => (
@@ -127,6 +134,11 @@ impl Checker<'_> {
                 Ty::NioFuture(NioOp::WriteText),
                 CliOp::Nio(NioOp::WriteText),
                 &[Ty::Text, Ty::Text],
+            ),
+            ("host_actors", "call") => (
+                Ty::NioFuture(NioOp::DurableCall),
+                CliOp::Nio(NioOp::DurableCall),
+                &[Ty::Text],
             ),
             ("Bytes", "empty") => (Ty::Bytes, CliOp::Bytes(BytesOp::Empty, 0), &[]),
             ("Bytes", "from_string") => {
@@ -281,7 +293,7 @@ impl Checker<'_> {
             NioOp::LocalPort => Ty::Int,
             NioOp::Accept => Ty::NioConnection,
             NioOp::Read => Ty::Bytes,
-            NioOp::ReadText => Ty::Text,
+            NioOp::ReadText | NioOp::DurableCall => Ty::Text,
             NioOp::Write | NioOp::Close | NioOp::Sleep | NioOp::WriteText => Ty::Void,
             NioOp::ThreadJoin(payload) => self.declarations.future_types.borrow()[payload],
             NioOp::Split => return Err(error("split is synchronous")),

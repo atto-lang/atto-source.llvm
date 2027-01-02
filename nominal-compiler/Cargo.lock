@@ -40,6 +40,7 @@ dependencies = [
 name = "atto-nominal-source"
 version = "0.1.0"
 dependencies = [
+ "atto-compiler-browser",
  "libc",
  "toml",
 ]

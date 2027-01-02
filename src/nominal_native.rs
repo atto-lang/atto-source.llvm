@@ -28,7 +28,7 @@ mod cli;
 use cli::CliImports;
 #[path = "nominal_nio_native.rs"]
 mod nio;
-use nio::{FileImports, NioImports};
+use nio::{DurableCallImports, FileImports, NioImports};
 #[path = "nominal_actor_native.rs"]
 mod generic_actor;
 #[path = "nominal_thread_native.rs"]
@@ -228,6 +228,7 @@ struct Imports<T> {
     channel_probe: Option<ChannelProbeImports<T>>,
     nio: Option<NioImports<T>>,
     files: Option<FileImports<T>>,
+    durable_calls: Option<DurableCallImports<T>>,
     mail: Option<MailImports<T>>,
 }
 impl Imports<FuncId> {
@@ -328,6 +329,10 @@ impl Imports<FuncId> {
         let files = program
             .uses_files
             .then(|| FileImports::declare(module))
+            .transpose()?;
+        let durable_calls = program
+            .uses_durable_calls
+            .then(|| DurableCallImports::declare(module))
             .transpose()?;
         let mail = (!program.mail_actors.is_empty())
             .then(|| MailImports::declare(module, program))
@@ -463,6 +468,7 @@ impl Imports<FuncId> {
             channel_probe,
             nio,
             files,
+            durable_calls,
             mail,
         })
     }
@@ -488,6 +494,10 @@ impl Imports<FuncId> {
             .files
             .as_ref()
             .map(|files| files.references(module, ctx));
+        let durable_calls = self
+            .durable_calls
+            .as_ref()
+            .map(|calls| calls.references(module, ctx));
         let mail = self.mail.map(|mail| mail.references(module, ctx));
         let mut reference = |id| module.declare_func_in_func(id, &mut ctx.func);
         Imports {
@@ -500,6 +510,7 @@ impl Imports<FuncId> {
             channel_probe,
             nio,
             files,
+            durable_calls,
             mail,
             begin: reference(self.begin),
             end: reference(self.end),
