@@ -46,7 +46,9 @@ Keeping [the state from before the upgrade](#until-the-new-code-has-proven-itsel
 In alternating runs on the same Mac with and without it, 8 MiB of text made a migration about 1 to 2 ms longer, and new
 code for the same state 0.1 to 0.3 ms. With 1 MiB or less there was no clear difference. This has not been measured on
 Linux. The numbers above are for upgrades in both directions together. The script now reports the way there and the way back
-apart, because with a kept state the way back often only restores it, which is faster.
+apart, because with a kept state the way back often only restores it, which is faster. In two runs on Linux x86-64 on
+2027-01-02, the first message after a migration with 8 MiB of text took 12 ms on the way there and 4.5 to 5.2 ms on the way
+back. With 1 MiB it was 1.5 ms and 0.6 to 0.7 ms. An ordinary message took 0.2 to 0.3 ms.
 
 ## What is refused
 
