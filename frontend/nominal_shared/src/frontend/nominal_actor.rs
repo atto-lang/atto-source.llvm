@@ -588,6 +588,11 @@ impl Checker<'_> {
                     .find(|(_, b)| b.index == place && b.access == Access::Own)
                     .map(|(name, _)| name.clone())
                     .ok_or_else(|| error("task control requires owned handle"))?;
+                if scope[&name_of_owner].task_as_future {
+                    return Err(error(format!(
+                        "a Future has no {name}; declare {name_of_owner} without a type, or as a TaskFuture"
+                    )));
+                }
                 if !args.is_empty() {
                     return Err(error("task control arity"));
                 }
@@ -728,13 +733,12 @@ impl Checker<'_> {
     pub(super) fn generic_task(
         &mut self,
         scope: &mut Scope,
-        ty: &TypeSyntax,
+        result: Ty,
         body: &[Stmt],
     ) -> Result<TypedValue, String> {
         if !self.can_suspend() || self.state_guard.is_some() {
             return Err(error("task admission requires suspendable owner scope"));
         }
-        let result = self.declarations.resolve_type(self.signature.unit, ty)?;
         let shape = self.declarations.actor_value_shape(result).ok();
         let layout = self.declarations.actor_value_layout(result)?;
         let signature = Signature {
