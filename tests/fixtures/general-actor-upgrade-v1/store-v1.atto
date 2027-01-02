@@ -6,11 +6,13 @@ define actor Log as
   receive(ActorMail<String> mail): void { stdio.println(mail.value); }
 end
 define actor Store as
-  val ActorRef<Log> log;
-  let String title = "none";
-  let int count = 0;
-  let bool open = true;
-  let Level level = Level.Low;
+  state {
+    val ActorRef<Log> log;
+    let String title = "none";
+    let int count = 0;
+    let bool open = true;
+    let Level level = Level.Low;
+  }
   init(ActorRef<Log> log): void using state.write {
     self.handle_state(critical-write |s| -> { set s.log <- log; });
   }

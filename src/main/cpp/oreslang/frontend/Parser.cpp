@@ -3305,22 +3305,8 @@ public:
                 if (!module_names_.insert(selected.local_name).second)
                     fail("duplicate imported namespace binding '" + selected.local_name + "'");
                 require("from");
-                std::string builtin;
-                if (token_.kind == Kind::Identifier &&
-                        (token_.text == "core" || token_.text == "alloc" || token_.text == "std") &&
-                        peek_next().text == ".") {
-                    builtin = std::string(token_.text);
-                    advance();
-                    require(".");
-                    builtin += "." + identifier();
-                } else if (token_.kind == Kind::String &&
-                        (token_.text.rfind("core.", 0) == 0 || token_.text.rfind("alloc.", 0) == 0 || token_.text.rfind("std.", 0) == 0)) {
-                    builtin = std::string(token_.text);
-                    advance();
-                }
-                if (!builtin.empty()) {
-                    const auto dot = builtin.find('.');
-                    const std::string unit = builtin.substr(dot + 1);
+                if (std::string builtin = dotted_library_path(); !builtin.empty()) {
+                    const std::string unit = builtin.substr(builtin.find('/') + 1);
                     if (unit != selected.namespace_name || types::protected_core_identity(selected.local_name))
                         fail("compiler-owned namespace must select its registered module name");
                     if (function_import_names_.count(selected.local_name))
@@ -3329,7 +3315,7 @@ public:
                     imported.offset = selected.offset;
                     imported.selected_module = unit;
                     imported.local_name = selected.local_name;
-                    imported.path = "atto." + builtin.substr(0, dot) + "/" + unit;
+                    imported.path = std::move(builtin);
                     require(";");
                     program.imports.push_back(std::move(imported));
                     continue;
@@ -3394,6 +3380,14 @@ public:
                 if (imported.selected_class)
                     fail("E_PACKAGE_SELECTOR_UNSUPPORTED: explicit module export selector required");
                 imported.package_selector = true;
+            }
+            if (!imported.package_selector) {
+                imported.path = dotted_library_path();
+                if (!imported.path.empty()) {
+                    require(";");
+                    program.imports.push_back(std::move(imported));
+                    continue;
+                }
             }
             if (token_.kind != Kind::String) fail("native module import requires a quoted source path");
             imported.path = std::string(token_.text);
@@ -5155,15 +5149,22 @@ private:
         ActorState state;
         if (!accept("{")) fail(unsupported);
         while (!accept("}")) {
-            if ((token_.text != "let" && token_.text != "val") || peek_next().text != "int") fail(unsupported);
+            if (token_.text != "let" && token_.text != "val") fail(unsupported);
             if (state.fields.size() == 16) fail("native actor field limit exceeded (16)");
             LocalBinding field;
             field.offset = token_.offset;
             field.field_mutable = token_.text == "let";
             advance();
-            require("int");
+            // Canonical `let int total = 0;` or native `let total: int = 0;`.
+            const bool type_first = token_.text == "int";
+            if (type_first) advance();
+            else if (peek_next().text != ":") fail(unsupported);
             field.name = identifier();
             if (!state.names.insert(field.name).second) fail("duplicate actor field '" + field.name + "'");
+            if (!type_first) {
+                require(":");
+                require("int");
+            }
             if (accept(";")) {
                 if (!field.field_mutable)
                     fail("E_STATE_UNINITIALIZED: val field '" + field.name + "' needs an initializer");
@@ -5174,16 +5175,7 @@ private:
                 continue;
             }
             if (!accept(":") && !accept("=")) fail(unsupported);
-            const bool negative = accept("-");
-            if (token_.kind != Kind::Integer) fail("native actor state field requires an int literal");
             field.initializer = expression();
-            if (field.initializer->kind != Expression::Kind::Integer)
-                fail("native actor state field requires an int literal");
-            if (negative) {
-                auto value = make_expression(Expression::Kind::Negate, field.offset);
-                value->left = std::move(field.initializer);
-                field.initializer = std::move(value);
-            }
             accept(";");
             state.fields.push_back(std::move(field));
         }
@@ -5854,9 +5846,19 @@ private:
         }
         if (token_.text == "state" && !string_receive) {
             advance();
-            canonical_hooks(actor, actor_state_block());
-            require(braced ? "}" : "end");
-            return actor;
+            ActorState state = actor_state_block();
+            // Hooks with ActorMail follow, or the methods of a scalar handler.
+            static const std::unordered_set<std::string_view> method_starts{
+                "pub", "private", "external", "abstract", "fnc", "mtd", "on_message"};
+            if (!method_starts.count(token_.text)) {
+                canonical_hooks(actor, std::move(state));
+                require(braced ? "}" : "end");
+                return actor;
+            }
+            if (!state.unassigned.empty())
+                fail("E_STATE_UNINITIALIZED: field '" + *state.unassigned.begin() + "' needs an initializer");
+            actor.fields = std::move(state.fields);
+            names = std::move(state.names);
         }
         if (accept("state")) {
             actor.sealed_state = true;
@@ -5878,26 +5880,10 @@ private:
             }
             require("}");
         }
-        while (token_.text == "let" || token_.text == "const" || token_.text == "val") {
-            if (actor.sealed_state) fail("sealed actor state cannot mix direct fields");
-            if (actor.fields.size() == 16) fail("native actor field limit exceeded (16)");
-            LocalBinding field;
-            field.offset = token_.offset;
-            field.field_mutable = token_.text == "let";
-            advance();
-            // Canonical type-first `let int total = 0;` or native `let total: int = 0;`.
-            const bool type_first = accept("int");
-            field.name = identifier();
-            if (!names.insert(field.name).second) fail("duplicate actor field '" + field.name + "'");
-            if (!type_first) {
-                require(":");
-                require("int");
-            }
-            require("=");
-            field.initializer = expression();
-            require(";");
-            actor.fields.push_back(std::move(field));
-        }
+        if (token_.text == "let" || token_.text == "val" || token_.text == "var")
+            fail("E_ACTOR_FIELD: an actor keeps its fields in a state block: state { let int count = 0; }");
+        if (token_.text == "const")
+            fail("native actor constants are not supported; a field that never changes is a val in the state block: state { val int limit = 40; }");
         if (token_.text == "final") {
             fail("native final actor fields require typed field initialization and ownership lowering");
         }
@@ -6146,6 +6132,8 @@ private:
                 actor.state_guards.push_back(parse_actor_state_guard(actor, names));
                 continue;
             }
+            if (token_.text == "set" ? peek_next().text == "self" : token_.text == "self")
+                fail("E_STATE_ACCESS: sealed actor state requires a scoped handle_state guard");
             if (!actor.claims_http_exchange) {
                 require("val"); accept("HttpExchange");
                 actor_http_exchange_binding_ = identifier();
@@ -7400,6 +7388,41 @@ private:
         return path.rfind("./", 0) == 0 || path.rfind("../", 0) == 0;
     }
 
+    // A library unit is named with dots: `std.fs`, or "std.fs" in quotes.
+    // Returns its registry path (atto.std/fs), or "" when the selector is not
+    // a dotted library name; a package after `pkg` never reaches this.
+    std::string dotted_library_path() {
+        const auto layer = [](std::string_view name) {
+            return name == "core" || name == "alloc" || name == "std";
+        };
+        std::string name;
+        if (token_.kind == Kind::Identifier && layer(token_.text) && peek_next().text == ".") {
+            name = std::string(token_.text);
+            advance();
+            while (accept(".")) name += "." + identifier();
+        } else if (token_.kind == Kind::String) {
+            const std::string_view text = token_.text;
+            const auto dot = text.find('.');
+            if (dot == std::string_view::npos || !layer(text.substr(0, dot))) return {};
+            // `core.x/y` and other mixed spellings are not library names.
+            for (const char ch : text)
+                if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '.'))
+                    return {};
+            name = std::string(text);
+            advance();
+        } else {
+            return {};
+        }
+        const auto dot = name.find('.');
+        std::string unit = name.substr(dot + 1);
+        std::replace(unit.begin(), unit.end(), '.', '/');
+        std::string path = "atto." + name.substr(0, dot) + "/" + unit;
+        if (reserved_unsafe_stdlib_import(path))
+            fail("native unsafe standard-library import unavailable in guest domains");
+        return path;
+    }
+
     std::string source_path() {
         if (token_.kind != Kind::String) fail("native function import requires a quoted source path");
         const std::string path(token_.text);
@@ -7481,7 +7504,8 @@ private:
         require("from");
         if (!functions_only && token_.kind != Kind::String)
             fail("E_UNSUPPORTED: 'import extension' supports only quoted source file paths");
-        const std::string path = source_path();
+        std::string path = functions_only ? dotted_library_path() : std::string();
+        if (path.empty()) path = source_path();
         require(";");
         for (auto& imported : selected) {
             if (imported.namespace_file) {
@@ -13199,15 +13223,17 @@ private:
                 auto scan=lexer_;auto tok=token_;
                 while(tok.kind!=Kind::End&&tok.text!="{")tok=scan.next();
                 if(tok.kind==Kind::End)fail("E_VERIFY_UNSUPPORTED: loop block required");
+                // `name = value` and `set name <- value` both write; an update that is
+                // not counted here would keep a range that the loop no longer has.
                 unsigned nesting=1;std::unordered_set<std::string> writes;
-                tok=scan.next();
+                tok=scan.next(); bool after_set=false;
                 while(nesting&&tok.kind!=Kind::End){
                     auto next=scan.next();
                     if(tok.text=="{")++nesting;
                     else if(tok.text=="}")--nesting;
-                    else if(tok.kind==Kind::Identifier&&next.text=="="&&mutable_types.count(std::string(tok.text)))
+                    else if(tok.kind==Kind::Identifier&&(next.text=="="||(after_set&&next.text=="<"))&&mutable_types.count(std::string(tok.text)))
                         writes.emplace(tok.text);
-                    tok=next;
+                    after_set=tok.text=="set";tok=next;
                 }
                 if(nesting)fail("E_VERIFY_UNSUPPORTED: unterminated loop");
                 auto header=verified_locals_;
@@ -13323,8 +13349,11 @@ private:
                 stmt.receiver=slot.name;stmt.expression=std::move(value.expression);
                 function.locals.push_back(std::move(slot));body.push_back(std::move(stmt));continue;
             }
-            if(token_.kind==Kind::Identifier&&peek_next().text=="="){
-                const auto key=identifier();require("=");
+            const bool arrow=token_.text=="set"&&peek_next().kind==Kind::Identifier;
+            if(arrow||(token_.kind==Kind::Identifier&&peek_next().text=="=")){
+                if(arrow)require("set");
+                const auto key=identifier();
+                if(arrow)require_binding_arrow();else require("=");
                 const auto found=mutable_types.find(key);
                 if(found==mutable_types.end())fail("E_VERIFY_UNSUPPORTED: assignment requires mutable scalar");
                 auto value=verified_expression(0);require(";");
@@ -18844,6 +18873,16 @@ private:
                          payload_place->kind == Expression::Kind::Share) &&
                         payload_place->left)
                         payload_place = payload_place->left.get();
+                    // An ActorRef is a capability, never a record of the actor's fields.
+                    // Resolve the root before accepting a projection as a scalar message.
+                    if (payload_place->kind == Expression::Kind::Field) {
+                        const Expression* root = payload_place;
+                        while (root->kind == Expression::Kind::Field && root->left)
+                            root = root->left.get();
+                        if (root->kind == Expression::Kind::Variable && references.count(root->name))
+                            throw std::runtime_error(
+                                "E_STATE_ACCESS: an ActorRef cannot expose another actor's state");
+                    }
                     if (payload_place->kind == Expression::Kind::Variable) {
                         const auto local = std::find_if(fn.locals.begin(), fn.locals.end(),
                             [&](const LocalBinding& binding) {
@@ -19252,7 +19291,8 @@ private:
                     if (permission == assignable.end() || !permission->second)
                         throw std::runtime_error(
                             "E_IMMUTABLE_REBIND: cannot reassign immutable scalar local '" + stmt.receiver + "'");
-                    if (stmt.scalar_update_arrow) {
+                    // A new Option or Result has no earlier owner; it is checked below.
+                    if (stmt.scalar_update_arrow && stmt.expression->kind != Expression::Kind::SumConstruct) {
                         require_intrinsic_binding(stmt.receiver, env, nominals);
                         check_update_rhs(*stmt.expression, env, nominals);
                     }

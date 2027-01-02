@@ -8,7 +8,7 @@ This change is stacked on the Native VM TASK/WAKE bridge (#1731), whose dependen
 
 ```atto
 define actor Worker as {
-  let total: int = 0;
+  state { let total: int = 0; }
   pub suspends fnc on_message(int message): int {
     let Task<int> work = task { return 40 + 2; };
     return await work;

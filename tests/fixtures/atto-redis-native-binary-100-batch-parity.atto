@@ -8,7 +8,7 @@
 // Every Redis key/value stays inside this actor's Map<Bytes,Bytes>.
 // Guest TCP sockets remain affine to the owning session Task.
 define actor TaggedBatchKvActor implements StreamOperator<Tuple[int, int, List<Tuple[int, Bytes, Bytes]>], Tuple[int, int, List<Tuple[string, Bytes]>]> as
-  let Map<Bytes,Bytes> values;
+  state { let Map<Bytes,Bytes> values; }
 
   on_start(): void {
     self.values = ~map<Bytes,Bytes>();
@@ -54,7 +54,7 @@ define actor TaggedBatchKvActor implements StreamOperator<Tuple[int, int, List<T
       else
         results.add(("ERR", value));
       fi
-      i = i + 1;
+      set i <- i + 1;
     }
     // A complete command batch is one serialized actor turn.
     self.send((client_id, batch_id, results));
@@ -77,7 +77,7 @@ pub async fnc serve_tagged_batch_session(
       let mut List<Tuple[int, string, Bytes, Bytes]> frames = [];
       // Treat only failed NIO read completion as a normal disconnected peer.
       try {
-        frames = await socket.read_resp2_binary_batch_async(16);
+        set frames <- await socket.read_resp2_binary_batch_async(16);
       } catch (read_error) {
         return;
       }
@@ -90,21 +90,21 @@ pub async fnc serve_tagged_batch_session(
         const Tuple[int, string, Bytes, Bytes] frame = frames.get(i);
         const int kind = frame[0];
         if kind == 0; do
-          terminate = 1;
+          set terminate <- 1;
           break;
         fi
         if kind == 5; do
-          terminate = 2;
+          set terminate <- 2;
           break;
         fi
         commands.add((kind, frame[2], frame[3]));
-        i = i + 1;
+        set i <- i + 1;
       }
 
       if commands.size > 0; do
         // Move-only data is never inspected after channel admission.
         const int expected_replies = commands.size;
-        next_batch_id = next_batch_id + 1;
+        set next_batch_id <- next_batch_id + 1;
         writech requests, (client_id, next_batch_id, commands);
         const Tuple[int, List<Tuple[string, Bytes]>] answer = await (nb readch replies);
         if answer[0] != next_batch_id || answer[1].size != expected_replies; do
@@ -344,7 +344,7 @@ pub async routine main(): void {
         const Tuple[int, int, List<Tuple[int, Bytes, Bytes]>] request =
             await (nb readch requests);
         if request[1] == -1; do
-          retired = retired + 1;
+          set retired <- retired + 1;
           if retired == 100; do
             let mut List<Tuple[int, Bytes, Bytes]> stop_batch = [];
             worker.send((0, 0, stop_batch));
@@ -469,700 +469,700 @@ pub async routine main(): void {
           if reply[1] != last_1 + 1; do
             writech reply_1, (-1, reply[2]);
           else
-            last_1 = reply[1];
+            set last_1 <- reply[1];
             writech reply_1, (reply[1], reply[2]);
           fi
         elseif reply[0] == 2; do
           if reply[1] != last_2 + 1; do
             writech reply_2, (-1, reply[2]);
           else
-            last_2 = reply[1];
+            set last_2 <- reply[1];
             writech reply_2, (reply[1], reply[2]);
           fi
         elseif reply[0] == 3; do
           if reply[1] != last_3 + 1; do
             writech reply_3, (-1, reply[2]);
           else
-            last_3 = reply[1];
+            set last_3 <- reply[1];
             writech reply_3, (reply[1], reply[2]);
           fi
         elseif reply[0] == 4; do
           if reply[1] != last_4 + 1; do
             writech reply_4, (-1, reply[2]);
           else
-            last_4 = reply[1];
+            set last_4 <- reply[1];
             writech reply_4, (reply[1], reply[2]);
           fi
         elseif reply[0] == 5; do
           if reply[1] != last_5 + 1; do
             writech reply_5, (-1, reply[2]);
           else
-            last_5 = reply[1];
+            set last_5 <- reply[1];
             writech reply_5, (reply[1], reply[2]);
           fi
         elseif reply[0] == 6; do
           if reply[1] != last_6 + 1; do
             writech reply_6, (-1, reply[2]);
           else
-            last_6 = reply[1];
+            set last_6 <- reply[1];
             writech reply_6, (reply[1], reply[2]);
           fi
         elseif reply[0] == 7; do
           if reply[1] != last_7 + 1; do
             writech reply_7, (-1, reply[2]);
           else
-            last_7 = reply[1];
+            set last_7 <- reply[1];
             writech reply_7, (reply[1], reply[2]);
           fi
         elseif reply[0] == 8; do
           if reply[1] != last_8 + 1; do
             writech reply_8, (-1, reply[2]);
           else
-            last_8 = reply[1];
+            set last_8 <- reply[1];
             writech reply_8, (reply[1], reply[2]);
           fi
         elseif reply[0] == 9; do
           if reply[1] != last_9 + 1; do
             writech reply_9, (-1, reply[2]);
           else
-            last_9 = reply[1];
+            set last_9 <- reply[1];
             writech reply_9, (reply[1], reply[2]);
           fi
         elseif reply[0] == 10; do
           if reply[1] != last_10 + 1; do
             writech reply_10, (-1, reply[2]);
           else
-            last_10 = reply[1];
+            set last_10 <- reply[1];
             writech reply_10, (reply[1], reply[2]);
           fi
         elseif reply[0] == 11; do
           if reply[1] != last_11 + 1; do
             writech reply_11, (-1, reply[2]);
           else
-            last_11 = reply[1];
+            set last_11 <- reply[1];
             writech reply_11, (reply[1], reply[2]);
           fi
         elseif reply[0] == 12; do
           if reply[1] != last_12 + 1; do
             writech reply_12, (-1, reply[2]);
           else
-            last_12 = reply[1];
+            set last_12 <- reply[1];
             writech reply_12, (reply[1], reply[2]);
           fi
         elseif reply[0] == 13; do
           if reply[1] != last_13 + 1; do
             writech reply_13, (-1, reply[2]);
           else
-            last_13 = reply[1];
+            set last_13 <- reply[1];
             writech reply_13, (reply[1], reply[2]);
           fi
         elseif reply[0] == 14; do
           if reply[1] != last_14 + 1; do
             writech reply_14, (-1, reply[2]);
           else
-            last_14 = reply[1];
+            set last_14 <- reply[1];
             writech reply_14, (reply[1], reply[2]);
           fi
         elseif reply[0] == 15; do
           if reply[1] != last_15 + 1; do
             writech reply_15, (-1, reply[2]);
           else
-            last_15 = reply[1];
+            set last_15 <- reply[1];
             writech reply_15, (reply[1], reply[2]);
           fi
         elseif reply[0] == 16; do
           if reply[1] != last_16 + 1; do
             writech reply_16, (-1, reply[2]);
           else
-            last_16 = reply[1];
+            set last_16 <- reply[1];
             writech reply_16, (reply[1], reply[2]);
           fi
         elseif reply[0] == 17; do
           if reply[1] != last_17 + 1; do
             writech reply_17, (-1, reply[2]);
           else
-            last_17 = reply[1];
+            set last_17 <- reply[1];
             writech reply_17, (reply[1], reply[2]);
           fi
         elseif reply[0] == 18; do
           if reply[1] != last_18 + 1; do
             writech reply_18, (-1, reply[2]);
           else
-            last_18 = reply[1];
+            set last_18 <- reply[1];
             writech reply_18, (reply[1], reply[2]);
           fi
         elseif reply[0] == 19; do
           if reply[1] != last_19 + 1; do
             writech reply_19, (-1, reply[2]);
           else
-            last_19 = reply[1];
+            set last_19 <- reply[1];
             writech reply_19, (reply[1], reply[2]);
           fi
         elseif reply[0] == 20; do
           if reply[1] != last_20 + 1; do
             writech reply_20, (-1, reply[2]);
           else
-            last_20 = reply[1];
+            set last_20 <- reply[1];
             writech reply_20, (reply[1], reply[2]);
           fi
         elseif reply[0] == 21; do
           if reply[1] != last_21 + 1; do
             writech reply_21, (-1, reply[2]);
           else
-            last_21 = reply[1];
+            set last_21 <- reply[1];
             writech reply_21, (reply[1], reply[2]);
           fi
         elseif reply[0] == 22; do
           if reply[1] != last_22 + 1; do
             writech reply_22, (-1, reply[2]);
           else
-            last_22 = reply[1];
+            set last_22 <- reply[1];
             writech reply_22, (reply[1], reply[2]);
           fi
         elseif reply[0] == 23; do
           if reply[1] != last_23 + 1; do
             writech reply_23, (-1, reply[2]);
           else
-            last_23 = reply[1];
+            set last_23 <- reply[1];
             writech reply_23, (reply[1], reply[2]);
           fi
         elseif reply[0] == 24; do
           if reply[1] != last_24 + 1; do
             writech reply_24, (-1, reply[2]);
           else
-            last_24 = reply[1];
+            set last_24 <- reply[1];
             writech reply_24, (reply[1], reply[2]);
           fi
         elseif reply[0] == 25; do
           if reply[1] != last_25 + 1; do
             writech reply_25, (-1, reply[2]);
           else
-            last_25 = reply[1];
+            set last_25 <- reply[1];
             writech reply_25, (reply[1], reply[2]);
           fi
         elseif reply[0] == 26; do
           if reply[1] != last_26 + 1; do
             writech reply_26, (-1, reply[2]);
           else
-            last_26 = reply[1];
+            set last_26 <- reply[1];
             writech reply_26, (reply[1], reply[2]);
           fi
         elseif reply[0] == 27; do
           if reply[1] != last_27 + 1; do
             writech reply_27, (-1, reply[2]);
           else
-            last_27 = reply[1];
+            set last_27 <- reply[1];
             writech reply_27, (reply[1], reply[2]);
           fi
         elseif reply[0] == 28; do
           if reply[1] != last_28 + 1; do
             writech reply_28, (-1, reply[2]);
           else
-            last_28 = reply[1];
+            set last_28 <- reply[1];
             writech reply_28, (reply[1], reply[2]);
           fi
         elseif reply[0] == 29; do
           if reply[1] != last_29 + 1; do
             writech reply_29, (-1, reply[2]);
           else
-            last_29 = reply[1];
+            set last_29 <- reply[1];
             writech reply_29, (reply[1], reply[2]);
           fi
         elseif reply[0] == 30; do
           if reply[1] != last_30 + 1; do
             writech reply_30, (-1, reply[2]);
           else
-            last_30 = reply[1];
+            set last_30 <- reply[1];
             writech reply_30, (reply[1], reply[2]);
           fi
         elseif reply[0] == 31; do
           if reply[1] != last_31 + 1; do
             writech reply_31, (-1, reply[2]);
           else
-            last_31 = reply[1];
+            set last_31 <- reply[1];
             writech reply_31, (reply[1], reply[2]);
           fi
         elseif reply[0] == 32; do
           if reply[1] != last_32 + 1; do
             writech reply_32, (-1, reply[2]);
           else
-            last_32 = reply[1];
+            set last_32 <- reply[1];
             writech reply_32, (reply[1], reply[2]);
           fi
         elseif reply[0] == 33; do
           if reply[1] != last_33 + 1; do
             writech reply_33, (-1, reply[2]);
           else
-            last_33 = reply[1];
+            set last_33 <- reply[1];
             writech reply_33, (reply[1], reply[2]);
           fi
         elseif reply[0] == 34; do
           if reply[1] != last_34 + 1; do
             writech reply_34, (-1, reply[2]);
           else
-            last_34 = reply[1];
+            set last_34 <- reply[1];
             writech reply_34, (reply[1], reply[2]);
           fi
         elseif reply[0] == 35; do
           if reply[1] != last_35 + 1; do
             writech reply_35, (-1, reply[2]);
           else
-            last_35 = reply[1];
+            set last_35 <- reply[1];
             writech reply_35, (reply[1], reply[2]);
           fi
         elseif reply[0] == 36; do
           if reply[1] != last_36 + 1; do
             writech reply_36, (-1, reply[2]);
           else
-            last_36 = reply[1];
+            set last_36 <- reply[1];
             writech reply_36, (reply[1], reply[2]);
           fi
         elseif reply[0] == 37; do
           if reply[1] != last_37 + 1; do
             writech reply_37, (-1, reply[2]);
           else
-            last_37 = reply[1];
+            set last_37 <- reply[1];
             writech reply_37, (reply[1], reply[2]);
           fi
         elseif reply[0] == 38; do
           if reply[1] != last_38 + 1; do
             writech reply_38, (-1, reply[2]);
           else
-            last_38 = reply[1];
+            set last_38 <- reply[1];
             writech reply_38, (reply[1], reply[2]);
           fi
         elseif reply[0] == 39; do
           if reply[1] != last_39 + 1; do
             writech reply_39, (-1, reply[2]);
           else
-            last_39 = reply[1];
+            set last_39 <- reply[1];
             writech reply_39, (reply[1], reply[2]);
           fi
         elseif reply[0] == 40; do
           if reply[1] != last_40 + 1; do
             writech reply_40, (-1, reply[2]);
           else
-            last_40 = reply[1];
+            set last_40 <- reply[1];
             writech reply_40, (reply[1], reply[2]);
           fi
         elseif reply[0] == 41; do
           if reply[1] != last_41 + 1; do
             writech reply_41, (-1, reply[2]);
           else
-            last_41 = reply[1];
+            set last_41 <- reply[1];
             writech reply_41, (reply[1], reply[2]);
           fi
         elseif reply[0] == 42; do
           if reply[1] != last_42 + 1; do
             writech reply_42, (-1, reply[2]);
           else
-            last_42 = reply[1];
+            set last_42 <- reply[1];
             writech reply_42, (reply[1], reply[2]);
           fi
         elseif reply[0] == 43; do
           if reply[1] != last_43 + 1; do
             writech reply_43, (-1, reply[2]);
           else
-            last_43 = reply[1];
+            set last_43 <- reply[1];
             writech reply_43, (reply[1], reply[2]);
           fi
         elseif reply[0] == 44; do
           if reply[1] != last_44 + 1; do
             writech reply_44, (-1, reply[2]);
           else
-            last_44 = reply[1];
+            set last_44 <- reply[1];
             writech reply_44, (reply[1], reply[2]);
           fi
         elseif reply[0] == 45; do
           if reply[1] != last_45 + 1; do
             writech reply_45, (-1, reply[2]);
           else
-            last_45 = reply[1];
+            set last_45 <- reply[1];
             writech reply_45, (reply[1], reply[2]);
           fi
         elseif reply[0] == 46; do
           if reply[1] != last_46 + 1; do
             writech reply_46, (-1, reply[2]);
           else
-            last_46 = reply[1];
+            set last_46 <- reply[1];
             writech reply_46, (reply[1], reply[2]);
           fi
         elseif reply[0] == 47; do
           if reply[1] != last_47 + 1; do
             writech reply_47, (-1, reply[2]);
           else
-            last_47 = reply[1];
+            set last_47 <- reply[1];
             writech reply_47, (reply[1], reply[2]);
           fi
         elseif reply[0] == 48; do
           if reply[1] != last_48 + 1; do
             writech reply_48, (-1, reply[2]);
           else
-            last_48 = reply[1];
+            set last_48 <- reply[1];
             writech reply_48, (reply[1], reply[2]);
           fi
         elseif reply[0] == 49; do
           if reply[1] != last_49 + 1; do
             writech reply_49, (-1, reply[2]);
           else
-            last_49 = reply[1];
+            set last_49 <- reply[1];
             writech reply_49, (reply[1], reply[2]);
           fi
         elseif reply[0] == 50; do
           if reply[1] != last_50 + 1; do
             writech reply_50, (-1, reply[2]);
           else
-            last_50 = reply[1];
+            set last_50 <- reply[1];
             writech reply_50, (reply[1], reply[2]);
           fi
         elseif reply[0] == 51; do
           if reply[1] != last_51 + 1; do
             writech reply_51, (-1, reply[2]);
           else
-            last_51 = reply[1];
+            set last_51 <- reply[1];
             writech reply_51, (reply[1], reply[2]);
           fi
         elseif reply[0] == 52; do
           if reply[1] != last_52 + 1; do
             writech reply_52, (-1, reply[2]);
           else
-            last_52 = reply[1];
+            set last_52 <- reply[1];
             writech reply_52, (reply[1], reply[2]);
           fi
         elseif reply[0] == 53; do
           if reply[1] != last_53 + 1; do
             writech reply_53, (-1, reply[2]);
           else
-            last_53 = reply[1];
+            set last_53 <- reply[1];
             writech reply_53, (reply[1], reply[2]);
           fi
         elseif reply[0] == 54; do
           if reply[1] != last_54 + 1; do
             writech reply_54, (-1, reply[2]);
           else
-            last_54 = reply[1];
+            set last_54 <- reply[1];
             writech reply_54, (reply[1], reply[2]);
           fi
         elseif reply[0] == 55; do
           if reply[1] != last_55 + 1; do
             writech reply_55, (-1, reply[2]);
           else
-            last_55 = reply[1];
+            set last_55 <- reply[1];
             writech reply_55, (reply[1], reply[2]);
           fi
         elseif reply[0] == 56; do
           if reply[1] != last_56 + 1; do
             writech reply_56, (-1, reply[2]);
           else
-            last_56 = reply[1];
+            set last_56 <- reply[1];
             writech reply_56, (reply[1], reply[2]);
           fi
         elseif reply[0] == 57; do
           if reply[1] != last_57 + 1; do
             writech reply_57, (-1, reply[2]);
           else
-            last_57 = reply[1];
+            set last_57 <- reply[1];
             writech reply_57, (reply[1], reply[2]);
           fi
         elseif reply[0] == 58; do
           if reply[1] != last_58 + 1; do
             writech reply_58, (-1, reply[2]);
           else
-            last_58 = reply[1];
+            set last_58 <- reply[1];
             writech reply_58, (reply[1], reply[2]);
           fi
         elseif reply[0] == 59; do
           if reply[1] != last_59 + 1; do
             writech reply_59, (-1, reply[2]);
           else
-            last_59 = reply[1];
+            set last_59 <- reply[1];
             writech reply_59, (reply[1], reply[2]);
           fi
         elseif reply[0] == 60; do
           if reply[1] != last_60 + 1; do
             writech reply_60, (-1, reply[2]);
           else
-            last_60 = reply[1];
+            set last_60 <- reply[1];
             writech reply_60, (reply[1], reply[2]);
           fi
         elseif reply[0] == 61; do
           if reply[1] != last_61 + 1; do
             writech reply_61, (-1, reply[2]);
           else
-            last_61 = reply[1];
+            set last_61 <- reply[1];
             writech reply_61, (reply[1], reply[2]);
           fi
         elseif reply[0] == 62; do
           if reply[1] != last_62 + 1; do
             writech reply_62, (-1, reply[2]);
           else
-            last_62 = reply[1];
+            set last_62 <- reply[1];
             writech reply_62, (reply[1], reply[2]);
           fi
         elseif reply[0] == 63; do
           if reply[1] != last_63 + 1; do
             writech reply_63, (-1, reply[2]);
           else
-            last_63 = reply[1];
+            set last_63 <- reply[1];
             writech reply_63, (reply[1], reply[2]);
           fi
         elseif reply[0] == 64; do
           if reply[1] != last_64 + 1; do
             writech reply_64, (-1, reply[2]);
           else
-            last_64 = reply[1];
+            set last_64 <- reply[1];
             writech reply_64, (reply[1], reply[2]);
           fi
         elseif reply[0] == 65; do
           if reply[1] != last_65 + 1; do
             writech reply_65, (-1, reply[2]);
           else
-            last_65 = reply[1];
+            set last_65 <- reply[1];
             writech reply_65, (reply[1], reply[2]);
           fi
         elseif reply[0] == 66; do
           if reply[1] != last_66 + 1; do
             writech reply_66, (-1, reply[2]);
           else
-            last_66 = reply[1];
+            set last_66 <- reply[1];
             writech reply_66, (reply[1], reply[2]);
           fi
         elseif reply[0] == 67; do
           if reply[1] != last_67 + 1; do
             writech reply_67, (-1, reply[2]);
           else
-            last_67 = reply[1];
+            set last_67 <- reply[1];
             writech reply_67, (reply[1], reply[2]);
           fi
         elseif reply[0] == 68; do
           if reply[1] != last_68 + 1; do
             writech reply_68, (-1, reply[2]);
           else
-            last_68 = reply[1];
+            set last_68 <- reply[1];
             writech reply_68, (reply[1], reply[2]);
           fi
         elseif reply[0] == 69; do
           if reply[1] != last_69 + 1; do
             writech reply_69, (-1, reply[2]);
           else
-            last_69 = reply[1];
+            set last_69 <- reply[1];
             writech reply_69, (reply[1], reply[2]);
           fi
         elseif reply[0] == 70; do
           if reply[1] != last_70 + 1; do
             writech reply_70, (-1, reply[2]);
           else
-            last_70 = reply[1];
+            set last_70 <- reply[1];
             writech reply_70, (reply[1], reply[2]);
           fi
         elseif reply[0] == 71; do
           if reply[1] != last_71 + 1; do
             writech reply_71, (-1, reply[2]);
           else
-            last_71 = reply[1];
+            set last_71 <- reply[1];
             writech reply_71, (reply[1], reply[2]);
           fi
         elseif reply[0] == 72; do
           if reply[1] != last_72 + 1; do
             writech reply_72, (-1, reply[2]);
           else
-            last_72 = reply[1];
+            set last_72 <- reply[1];
             writech reply_72, (reply[1], reply[2]);
           fi
         elseif reply[0] == 73; do
           if reply[1] != last_73 + 1; do
             writech reply_73, (-1, reply[2]);
           else
-            last_73 = reply[1];
+            set last_73 <- reply[1];
             writech reply_73, (reply[1], reply[2]);
           fi
         elseif reply[0] == 74; do
           if reply[1] != last_74 + 1; do
             writech reply_74, (-1, reply[2]);
           else
-            last_74 = reply[1];
+            set last_74 <- reply[1];
             writech reply_74, (reply[1], reply[2]);
           fi
         elseif reply[0] == 75; do
           if reply[1] != last_75 + 1; do
             writech reply_75, (-1, reply[2]);
           else
-            last_75 = reply[1];
+            set last_75 <- reply[1];
             writech reply_75, (reply[1], reply[2]);
           fi
         elseif reply[0] == 76; do
           if reply[1] != last_76 + 1; do
             writech reply_76, (-1, reply[2]);
           else
-            last_76 = reply[1];
+            set last_76 <- reply[1];
             writech reply_76, (reply[1], reply[2]);
           fi
         elseif reply[0] == 77; do
           if reply[1] != last_77 + 1; do
             writech reply_77, (-1, reply[2]);
           else
-            last_77 = reply[1];
+            set last_77 <- reply[1];
             writech reply_77, (reply[1], reply[2]);
           fi
         elseif reply[0] == 78; do
           if reply[1] != last_78 + 1; do
             writech reply_78, (-1, reply[2]);
           else
-            last_78 = reply[1];
+            set last_78 <- reply[1];
             writech reply_78, (reply[1], reply[2]);
           fi
         elseif reply[0] == 79; do
           if reply[1] != last_79 + 1; do
             writech reply_79, (-1, reply[2]);
           else
-            last_79 = reply[1];
+            set last_79 <- reply[1];
             writech reply_79, (reply[1], reply[2]);
           fi
         elseif reply[0] == 80; do
           if reply[1] != last_80 + 1; do
             writech reply_80, (-1, reply[2]);
           else
-            last_80 = reply[1];
+            set last_80 <- reply[1];
             writech reply_80, (reply[1], reply[2]);
           fi
         elseif reply[0] == 81; do
           if reply[1] != last_81 + 1; do
             writech reply_81, (-1, reply[2]);
           else
-            last_81 = reply[1];
+            set last_81 <- reply[1];
             writech reply_81, (reply[1], reply[2]);
           fi
         elseif reply[0] == 82; do
           if reply[1] != last_82 + 1; do
             writech reply_82, (-1, reply[2]);
           else
-            last_82 = reply[1];
+            set last_82 <- reply[1];
             writech reply_82, (reply[1], reply[2]);
           fi
         elseif reply[0] == 83; do
           if reply[1] != last_83 + 1; do
             writech reply_83, (-1, reply[2]);
           else
-            last_83 = reply[1];
+            set last_83 <- reply[1];
             writech reply_83, (reply[1], reply[2]);
           fi
         elseif reply[0] == 84; do
           if reply[1] != last_84 + 1; do
             writech reply_84, (-1, reply[2]);
           else
-            last_84 = reply[1];
+            set last_84 <- reply[1];
             writech reply_84, (reply[1], reply[2]);
           fi
         elseif reply[0] == 85; do
           if reply[1] != last_85 + 1; do
             writech reply_85, (-1, reply[2]);
           else
-            last_85 = reply[1];
+            set last_85 <- reply[1];
             writech reply_85, (reply[1], reply[2]);
           fi
         elseif reply[0] == 86; do
           if reply[1] != last_86 + 1; do
             writech reply_86, (-1, reply[2]);
           else
-            last_86 = reply[1];
+            set last_86 <- reply[1];
             writech reply_86, (reply[1], reply[2]);
           fi
         elseif reply[0] == 87; do
           if reply[1] != last_87 + 1; do
             writech reply_87, (-1, reply[2]);
           else
-            last_87 = reply[1];
+            set last_87 <- reply[1];
             writech reply_87, (reply[1], reply[2]);
           fi
         elseif reply[0] == 88; do
           if reply[1] != last_88 + 1; do
             writech reply_88, (-1, reply[2]);
           else
-            last_88 = reply[1];
+            set last_88 <- reply[1];
             writech reply_88, (reply[1], reply[2]);
           fi
         elseif reply[0] == 89; do
           if reply[1] != last_89 + 1; do
             writech reply_89, (-1, reply[2]);
           else
-            last_89 = reply[1];
+            set last_89 <- reply[1];
             writech reply_89, (reply[1], reply[2]);
           fi
         elseif reply[0] == 90; do
           if reply[1] != last_90 + 1; do
             writech reply_90, (-1, reply[2]);
           else
-            last_90 = reply[1];
+            set last_90 <- reply[1];
             writech reply_90, (reply[1], reply[2]);
           fi
         elseif reply[0] == 91; do
           if reply[1] != last_91 + 1; do
             writech reply_91, (-1, reply[2]);
           else
-            last_91 = reply[1];
+            set last_91 <- reply[1];
             writech reply_91, (reply[1], reply[2]);
           fi
         elseif reply[0] == 92; do
           if reply[1] != last_92 + 1; do
             writech reply_92, (-1, reply[2]);
           else
-            last_92 = reply[1];
+            set last_92 <- reply[1];
             writech reply_92, (reply[1], reply[2]);
           fi
         elseif reply[0] == 93; do
           if reply[1] != last_93 + 1; do
             writech reply_93, (-1, reply[2]);
           else
-            last_93 = reply[1];
+            set last_93 <- reply[1];
             writech reply_93, (reply[1], reply[2]);
           fi
         elseif reply[0] == 94; do
           if reply[1] != last_94 + 1; do
             writech reply_94, (-1, reply[2]);
           else
-            last_94 = reply[1];
+            set last_94 <- reply[1];
             writech reply_94, (reply[1], reply[2]);
           fi
         elseif reply[0] == 95; do
           if reply[1] != last_95 + 1; do
             writech reply_95, (-1, reply[2]);
           else
-            last_95 = reply[1];
+            set last_95 <- reply[1];
             writech reply_95, (reply[1], reply[2]);
           fi
         elseif reply[0] == 96; do
           if reply[1] != last_96 + 1; do
             writech reply_96, (-1, reply[2]);
           else
-            last_96 = reply[1];
+            set last_96 <- reply[1];
             writech reply_96, (reply[1], reply[2]);
           fi
         elseif reply[0] == 97; do
           if reply[1] != last_97 + 1; do
             writech reply_97, (-1, reply[2]);
           else
-            last_97 = reply[1];
+            set last_97 <- reply[1];
             writech reply_97, (reply[1], reply[2]);
           fi
         elseif reply[0] == 98; do
           if reply[1] != last_98 + 1; do
             writech reply_98, (-1, reply[2]);
           else
-            last_98 = reply[1];
+            set last_98 <- reply[1];
             writech reply_98, (reply[1], reply[2]);
           fi
         elseif reply[0] == 99; do
           if reply[1] != last_99 + 1; do
             writech reply_99, (-1, reply[2]);
           else
-            last_99 = reply[1];
+            set last_99 <- reply[1];
             writech reply_99, (reply[1], reply[2]);
           fi
         elseif reply[0] == 100; do
           if reply[1] != last_100 + 1; do
             writech reply_100, (-1, reply[2]);
           else
-            last_100 = reply[1];
+            set last_100 <- reply[1];
             writech reply_100, (reply[1], reply[2]);
           fi
         fi

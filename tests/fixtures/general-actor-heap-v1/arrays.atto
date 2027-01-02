@@ -45,7 +45,7 @@ define actor Keeper as
     fi
     val int sum = self.handle_state(critical-read |s| -> {
       let int sum = s.log.size * 1000;
-      for (const item of s.items) { sum = sum + item.n; }
+      for (const item of s.items) { set sum <- sum + item.n; }
       return sum;
     });
     stdio.println("kept " + to_string(sum));

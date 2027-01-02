@@ -4,7 +4,7 @@
 // Per-client in-flight=1; different TCP clients execute independently.
 // Does not claim async WAL, production graceful shutdown or AOT parity.
 define actor TaggedBinaryNioKvActor implements StreamOperator<Tuple[int,int,int,Bytes,Bytes],Tuple[int,int,string,Bytes]> as
-  let Map<Bytes,Bytes> values;
+  state { let Map<Bytes,Bytes> values; }
 
   on_start(): void {
     self.values = ~map<Bytes,Bytes>();

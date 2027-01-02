@@ -170,6 +170,10 @@ bool mail_can_cancel(const MailFrame &frame) {
     return frame.role == MailRole::receive && !frame.closing && !frame.task->cancelled &&
            (!frame.task->unwinding.active || frame.task->unwinding.scope);
 }
+void mail_boundary_route_locked([[maybe_unused]] MailActor &mail) {
+    if (!mail.move) // otherwise it is on its way already
+        ATTO_BOUNDARY(mail, route(mail.name, mail.moving && !mail.unread));
+}
 // True when the time for a change is over and the lane has something to give up.
 bool mail_gives_way_locked(const MailActor &mail) {
     if (!mail.cancelling || !mail.started || mail.exclusive || mail.holder)
@@ -208,6 +212,7 @@ void mail_plan_route_locked(OresSourceRootContextV1 &context, MailActor &mail) {
     const bool waiting = mail.moving || mail.unread;
     mail.unread = mail_unread_locked(context, mail);
     mail.moving = mail.adopted != mail.generation && (mail.restoring || &mail_source_locked(mail) != mail.route.image.get());
+    mail_boundary_route_locked(mail);
     if (!waiting || (!mail.moving && !mail.unread))
         mail.cancelling = false;
     if (!mail.moving && !mail.unread)
@@ -221,7 +226,8 @@ void mail_refuse_move_locked(OresSourceRootContextV1 &context, LocalActor &actor
     auto &mail = *actor.mail;
     mail.failed = generation;
     if (mail.generation == generation) {
-        ++mail_evidence_locked(*mail.route.image.get(), mail.type).failed;
+        if (!mail.hidden)
+            ++mail_evidence_locked(*mail.route.image.get(), mail.type).failed;
         mail.route = mail.code;
         mail.adopted = generation;
         mail.previous = 0;
@@ -255,6 +261,7 @@ void mail_arrive(OresSourceRootContextV1 &context, LocalActor &actor) {
         mail.code = taken->to;
         mail.adopted = taken->generation;
         mail.cancelling = false;
+        ATTO_BOUNDARY(mail, switched(mail.name, true));
         if (forward) {
             mail.unread = std::max<size_t>(mail.unread, 1); // look at every message
             lost = mail_drop_unread_locked(context, mail, mail.code.message_type(mail.type));
@@ -272,7 +279,7 @@ void mail_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) 
         return mail_lane_moved(context, actor, done);
     if (done) {
         mail.memory->commit(mail_is_text(mail));
-        if (!mail.trial && mail_wants_trial(context))
+        if (!mail.trial && mail_wants_trial(context) && !mail.hidden)
             mail_keep_heap(context, actor, std::move(mail.move->old));
     } else {
         if (mail_goes_back(mail) && mail.changes <= mail_may_lose(context, mail))
@@ -286,6 +293,7 @@ void mail_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) 
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     const auto move = std::move(mail.move);
     mail.cancelling = false;
+    ATTO_BOUNDARY(mail, switched(mail.name, false));
     mail_refuse_move_locked(context, actor, move->generation);
 }
 void mail_begin(OresSourceRootContextV1 &context, LocalActor &actor, MailRole role, MailMessage message);
@@ -308,6 +316,7 @@ void mail_move(OresSourceRootContextV1 &context, LocalActor &actor) {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         const auto refused = std::move(mail.move);
         mail.cancelling = false;
+        ATTO_BOUNDARY(mail, switched(mail.name, false));
         return mail_refuse_move_locked(context, actor, refused->generation);
     }
     const auto plan = mail_plan(*mail.code.image.get(), *move.to.image.get(), mail.type);

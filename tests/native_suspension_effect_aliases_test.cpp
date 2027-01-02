@@ -20,7 +20,7 @@ int main() {
         const std::string effect(spelling);
         rejects(effect + " fnc helper(): int { return 42; }",
                 "native suspends declaration requires suspension-aware");
-        const auto actor = std::string("define actor Worker as { let total: int = 0; pub ") +
+        const auto actor = std::string("define actor Worker as { state { let total: int = 0; } pub ") +
             effect + " mtd on_message(int n): int { let Task<int> child = task { return 21 * 2; }; return await child; } } "
             "pub fnc main(): int { return 0; }";
         // Each effect spelling preserves the same resolved actor await edge.

@@ -10,6 +10,6 @@ fnc two(borrow mut C a, borrow mut C b): int { a.x = b.y; return a.x; }
 pub fnc main(): int {
   let mut C c = new C();
   let int k = 0;
-  while k < 3 { k = k + 1; bump(rt mut borrow c); }
+  while k < 3 { set k <- k + 1; bump(rt mut borrow c); }
   return c.x;
 }

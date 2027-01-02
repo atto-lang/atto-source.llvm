@@ -64,7 +64,7 @@ const Writers = `define class M as
   pub fnc get(): int { return self.x; }
   pub fnc inc(): int { self.x = self.x + 1; return self.x; }
   pub fnc twice(): int { self.inc(); return inc(); }
-  pub fnc thrice(): int { let int k = 0; if self.x > 0 then k = self.twice(); fi return k + self.inc(); }
+  pub fnc thrice(): int { let int k = 0; if self.x > 0 then set k <- self.twice(); fi return k + self.inc(); }
   pub fnc push(int n): int { self.a.add(n); return self.a.get(0) + self.x; }
   pub fnc spelled(mut self): int { self.x = self.x + 5; return self.x; }
   pub fnc calls_spelled(): int { return self.spelled(); }

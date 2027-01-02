@@ -380,7 +380,7 @@ static AttoDeployStatusV1 cohort_status(void* cohort, AttoDeployOperationIdV1 id
 }
 static const AttoDeployTargetV1 cohort_ops = {
     cohort_load, cohort_retire, cohort_epoch, cohort_health, cohort_canary_tick, cohort_issue, cohort_submit, cohort_status,
-    NULL, NULL, NULL, NULL, NULL};
+    NULL, NULL, NULL, NULL, NULL, NULL};
 #endif
 
 static uint64_t epoch_of(const Cohort* e) { return e->ops->epoch(e->target); }
@@ -646,7 +646,7 @@ void atto_deploy_control_main_code_v1(AttoDeployControlV1* c, const uint8_t sha2
 
 static void inspect(AttoDeployControlV1* c, Reply* r) {
     head(r, ATTO_DEPLOY_OK);
-    put(r, "pid\t%ld\nheld_canary\t1\nrollout_key\t1\ndrain_policy\t1\nimages\t%zu\n", (long)getpid(), atto_deploy_control_images_v1(c));
+    put(r, "pid\t%ld\nheld_canary\t1\nrollout_key\t1\ndrain_policy\t1\ncompare\t1\nimages\t%zu\n", (long)getpid(), atto_deploy_control_images_v1(c));
     put_code(r, "main_code", c->main_code_known ? c->main_code : NULL);
     for (size_t i = 0; i < c->count; ++i) {
         const Cohort* e = &c->cohorts[i];
@@ -677,6 +677,14 @@ static void inspect(AttoDeployControlV1* c, Reply* r) {
         if (epoch == e->epoch && e->candidate.known && e->drain_policy)
             put(r, "drain\t%s\n", e->drain_policy == ATTO_DEPLOY_DRAIN_CANCEL ? "cancel" : "roll-back");
         put_after_restart(e, r);
+        AttoDeployComparisonV1 now = {0};
+        if (e->ops->comparison && e->ops->comparison(e->target, &now)) {
+            put(r, "comparison\t%" PRIu64 "/%" PRIu64 "\ncomparison_same\t%" PRIu64 "\ncomparison_state\t%" PRIu64 "\ncomparison_messages\t%" PRIu64
+                "\ncomparison_failed\t%" PRIu64 "\ncomparison_repaired\t%" PRIu64 "\ncomparison_left_out\t%" PRIu64 "\n",
+                now.same + now.state + now.messages + now.failed + now.repaired, now.wanted,
+                now.same, now.state, now.messages, now.failed, now.repaired, now.left_out);
+            if (*now.field) put(r, "comparison_field\t%s\n", now.field);
+        }
         if (e->canary.phase != ATTO_CANARY_IDLE) {
             static const char* const phases[] = {"idle", "running", "rolling-back", "promoted", "rolled-back", "halted"};
             put(r, "canary\t%s\ncanary_step\t%" PRIu32 "/%" PRIu32 "\ncanary_samples\t%" PRIu64 "\ncanary_failures\t%" PRIu64 "\n",
@@ -701,13 +709,13 @@ static const char* reason_for(Cohort* e, AttoDeployStatusV1 st, const AttoDeploy
 /* A receipt means the operation ran (perhaps earlier). No receipt lines mean
  * that nothing ran for this request. */
 static void put_receipt(Reply* r, Cohort* e, AttoDeployStatusV1 st, const AttoDeployOperationReceiptV1* got) {
-    static const char* const kinds[] = {"none", "stage", "traffic", "promote", "abort", "canary-start", "canary-cancel", "canary-continue"};
+    static const char* const kinds[] = {"none", "stage", "traffic", "promote", "abort", "canary-start", "canary-cancel", "canary-continue", "compare"};
     head(r, st);
     const char* const reason = reason_for(e, st, got);
     if (*reason) put(r, "reason\t%s\n", reason);
     if (!got->operation.sequence) { put(r, "ran\t0\n"); return; }
     put(r, "ran\t1\nreplayed\t%d\nkind\t%s\noperation\t%" PRIu64 ":%" PRIu64 "\nresult\t%s\n", got->replayed != 0,
-        got->kind >= 1 && got->kind <= 7 ? kinds[got->kind] : "unknown",
+        got->kind >= 1 && got->kind <= 8 ? kinds[got->kind] : "unknown",
         got->operation.namespace_id, got->operation.sequence, status_name(got->status));
     put(r, "epoch\t%" PRIu64 "\ncandidate_bps\t%" PRIu32 "\nmembers\t%zu\non_candidate\t%zu\n",
         got->routing.routing_epoch, got->routing.candidate_bps, got->routing.members, got->routing.on_candidate);
@@ -920,7 +928,8 @@ static int answer(AttoDeployControlV1* c, char* line, Reply* r) {
                 put_receipt(r, e, st, &got);
                 return 1;
             }
-            if (n == 7 && strcmp(verb, "traffic") == 0 && parse_u64(f[6], &bps) && bps <= ATTO_DEPLOY_BPS_TOTAL) {
+            if (n == 8 && strcmp(verb, "compare") == 0 && parse_u64(f[6], &q.compare_receives) && parse_u64(f[7], &q.compare_every)) q.kind = ATTO_DEPLOY_OP_COMPARE;
+            else if (n == 7 && strcmp(verb, "traffic") == 0 && parse_u64(f[6], &bps) && bps <= ATTO_DEPLOY_BPS_TOTAL) {
                 q.kind = ATTO_DEPLOY_OP_SET_TRAFFIC;
                 q.candidate_bps = (uint32_t)bps;
             } else if (n == 6 && strcmp(verb, "canary-continue") == 0) q.kind = ATTO_DEPLOY_OP_CANARY_CONTINUE;
