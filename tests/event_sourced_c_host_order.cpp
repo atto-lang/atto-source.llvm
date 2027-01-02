@@ -3,6 +3,11 @@
 //   order DATABASE nodes    it was built with event_sourced_nodes_fixture.hpp, and opens that
 #include "EventSourcedHostV1.h"
 
+#include <signal.h>
+#include <sqlite3.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +17,7 @@
 
 extern "C" const char atto_event_sourced_program_v1[];
 extern "C" void atto_event_sourced_test_fail(std::int32_t count, std::int32_t hide);
+extern "C" void atto_event_sourced_test_hold(const char* when);
 using Input = atto_event_sourced_bytes_v1;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); std::abort(); } } while (0)
 
@@ -127,6 +133,84 @@ static void transactions(atto_event_sourced_store_v1* store) {
     all = atto_event_sourced_transaction_new_v1(nullptr, 0);
     CHECK(atto_event_sourced_transaction_commit_v1(all, view("none"), nullptr) == 0 && said(all) == "3 0 -1 INVALID_TRANSACTION");
     atto_event_sourced_transaction_free_v1(all);
+}
+
+/// A program has stopped in the middle of a transaction. Its home is open here, and nobody knows
+/// what storage did for it last. Then somebody else has to take it, before it can cancel.
+static void unknown_home(const std::string& file) {
+    const std::string deposit("\0\0\0\2\0\0\0\0\0\0\0\7", 12), tenant = "tenant-a", files[] = {file + ".4", file + ".5"};
+    char error[512];
+    const auto open = [&] {
+        const Input paths[] = {view(files[0]), view(files[1])};
+        auto* store = atto_event_sourced_store_open_several_v1(paths, 2, view(tenant), error);
+        CHECK(store);
+        return store;
+    };
+    const auto actor = [&](atto_event_sourced_store_v1* store, const std::string& key) {
+        auto* out = atto_event_sourced_actor_new_v1(store, atto_event_sourced_program_v1, view(key), error);
+        CHECK(finish(out, atto_event_sourced_open_v1(out)).rfind("0 ", 0) == 0);
+        return out;
+    };
+    const auto epoch = [](const atto_event_sourced_actor_v1* of) {
+        atto_event_sourced_state_v1 now;
+        atto_event_sourced_state_of_v1(of, &now);
+        return now.epoch;
+    };
+    // The actor in the first file is the home.
+    std::string keys[2];
+    auto* store = open();
+    for (int i = 0; keys[0].empty() || keys[1].empty(); ++i) {
+        const std::string key = "key-" + std::to_string(i);
+        atto_event_sourced_actor_free_v1(actor(store, key));
+        sqlite3* db = nullptr;
+        sqlite3_stmt* found = nullptr;
+        CHECK(sqlite3_open(files[0].c_str(), &db) == SQLITE_OK);
+        CHECK(sqlite3_prepare_v2(db, "SELECT 1 FROM streams WHERE instr(id, CAST(? AS BLOB))", -1, &found, nullptr) == SQLITE_OK);
+        CHECK(sqlite3_bind_text(found, 1, key.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
+        keys[sqlite3_step(found) == SQLITE_ROW ? 0 : 1] = key;
+        sqlite3_finalize(found);
+        sqlite3_close(db);
+    }
+    atto_event_sourced_store_close_v1(store);
+
+    int pipes[2];
+    CHECK(pipe(pipes) == 0);
+    const pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        CHECK(dup2(pipes[1], 1) == 1);  // The library says there when it has stopped.
+        auto* mine = open();
+        atto_event_sourced_actor_v1* two[] = {actor(mine, keys[0]), actor(mine, keys[1])};
+        atto_event_sourced_test_hold("after-prepare");
+        commit(atto_event_sourced_transaction_new_v1(two, 2), "open", deposit, deposit);
+        _exit(1);
+    }
+    char one;
+    CHECK(read(pipes[0], &one, 1) == 1 && one == 'h');
+    CHECK(kill(child, SIGKILL) == 0 && waitpid(child, nullptr, 0) == child);
+    close(pipes[0]);
+    close(pipes[1]);
+
+    store = open();
+    auto* home = actor(store, keys[0]);
+    const std::int64_t first = epoch(home);
+    atto_event_sourced_test_fail(1000, 0);
+    CHECK(atto_event_sourced_submit_v1(home, view("lost"), view(deposit)) == 1);
+    atto_event_sourced_work_v1(home);
+    atto_event_sourced_test_fail(0, 0);
+    auto* other = actor(store, keys[1]);  // The home has not heard of its outcome yet.
+    CHECK(atto_event_sourced_next_v1(home) == 0 && said(home).rfind("5 ", 0) == 0);
+    atto_event_sourced_actor_free_v1(home);
+    home = actor(store, keys[0]);
+    CHECK(epoch(home) == first + 2);
+    CHECK(finish(home, atto_event_sourced_submit_v1(home, view("lost"), view(deposit))) == "0 2 ");
+    atto_event_sourced_actor_v1* two[] = {home, other};
+    auto* all = atto_event_sourced_transaction_new_v1(two, 2);
+    CHECK(commit(all, "open", deposit, deposit) == "0 1 -1 " && said(home) == "0 3 " && said(other) == "0 2 ");
+    atto_event_sourced_transaction_free_v1(all);
+    atto_event_sourced_actor_free_v1(home);
+    atto_event_sourced_actor_free_v1(other);
+    atto_event_sourced_store_close_v1(store);
 }
 
 /// Two files that are one store, and its users on several threads.
@@ -278,6 +362,9 @@ int main(int count, char** args) {
     transactions(store);
     CHECK(atto_event_sourced_store_finish_open_v1(store) == 0);
     atto_event_sourced_store_close_v1(store);
-    if (!nodes) several(file);
+    if (!nodes) {
+        unknown_home(file);
+        several(file);
+    }
     std::puts("ok");
 }
