@@ -63,6 +63,15 @@ typedef struct {
  * with room for 64 bytes, holds the zero-ended code. Blocks. */
 ATTO_EVENT_SOURCED_API atto_event_sourced_store_v1 *atto_event_sourced_store_open_v1(
     atto_event_sourced_bytes_v1 path, atto_event_sourced_bytes_v1 tenant, char *error);
+/* The same journal on several computers. The directory holds journal.conf and the
+ * certificates, which atto-eventlog.rs describes. Null if it fails, and then `error`, with
+ * room for 512 bytes, says why.
+ *
+ * NOT_BUILT_IN means that the library was built without this. Compile EventSourcedHostV1.cpp
+ * with ATTO_EVENT_SOURCED_NODES defined as the header that has EventlogStorage, in quotes,
+ * and link libatto_eventlog_c. Both are in capi/ of atto-eventlog.rs. */
+ATTO_EVENT_SOURCED_API atto_event_sourced_store_v1 *atto_event_sourced_store_open_nodes_v1(
+    atto_event_sourced_bytes_v1 directory, char *error);
 /* Call this several times in each lease if the storage is on other computers. Blocks. */
 ATTO_EVENT_SOURCED_API void atto_event_sourced_store_renew_v1(atto_event_sourced_store_v1 *);
 /* After all its actors are freed. */

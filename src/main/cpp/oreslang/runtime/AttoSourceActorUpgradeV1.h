@@ -119,6 +119,10 @@ extern const AttoSourceMailSchemaV1 atto_source_mail_schema_table_v1[];
  *   load SHA256 PATH                    ok image=N
  *   publish ACTOR IMAGE GENERATION      ok generation=N
  *   rollback ACTOR GENERATION           ok generation=N
+ *   restore ACTOR GENERATION CHANGES    ok generation=N; to the state kept from
+ *                                       before the upgrade, losing at most CHANGES
+ *                                       changes of the state since
+ *   accept ACTOR GENERATION             ok; the kept state is given up
  *   unload IMAGE                        ok
  *   rollout STABLE CANDIDATE SHARE SALT GENERATION TYPE
  *                                       ok generation=N
