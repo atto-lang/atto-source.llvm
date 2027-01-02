@@ -35,6 +35,9 @@ applies to programs compiled by LLVM and by Cranelift.
   that is larger than the whole limit gets `FULL` every time, and the error says so.
 - An actor that ends after a failure loses the messages that wait for it. The program
   says how many: `actor Worker lost 3 messages that it had not received`.
+- If `main` fails or the program is stopped, the messages that wait are dropped. At
+  its end the program says how many, for all its actors together: `3 messages were not
+  handled, because main failed`, or `because the program was stopped`.
 - If the turn that sent them fails, its messages are never delivered and their room
   is free again.
 
