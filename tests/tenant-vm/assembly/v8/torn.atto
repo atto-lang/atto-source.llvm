@@ -1,0 +1,34 @@
+// Counts its start steps twice, with work between the two that a kill can stop. Torn cannot answer. If it ever sees half of a
+// start step, it starts a Broken, which stays. The host counts the actors.
+define class Check as
+  pub val bool fail;
+end
+fnc mixed(int x): int { return Integer.rem(x * 31 + 7, 1000003); }
+define serial actor Torn as
+  state { let int first = 0; let int second = 0; let int worked = 0; let int rounds = 0; let int expected = 0; }
+  init(int rounds, int expected) using state.read, state.write {
+    self.handle_state(critical-write |s| -> { set s.rounds <- rounds; set s.expected <- expected; });
+  }
+  on_start(): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.first += 1; });
+    val int rounds = self.handle_state(critical-read |s| -> s.rounds);
+    let int x = 1;
+    for (let int i = 0; i < rounds; i++) { set x <- mixed(x); }
+    self.handle_state(critical-write |s| -> { set s.worked <- x; s.second += 1; });
+  }
+  receive(ActorMail<Check> mail): void using state.read, state.write {
+    if mail.value.fail { panic! new Error("asked to"); }
+    val int first = self.handle_state(critical-read |s| -> s.first);
+    val int second = self.handle_state(critical-read |s| -> s.second);
+    val int worked = self.handle_state(critical-read |s| -> s.worked);
+    val int expected = self.handle_state(critical-read |s| -> s.expected);
+    if first == 0 || first != second || worked != expected { val broken = spawn Broken(); broken.send(first); }
+  }
+end
+define actor Broken as
+  state { let int first = 0; }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.first <- mail.value; });
+  }
+end
+pub fnc main(): int { return 0; }
