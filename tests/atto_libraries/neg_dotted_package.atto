@@ -1,0 +1,4 @@
+// expect-reject
+// After pkg, a dotted name is always an external package, never a library unit.
+import module num from pkg "core.num";
+pub fnc main(): int { return num.max(1, 2); }

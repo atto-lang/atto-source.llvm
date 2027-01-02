@@ -47,7 +47,7 @@ try {
   // elif, else, a legacy return guard, and code no path reaches.
   run(`fnc pick(int a, int b): int {
   let mut int d = 0;
-  if a > b then d = a; elif a eq b then d = 7; else d = b; fi
+  if a > b then set d <- a; elif a eq b then set d <- 7; else set d <- b; fi
   if (d > 10) { return d; }
   return d + 1;
 }
@@ -73,14 +73,14 @@ pub fnc main(): int {
     "pick/2 function 1:5 3",
     "pick/2/coverage/12 branch 4:3 2",
     "pick/2/g0 branch 3:8 1",
-    "pick/2/g1 branch 3:31 1",
+    "pick/2/g1 branch 3:36 1",
     "pick/2/g2 branch 3:3 1",
     "pick/2/g3 branch 4:6 1",
     "pick/2/site/0 region 2:3 3",
     "pick/2/site/1 region 3:3 3",
     "pick/2/site/2 region 3:17 1",
-    "pick/2/site/3 region 3:41 1",
-    "pick/2/site/4 region 3:53 1",
+    "pick/2/site/3 region 3:46 1",
+    "pick/2/site/4 region 3:63 1",
     "pick/2/site/5 region 4:3 3",
     "pick/2/site/6 region 4:17 1",
     "pick/2/site/7 region 5:3 2",
@@ -89,11 +89,11 @@ pub fnc main(): int {
   // A loop header has two statements of its own, and break ends the loop.
   run(`pub fnc main(): int {
   let mut int total = 0;
-  for (let int i = 0; i < 4; i = i + 1) {
-    total = total + i;
+  for (let int i = 0; i < 4; set i <- i + 1) {
+    set total <- total + i;
   }
   loop {
-    total = total + 1;
+    set total <- total + 1;
     if total > 9 { break; }
   }
   return total;
@@ -146,7 +146,7 @@ pub fnc main(): int {
   for (const [name, source] of Object.entries({
     class: "define class C as\n  pub final int x: 20;\nend\npub fnc main(): int {\n  let C c = new C();\n  return c.x;\n}\n",
     "if expression": "pub fnc main(): int { return if 1 > 2 then 3 else 4 fi; }\n",
-    "empty else": "pub fnc main(): int { let mut int x = 1; if x > 0 { x = 2; } else { } return x; }\n",
+    "empty else": "pub fnc main(): int { let mut int x = 1; if x > 0 { set x <- 2; } else { } return x; }\n",
   })) {
     const refused = cover(source);
     assert.equal(refused.status, 1, name);
