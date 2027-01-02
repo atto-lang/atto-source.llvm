@@ -1,0 +1,64 @@
+// Only a receive that can have an array has tables for arrays in its frame. Here
+// arrays come from a message, the state, a helper's helper, a text and a task,
+// next to receives that never have one.
+define class Point as
+  pub let int x;
+  pub let String name;
+end
+define class Bag as
+  pub let Array<int> items;
+end
+fnc count(int n): int {
+  let mut Array<int> out = new Array<int>();
+  let int i = 0;
+  while i < n do out.add(i); i++; done
+  return out.size;
+}
+fnc through(int n): int { return count(n) + 1; }
+define actor Plain as
+  state { let int total = 0; }
+  susp receive(ActorMail<int> mail): void using state.write {
+    await process.sleep_async(1);
+    val int sum = self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; return s.total; });
+    if sum == 20100 do stdio.println("plain " + to_string(sum)); fi
+  }
+end
+define actor Reader as
+  receive(ActorMail<Point> mail): void { stdio.println(mail.value.name + " " + to_string(mail.value.x)); }
+end
+define actor Maker as
+  receive(ActorMail<int> mail): void { stdio.println("made " + to_string(through(mail.value))); }
+end
+define actor Splitter as
+  receive(ActorMail<String> mail): void {
+    val parts = mail.value.split_literal(",");
+    stdio.println("split " + to_string(parts.size));
+  }
+end
+define actor Taker as
+  receive(ActorMail<Bag> mail): void {
+    stdio.println("taken " + to_string(mail.value.items.size) + " " + to_string(mail.value.items.get(2)));
+  }
+end
+define actor Keeper as
+  state { let Array<int> log = new Array<int>(); }
+  receive(ActorMail<int> mail): void using state.write {
+    val int size = self.handle_state(critical-write |s| -> { s.log.add(mail.value); return s.log.size; });
+    if size == 200 do stdio.println("kept " + to_string(size)); fi
+  }
+end
+pub susp fnc main(): int {
+  val plain = spawn Plain();
+  val keeper = spawn Keeper();
+  let int i = 1;
+  while i <= 200 do plain.send(i); keeper.send(i); i++; done
+  val reader = spawn Reader();
+  reader.send(new Point(7, "point"));
+  val maker = spawn Maker();
+  maker.send(100);
+  val splitter = spawn Splitter();
+  splitter.send("a,b,c,d");
+  val taker = spawn Taker();
+  taker.send(new Bag(Array.of(4, 5, 6)));
+  return 0;
+}
