@@ -81,7 +81,7 @@ impl Walker {
                 }
                 self.effects.extend(["alloc", "spawns"]);
             }
-            TExpr::Send { target, value } => {
+            TExpr::Send { target, value, .. } => {
                 self.effects.insert("actor.send");
                 self.expr(target, depth + 1)?;
                 self.expr(value, depth + 1)?;
