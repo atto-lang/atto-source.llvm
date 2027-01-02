@@ -10,3 +10,24 @@
 -    pub(crate) fn list(&self) -> Vec<(usize, usize)> {
 +    pub fn list(&self) -> Vec<(usize, usize)> {
          self.0.borrow().clone()
+@@ -1361,4 +1361,3 @@
+     /// Calls `receiver`, which has a function type. The call only borrows it. When
+-    /// the call may wait, that loan and those of the arguments last until it ends,
+-    /// so it has to be awaited `at_once`.
++    /// the call may wait, that loan and those of the arguments last until it ends.
+     pub(super) fn function_call(
+@@ -1368,3 +1367,2 @@
+         args: &[Expr],
+-        at_once: bool,
+     ) -> Result<TypedValue, String> {
+@@ -1382,9 +1380,4 @@
+             }
+-            if !at_once {
+-                return Err(error(
+-                    "E_BORROW_SUSP_CALL_REQUIRES_IMMEDIATE_AWAIT: a call of a susp fnc value borrows the value until it ends, so write `await` directly before it",
+-                ));
+-            }
+             if !self.can_suspend() {
+-                return Err(error("suspending call requires suspendable owner"));
++                return Err(error(NEEDS_SUSP));
+             }

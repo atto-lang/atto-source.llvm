@@ -56,7 +56,7 @@
 +pub use errors::ERROR_HAS_FIELDS;
 +pub use generic_actor::{
      ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA,
-@@ -111,7 +116,7 @@
+@@ -111,9 +116,10 @@
  };
 -pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
 +pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY};
@@ -68,24 +68,27 @@
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
  
-@@ -485,3 +490,3 @@
+ const MAX_SOURCE: usize = 64 * 1024;
++const NEEDS_SUSP: &str = "E_AWAIT: a suspending call waits for its result, so only a susp function can make it; to start it here, write `task { return await ...; }`";
+ const MAX_TOKENS: usize = 32768;
+@@ -485,3 +491,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -1419,3 +1424,5 @@
+@@ -1419,3 +1425,5 @@
              Expr::Type(self.ty(0)?)
 -        } else if self.eat("task") {
 +        } else if self.peek() == "task" && self.tokens.get(self.at + 1).is_none_or(|v| v != ".") {
 +            // `task.can_admit(...)` reads what `import task from std.task;` binds.
 +            self.at += 1;
              let result = if self.eat("<") {
-@@ -3925,3 +3932,3 @@
+@@ -3925,3 +3933,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -4050,7 +4057,7 @@
+@@ -4050,7 +4058,7 @@
  /// The schemas of `Result` types start here, those of `Option` types below.
 -pub(crate) const RESULT_SCHEMAS: i64 = 1 << 21;
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
@@ -96,22 +99,45 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -4132,3 +4139,3 @@
+@@ -4123,2 +4131,22 @@
+     }
++    /// Whether `await` has something to wait for.
++    fn awaited(self) -> bool {
++        matches!(
++            self,
++            Self::Future(_)
++                | Self::NioFuture(_)
++                | Self::SpawnFuture(_)
++                | Self::RequestFuture(_)
++                | Self::RequestFutureV2(_)
++                | Self::DoneFuture
++                | Self::TaskFuture(_)
++                | Self::TaskReady(_)
++                | Self::CallFuture(_)
++                | Self::StreamFuture(_)
++                | Self::StreamCloseFuture
++                | Self::StreamSinkFuture
++                | Self::PipeDoneFuture(_)
++                | Self::PipeEmitFuture
++        )
++    }
+ }
+@@ -4132,3 +4160,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -4140,3 +4147,3 @@
+@@ -4140,3 +4168,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -4169,3 +4176,3 @@
+@@ -4169,3 +4197,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -4175,9 +4182,9 @@
+@@ -4175,9 +4203,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -126,7 +152,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -4261,10 +4268,10 @@
+@@ -4261,10 +4289,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -143,17 +169,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -4274,3 +4281,3 @@
+@@ -4274,3 +4302,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -4307,3 +4314,3 @@
+@@ -4307,3 +4335,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -4317,23 +4324,23 @@
+@@ -4317,23 +4345,23 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -193,32 +219,32 @@
 +    pub handed: u64,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -4342,3 +4349,3 @@
+@@ -4342,3 +4370,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -4350,3 +4357,3 @@
+@@ -4350,3 +4378,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -4364,3 +4371,3 @@
+@@ -4364,3 +4392,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -4369,3 +4376,3 @@
+@@ -4369,3 +4397,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -4376,3 +4383,3 @@
+@@ -4376,3 +4404,3 @@
  }
 -pub(crate) struct Program {
 +pub struct Program {
      /// The types of the locals, by statement. Empty in an ordinary build.
-@@ -4382,48 +4389,48 @@
+@@ -4382,48 +4410,48 @@
      other_constants: HashSet<String>,
 -    pub(crate) functions: Vec<Function>,
 -    pub(crate) array_free: ArrayFreeTypes,
@@ -303,12 +329,12 @@
 -    pub(crate) widths_with_errors: Widths,
 +    pub widths_with_errors: Widths,
      /// For each function and then each task that suspends, how each local is laid
-@@ -4431,3 +4438,3 @@
+@@ -4431,3 +4459,3 @@
      #[allow(dead_code)]
 -    pub(crate) local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
 +    pub local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
      /// For each error class the fields that follow the message, in the same way. The
-@@ -4436,5 +4443,5 @@
+@@ -4436,5 +4464,5 @@
      #[allow(dead_code)]
 -    pub(crate) error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
 +    pub error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
@@ -316,7 +342,13 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4651,22 +4658,22 @@
+@@ -4500,5 +4528,2 @@
+                 return Err(error(inverted::ESCAPE));
+-            }
+-            if held::target(&self.value).is_some() && !matches!(expected, Ty::Future(_)) {
+-                return Err(held::not_awaited());
+             }
+@@ -4651,22 +4676,22 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -357,25 +389,271 @@
 +    pub fields: Vec<ActorStateField>,
 +    pub init: Option<usize>,
      /// Whether `init` runs each time the actor starts, as a lone `on_start`
-@@ -4674,4 +4681,4 @@
+@@ -4674,4 +4699,4 @@
      #[allow(dead_code)]
 -    pub(crate) starts_again: bool,
 -    pub(crate) retire: Option<usize>,
 +    pub starts_again: bool,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -12930,3 +12937,3 @@
+@@ -4745,2 +4770,4 @@
+     local_types: RefCell<names::LocalTypes>,
++    /// What the user is told about a program that is accepted.
++    warnings: RefCell<BTreeSet<String>>,
+     builtin_calls: RefCell<names::BuiltinCalls>,
+@@ -5919,2 +5946,3 @@
+             local_types: RefCell::default(),
++            warnings: RefCell::default(),
+             builtin_calls: RefCell::default(),
+@@ -7165,5 +7193,2 @@
+         }
+-        if held::target(&value.value).is_some() && !matches!(expected, Ty::Future(_)) {
+-            return Err(held::not_awaited());
+-        }
+         if (value.ty, expected) == (Ty::Double, Ty::Int) {
+@@ -7570,5 +7595,2 @@
+             return Err(error("trap! requires an owned or Copy result"));
+-        }
+-        if held::target(&value.value).is_some() {
+-            return Err(held::not_awaited());
+         }
+@@ -9936,8 +9958,2 @@
+                 if lhs.ty != rhs.ty && !channels {
+-                    if [&lhs, &rhs]
+-                        .iter()
+-                        .any(|side| held::target(&side.value).is_some())
+-                    {
+-                        return Err(held::not_awaited());
+-                    }
+                     return Err(error("binary operand type mismatch"));
+@@ -10286,5 +10302,12 @@
+             }
+-            let value = self.function_call(scope, receiver, args, immediately_awaited)?;
++            let value = self.function_call(scope, receiver, args)?;
+             if matches!(value.ty, Ty::CallFuture(_)) {
+-                return Ok(value);
++                if immediately_awaited {
++                    return Ok(value);
++                }
++                return self.wait_here(
++                    scope,
++                    value,
++                    (enclosing_reads, enclosing_fields, enclosing_writes),
++                );
+             }
+@@ -10569,3 +10592,3 @@
+                         if contract.suspends {
+-                            self.may_wait(name, &contract, args, immediately_awaited)?;
++                            self.may_wait(&contract, args)?;
+                         }
+@@ -10604,3 +10627,3 @@
+                         if contract.suspends {
+-                            return self.waiting_call(
++                            let call = self.waiting_call(
+                                 ty,
+@@ -10609,2 +10632,10 @@
+                                 &targets,
++                            )?;
++                            if immediately_awaited {
++                                return Ok(call);
++                            }
++                            return self.wait_here(
++                                scope,
++                                call,
++                                (enclosing_reads, enclosing_fields, enclosing_writes),
+                             );
+@@ -10933,6 +10964,12 @@
+                         let function = self.class_field(receiver, class, name, None, false)?;
+-                        let value =
+-                            self.function_call(scope, function, args, immediately_awaited)?;
++                        let value = self.function_call(scope, function, args)?;
+                         if matches!(value.ty, Ty::CallFuture(_)) {
+-                            return Ok(value);
++                            if immediately_awaited {
++                                return Ok(value);
++                            }
++                            return self.wait_here(
++                                scope,
++                                value,
++                                (enclosing_reads, enclosing_fields, enclosing_writes),
++                            );
+                         }
+@@ -11041,2 +11078,5 @@
+         let signature = &self.declarations.functions[index];
++        // A suspending call without `await` waits where it is written.
++        let waits_here = signature.suspends && !immediately_awaited;
++        let immediately_awaited = immediately_awaited || waits_here;
+         self.builtin_function(signature);
+@@ -11085,10 +11125,2 @@
+         }
+-        if signature.suspends && !immediately_awaited && lends(Loan::Borrow) {
+-            if let Some(audit) = &mut self.audit {
+-                audit.unsupported("source admission rejects a retained borrowed helper before ownership graph lowering");
+-            }
+-            return Err(error(
+-                "E_BORROW_SUSP_CALL_REQUIRES_IMMEDIATE_AWAIT: suspending call with borrowed arguments must be directly awaited",
+-            ));
+-        }
+         if actuals.len() + args.len() != signature.params.len() {
+@@ -11137,18 +11169,4 @@
+         if signature.suspends {
+-            if !immediately_awaited {
+-                self.require_awaited(signature, ty)?;
+-                Self::no_rows(&actuals)?;
+-                if let Some(audit) = &mut self.audit {
+-                    audit.unsupported("kept suspending call outside observed ownership profile");
+-                }
+-                self.temporary_loans = enclosing_reads;
+-                self.temporary_field_loans = enclosing_fields;
+-                self.temporary_exclusive = enclosing_writes;
+-                return Ok(TypedValue::owned(
+-                    self.declarations.future_type(ty),
+-                    held::call(index, actuals)?,
+-                ));
+-            }
+             if !self.can_suspend() {
+-                return Err(error("suspending call requires suspendable owner"));
++                return Err(error(NEEDS_SUSP));
+             }
+@@ -11160,6 +11178,11 @@
+             Self::no_rows(&actuals)?;
+-            return Ok(TypedValue::owned(
+-                Ty::CallFuture(id),
+-                Value::SuspCall(index, actuals),
+-            ));
++            let call = TypedValue::owned(Ty::CallFuture(id), Value::SuspCall(index, actuals));
++            if waits_here {
++                return self.wait_here(
++                    scope,
++                    call,
++                    (enclosing_reads, enclosing_fields, enclosing_writes),
++                );
++            }
++            return Ok(call);
+         }
+@@ -11176,2 +11199,18 @@
+         })
++    }
++    /// A suspending call gives its declared result, also without `await`. The
++    /// call is over then, so the loans of its arguments end.
++    fn wait_here(
++        &mut self,
++        scope: &mut Scope,
++        call: TypedValue,
++        (reads, fields, writes): EnclosingLoans,
++    ) -> Result<TypedValue, String> {
++        self.require_suspendable_cleanup()?;
++        self.expire_local_loans(scope)?;
++        let value = self.generic_await(call)?;
++        self.temporary_loans = reads;
++        self.temporary_field_loans = fields;
++        self.temporary_exclusive = writes;
++        Ok(value)
+     }
+@@ -12583,3 +12622,2 @@
+                                 && matches!(value.ty, Ty::Future(_) | Ty::TaskFuture(_))
+-                                && held::target(&value.value).is_none()
+                             {
+@@ -12731,5 +12769,2 @@
+                     if matches!(value.ty, Ty::Future(_)) {
+-                        if held::target(&value.value).is_some() {
+-                            return Err(held::discarded());
+-                        }
+                         // Only the fresh synchronous response operation may
+@@ -12930,3 +12965,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -12937,3 +12944,3 @@
+@@ -12937,3 +12972,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -12952,3 +12959,3 @@
+@@ -12952,3 +12987,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
+@@ -13256,8 +13291,6 @@
+     held::settle_layouts(&declarations, &mut functions, &mut tasks)?;
+-    let kept = held::resolve(&mut functions, &mut tasks)?;
+-    uses_cli |= kept.awaits;
+-    uses_cli |= kept.awaits_task || kept.discards_task || kept.keeps_task;
+-    uses_nio |= kept.discards_task;
+-    uses_http |= awaits_future && kept.awaits_runtime || kept.discards_response;
+-    uses_dispatch |= kept.dispatch;
++    let needs = held::resolve(&mut functions, &mut tasks)?;
++    uses_cli |= needs.awaits_task || needs.discards_task || needs.keeps_task;
++    uses_nio |= needs.discards_task;
++    uses_http |= awaits_future && needs.awaits_runtime || needs.discards_response;
+     purity::task_scopes(&declarations, &mut functions, &mut tasks, entry)?;
+@@ -13318,8 +13351,2 @@
+     let actor_interfaces = declarations.actor_interfaces()?;
+-    for index in &kept.held {
+-        let callee = &functions[*index];
+-        let of = declarations.future_type(callee.result);
+-        let record = held::record(*index, callee, of);
+-        declarations.records.borrow_mut().push(record);
+-    }
+     let local_layouts = declarations.local_layouts(&functions, &tasks);
+@@ -13329,2 +13356,8 @@
+     let threads = declarations.thread_entries.take();
++    // Another pass follows while a call waits for its type arguments.
++    if declarations.templates.sites.is_empty() {
++        for warning in declarations.warnings.take() {
++            eprintln!("{warning}");
++        }
++    }
+     Ok(entry.map(|entry| Program {
+@@ -13354,3 +13387,3 @@
+         uses_futures,
+-        keeps_tasks: kept.keeps_task,
++        keeps_tasks: needs.keeps_task,
+         uses_nio,
+@@ -13540,3 +13573,3 @@
+               val Source other = new Two("b");
+-              return await uses(new One(1), susp |int n| : int -> yes ? n : text.length, later("c", 2)) + await other.next();
++              return await uses(new One(1), susp |int n| : int -> yes ? n : text.length, task { return await later("c", 2); }) + await other.next();
+             }"#;
+@@ -13550,3 +13583,5 @@
+         // For each parameter, the kinds of the fields of each record that it can be.
+-        let records: Vec<Vec<Vec<u32>>> = (program.local_layouts[uses][..3].iter())
++        // A task belongs to its scope, so a `Future` is not one of the records.
++        assert!(program.local_layouts[uses][2].is_none());
++        let records: Vec<Vec<Vec<u32>>> = (program.local_layouts[uses][..2].iter())
+             .map(|layout| {
+@@ -13571,7 +13606,3 @@
+             records,
+-            [
+-                vec![vec![int], vec![text]],
+-                vec![vec![text, bool]],
+-                vec![vec![text, int]]
+-            ]
++            [vec![vec![int], vec![text]], vec![vec![text, bool]]]
+         );
+@@ -13735,3 +13766,3 @@
+     #[test]
+-    fn suspending_calls_cannot_defer_shared_loans() {
++    fn suspending_calls_end_their_shared_loans() {
+         let decl = r#"
+@@ -13750,17 +13781,4 @@
+         for body in [
+-            "val p = new Parcel(21); val pending = read_later(p); val moved = take! p; return await pending;",
+-            "val p = new Parcel(21); read_later(borrow! p); return 42;",
+-        ] {
+-            let src = main(body);
+-            for failure in [
+-                check(&src, &[]).unwrap_err(),
+-                parse(&src, &[]).err().unwrap(),
+-            ] {
+-                assert!(
+-                    failure.contains("E_BORROW_SUSP_CALL_REQUIRES_IMMEDIATE_AWAIT"),
+-                    "{failure}"
+-                );
+-            }
+-        }
+-        for body in [
++            "val p = new Parcel(21); val n = read_later(p); val moved = take! p; return n + moved.value;",
++            "val p = new Parcel(21); read_later(borrow! p); val moved = take! p; return moved.value;",
+             "val p = new Parcel(21); val n = await read_later(p); return n + p.value;",
