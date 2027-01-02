@@ -466,7 +466,7 @@ void resolve_native_methods(Program& program) {
             const auto referent = nominal(*loan.left);
             if (referent.empty() && !local.named_class_loan) return; // not a class: decided later
             if (referent.empty() || (!local.class_name.empty() && local.class_name != referent))
-                throw std::runtime_error("native class loan requires an owner of the same class at byte " +
+                throw std::runtime_error("E_BORROW: native class loan requires an owner of the same class at byte " +
                     std::to_string(local.offset));
             if (local.assignable)
                 throw std::runtime_error("native class loan requires a val or const binding at byte " +

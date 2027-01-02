@@ -35,7 +35,7 @@ no('use-after',C+'let int k = eat(take! c);\nreturn k + c.x;','move');
 no('twice',C+'let int k = eat(take! c);\nreturn k + eat(take! c);','move');
 no('eat-then-lend',C+'return eat_and_look(take! c, c);','move');
 no('lend-then-eat',C+'return eat_and_look2(c, take! c);','E_BORROW: .c. cannot be given away','fnc eat_and_look2(C a, rebind C b): int { return a.x + b.y; }\n');
-no('plain-take',C+'return look(take! c);','E_OWNERSHIP: parameter .c. only reads');
+no('plain-take',C+'return look(take! c);','E_BORROW: parameter .c. only reads');
 no('write-rebind','return 0;','through shared class borrow','fnc w(rebind C c): int { c.x = 3; return c.x; }\n');
 ok('keeps',C+'return keep(take! c);',1,'fnc keep(rebind C c): int { let mut C d = take! c; return d.x; }\n');
 no('keeps-lend',C+'return keep(c);','ownership','fnc keep(rebind C c): int { let mut C d = take! c; return d.x; }\n');

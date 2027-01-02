@@ -184,7 +184,9 @@ Loan acquire(const Expression& expr, Mode expected, Locals& locals) {
     const bool exclusive = expr.kind == Expression::Kind::BorrowMut;
     if (expr.kind != Expression::Kind::Borrow &&
         expr.kind != Expression::Kind::BorrowMut)
-        reject(expr, "borrowed argument requires explicit rt borrow or rt mut borrow");
+        reject(expr, expected == Mode::BorrowMut
+            ? "E_BORROW_MUT_REQUIRED: borrowed argument requires explicit rt borrow or rt mut borrow"
+            : "borrowed argument requires explicit rt borrow or rt mut borrow");
     if ((expected == Mode::BorrowMut) != exclusive)
         reject(expr, "borrow mode does not match borrowed parameter");
     if (!expr.left)
@@ -216,12 +218,12 @@ Loan acquire(const Expression& expr, Mode expected, Locals& locals) {
     if (source.heap_owned && exclusive)
         reject(expr, "ownership violation: native owned int mutable borrow needs handle-aware writeback");
     if (source.mode == Mode::Borrow && exclusive)
-        reject(expr, "cannot mutably reborrow shared parameter '" + root->name + "'");
+        reject(expr, "E_BORROW: cannot mutably reborrow shared parameter '" + root->name + "'");
     if (exclusive && source.mode == Mode::Value && !source.mutable_owner)
         reject(expr, "cannot mutably borrow immutable owner '" + root->name + "'");
     if (source.moved)
         reject(expr, (source.class_name.empty()
-            ? "borrow of explicitly moved int '" : "ownership violation: borrow of moved class '")
+            ? "borrow of explicitly moved int '" : "E_MOVED: ownership violation: borrow of moved class '")
             + root->name + "'");
     if (!source.class_name.empty() && !source.moved_fields.empty())
         reject(expr, "ownership violation: cannot borrow a partially moved class '" +
@@ -288,11 +290,14 @@ void release(const Loan& loan, Locals& locals) {
     }
 }
 
-void check_call(const Expression& expr, Locals& locals, const Functions& functions) {
+void check_call(const Expression& expr, Locals& locals, const Functions& functions,
+                LocalOwnership* scalar_view = nullptr) {
     const auto found = functions.find(native_function_slot(expr.name, expr.arguments.size()));
     if (found == functions.end())
         reject(expr, "internal ownership error: unresolved function");
     const auto& parameters = found->second->parameters;
+    if (found->second->borrowed_scalar_result && !scalar_view)
+        reject(expr, "E_BORROW: bind a borrowed field result to an immutable local before reading it");
     if (parameters.size() != expr.arguments.size())
         reject(expr, "internal ownership error: call arity mismatch");
 
@@ -431,7 +436,8 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
             }
             if (!parameter.class_name.empty() && argument.kind == Expression::Kind::Take) {
                 if (!parameter.receives_owner)
-                    reject(argument, "E_OWNERSHIP: parameter '" + parameter.name +
+                    reject(argument, std::string(parameter.mode == Mode::Borrow
+                        ? "E_BORROW: parameter '" : "E_OWNERSHIP: parameter '") + parameter.name +
                         "' only reads its value; declare it rebind or mut to receive ownership");
                 if (!argument.left || argument.left->kind != Expression::Kind::Variable)
                     reject(argument, "ownership violation: take! argument requires a named class owner");
@@ -503,6 +509,19 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
             }
             loans.push_back(std::move(loan));
         }
+    }
+    if (scalar_view) {
+        // Transfer the verified ticket from the call to the result binding.
+        // The existing last-use walk releases it just like a named class
+        // loan. Scalar snapshots therefore cannot silently outlive a write.
+        if (!found->second->borrowed_scalar_result || loans.size() != 1 ||
+                loans.front().exclusive || !loans.front().direct_field.empty() ||
+                !loans.front().projected_class.empty())
+            reject(expr, "E_BORROW: borrowed field result requires a shared class owner");
+        scalar_view->class_loan_root = loans.front().name;
+        scalar_view->class_loan_ticket = loans.front().ticket;
+        scalar_view->mutable_owner = false;
+        loans.pop_back();
     }
     } catch (...) {
         // Preserve the loan-count invariant even if a later argument fails.
@@ -1103,9 +1122,15 @@ void validate_i64_ownership(Program& program) {
                     return true;
             return false;
         };
+        auto scalar_view = [&](const LocalBinding& local) {
+            const auto* call = local.initializer.get();
+            if (!call || call->kind != Expression::Kind::Call) return false;
+            const auto callee = functions.find(native_function_slot(call->name, call->arguments.size()));
+            return callee != functions.end() && callee->second->borrowed_scalar_result;
+        };
         const bool named_loans = names_a_loan(function.statements) ||
             std::any_of(function.locals.begin(), function.locals.end(),
-                [](const LocalBinding& local) { return local.named_class_loan; });
+                [&](const LocalBinding& local) { return local.named_class_loan || scalar_view(local); });
         // Deferred and actor effects run out of source order, so in such a
         // function a loan lasts as long as its scope.
         const bool loans_last_for_scope = ast_names::has_defer(function.statements) ||
@@ -1140,7 +1165,7 @@ void validate_i64_ownership(Program& program) {
             const auto loan = acquire(loan_expression, exclusive ? Mode::BorrowMut : Mode::Borrow, state);
             const auto& owner = state.at(loan.name);
             if (owner.class_name != binding.class_name || owner.record_view)
-                reject(loan_expression, "native class loan requires a class owner or an incoming loan");
+                reject(loan_expression, "E_BORROW: native class loan requires a class owner or an incoming loan");
             entry.class_name = binding.class_name;
             entry.mode = exclusive ? Mode::BorrowMut : Mode::Borrow;
             entry.incoming_borrow = true;
@@ -1502,6 +1527,10 @@ void validate_i64_ownership(Program& program) {
                 take_class(binding, locals, entry);
             } else if (binding.named_class_loan) {
                 start_class_loan(binding, locals, entry);
+            } else if (scalar_view(binding)) {
+                if (binding.assignable || !binding.inferred_scalar)
+                    reject(*binding.initializer, "E_BORROW: field views require a fixed inferred binding");
+                check_call(*binding.initializer, locals, functions, &entry);
             } else {
                 check_value(*binding.initializer, locals, functions);
             }
@@ -1528,7 +1557,7 @@ void validate_i64_ownership(Program& program) {
                         (owner.mode != Mode::Value && (!owner.record_view || owning_return)) || owner.shared_loans ||
                         !owner.moved_fields.empty() || (!owning_return && (!owner.class_array_fields.empty() ||
                         owner.final_fields.size() != owner.class_fields.size())))
-                    reject(expr, "record return requires a live transferable owner or immutable leaf without active loans");
+                    reject(expr, "E_BORROW: record return requires a live transferable owner or immutable leaf without active loans");
                 if (owner.mode == Mode::Value) owner.moved = true;
                 return;
             }
@@ -1976,7 +2005,7 @@ void validate_i64_ownership(Program& program) {
                 if (recv.mode == Mode::Value && !recv.mutable_owner)
                     throw std::runtime_error("ownership violation: class mutation requires let mut owner");
                 if (recv.exclusive_loan || recv.shared_loans != 0)
-                    throw std::runtime_error("ownership violation: class field write conflicts with active borrow");
+                    throw std::runtime_error("E_BORROW: ownership violation: class field write conflicts with active borrow");
                 check_value(*stmt.expression, state, functions);
                 recv.moved_fields.erase(stmt.field);
             } else if (stmt.kind == Statement::Kind::Call) {
@@ -2095,7 +2124,7 @@ void validate_i64_ownership(Program& program) {
                 if (recv.mode == Mode::Value && !recv.mutable_owner)
                     throw std::runtime_error("ownership violation: class mutation requires let mut owner");
                 if (recv.exclusive_loan || recv.shared_loans != 0)
-                    throw std::runtime_error("ownership violation: class field write conflicts with active borrow");
+                    throw std::runtime_error("E_BORROW: ownership violation: class field write conflicts with active borrow");
                 if (function.caught_throw_value)
                     check_caught_throw_scalar_read(*cleanup.expression, path, functions);
                 else

@@ -913,6 +913,9 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME native-lifetime-context
+        COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/lifetime_context.cmake")
     # Canonical if/then guest through the real compiler and Clang, run by the
     # StateGraph workflow. The script needs GNU timeout and sha256sum.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

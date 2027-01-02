@@ -186,6 +186,12 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
                 s.push(chars[i]);
                 bump!();
             }
+            if matches!(s.as_str(), "lt" | "lifetime") && chars.get(i) == Some(&'!')
+                && chars[i + 1..].iter().find(|ch| !ch.is_ascii_whitespace()) == Some(&'(')
+            {
+                return Err(Diagnostic::new(pos, "E_LIFETIME_CONTEXT",
+                    "declare lt! a in the signature and use lt=a on borrowed types"));
+            }
             if regex_guest && s == "regex" && chars.get(i) == Some(&'!')
                 && chars.get(i+1) != Some(&'=')
                 && !(chars[i..].starts_with(&['!', 'e', 'q'])
@@ -205,7 +211,7 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
             };
             if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic" | "copy"
                 | "take" | "move" | "borrow" | "share" | "pin" | "drop"
-                | "pipe" | "rpipe" | "stop" | "expand"
+                | "pipe" | "rpipe" | "stop" | "expand" | "lt" | "lifetime"
                 | "checkpoint" | "fork" | "migrate" | "hibernate"
                 | "restore" | "suspend" | "resume" | "terminate")
                 && chars.get(i) == Some(&'!') && chars.get(i + 1) != Some(&'=')
@@ -468,6 +474,23 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
 #[cfg(test)]
 mod line_ending_parity_tests {
     use super::*;
+
+    #[test]
+    fn lifetime_calls_are_not_binders() {
+        for keyword in ["lt!", "lifetime!"] {
+            for gap in ["", " ", "\n"] {
+                let err = lex(&format!("{keyword}{gap}(x, result);")).unwrap_err();
+                assert_eq!(err.code, "E_LIFETIME_CONTEXT");
+            }
+            assert!(lex(&format!("fnc f<{keyword} a>() {{ /* lt!(x) */ }}")).is_ok());
+            let err = lex(&format!("fnc f<{keyword}/* gap */a>() {{}}")).unwrap_err();
+            assert_eq!(err.code, E_BANG_KEYWORD_WHITESPACE);
+            assert!(lex(&format!("fnc f<{keyword} /* gap */a>() {{}}")).is_ok());
+            let name = keyword.strip_suffix('!').unwrap();
+            let ordinary = lex(&format!("{name}(42)")).unwrap();
+            assert_eq!(ordinary[0].tok, Tok::Ident(name.into()));
+        }
+    }
 
     #[test]
     fn line_comment_and_positions_match_across_endings() {

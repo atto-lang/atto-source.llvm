@@ -703,6 +703,9 @@ struct Function {
     std::size_t return_offset = 0; // the final return marker, if there is one
     std::uint32_t coverage_entry = kNoCoverageSite;
     std::uint32_t coverage_return = kNoCoverageSite;
+    // The result is a read of a field of the sole incoming class loan.
+    // Its caller retains that loan until the last use of the local view.
+    bool borrowed_scalar_result = false;
 };
 
 // Rechecked by both parser admission and LLVM codegen, including forged ASTs.
