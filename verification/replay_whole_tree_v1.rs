@@ -4,7 +4,9 @@
 //! Each safety query replaces the full capacity conjunctions with their local
 //! consequences. That only allows more states, so `unsat` also holds for the
 //! original. Each defect witness keeps every original premise and assigns every
-//! free constant, so `sat` shows that the defect is possible.
+//! free constant. Nothing is left to solve, so this program evaluates it: when all
+//! assertions are true, the defect is possible. Z3 4.8 hangs on these two queries.
+use std::collections::HashMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -132,13 +134,165 @@ impl Model {
         let budget = if low_budget { "(ite (and (= a 4) (= d 0)) 0 10)" } else { "10" };
         text = replace_once(&text, "(declare-fun cap (Int Int) Int)",
             &format!("(define-fun cap ((a Int) (d Int)) Int {budget})"))?;
-        // No uninterpreted function is left. Z3 4.8 does not finish under QF_UFLIA.
-        text = replace_once(&text, "(set-logic QF_UFLIA)", "(set-logic QF_LIA)")?;
         if text.contains("(declare-") {
             return Err("a witness must assign every free constant".into());
         }
-        Ok(format!("{text}\n{}\n(check-sat)\n", self.clauses[clause]))
+        Ok(format!("{text}\n{}\n", self.clauses[clause]))
     }
+}
+
+enum Term {
+    Atom(String),
+    List(Vec<Term>),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Value {
+    Int(i64),
+    Bool(bool),
+}
+
+struct Function<'a> {
+    parameters: Vec<&'a str>,
+    body: &'a Term,
+}
+
+fn read_terms(text: &str) -> Check<Vec<Term>> {
+    let mut open: Vec<Vec<Term>> = vec![Vec::new()];
+    for line in text.lines() {
+        let code = line.split(';').next().unwrap_or("").replace('(', " ( ").replace(')', " ) ");
+        for word in code.split_whitespace() {
+            match word {
+                "(" => open.push(Vec::new()),
+                ")" => {
+                    let list = open.pop().ok_or("unbalanced text")?;
+                    open.last_mut().ok_or("unbalanced text")?.push(Term::List(list));
+                }
+                _ => open.last_mut().ok_or("unbalanced text")?.push(Term::Atom(word.to_string())),
+            }
+        }
+    }
+    match (open.pop(), open.is_empty()) {
+        (Some(terms), true) => Ok(terms),
+        _ => Err("unbalanced text".into()),
+    }
+}
+
+fn atom(term: &Term) -> Check<&str> {
+    match term {
+        Term::Atom(name) => Ok(name),
+        Term::List(_) => Err("expected a name".into()),
+    }
+}
+
+fn integer(value: Value) -> Check<i64> {
+    match value {
+        Value::Int(number) => Ok(number),
+        Value::Bool(_) => Err("expected an integer".into()),
+    }
+}
+
+fn truth(value: Value) -> Check<bool> {
+    match value {
+        Value::Bool(answer) => Ok(answer),
+        Value::Int(_) => Err("expected a Boolean".into()),
+    }
+}
+
+fn evaluate(term: &Term, known: &HashMap<&str, Function>, locals: &HashMap<&str, Value>) -> Check<Value> {
+    let (name, operands) = match term {
+        Term::Atom(name) => (name.as_str(), &[][..]),
+        Term::List(parts) => {
+            let (head, rest) = parts.split_first().ok_or("empty expression")?;
+            (atom(head)?, rest)
+        }
+    };
+    if operands.is_empty() {
+        if let Some(value) = locals.get(name) {
+            return Ok(*value);
+        }
+        match name {
+            "true" => return Ok(Value::Bool(true)),
+            "false" => return Ok(Value::Bool(false)),
+            _ => if let Ok(number) = name.parse() {
+                return Ok(Value::Int(number));
+            }
+        }
+    }
+    if name == "ite" {
+        let [condition, yes, no] = operands else { return Err("ite needs three operands".into()) };
+        return evaluate(if truth(evaluate(condition, known, locals)?)? { yes } else { no }, known, locals);
+    }
+    let values = operands.iter().map(|operand| evaluate(operand, known, locals)).collect::<Check<Vec<_>>>()?;
+    if let Some(function) = known.get(name) {
+        if function.parameters.len() != values.len() {
+            return Err(format!("wrong number of operands for {name}"));
+        }
+        let locals = function.parameters.iter().copied().zip(values).collect();
+        return evaluate(function.body, known, &locals);
+    }
+    if values.is_empty() {
+        return Err(format!("unknown name {name}"));
+    }
+    let integers = || values.iter().map(|value| integer(*value)).collect::<Check<Vec<_>>>();
+    let truths = || values.iter().map(|value| truth(*value)).collect::<Check<Vec<_>>>();
+    let chain = |holds: fn(i64, i64) -> bool| -> Check<Value> {
+        Ok(Value::Bool(integers()?.windows(2).all(|pair| holds(pair[0], pair[1]))))
+    };
+    let overflow = || "integer overflow".to_string();
+    match name {
+        "and" => Ok(Value::Bool(truths()?.into_iter().all(|value| value))),
+        "or" => Ok(Value::Bool(truths()?.into_iter().any(|value| value))),
+        "not" if values.len() == 1 => Ok(Value::Bool(!truth(values[0])?)),
+        "=" => Ok(Value::Bool(values.windows(2).all(|pair| pair[0] == pair[1]))),
+        "distinct" if values.len() == 2 => Ok(Value::Bool(values[0] != values[1])),
+        "<" => chain(|a, b| a < b),
+        "<=" => chain(|a, b| a <= b),
+        ">" => chain(|a, b| a > b),
+        ">=" => chain(|a, b| a >= b),
+        "+" => integers()?.into_iter().try_fold(0i64, |sum, number| sum.checked_add(number))
+            .map(Value::Int).ok_or_else(overflow),
+        "-" => {
+            let numbers = integers()?;
+            let result = match numbers.split_first() {
+                Some((only, [])) => only.checked_neg(),
+                Some((first, rest)) => rest.iter().try_fold(*first, |left, number| left.checked_sub(*number)),
+                None => None,
+            };
+            result.map(Value::Int).ok_or_else(overflow)
+        }
+        _ => Err(format!("unsupported operation {name}")),
+    }
+}
+
+/// Whether every assertion is true. `text` must define every name it uses.
+fn holds(text: &str) -> Check<bool> {
+    let commands = read_terms(text)?;
+    let mut known = HashMap::new();
+    let mut asserted = 0;
+    let mut all = true;
+    for command in &commands {
+        let Term::List(parts) = command else { return Err("expected a command".into()) };
+        match (atom(parts.first().ok_or("empty command")?)?, &parts[1..]) {
+            ("set-logic", _) => {}
+            ("define-fun", [name, Term::List(parameters), _, body]) => {
+                let parameters = parameters.iter().map(|parameter| match parameter {
+                    Term::List(pair) if pair.len() == 2 => atom(&pair[0]),
+                    _ => Err("malformed parameter".into()),
+                }).collect::<Check<Vec<_>>>()?;
+                known.insert(atom(name)?, Function { parameters, body });
+            }
+            ("assert", [condition]) => {
+                asserted += 1;
+                all &= truth(evaluate(condition, &known, &HashMap::new())?)?;
+            }
+            (other, _) => return Err(format!("unsupported command {other}")),
+        }
+    }
+    if asserted == 0 {
+        return Err("nothing is asserted".into());
+    }
+    Ok(all)
 }
 
 fn solve(query: &str, expected: &str) -> Check<()> {
@@ -169,8 +323,9 @@ fn prove(model: &Model) -> Check<()> {
         println!("obligation {}: {} UNSAT (relaxed premises)", clause + 1, domain.len());
     }
     for clause in SAFETY..SAFETY + WITNESSES {
-        solve(&model.witness_query(clause, clause == SAFETY)?, "sat")
-            .map_err(|error| format!("obligation {}: {error}", clause + 1))?;
+        if !holds(&model.witness_query(clause, clause == SAFETY)?)? {
+            return Err(format!("obligation {}: the example does not show the defect", clause + 1));
+        }
         println!("obligation {}: SAT under full original premises", clause + 1);
     }
     println!("CBC_WHOLE_TREE_SPLIT_PASS unsat={proved} sat={WITNESSES}");
@@ -205,6 +360,28 @@ mod tests {
             for (n, p) in points() {
                 model.safety_query(clause, n, p).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn evaluates_the_two_examples() {
+        let model = Model::parse(SOURCE).unwrap();
+        assert_eq!(holds(&model.witness_query(SAFETY, true).unwrap()), Ok(true));
+        assert_eq!(holds(&model.witness_query(SAFETY, false).unwrap()), Ok(false));
+        assert_eq!(holds(&model.witness_query(SAFETY + 1, false).unwrap()), Ok(true));
+        assert_eq!(holds(&model.witness_query(SAFETY + 1, true).unwrap()), Ok(false));
+        // A safety obligation must not hold for the same values.
+        for clause in 0..SAFETY {
+            assert_eq!(holds(&model.witness_query(clause, false).unwrap()), Ok(false));
+        }
+    }
+
+    #[test]
+    fn evaluates_expressions_strictly() {
+        assert_eq!(holds("(define-fun f ((a Int)) Int (- a 2)) (assert (= (f 5) (+ 1 2) (ite (< 1 2 3) 3 x)))"), Ok(true));
+        assert_eq!(holds("(assert (and true (distinct 1 1)))"), Ok(false));
+        for wrong in ["(assert missing)", "(assert (and 1 true))", "(assert (+ 1 2))", "(declare-const a Int)", "(assert true", ""] {
+            assert!(holds(wrong).is_err(), "{wrong}");
         }
     }
 
