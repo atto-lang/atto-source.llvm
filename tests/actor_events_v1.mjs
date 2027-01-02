@@ -68,7 +68,7 @@ function read(file, binary) {
   const text = readFileSync(file, 'utf8');
   assert(text.endsWith('\n'));
   const [version, ...rows] = text.slice(0, -1).split('\n').map((line) => line.split('\t'));
-  assert.deepEqual(version, ['atto-actor-events-v4']);
+  assert.deepEqual(version, ['atto-actor-events-v5']);
   assert.deepEqual(rows.pop(), ['end', String(rows.filter(([kind]) => kind === 'event').length)]);
   const actors = new Map(), events = [], images = new Map();
   for (const [row, ...fields] of rows) {
@@ -92,7 +92,7 @@ function read(file, binary) {
   const [code, sites] = images.get('1');
   assert.equal(code, createHash('sha256').update(readFileSync(binary)).digest('hex'));
   const complete = [...actors.values()].every(({ dropped }) => !dropped);
-  const sent = new Set(), received = new Set(), spawned = new Set(), ended = new Set();
+  const sent = new Set(), received = new Set(), spawned = new Set(), ended = new Set(), waiting = new Set();
   let last = -1;
   for (const event of events) {
     const actor = actors.get(event.actor), key = `${event.peer}:${event.mail}`;
@@ -105,8 +105,15 @@ function read(file, binary) {
     assert.equal(event.incarnation, actor.incarnation);
     assert.equal(event.peer !== '-', ['spawn', 'send', 'mailbox_pressure'].includes(event.kind));
     assert(event.peer === '-' || actors.has(event.peer));
-    assert.equal(event.mail !== '-', ['send', 'receive'].includes(event.kind));
-    assert(event.site === '-' || (sites !== '-' && ['spawn', 'send', 'mailbox_pressure', 'panic_notice', 'catch'].includes(event.kind)));
+    const waits = ['suspend', 'resume'].includes(event.kind);
+    if (!waits) assert.equal(event.mail !== '-', ['send', 'receive'].includes(event.kind));
+    if (waits) {
+      const wait = `${event.actor}:${event.incarnation}:${event.mail}`;
+      assert.equal(waiting.has(wait), event.kind === 'resume' || !complete && waiting.has(wait), 'a wait begins once and ends once');
+      waiting[event.kind === 'suspend' ? 'add' : 'delete'](wait);
+      if (complete && event.mail !== '-') assert(received.has(`${event.actor}:${event.mail}`), 'only a receive has a message');
+    }
+    assert(event.site === '-' || (sites !== '-' && ['spawn', 'send', 'mailbox_pressure', 'panic_notice', 'catch', 'suspend', 'resume'].includes(event.kind)));
     assert(REASONS.includes(event.reason) && (event.reason === '-' || ['panic_notice', 'catch'].includes(event.kind)));
     assert.equal(event.origin !== '-', event.kind === 'catch' && event.reason !== '-', 'a caught failure has both or none');
     if (event.kind === 'catch') assert.notEqual(event.site, '-');
@@ -133,7 +140,7 @@ function read(file, binary) {
 
 const checks = {
   family({ history }) {
-    assert.deepEqual(history('main'), ['spawn Parent', 'send Parent 0']);
+    assert.deepEqual(history('main'), ['spawn Parent', 'send Parent 0']); // it waits for no one
     assert.deepEqual(history('Parent'), ['receive 0', 'spawn Child', 'send Child 0', 'send Child 1', 'stop']);
     assert.deepEqual(history('Child'), ['receive 0', 'receive 1', 'stop']);
   },
@@ -160,6 +167,15 @@ const checks = {
     assert(history('main').includes('mailbox_pressure Slow'));
     assert.equal(history('Slow').at(-1), 'stop');
   },
+  // Each wait names the message of its receive, and none for a hook.
+  waits({ history }) {
+    assert.deepEqual(history('Worker'), ['suspend', 'resume', 'receive 0', 'suspend 0', 'receive 1', 'suspend 1', 'receive 2',
+      'resume 1', 'suspend 1', 'resume 1', 'resume 0', 'suspend', 'resume', 'stop']);
+    // The receive that waits goes on to its cleanup, because the other one failed.
+    assert.deepEqual(history('Stuck'), ['receive 0', 'suspend 0', 'receive 1', 'panic_notice', 'resume 0', 'suspend 0', 'resume 0', 'restart', 'stop']);
+    const main = history('main').filter((event) => /^(suspend|resume)$/.test(event));
+    assert(main.length >= 2 && main.every((event, at) => event === (at % 2 ? 'resume' : 'suspend')));
+  },
 };
 
 try {
@@ -184,7 +200,7 @@ try {
     // Without the build switch the program has no part of this.
     const file = join(work, `${name}-none.tsv`);
     assert.notEqual(execute(plain, '1', file).code, 0);
-    assert(!existsSync(file) && !readFileSync(plain).includes('atto-actor-events-v4\n'));
+    assert(!existsSync(file) && !readFileSync(plain).includes('atto-actor-events-v5\n'));
   }
   // An event has the statement of its own call, and none if that call named none.
   const calls = { spawn: ['spawn', 'start'], send: ['send', 'broadcast'], mailbox_pressure: ['send', 'broadcast'] };
@@ -204,6 +220,31 @@ try {
       }
       if (name === 'slots') assert(rows.every((_, row) => used.has(String(row))));
       if (name === 'failures') assert(events.every(({ kind, site }) => kind !== 'spawn' || site === '-'));
+    }
+  }
+  // A wait has the statement that its guest named right before, also where it ends.
+  if (!emit) {
+    const base = join(work, 'waits-sites'), rows = [];
+    const source = readFileSync(join(work, 'waits.ll'), 'utf8').replace(/^.* call i32 @ores_source_mail_commit\(/gm, (line) => {
+      rows.push(line);
+      return `  call void @atto_source_mail_wait_v1(ptr @test_sites, i64 ${rows.length - 1})\n${line}`;
+    });
+    writeFileSync(`${base}.ll`, `${source}\n@test_sites = private constant [32 x i8] c"${'\\07'.repeat(32)}"\ndeclare void @atto_source_mail_wait_v1(ptr, i64)\n`);
+    await run(clang, ['-Wno-override-module', '-O1', '-c', `${base}.ll`, '-o', `${base}.o`]);
+    await assert.rejects(link(`${base}.o`, base, '0'), /build it with ATTO_ACTOR_EVENTS=1/);
+    const program = await link(`${base}.o`, base, '1');
+    for (const lanes of carriers) {
+      const file = `${base}-${lanes}.tsv`;
+      assert.deepEqual(execute(program, lanes, file), execute(program, lanes));
+      const { events, sites } = read(file, program);
+      assert.equal(sites, '07'.repeat(32));
+      const places = new Map(), used = new Set();
+      for (const { kind, actor, mail, site } of events) {
+        if (kind === 'suspend') places.set(`${actor}:${mail}`, site), used.add(site);
+        else if (kind === 'resume') assert.equal(places.get(`${actor}:${mail}`), site);
+        else assert.equal(site, '-');
+      }
+      assert(!used.has('-') && used.size >= 7, 'six waits of the actors and one of main');
     }
   }
   // A failed turn has the first failure that its guest named. What a turn says

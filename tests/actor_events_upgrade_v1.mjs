@@ -43,7 +43,7 @@ try {
     assert.deepEqual(rows.filter(([kind]) => kind === 'image'), [['image', String(id), digest(v2.path), 'b2'.repeat(32)], ['image', '1', digest(binary), 'a1'.repeat(32)]]);
     const events = rows.filter(([kind, , actor]) => kind === 'event' && actor === counter).map(([, , , , by, kind, , , site]) => [Number(by), kind, site !== '-']);
     assert.deepEqual(events, [
-      [1, 'receive', false], [1, 'send', true], // waits, and ends on its own code
+      [1, 'receive', false], [1, 'suspend', false], [1, 'resume', false], [1, 'send', true], // ends on its own code
       [id, 'receive', false], [id, 'send', true],
       [1, 'stop', false],
     ]);

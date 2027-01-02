@@ -859,6 +859,9 @@ struct OresSourceTaskContextV1 {
     bool in_cleanup = false; // a cleanup started it, so a signal to the process does not stop it
     Unwinding unwinding;
     MailFault fault; // the first one its guest named
+#if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
+    MailWait wait; // of a receive or a hook
+#endif
     OresSourceTaskPrepareV2 prepare_v2 = nullptr;
     std::optional<OresSourceValueLayoutV2> result_layout;
     std::optional<ores::source_transfer::FrozenValue> result_v2;
@@ -954,6 +957,7 @@ struct OresSourceRootContextV1 {
     std::atomic<uint64_t> mail_event_sequence{0};
     MailEvents mail_events; // guarded by mailbox_mutex
     MailFault mail_fault;   // what main said about its failure; only its own turn uses it
+    MailWait mail_wait;     // of main
     std::vector<MailUnloadedImage> mail_unloaded_images; // guarded by mailbox_mutex
 #endif
     std::vector<LocalActor *> mail_slots;
@@ -3470,6 +3474,8 @@ void guest_turn(OresSourceRootContextV1 &context, bool resume) {
         if (context.unwinding.deliver)
             abandon_root_pending(context);
         ++context.guest_turns;
+        if (resume)
+            mail_main_wait_event(context, false);
         int64_t status = ORES_SOURCE_ROOT_FAILED;
         try {
             status = resume ? oreslang_source_main_resume(&context, pc)
@@ -3481,6 +3487,7 @@ void guest_turn(OresSourceRootContextV1 &context, bool resume) {
         if (status == ORES_SOURCE_ROOT_SUSPENDED && context.pending.kind != PendingKind::none &&
             !context.pending.completed) {
             ATTO_SCHEDULE_RECORD("K 0 %d %lld", static_cast<int>(context.pending.kind), schedule_object(context.pending));
+            mail_main_wait_event(context, true);
             detach(context);
             arm_pending(context);
         } else if (status == ORES_SOURCE_ROOT_COMPLETED && context.pending.kind == PendingKind::none &&
@@ -6249,6 +6256,11 @@ extern "C" void atto_source_mail_caught_v1(const uint8_t *sites, uint64_t row) {
     auto &events = active_task ? active_task->home->mail->events : context->mail_events;
     events.add(context->mail_event_sequence, image->id, MailEventKind::caught, 0, 0, mail_named_site_locked(*image, sites, row),
                static_cast<uint8_t>(began.reason), origin);
+}
+extern "C" void atto_source_mail_wait_v1(const uint8_t *sites, uint64_t row) {
+    auto *main = active_task || active_actor ? nullptr : current();
+    if (auto *wait = main ? &main->mail_wait : active_task && active_task->home ? &active_task->wait : nullptr)
+        wait->said = {sites, row};
 }
 // The statement behind this call, as MailEvent::site. The caller's image then
 // says which list the row belongs to. mailbox_mutex is held.

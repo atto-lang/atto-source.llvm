@@ -684,6 +684,39 @@ void mail_failure_event([[maybe_unused]] OresSourceRootContextV1 &context, [[may
     actor.mail->events.add(context.mail_event_sequence, image.id, MailEventKind::panic_notice, 0, 0, site, static_cast<uint8_t>(fault.reason));
 #endif
 }
+#if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
+// A wait begins, or is over. Output that the source did not wait for is none.
+// mailbox_mutex is held for main, and for a wait that begins.
+void mail_wait_locked(OresSourceRootContextV1 &context, MailEvents &events, const MailImage &image, MailWait &wait, bool begins, bool output) {
+    const auto said = std::exchange(wait.said, {});
+    if (begins ? output : !wait.open)
+        return;
+    if (begins)
+        wait.site = said.sites ? mail_named_site_locked(image, said.sites, said.row) : 0;
+    wait.open = begins;
+    events.add(context.mail_event_sequence, image.id, begins ? MailEventKind::suspend : MailEventKind::resume, 0, wait.mail, wait.site);
+}
+#endif
+// Records that a receive or a hook of `actor` waits, or goes on. Its tasks have no such events.
+void mail_wait_event([[maybe_unused]] OresSourceRootContextV1 &context, [[maybe_unused]] LocalActor &actor,
+                [[maybe_unused]] MailFrame &frame, [[maybe_unused]] bool begins) {
+#if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
+    if (context.config.actor_events < 0 || frame.role == MailRole::task || frame.role == MailRole::migrate)
+        return;
+    std::unique_lock<std::mutex> guard(context.mailbox_mutex, std::defer_lock);
+    if (begins)
+        guard.lock();
+    mail_wait_locked(context, actor.mail->events, *frame.image.get(), frame.task->wait, begins, frame.task->pending.kind == PendingKind::write);
+#endif
+}
+void mail_main_wait_event([[maybe_unused]] OresSourceRootContextV1 &context, [[maybe_unused]] bool begins) {
+#if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
+    if (context.config.actor_events < 0 || !context.mail_program)
+        return;
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    mail_wait_locked(context, context.mail_events, *context.mail_program, context.mail_wait, begins, context.pending.kind == PendingKind::write);
+#endif
+}
 // Records that main failed, before its actors are ended for it. A signal to the
 // process is no failure of main. mailbox_mutex is held.
 void mail_main_end_locked([[maybe_unused]] OresSourceRootContextV1 &context, [[maybe_unused]] bool success) {
@@ -1257,6 +1290,8 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
     if (mail.holder == id)
         mail.holder = 0;
     require(!active && !active_actor && !active_task);
+    if (resume)
+        mail_wait_event(context, actor, frame, false);
     active_task = &task;
     int64_t status = ORES_SOURCE_ROOT_FAILED, value = 0;
     bool parked = false;
@@ -1320,6 +1355,7 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
             mail.holder = id;
         else
             mail_commit(context, actor);
+        mail_wait_event(context, actor, frame, true);
         if (!mail_parked(context, mail, id))
             mail_arm(context, actor, task);
         return;
@@ -1405,6 +1441,9 @@ void mail_begin(OresSourceRootContextV1 &context, LocalActor &actor, MailRole ro
     if (role == MailRole::receive) {
         ++mail.receives;
         mail_event(context, &actor, image.get(), MailEventKind::receive, 0, message.sequence);
+#if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
+        mail.frames.at(id).task->wait.mail = message.sequence + 1;
+#endif
     } else
         mail.exclusive = id;
     if (role == MailRole::tear_down) {
