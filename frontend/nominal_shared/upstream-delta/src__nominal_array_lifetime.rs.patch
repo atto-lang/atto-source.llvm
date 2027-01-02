@@ -14,6 +14,11 @@
 +    /// How many arrays a call can make, none if nothing bounds it.
 +    most_arrays: Vec<Option<u64>>,
  }
+@@ -93,3 +97,3 @@
+             }
+-            Instruction::Protect(body, _, _, cleanup) => {
++            Instruction::Protect(body, _, _, cleanup, _) => {
+                 walk_code(body, visit);
 @@ -241,3 +245,6 @@
              | CliOp::Write(..)
 +            | CliOp::MailSpawn(..)
@@ -38,6 +43,11 @@
 +                | CliOp::TaskScopeClose
 +        )
  }
+@@ -315,3 +336,3 @@
+                 // How the body ended, and the value it returned or threw.
+-                Node::Code(Instruction::Protect(_, kind, value, _)) => {
++                Node::Code(Instruction::Protect(_, kind, value, _, _)) => {
+                     region.declared.extend([*kind, *value]);
 @@ -573,3 +594,7 @@
              makes: vec![0; count],
 +            most_arrays: vec![Some(0); count],

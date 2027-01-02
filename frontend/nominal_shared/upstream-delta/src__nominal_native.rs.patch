@@ -214,6 +214,18 @@
 -                crate::linked_native::count_hit(self.builder, base, counter);
 +                unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
              }
+@@ -2243,4 +2279,4 @@
+                 }
+-                Instruction::Protect(body, kind, value, cleanup) => {
+-                    if self.lower_protect(body, *kind, *value, cleanup)? {
++                Instruction::Protect(body, kind, value, cleanup, finally) => {
++                    if self.lower_protect(body, *kind, *value, cleanup, *finally)? {
+                         return Ok(true);
+@@ -2511,3 +2547,3 @@
+             Instruction::Break | Instruction::Continue | Instruction::Cover(_) => {}
+-            Instruction::Protect(body, _, _, cleanup) => {
++            Instruction::Protect(body, _, _, cleanup, _) => {
+                 collect_code(body, texts, calls);
 @@ -2598,3 +2634,3 @@
  fn emit_function(
 -    module: &mut ObjectModule,
@@ -258,6 +270,11 @@
 -    let depth = constant(&mut builder, 0);
 +    let depth = control::entry_depth(&mut builder, &refs, 0);
      let mut args = vec![depth];
+@@ -3023,3 +3067,3 @@
+         | Instruction::Try(yes, _, no)
+-        | Instruction::Protect(yes, _, _, no) => direct_output(yes) || direct_output(no),
++        | Instruction::Protect(yes, _, _, no, _) => direct_output(yes) || direct_output(no),
+         Instruction::For(init, _, step, body, _) => {
 @@ -3032,82 +3076,18 @@
  
 -fn object_module() -> Result<ObjectModule, String> {
