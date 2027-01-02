@@ -5,7 +5,12 @@
 //
 // Every call blocks until the drive has the data. A Store has one user at a time.
 // Owners in other processes may use the same file: each activation raises the
-// actor's epoch, and after that an earlier owner can write nothing.
+// actor's epoch, and after that an earlier owner can write nothing. `share` divides the
+// shards of an actor type among them, by the rules of AttoDurableShardStoreV1.cs and
+// SharedDurableActorStore.java. A process that does not call it for the time of its lease
+// counts as dead. It may be alive, and slow. So the lease protects nothing: that is what
+// the epochs are for. The shard's is checked when a key is activated, and the key's by
+// every write.
 //
 // What is written to an actor is a check and then a write. Both run inside a
 // Transaction, so several actors of one file can be checked first and then
@@ -22,7 +27,9 @@
 #include <climits>
 #include <cstdint>
 #include <initializer_list>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -62,9 +69,25 @@ struct WaitingMessages {
     Bytes greatest;
 };
 
+/// The keys of one actor type.
+struct ActorType {
+    std::string_view tenant, domain, actor;
+};
+/// A process's hold on a shard. Every new hold of the shard has a greater epoch.
+struct ShardClaim {
+    std::uint32_t shard = 0;
+    std::int64_t epoch = 0;
+};
+struct Shares {
+    std::vector<ShardClaim> claims;     // the shards this process has now
+    std::vector<std::uint32_t> surplus; // those of them that another process should get
+    bool too_few = false;               // it should have more, but the others still hold them
+};
+
 class Store {
     static constexpr std::size_t max_payload = 16u << 20;
     static constexpr const char *key = "tenant=?1 AND workflow=?2 AND run=?3 AND node=?4";
+    static constexpr const char *of_type = "tenant=?1 AND workflow=?2 AND run=?3";
     sqlite3 *db_ = nullptr;
     bool open_transaction_ = false;
 
@@ -89,6 +112,9 @@ class Store {
         }
         Statement(const Store &store, const std::string &sql, const Address &at) : Statement(store, sql) {
             add(at.tenant).add(at.domain).add(at.actor).add(at.key);
+        }
+        Statement(const Store &store, const std::string &sql, const ActorType &type) : Statement(store, sql) {
+            add(type.tenant).add(type.domain).add(type.actor);
         }
         Statement(const Statement &) = delete;
         Statement &operator=(const Statement &) = delete;
@@ -134,6 +160,15 @@ class Store {
         }
     };
 
+    /// Another connection is writing. SQLite's own waits grow to 100 ms. A process that saves
+    /// one message after the other leaves the file free for much less than that in between, so
+    /// the others would hardly ever get it. This gives up after about 30 seconds.
+    static int wait(void *, int times) {
+        if (times >= 25'000)
+            return 0;
+        sqlite3_sleep(1);
+        return 1;
+    }
     void run(const std::string &sql) { (void)Statement(*this, sql).change(); }
     void in_transaction() const {
         if (!open_transaction_)
@@ -188,7 +223,8 @@ class Store {
         try {
             if (sqlite3_open_v2(file.c_str(), &db_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK)
                 fail("open");
-            run("PRAGMA busy_timeout=5000");
+            if (sqlite3_busy_handler(db_, wait, nullptr) != SQLITE_OK)
+                fail("busy handler");
             {
                 Statement mode(*this, "PRAGMA journal_mode=WAL");
                 if (!mode.step() || mode.text(0) != "wal")
@@ -215,6 +251,13 @@ class Store {
             run("CREATE INDEX IF NOT EXISTS durable_outbox_pending ON durable_outbox(tenant, workflow, run, node, sequence) WHERE receipt_id IS NULL");
             // At this time the newest message had this number. So numbers tell how old a message is.
             run("CREATE TABLE IF NOT EXISTS durable_inbox_times ( at_ms INTEGER PRIMARY KEY, sequence INTEGER NOT NULL)");
+            const std::string type = "tenant TEXT NOT NULL, workflow TEXT NOT NULL, run TEXT NOT NULL, ";
+            run("CREATE TABLE IF NOT EXISTS durable_processes ( " + type +
+                "process TEXT NOT NULL, shards INTEGER NOT NULL, until_ms INTEGER NOT NULL, lease_ms INTEGER NOT NULL, "
+                "PRIMARY KEY(tenant, workflow, run, process))");
+            run("CREATE TABLE IF NOT EXISTS durable_shards ( " + type +
+                "shard INTEGER NOT NULL, owner TEXT NOT NULL, epoch INTEGER NOT NULL CHECK(epoch > 0), "
+                "PRIMARY KEY(tenant, workflow, run, shard))");
             run("CREATE TABLE IF NOT EXISTS durable_state_schemas ( code_generation TEXT PRIMARY KEY, descriptor TEXT NOT NULL)");
         } catch (...) {
             sqlite3_close_v2(db_);
@@ -345,6 +388,100 @@ class Store {
         in_transaction();
         if (Statement(*this, std::string("UPDATE durable_outbox SET receipt_id='delivered', payload=x'' WHERE ") + key + " AND intent_id=?5 AND receipt_id IS NULL", at).add(output).change() != 1)
             throw Error("no output waits for a receipt: " + std::string(output));
+    }
+
+    // Sharing.
+    /// Says that this process is alive, gives back shards, and takes free ones up to its part:
+    /// each process gets the same number, or one more. `process` is another one for each start.
+    /// Throws if a live process has divided the keys into another number of shards.
+    Shares share(const ActorType &type, std::string_view process, std::uint32_t shards, std::int64_t now_ms, std::int64_t lease_ms,
+                 const std::vector<std::uint32_t> &give) {
+        in_transaction();
+        // A lease that ends later than it can was made before the clock was set back.
+        (void)Statement(*this, std::string("DELETE FROM durable_processes WHERE ") + of_type + " AND (until_ms<=?4 OR until_ms>?4+lease_ms)", type).add(now_ms).change();
+        (void)Statement(*this, "INSERT OR REPLACE INTO durable_processes (tenant,workflow,run,process,shards,until_ms,lease_ms) VALUES (?1,?2,?3,?4,?5,?6,?7)", type)
+            .add(process).add(std::int64_t{shards}).add(now_ms + lease_ms).add(lease_ms).change();
+        std::map<std::string, std::uint32_t, std::less<>> live; // and its place among them
+        {
+            Statement query(*this, std::string("SELECT process,shards FROM durable_processes WHERE ") + of_type + " ORDER BY process", type);
+            while (query.step()) {
+                if (query.number(1) != shards)
+                    throw Error("process " + query.text(0) + " divides the keys of " + std::string(type.actor) + " into " +
+                                std::to_string(query.number(1)) + " shards, not " + std::to_string(shards));
+                live.emplace(query.text(0), static_cast<std::uint32_t>(live.size()));
+            }
+        }
+        for (const auto shard : give)
+            (void)Statement(*this, std::string("UPDATE durable_shards SET owner='' WHERE ") + of_type + " AND shard=?4 AND owner=?5", type).add(std::int64_t{shard}).add(process).change();
+
+        const auto count = static_cast<std::uint32_t>(live.size());
+        const auto part = shards / count + (live.find(process)->second < shards % count);
+        Shares out;
+        std::vector<ShardClaim> free;
+        {
+            std::vector<std::int64_t> epochs(shards);
+            std::vector<bool> held(shards);
+            Statement query(*this, std::string("SELECT shard,owner,epoch FROM durable_shards WHERE ") + of_type + " ORDER BY shard", type);
+            while (query.step()) {
+                const auto shard = query.number(0);
+                if (shard < 0 || shard >= shards) // of a time with more shards
+                    continue;
+                const auto owner = query.text(1);
+                epochs[shard] = query.number(2);
+                held[shard] = live.count(owner);
+                if (owner == process)
+                    out.claims.push_back({static_cast<std::uint32_t>(shard), epochs[shard]});
+            }
+            for (std::uint32_t shard = 0; shard < shards; ++shard)
+                if (!held[shard])
+                    free.push_back({shard, epochs[shard] + 1});
+        }
+        for (std::size_t i = part; i < out.claims.size(); ++i)
+            out.surplus.push_back(out.claims[i].shard);
+        for (const auto &claim : free) {
+            if (out.claims.size() >= part)
+                break;
+            (void)Statement(*this, "INSERT OR REPLACE INTO durable_shards (tenant,workflow,run,shard,owner,epoch) VALUES (?1,?2,?3,?4,?5,?6)", type)
+                .add(std::int64_t{claim.shard}).add(process).add(claim.epoch).change();
+            out.claims.push_back(claim);
+        }
+        out.too_few = out.claims.size() < part;
+        return out;
+    }
+    /// The process ends: the others can have its shards at once.
+    void leave(const ActorType &type, std::string_view process) {
+        in_transaction();
+        (void)Statement(*this, std::string("UPDATE durable_shards SET owner='' WHERE ") + of_type + " AND owner=?4", type).add(process).change();
+        (void)Statement(*this, std::string("DELETE FROM durable_processes WHERE ") + of_type + " AND process=?4", type).add(process).change();
+    }
+    bool holds(const ActorType &type, std::string_view process, const ShardClaim &claim) const {
+        return Statement(*this, std::string("SELECT 1 FROM durable_shards WHERE ") + of_type + " AND shard=?4 AND owner=?5 AND epoch=?6", type)
+            .add(std::int64_t{claim.shard}).add(process).add(claim.epoch).step();
+    }
+    /// Changes, at least, when another process has written something. It is cheap.
+    std::int64_t changes() const {
+        Statement query(*this, "PRAGMA data_version");
+        return query.step() ? query.number(0) : 0;
+    }
+    /// The messages of a key that have not run, in order.
+    std::vector<Record> unread(const Address &at) const { return inbox(at, -1); }
+    /// The keys that got a message after the one with the number `after` that has not run.
+    /// `after` becomes the number to go on from.
+    std::set<std::string> arrived(const ActorType &type, std::int64_t &after) const {
+        Statement query(*this, std::string("SELECT sequence,node FROM durable_inbox WHERE sequence>?4 AND consumed=0 AND ") + of_type + " ORDER BY sequence", type);
+        query.add(after);
+        std::set<std::string> found;
+        for (; query.step(); after = query.number(0))
+            found.insert(query.text(1));
+        return found;
+    }
+    /// The keys with a message that has not run or an output that was not delivered.
+    std::set<std::string> unfinished(const ActorType &type) const {
+        Statement query(*this, std::string("SELECT node FROM durable_inbox WHERE ") + of_type + " AND consumed=0 UNION SELECT node FROM durable_outbox WHERE " + of_type + " AND receipt_id IS NULL", type);
+        std::set<std::string> found;
+        while (query.step())
+            found.insert(query.text(0));
+        return found;
     }
 
     // Forgetting.
