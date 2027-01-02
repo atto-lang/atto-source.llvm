@@ -87,7 +87,14 @@ def full_width_module(emitted):
                       b"  %value = call i64 @" + symbol + b"()\n  ret i64 %value\n}\n")
 
 
-def native(cases, compiler, clang, objcopy, probe):
+def exported_entry_module(emitted):
+    """This compiler exports the full-width entry itself; link its IR unchanged."""
+    if len(re.findall(rb"(?m)^define i64 @__oreslang_guest_main\(\) \{", emitted)) != 1:
+        raise RuntimeError("missing or repeated full-width entry")
+    return emitted
+
+
+def native(cases, compiler, clang, objcopy, probe, ir_on_stdout):
     observations = []
     with tempfile.TemporaryDirectory(prefix="atto-dynamic-mul-") as tmp:
         work = pathlib.Path(tmp)
@@ -96,10 +103,15 @@ def native(cases, compiler, clang, objcopy, probe):
             ir = work / f"{i}.ll"
             source.write_bytes(case["source"].encode())
             ir.unlink(missing_ok=True)
-            result = run([compiler, str(source), "-o", str(ir), "--emit-llvm"])
+            if ir_on_stdout:
+                result = run([compiler, "--target=host", str(source)])
+            else:
+                result = run([compiler, str(source), "-o", str(ir), "--emit-llvm"])
             require_ok(result)
-            if result.stdout or result.stderr:
+            if result.stderr or (result.stdout and not ir_on_stdout):
                 raise RuntimeError("unexpected compiler output")
+            if ir_on_stdout:
+                ir.write_bytes(result.stdout)
             if not ir.is_file() or ir.is_symlink() or not 16 <= ir.stat().st_size <= 131072:
                 raise RuntimeError("missing or invalid IR artifact")
             emitted = ir.read_bytes()
@@ -109,7 +121,8 @@ def native(cases, compiler, clang, objcopy, probe):
                    "expected": case["expected"], "modes": {}}
             if case["expected"] is not None:
                 adapted = work / "oracle-linked.ll"
-                adapted.write_bytes(full_width_module(emitted))
+                adapted.write_bytes(exported_entry_module(emitted) if ir_on_stdout
+                                    else full_width_module(emitted))
                 row["oracle_linked_ir_sha256"] = sha_file(adapted)
             for opt in ("-O0", "-O2"):
                 obj = work / "guest.o"
@@ -143,6 +156,8 @@ def main():
     parser.add_argument("--probe")
     parser.add_argument("--source-dir")
     parser.add_argument("--expected-head")
+    parser.add_argument("--ir-on-stdout", action="store_true",
+                        help="the compiler prints LLVM IR and exports the full-width entry")
     args = parser.parse_args()
     cases = list(corpus())
     if len(cases) != 169 or len({c["sha256"] for c in cases}) != len(cases):
@@ -163,7 +178,7 @@ def main():
             raise RuntimeError("probe must be the exact source-local oracle")
         paths = [tool_path(x) for x in tools[:3]] + [str(probe)]
         hashes = [sha_file(x) for x in paths]
-        observations = native(cases, *paths)
+        observations = native(cases, *paths, args.ir_on_stdout)
         if identity != source_identity(root, args.expected_head) or hashes != [sha_file(x) for x in paths]:
             raise RuntimeError("source or tool changed during execution")
         receipt.update(identity, execution="NATIVE_HARNESS_EXECUTED", guest_processes=2 * len(cases),

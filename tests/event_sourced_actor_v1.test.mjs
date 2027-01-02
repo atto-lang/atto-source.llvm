@@ -167,10 +167,15 @@ function with_rules(stored, rules) {
 
 describe('event-sourced actors', {concurrency: 4}, () => {
   test('the C interface refuses a wrong order of calls, and threads can share a store', {skip: host !== 'c'}, async () => {
-    const [ir, [, library]] = [await compile(bank_source), await host_objects], out = fresh('.host');
-    await run(cxx, ['-std=c++17', '-g', '-Wall', '-Wextra', '-Werror', '-pedantic', '-Wno-override-module', ...sanitize, `-I${join(root, 'src/main/cpp/oreslang/runtime')}`,
-      join(root, 'tests/event_sourced_c_host_order.cpp'), ir, library, '-lsqlite3', '-o', out]);
-    assert.equal((await run(out, [fresh('.db')])).stdout, 'ok\n');
+    const [ir, [, library]] = [await compile(bank_source), await host_objects], nodes = fresh('.o');
+    const options = ['-std=c++17', '-g', '-Wall', '-Wextra', '-Werror', '-pedantic', '-Wno-override-module', ...sanitize, `-I${join(root, 'src/main/cpp/oreslang/runtime')}`];
+    await run(cxx, [...options, '-DATTO_EVENT_SOURCED_NODES="event_sourced_nodes_fixture.hpp"', `-I${join(root, 'tests')}`,
+      '-c', join(root, 'tests/event_sourced_host_library.cpp'), '-o', nodes]);
+    for (const [built, args] of [[library, []], [nodes, ['nodes']]]) {
+      const out = fresh('.host');
+      await run(cxx, [...options, join(root, 'tests/event_sourced_c_host_order.cpp'), ir, built, '-lsqlite3', '-o', out]);
+      assert.equal((await run(out, [fresh('.db'), ...args])).stdout, 'ok\n');
+    }
   });
 
   test('values have the bytes that Java writes, and no others are read', {skip: host !== 'cpp'}, async () => {

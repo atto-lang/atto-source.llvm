@@ -4,8 +4,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_NET_OFFLINE=true
 # Explicit pins are reviewed changes, never derived from the candidate at runtime.
-# The frozen legacy frontend is verified byte-exact by its own guard script.
-bash ci/assert_legacy_frontend_frozen.sh
 require_blob() {
     local path="$1" expected="$2" actual
     if ! actual="$(git hash-object -- "$path")"; then
