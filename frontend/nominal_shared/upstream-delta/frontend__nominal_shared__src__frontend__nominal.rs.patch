@@ -611,12 +611,33 @@
 -        keeps_tasks: kept.keeps_task,
 +        keeps_tasks: needs.keeps_task,
          uses_nio,
-@@ -13735,3 +13768,3 @@
+@@ -13540,3 +13573,3 @@
+               val Source other = new Two("b");
+-              return await uses(new One(1), susp |int n| : int -> yes ? n : text.length, later("c", 2)) + await other.next();
++              return await uses(new One(1), susp |int n| : int -> yes ? n : text.length, task { return await later("c", 2); }) + await other.next();
+             }"#;
+@@ -13550,3 +13583,5 @@
+         // For each parameter, the kinds of the fields of each record that it can be.
+-        let records: Vec<Vec<Vec<u32>>> = (program.local_layouts[uses][..3].iter())
++        // A task belongs to its scope, so a `Future` is not one of the records.
++        assert!(program.local_layouts[uses][2].is_none());
++        let records: Vec<Vec<Vec<u32>>> = (program.local_layouts[uses][..2].iter())
+             .map(|layout| {
+@@ -13571,7 +13606,3 @@
+             records,
+-            [
+-                vec![vec![int], vec![text]],
+-                vec![vec![text, bool]],
+-                vec![vec![text, int]]
+-            ]
++            [vec![vec![int], vec![text]], vec![vec![text, bool]]]
+         );
+@@ -13735,3 +13766,3 @@
      #[test]
 -    fn suspending_calls_cannot_defer_shared_loans() {
 +    fn suspending_calls_end_their_shared_loans() {
          let decl = r#"
-@@ -13750,17 +13783,4 @@
+@@ -13750,17 +13781,4 @@
          for body in [
 -            "val p = new Parcel(21); val pending = read_later(p); val moved = take! p; return await pending;",
 -            "val p = new Parcel(21); read_later(borrow! p); return 42;",
