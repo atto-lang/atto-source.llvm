@@ -5,7 +5,13 @@
 -                        .get_or_insert("a file, database, channel, network or request operation");
 +                        .get_or_insert("a file, database, channel or network operation");
                  }
-@@ -449,3 +449,9 @@
+@@ -301,3 +301,4 @@
+                     }
+-                    CliOp::MailSend(actor, message, _, site) => {
++                    CliOp::MailSend(actor, message, _, site)
++                    | CliOp::MailRequest(actor, message, site) => {
+                         self.mail.push((self.site, *site));
+@@ -449,3 +450,9 @@
                  | CliOp::Write(..)
 +                | CliOp::ActorSpawn(_, SupervisorSelection::InheritedLegacy)
 +                | CliOp::ActorSpawnV2(_, SupervisorSelection::InheritedLegacy)
@@ -15,7 +21,16 @@
 +                | CliOp::ActorAwaitRequest(_)
 +                | CliOp::ActorAwaitRequestV2(_)
                  | CliOp::ActorAwaitDone
-@@ -480,5 +486,11 @@
+@@ -454,2 +461,4 @@
+                 | CliOp::MailSend(..)
++                | CliOp::MailRequest(..)
++                | CliOp::MailReply(..)
+                 | CliOp::MailReserve(_)
+@@ -476,2 +485,3 @@
+         CliOp::MailSend(..)
++        | CliOp::MailReply(..)
+         | CliOp::MailStateGet(_)
+@@ -480,5 +490,12 @@
          | CliOp::MailStateAssign(_) => None,
 -        CliOp::MailSpawn(..) | CliOp::MailReserve(_) | CliOp::MailStart(_) => {
 -            Some("starting an actor")
@@ -27,10 +42,11 @@
 +        | CliOp::ActorSpawnV2(..) => Some("starting an actor"),
 +        CliOp::ActorRequest
 +        | CliOp::ActorRequestV2(_)
++        | CliOp::MailRequest(..)
 +        | CliOp::ActorAwaitRequest(_)
 +        | CliOp::ActorAwaitRequestV2(_) => Some("a request to another actor"),
          CliOp::MailTargets | CliOp::MailBroadcast(_) => Some("a broadcast"),
-@@ -731,3 +743,3 @@
+@@ -731,3 +748,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;

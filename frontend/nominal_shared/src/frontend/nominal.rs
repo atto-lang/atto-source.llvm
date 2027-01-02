@@ -407,6 +407,8 @@ struct RawActor {
     unary: bool,
     /// The host stores its state; nothing but the host starts it.
     durable: bool,
+    /// Implements a protocol.
+    converses: bool,
     /// Calls `self.send`, which only a host can take.
     outputs: bool,
     has_state: bool,
@@ -2889,7 +2891,8 @@ impl Parser {
             None
         };
         // One client takes one step at a time, so its turns are serial anyway.
-        let serial = serial || implemented.is_some();
+        let converses = implemented.is_some();
+        let serial = serial || converses;
         let mut one_way = None;
         let mut received = if self.eat("receives") {
             Some(self.ty(0)?)
@@ -3121,6 +3124,7 @@ impl Parser {
             public,
             contract,
             pipe_contract,
+            converses,
             isolated,
             serial,
             unary,
@@ -6106,35 +6110,7 @@ impl Declarations {
                     }
                     let message = result.resolve_sent(unit, &request)?;
                     let reply = result.resolve_sent(unit, &reply)?;
-                    let requests = result.union_members(message);
-                    let allowed = result.union_members(reply);
-                    let mut protocols = Vec::new();
-                    for request in requests {
-                        let Ty::Class(class) = request else {
-                            return Err(error("UnaryRequest payload must be nominal"));
-                        };
-                        let response = *result
-                            .unary_requests
-                            .get(&class)
-                            .ok_or_else(|| error("nominal UnaryRequest required"))?;
-                        if !allowed.contains(&response) {
-                            return Err(error(
-                                "declared actor reply differs from nominal contract",
-                            ));
-                        }
-                        protocols.push(ActorProtocol {
-                            message: class,
-                            reply: response,
-                            payload_layout: result.actor_value_layout(request)?,
-                            reply_layout: result.actor_value_layout(response)?,
-                        });
-                    }
-                    if allowed
-                        .iter()
-                        .any(|ty| !protocols.iter().any(|protocol| protocol.reply == *ty))
-                    {
-                        return Err(error("unused actor sends contract"));
-                    }
+                    let protocols = result.actor_protocols(message, reply)?;
                     if actor.unary && protocols.iter().any(|p| p.reply != reply) {
                         return Err(error(
                             "unary actor union needs compatible single return type",
@@ -6729,6 +6705,8 @@ struct Checker<'a> {
     serve_callbacks: HashSet<usize>,
     claimed_http: bool,
     reply_protocol: Option<usize>,
+    /// The messages of the arms that are lowered next.
+    message_arms: Vec<usize>,
     state_taken: HashSet<usize>,
     /// Inside the `init` of a general actor.
     in_init: bool,
@@ -6870,6 +6848,7 @@ impl<'d> Checker<'d> {
             serve_callbacks: HashSet::new(),
             claimed_http: false,
             reply_protocol: None,
+            message_arms: Vec::new(),
             state_taken: HashSet::new(),
             in_init: false,
             state_owners: BTreeMap::new(),
@@ -9958,6 +9937,9 @@ impl<'d> Checker<'d> {
             return Ok(value);
         }
         if let Some(value) = self.mail_output(scope, callee, args)? {
+            return Ok(value);
+        }
+        if let Some(value) = self.mail_reply(scope, callee, args)? {
             return Ok(value);
         }
         if let Some(method) = self.mail_method_callee(callee, args.len())? {
