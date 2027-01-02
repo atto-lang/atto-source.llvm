@@ -291,17 +291,27 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -11289,3 +11292,3 @@
+@@ -10359,2 +10362,9 @@
+                     let value = self.expression_expected(scope, expression, annotation)?;
++                    if self.declarations.is_report(value.ty)
++                        && !liveness::reads_binding(&body[statement_index + 1..], name)
++                    {
++                        return Err(error(format!(
++                            "E_UNUSED: a DeliveryReport must be used (binding {name})"
++                        )));
++                    }
+                     let ty = match (value.ty, annotation) {
+@@ -11289,3 +11299,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11299,3 @@
+@@ -11296,3 +11306,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11314,3 @@
+@@ -11311,3 +11321,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
