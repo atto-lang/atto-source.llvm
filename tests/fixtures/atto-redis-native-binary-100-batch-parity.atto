@@ -8,7 +8,7 @@
 // Every Redis key/value stays inside this actor's Map<Bytes,Bytes>.
 // Guest TCP sockets remain affine to the owning session Task.
 define actor TaggedBatchKvActor implements StreamOperator<Tuple[int, int, List<Tuple[int, Bytes, Bytes]>], Tuple[int, int, List<Tuple[string, Bytes]>]> as
-  let Map<Bytes,Bytes> values;
+  state { let Map<Bytes,Bytes> values; }
 
   on_start(): void {
     self.values = ~map<Bytes,Bytes>();
