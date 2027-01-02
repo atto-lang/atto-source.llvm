@@ -1,5 +1,5 @@
 // expect-error: unknown compiler-owned alloc module
-// linked_list implements interfaces, which the C++ compiler cannot compile yet.
+// linked_list implements generic interfaces, which the C++ compiler cannot compile yet.
 // When it can: add the module to stdlib/LIBRARIES.txt and expect exit 42 here.
 import module linked_list from "atto.alloc/linked_list";
 pub fnc main(): int {

@@ -1,0 +1,5 @@
+// expect-reject
+// expect-error-llvm: unknown native class type 'collection.Sized'
+import module collection from core.collection;
+fnc size(collection.Sized items): int { return 1; }
+pub fnc main(): int { return 42; }

@@ -27,7 +27,7 @@ and `new_map`, `capacity`, `get`, `get_or`,
 `bitset` and `map` compile and run natively, and programs can import them as
 `atto.alloc/bitset` and `atto.alloc/map`. See also `docs/KEYED_INT_MAP_CANDIDATE.md`.
 
-`linked_list` cannot be imported. It implements interfaces, and the C++ compiler
+`linked_list` cannot be imported. It implements generic interfaces, and the C++ compiler
 refuses that (`NATIVE_CLASS_INHERITANCE_UNSUPPORTED`). Once it compiles, add it to
 `stdlib/LIBRARIES.txt` and make its guest expect exit 42.
 

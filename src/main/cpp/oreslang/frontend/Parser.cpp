@@ -6622,6 +6622,23 @@ private:
         require("}");
     }
 
+    void implemented_interfaces(ClassDecl& cls) {
+        advance();
+        do {
+            ImplementedInterface wanted;
+            wanted.module = identifier();
+            if (!module_names_.count(wanted.module) || !accept("."))
+                fail("NATIVE_CLASS_INHERITANCE_UNSUPPORTED: only an interface of an imported library module can be implemented, as in module.Name");
+            wanted.name = identifier();
+            if (token_.text == "<")
+                fail("NATIVE_CLASS_INHERITANCE_UNSUPPORTED: generic interface '" + wanted.name + "' cannot be implemented yet");
+            for (const auto& prior : cls.interfaces)
+                if (prior.module == wanted.module && prior.name == wanted.name)
+                    fail("E_INTERFACE: '" + wanted.name + "' is listed twice");
+            cls.interfaces.push_back(std::move(wanted));
+        } while (accept(","));
+    }
+
     ClassDecl class_declaration() {
         ClassDecl result;
         // Consume the nominal exactly once, retaining all protected-name gates.
@@ -6641,6 +6658,10 @@ private:
         // flat-class codegen has no parent layout, dynamic method table, or
         // checked superclass/interface witness. Reject explicitly, before
         // producing any LLVM IR, instead of mis-parsing or silently flattening.
+        // `implements module.Interface` only promises methods, which are checked
+        // once every receiver is known.
+        if (token_.text == "implements" && module_names_.count(std::string(peek_next().text)))
+            implemented_interfaces(result);
         if (token_.text == "extends" || token_.text == "implements" || token_.text == "impl")
             fail("NATIVE_CLASS_INHERITANCE_UNSUPPORTED: native class inheritance/virtual slots unsupported: native class extends/implements needs verified parent layout and virtual/trait method dispatch; no LLVM IR may be emitted");
         require("as");
@@ -20260,6 +20281,107 @@ Program parse_unresolved_program(std::string_view source, bool experimental_owne
     return program;
 }
 
+namespace {
+void collect_interface(std::string_view source, const std::string& name, std::size_t depth,
+                       std::vector<InterfaceMethod>& methods) {
+    const auto unsupported = [&](const std::string& reason) {
+        throw std::runtime_error("NATIVE_CLASS_INHERITANCE_UNSUPPORTED: interface '" + name + "' " + reason);
+    };
+    if (depth > 32) unsupported("has more than 32 levels of parents");
+    Lexer scan(source);
+    Token token = scan.next();
+    const auto step = [&] {
+        token = scan.next();
+        if (token.kind == Kind::End) throw std::runtime_error("E_INTERFACE: the library has no pub interface '" + name + "'");
+    };
+    const auto take = [&](const char* text) {
+        if (!(token.text == text)) return false;
+        step();
+        return true;
+    };
+    const auto require = [&](const char* text) {
+        if (!take(text)) unsupported("has a form that this compiler does not read, near '" + std::string(token.text) + "'");
+    };
+    for (bool found = false; !found;) {
+        if (token.kind == Kind::End) step();
+        const bool marked = take("define") && take("pub") && take("interface");
+        found = marked && std::string(token.text) == name;
+        if (!marked && !(token.text == "define")) step();
+    }
+    step();
+    if (token.text == "<") unsupported("is generic and cannot be implemented yet");
+    if (take("extends")) {
+        do {
+            const std::string parent(token.text);
+            step();
+            if (token.text == "<") unsupported("has a generic parent");
+            collect_interface(source, parent, depth + 1, methods);
+        } while (take(","));
+    }
+    require("as");
+    // `end` may be the last token that matters, so it is not stepped over.
+    while (!(token.text == "end")) {
+        InterfaceMethod method;
+        method.name = std::string(token.text);
+        step();
+        require("(");
+        if (take("mut")) {
+            method.mutable_receiver = true;
+            require("self");
+            require(")");
+            require("(");
+        }
+        if (!(token.text == ")")) unsupported("has a method with parameters, '" + method.name + "'");
+        step();
+        require(":");
+        method.result = std::string(token.text);
+        if (method.result != "int" && method.result != "bool" && method.result != "void")
+            unsupported("has a method that answers '" + method.result + "', '" + method.name + "'");
+        step();
+        require(";");
+        methods.push_back(std::move(method));
+    }
+}
+
+// Every receiver is known by now, also one that the source leaves out.
+void check_interfaces(const Program& program) {
+    for (const auto& cls : program.classes) for (const auto& wanted : cls.interfaces) {
+        if (!wanted.resolved)
+            throw std::runtime_error("NATIVE_CLASS_INHERITANCE_UNSUPPORTED: '" + wanted.module + "." + wanted.name +
+                                     "' is not an interface of a compiler-owned library module");
+        for (const auto& method : wanted.methods) {
+            const auto reject = [&](const std::string& reason) {
+                throw std::runtime_error("E_INTERFACE: class '" + cls.name + "' implements " + wanted.module + "." +
+                                         wanted.name + ", but method '" + method.name + "' " + reason);
+            };
+            const auto declared = std::find_if(cls.methods.begin(), cls.methods.end(), [&](const ClassMethod& own) {
+                return own.name == method.name && own.arity == 0 && !own.static_member;
+            });
+            if (declared == cls.methods.end()) reject("is missing");
+            if (!declared->public_member) reject("is not pub");
+            const auto body = std::find_if(program.functions.begin(), program.functions.end(), [&](const Function& fn) {
+                return fn.method_owner == cls.name && !fn.static_member && fn.parameters.size() == 1 &&
+                    fn.name == cls.name + "." + method.name;
+            });
+            if (body == program.functions.end()) reject("has no body here");
+            if ((body->parameters.front().mode == Parameter::Mode::BorrowMut) != method.mutable_receiver)
+                reject(method.mutable_receiver ? "needs 'mut self'" : "must not change the object");
+            const bool plain = body->return_class.empty() && body->return_sum.empty() &&
+                body->pending_return_type_alias.empty() && !body->async_source_i64;
+            const bool matches = method.result == "void" ? body->returns_void
+                : !body->returns_void && body->return_type == (method.result == "bool" ? ScalarType::Bool : ScalarType::I64);
+            if (!plain || !matches) reject("must answer " + method.result);
+        }
+    }
+}
+} // namespace
+
+std::vector<InterfaceMethod> library_interface(std::string_view source, const std::string& name) {
+    std::vector<InterfaceMethod> methods;
+    collect_interface(source, name, 0, methods);
+    return methods;
+}
+
 void resolve_and_validate_program(Program& program) {
     if (program.scalar_extensions.deferred)
         throw std::runtime_error("E_UNSUPPORTED: extension methods in a file with imports need the module loader");
@@ -20361,6 +20483,7 @@ void resolve_and_validate_program(Program& program) {
     resolve_native_methods(program);
     resolve_future_pipeline_contracts(program);
     Parser::validate_complete(program);
+    check_interfaces(program);
     validate_i64_ownership(program);
     try {
         validate_native_scalar_types(program);

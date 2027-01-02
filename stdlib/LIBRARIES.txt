@@ -1,6 +1,7 @@
 # Compiler-owned AttoLang library units embedded into oreslang-llvmc.
-# Columns: layer unit source-file os(any|posix|windows) [providers(none|allocator)]
+# Columns: layer unit source-file os(any|posix|windows) [providers(none|allocator|interfaces)]
 # providers defaults to allocator for alloc units and none otherwise.
+# `interfaces`: classes may implement the interfaces of the unit; its functions are not compiled.
 # Import as: import module <unit> from "<layer>/<unit>";
 core   num     stdlib/core/num.atto           any
 core   cmp     stdlib/core/cmp.atto           any
@@ -25,6 +26,7 @@ core   range        core/range.atto                  any
 core   math         stdlib/core/math.atto            any
 core   hash         stdlib/core/hash.atto            any
 core   cell         stdlib/core/cell.atto            any
+core   collection   stdlib/core/collection.atto      any  interfaces
 core   slice        core/slice.atto                  any
 core   iter         core/iter.atto                   any
 core   perf_policy  core/perf_policy.atto            any

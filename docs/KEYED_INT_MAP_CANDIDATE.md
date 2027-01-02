@@ -12,6 +12,8 @@ LLVM's nominal compiler runs the shared map. This C++ compiler compiles and runs
 
 `try_insert` returns `Result<Option<int>, String>`: `Ok(None)` for a new key, `Ok(Some(previous))` for a replaced value, and `Err("CapacityExceeded")` when the map is full.
 
+`IntMap` implements `collection.Bounded` and `collection.Clearable`. The compiler checks this and calls the class directly; see `stdlib/README.md` for which interfaces it accepts.
+
 ## Nested Option and Result
 
 The C++ compiler supports one nested level with a scalar inner payload, such as `Result<Option<int>, String>` or `Option<Option<int>>`. Queries, `unwrap` and `expect` work on the outer value. These stay rejected:

@@ -38,7 +38,7 @@ int main() {
         assert(source != nullptr);
         assert(find_alloc_library_source("alloc/" + name) == source);
     }
-    // linked_list implements interfaces, which this compiler cannot lower yet.
+    // linked_list implements generic interfaces, which this compiler cannot lower yet.
     assert(find_alloc_library_source("atto.alloc/linked_list") == nullptr);
     assert(find_alloc_library_source("alloc/linked_list") == nullptr);
     assert(!core_closure_admitted(
