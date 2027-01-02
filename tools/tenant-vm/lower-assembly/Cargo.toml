@@ -9,5 +9,5 @@ description = "EXPERIMENTAL: compiles AttoAssembly programs to a guest library f
 [workspace]
 [dependencies]
 atto-lower-guest = { path = "../lower-guest" }
-atto-assembly-cranelift = { git = "https://github.com/atto-lang/atto-assembly-aot.cranelift", rev = "47a0be5a5ea72028a6648b4e5b7969361a9c083a" }
-atto-assembly-llvm = { git = "https://github.com/atto-lang/atto-assembly-aot.llvm", rev = "827c9606a4075ff217e9e72f32feba0f60ec8bfe" }
+atto-assembly-cranelift = { git = "https://github.com/atto-lang/atto-assembly-aot.cranelift", rev = "bf0657e06681572d0d7d1431ec5e5d0b03de350d" }
+atto-assembly-llvm = { git = "https://github.com/atto-lang/atto-assembly-aot.llvm", rev = "bc725412f79b9f8e4256582b7a4019d40c3c24c3" }
