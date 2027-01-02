@@ -1,4 +1,4 @@
-name: Theatre durable inbox and failover (native host)
+name: Theatre durable inbox and native AOT recovery
 on:
   pull_request:
     paths:
@@ -8,6 +8,7 @@ on:
       - 'runtime/theatre_counter.cpp'
       - 'tests/theatre/**'
       - 'ci/build_theatre_oresvm.sh'
+      - 'ci/check_theatre_model.sh'
       - 'src/main/cpp/oreslang/runtime/NativeOresVM.*'
       - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.*'
       - 'src/main/cpp/oreslang/backend/DurableCounterV1Guest.hpp'
@@ -34,5 +35,88 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
           sudo apt-get update -qq
-          sudo apt-get install -y libsqlite3-dev libpq-dev postgresql
+          sudo apt-get install -y libsqlite3-dev libpq-dev postgresql z3
+          bash ci/check_theatre_model.sh
           bash ci/test_theatre_inbox.sh "${{ matrix.backend }}"
+  seed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    outputs:
+      db: ${{ steps.fixture.outputs.db }}
+      wal: ${{ steps.fixture.outputs.wal }}
+      boot: ${{ steps.fixture.outputs.boot }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Generate synthetic SQLite fixture after worker kill
+        id: fixture
+        run: |
+          set -euo pipefail
+          export ATTO_THEATRE_DB="$RUNNER_TEMP/fixture.db"
+          bash ci/build_theatre_oresvm.sh "$RUNNER_TEMP/build" sqlite
+          node tests/theatre/director.mjs seed "$RUNNER_TEMP/build/llvm"
+          echo "db=$(gzip -c "$ATTO_THEATRE_DB" | base64 -w0)" >> "$GITHUB_OUTPUT"
+          echo "wal=$(gzip -c "$ATTO_THEATRE_DB-wal" | base64 -w0)" >> "$GITHUB_OUTPUT"
+          echo "boot=$(cat /proc/sys/kernel/random/boot_id)" >> "$GITHUB_OUTPUT"
+  handoff:
+    needs: seed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: llvm
+          persist-credentials: false
+      - name: Verify public compiler trees
+        env:
+          PREVIOUS_BOOT: ${{ needs.seed.outputs.boot }}
+        run: |
+          set -euo pipefail
+          test -n "$PREVIOUS_BOOT" && test "$(cat /proc/sys/kernel/random/boot_id)" != "$PREVIOUS_BOOT"
+          public_repo() {
+            local url="https://api.github.com/repos/atto-lang/atto-source.$1"
+            curl -fsS "$url" | jq -e ".id == $2 and .visibility == \"public\" and .private == false"
+            local tree
+            tree=$(curl -fsS "$url/git/commits/$3" | jq -er .tree.sha)
+            git init -q "$1"
+            (cd "$1"
+              git -c credential.helper= fetch -q --depth=1 "https://github.com/atto-lang/atto-source.$1.git" "$3"
+              test "$(git rev-parse FETCH_HEAD)" = "$3"
+              test "$(git rev-parse FETCH_HEAD^{tree})" = "$tree"
+              git fsck --full --no-dangling
+              git checkout --quiet --detach FETCH_HEAD
+              git diff --quiet HEAD --
+              echo "$1 $3 $tree")
+          }
+          test "$(git -C llvm rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          public_repo cranelift 1448702554 75d24e00eda6411ac9cb906b6b94546feaed9def
+          public_repo forge 1448701874 2fccbd96a0e310c08cedb7ec2f746f8d12a84aa4
+      - name: Build Cranelift and Forge
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.97.0 --profile minimal
+          cargo +1.97.0 build --locked --manifest-path cranelift/Cargo.toml --bin orescranelift
+          echo "ATTO_CRANELIFT_COMPILER=$PWD/cranelift/target/debug/orescranelift" >> "$GITHUB_ENV"
+          g++ -std=c++20 -Iforge/include forge/tools/forge_scalar.cpp -o "$RUNNER_TEMP/forge_scalar"
+          echo "FORGE_SCALAR=$RUNNER_TEMP/forge_scalar" >> "$GITHUB_ENV"
+      - name: Restore on a different host and compiler
+        env:
+          DB: ${{ needs.seed.outputs.db }}
+          WAL: ${{ needs.seed.outputs.wal }}
+        run: |
+          set -euo pipefail
+          cd llvm
+          export ATTO_THEATRE_DB="$RUNNER_TEMP/replaced.db"
+          echo "$DB" | base64 -d | gzip -d > "$ATTO_THEATRE_DB"
+          echo "$WAL" | base64 -d | gzip -d > "$ATTO_THEATRE_DB-wal"
+          bash ci/build_theatre_oresvm.sh "$RUNNER_TEMP/build" sqlite
+          timeout 45 node tests/theatre/director.mjs resume "$RUNNER_TEMP/build/cranelift" "$RUNNER_TEMP/build/mismatch"
+          timeout 45 node tests/theatre/director.mjs verify "$RUNNER_TEMP/build/forge"
+      - name: Cross-compiler PostgreSQL recovery
+        run: bash llvm/ci/test_theatre_inbox.sh postgres
