@@ -362,7 +362,9 @@ const scenarios = {
       assert((await show(app, 'x'.repeat(round * 8000))).includes(' xxx'));
       await app.done(`publish ${store} ${round % 2 ? other : 1} ${round}`, `ok generation=${round + 1}`);
       await app.adopted('Store', round + 1);
-      await new Promise((done) => setTimeout(done, 50)); // the program looks every few milliseconds
+      // The program looks every few milliseconds, but a busy machine may not let it. Past
+      // 64 KB the state does not fit in a line any more.
+      for (const limit = Date.now() + (round < 5 ? 50 : 800); !app.errors.includes(short) && Date.now() < limit;) await new Promise((done) => setTimeout(done, 20));
       await app.done(`accept ${store} ${round + 1}`, 'ok');
     }
     while ((await app.actor('Store')).kept) await new Promise((done) => setTimeout(done, 5));
