@@ -267,8 +267,9 @@ fn an_array_moves_whole() {
         (
             "Array<int> kept",
             "s.total = old.kept.size;",
-            "only carry it whole",
+            "E_UPGRADE_MIGRATE_IMPURE",
         ),
+        ("Array<int> kept", "s.total = old.kept;", "only carry it whole"),
         (
             "Array<int> a, Array<bool> b",
             "s.kept = take! old.b; drop! old.a;",

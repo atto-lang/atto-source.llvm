@@ -939,7 +939,7 @@ void text_and_doubles() {
     // A block gives the arrays other names, and another one gives them back.
     h.sent.clear();
     need(h.move_all(h.load("NotesMoved"), 1) == ATTO_SAVED_OK && h.tell("x", "5", "e") == ATTO_SAVED_OK && h.run().empty(), "a version with a block");
-    need(h.move_all(1, 2) == ATTO_SAVED_OK && h.tell("x", "6", "f") == ATTO_SAVED_OK && h.run().empty(), "and back");
+    need(h.move_all(h.load("NotesMore"), 2) == ATTO_SAVED_OK && h.tell("x", "6", "f") == ATTO_SAVED_OK && h.run().empty(), "and back");
     same(all(outputs(h, "x")), all({"0.5 0.25,牛乳,,nan,,c,,d,,e, 0.1 NaN 0.2 0.30000000000000004 0.4 0.5 牛乳!?????1.0+ e!5.0-",
                                     "0.6 0.3,牛乳,,nan,,c,,d,,e,,f, 0.1 NaN 0.2 0.30000000000000004 0.4 0.5 0.6 牛乳!??????1.0- f!6.0-"}), "moved by a block");
 }
