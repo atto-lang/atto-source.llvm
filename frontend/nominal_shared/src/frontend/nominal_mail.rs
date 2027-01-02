@@ -1471,7 +1471,7 @@ impl Checker<'_> {
         let write = self.state_guard.as_ref().is_some_and(|(_, write)| *write);
         let local = self.state_local(index, ty, mutable && write)?;
         let root = MAX_LOCALS + index;
-        if self.temporary_exclusive.contains(&root)
+        if self.lent_for_writing(root, None)
             || scope
                 .values()
                 .any(|other| other.borrows(root) && other.access == Access::Write)

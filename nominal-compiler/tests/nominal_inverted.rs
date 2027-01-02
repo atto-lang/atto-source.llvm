@@ -806,7 +806,8 @@ const TABLE: &str = "define inverted class Row as
   pub constructor(int id) { self.id = id; self.weight = 1; self.name = \"\"; }
   pub grow(mut self)(int by): void { self.weight = self.weight * by; }
 end
-define class Cell as pub let mut int x; constructor(int x) { self.x = x; } end
+define class Cell as pub let mut int x; constructor(int x) { self.x = x; }
+  pub add(int by): void { set self.x <- self.x + by; } end
 define class Table as
   pub let mut InvertedArray<Row> rows;
   pub let mut Array<Cell> cells;
@@ -848,6 +849,17 @@ fn a_writing_loop_over_a_field_leaves_the_other_fields_free() {
             409,
         ),
         (
+            "pub run(mut self)(): void { for (borrow! mut c of self.cells) { self.last.add(c.x + self.k); c.add(self.last.x); } }",
+            "t.run(); return t.cells[0].x * 100 + t.cells[1].x;",
+            // last is 1 + 3, then 4 + 2 + 3
+            511,
+        ),
+        (
+            "pub run(mut self)(): void { self.last.x = self.last.x + self.k; for (const c of self.cells) { self.last.add(c.x); } self.cells[0].add(self.last.x); }",
+            "t.run(); return t.cells[0].x * 10 + t.last.x;",
+            76,
+        ),
+        (
             "",
             "for (borrow! mut r of t.rows) { set r.name <- t.label; set t.label <- \"four\"; }
              return t.rows[3].name.length * 10 + t.label.length;",
@@ -880,6 +892,19 @@ fn a_writing_loop_over_a_field_keeps_that_field_and_the_whole_object() {
             ),
             "E_BORROW",
         );
+    }
+    for body in [
+        "self.cells[0].add(1);",
+        "self.cells[0].add(c.x);",
+        "c.add(c.x);",
+        "c.add(self.cells[1].x);",
+        "self.last.add(self.last.x);",
+        "self.last.add(self.total());",
+    ] {
+        let method = format!(
+            "pub run(mut self)(): void {{ for (borrow! mut c of self.cells) {{ {body} }} }}"
+        );
+        rejects(&table(&method, "t.run(); return 0;"), "E_BORROW");
     }
     for body in [
         "const all = take! t;",

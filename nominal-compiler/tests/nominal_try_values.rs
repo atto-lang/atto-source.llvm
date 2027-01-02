@@ -173,6 +173,25 @@ fn earlier_operands_keep_their_value_and_their_loans() {
 const LENT: &str = "let Box a = new Box(1); let Box b = new Box(2); let int k = 0; \
     let Array<int> xs = [1, 1]; let Array<int> ys = [2, 2]; ";
 
+/// A number that was read is a copy; an object that was lent is not.
+#[test]
+fn a_body_may_change_an_object_that_was_only_read() {
+    gives(
+        // 1 * 100 + 10, and for the failure 1 * 100 + 7.
+        110_107,
+        "let mut C c = new C(); return c.x * 100 + try set c.x <- risky(n); c.x catch (e) 7 end;",
+    );
+    gives(
+        10_003,
+        "let mut Box b = new Box(3); let int v = b.x; \
+         set v <- b.x - 3 + try set b.x <- risky(n); b.x catch (e) b.x end; return v;",
+    );
+    refused(
+        "E_BORROW",
+        "let mut C c = new C(); return both(borrow! c, try set c.x <- 2; 1 catch (e) 2 end);",
+    );
+}
+
 #[test]
 fn a_loan_that_starts_in_a_body_lasts_as_long_as_it_is_used() {
     for (expected, body) in [
