@@ -163,7 +163,10 @@ mod tests {
             let bad_name = format!("sam{code}ple");
             let bad_cases = cases.replace("sample", &bad_name);
             let bad_receipt = valid.replace("sample", &bad_name);
-            assert!(manifest(&bad_cases).is_err(), "control {code:?} in manifest");
+            assert!(
+                manifest(&bad_cases).is_err(),
+                "control {code:?} in manifest"
+            );
             assert!(
                 check(&bad_receipt, &bad_cases).is_err(),
                 "control {code:?} in receipt"
