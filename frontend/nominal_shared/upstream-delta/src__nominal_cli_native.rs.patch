@@ -13,3 +13,13 @@
      cleanup_failed: "ores_source_cli_cleanup_failed", 1;
 +    panicked: "ores_source_cli_panicked", 1;
      args_count: "ores_source_cli_args_count", 1;
+@@ -564,2 +565,4 @@
+                 | CliOp::MailSend(..)
++                | CliOp::MailRequest(..)
++                | CliOp::MailReply(..)
+                 | CliOp::MailReserve(_)
+@@ -699,2 +702,4 @@
+             | CliOp::MailSend(..)
++            | CliOp::MailRequest(..)
++            | CliOp::MailReply(..)
+             | CliOp::MailReserve(_)
