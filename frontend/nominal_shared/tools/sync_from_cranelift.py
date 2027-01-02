@@ -76,6 +76,8 @@ def main():
         write("src/frontend/nominal_borrow_audit.rs", audit)
         if "nominal_borrow_cells.rs" in audit:
             write("src/frontend/nominal_borrow_cells.rs", read("src/frontend/nominal_borrow_cells.rs"))
+        if "nominal_borrow_cleanup.rs" in audit:
+            write("src/frontend/nominal_borrow_cleanup.rs", read("src/frontend/nominal_borrow_cleanup.rs"))
     http = read("src/frontend/nominal_http.rs")
     write("src/frontend/nominal_http.rs", http.replace("pub(crate)", "pub"))
     if "mod nio;" in nominal:
@@ -112,10 +114,10 @@ def main():
     if "mod coverage;" in nominal:
         coverage = read("src/frontend/nominal_coverage.rs")
         write("src/frontend/nominal_coverage.rs", coverage.replace("pub(crate)", "pub"))
-    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "export", "interface", "liveness", "constant", "pair", "protocol", "messages", "extension", "names"):
+    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "export", "interface", "liveness", "constant", "pair", "protocol", "messages", "extension", "names", "attempts", "started"):
         if f"mod {module};" in nominal:
-            # `const` is a word of Rust, so that module has a longer name.
-            file = "const" if module == "constant" else module
+            # `const` and `try` are words of Rust, so those modules have other names.
+            file = {"constant": "const", "attempts": "try"}.get(module, module)
             path = f"src/frontend/nominal_{file}.rs"
             write(path, read(path).replace("pub(crate)", "pub"))
     if "mod messages;" in nominal:

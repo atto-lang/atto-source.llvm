@@ -211,6 +211,17 @@ impl Parser {
     }
     /// Its names stay until `names_end`.
     pub(super) fn pattern(&mut self) -> Result<Pattern, String> {
+        // `default ->` means `on _ ->`.
+        if self.eat("default") {
+            self.need("->")?;
+            return Ok(Pattern {
+                path: vec!["_".into()],
+                payload: PatternPayload::None,
+                alias: None,
+                literal: None,
+                guard: None,
+            });
+        }
         let arm = self.at;
         self.need("on")?;
         let literal = match self.peek() {
@@ -659,6 +670,22 @@ impl Declarations {
             _ => None,
         }
     }
+    /// For each variant, the type and the cells of each field.
+    pub(super) fn enum_places(
+        &self,
+        id: usize,
+    ) -> impl Iterator<Item = Vec<(Ty, Vec<usize>)>> + '_ {
+        let fields = self.enums[id]
+            .variants
+            .iter()
+            .map(|variant| &variant.fields);
+        fields.map(|fields| {
+            fields
+                .iter()
+                .map(|(_, ty, places)| (*ty, places.clone()))
+                .collect()
+        })
+    }
     /// Every field of every variant, for a rule that the cells do not show.
     pub(super) fn enum_fields(&self, id: usize) -> impl Iterator<Item = Ty> + '_ {
         let fields = self.enums[id]
@@ -1075,10 +1102,12 @@ impl Checker<'_> {
                     || pattern.alias.is_some()
                     || !matches!(pattern.payload, PatternPayload::None)
                 {
-                    return Err(error("the arm `on _` must come last and binds nothing"));
+                    return Err(error(
+                        "the arm `on _` or `default` must come last and binds nothing",
+                    ));
                 }
                 if seen.len() == declared.variants.len() {
-                    return Err(error("the arm `on _` can never run"));
+                    return Err(error("the arm `on _` or `default` can never run"));
                 }
                 lowered.push((Value::Int(1), vec![], None, body));
                 return Ok(lowered);
@@ -1177,10 +1206,12 @@ impl Checker<'_> {
                     || guard.is_some()
                     || !matches!(pattern.payload, PatternPayload::None)
                 {
-                    return Err(error("the arm `on _` must come last and binds nothing"));
+                    return Err(error(
+                        "the arm `on _` or `default` must come last and binds nothing",
+                    ));
                 }
                 if seen.len() == 2 {
-                    return Err(error("the arm `on _` can never run"));
+                    return Err(error("the arm `on _` or `default` can never run"));
                 }
                 lowered.push((Value::Int(1), vec![], None, body));
                 return Ok(lowered);
@@ -1305,10 +1336,12 @@ impl Checker<'_> {
             }
             if pattern.path.as_slice() == ["_"] {
                 if position + 1 != arms.len() || guard.is_some() {
-                    return Err(error("the arm `on _` must come last and binds nothing"));
+                    return Err(error(
+                        "the arm `on _` or `default` must come last and binds nothing",
+                    ));
                 }
                 if ty == Ty::Bool && seen.len() == 2 {
-                    return Err(error("the arm `on _` can never run"));
+                    return Err(error("the arm `on _` or `default` can never run"));
                 }
                 lowered.push((Value::Int(1), vec![], None, body));
                 return Ok(lowered);
@@ -1329,7 +1362,9 @@ impl Checker<'_> {
             lowered.push((test, vec![], guard, body));
         }
         if ty != Ty::Bool || seen.len() != 2 {
-            return Err(error("E_EXHAUSTIVE: match needs an `on _` arm"));
+            return Err(error(
+                "E_EXHAUSTIVE: match needs an arm `on _` or `default`",
+            ));
         }
         Ok(lowered)
     }

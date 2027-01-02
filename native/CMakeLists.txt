@@ -29,8 +29,8 @@ endif()
 add_test(NAME proxy_receipt_host_gate COMMAND atto_proxy_receipt_gate_v1_test)
 
 # Trusted Linux host-side scoped filesystem broker. This is not an Atto guest
-# or secure TenantVM runtime. Its test needs Linux. On macOS tests/tenant-vm/files_test.cpp covers it.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# or secure TenantVM runtime.
+if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")
   add_library(atto_host_fs_broker STATIC src/host_fs_broker.c)
   target_include_directories(atto_host_fs_broker PUBLIC include)
   target_link_libraries(atto_host_fs_broker PUBLIC Threads::Threads)
@@ -42,7 +42,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endif()
   add_test(NAME linux_scoped_host_fs_broker COMMAND atto_host_fs_broker_test)
   set_tests_properties(linux_scoped_host_fs_broker PROPERTIES TIMEOUT 15)
-  # The same test for the way that Android opens a path.
+  # The same test for the way that macOS, iOS and Android open a path.
   add_executable(atto_host_fs_broker_stepwise_test src/host_fs_broker.c tests/host_fs_broker_test.c)
   target_include_directories(atto_host_fs_broker_stepwise_test PRIVATE include)
   target_compile_definitions(atto_host_fs_broker_stepwise_test PRIVATE ATTO_FS_STEPWISE=1)

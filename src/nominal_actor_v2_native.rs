@@ -91,6 +91,33 @@ impl ChannelProbeImports<FuncId> {
         }
     }
 }
+/// Starting a channel operation for `nb`. Only a program that does it needs a runtime
+/// which has this.
+#[derive(Clone, Copy)]
+pub(super) struct ChannelStartImports<T> {
+    read: T,
+    write: T,
+}
+impl ChannelStartImports<FuncId> {
+    pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
+        let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
+        Ok(Self {
+            read: import("atto_source_channel_start_read_v1", 2)?,
+            write: import("atto_source_channel_start_write_v1", 4)?,
+        })
+    }
+    pub(super) fn references(
+        self,
+        module: &mut IrModule,
+        ctx: &mut cranelift_codegen::Context,
+    ) -> ChannelStartImports<FuncRef> {
+        let mut r = |id| module.declare_func_in_func(id, &mut ctx.func);
+        ChannelStartImports {
+            read: r(self.read),
+            write: r(self.write),
+        }
+    }
+}
 impl PipeImports<FuncId> {
     pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
@@ -378,6 +405,24 @@ impl AccessIds<FuncRef> {
     }
 }
 impl Lower<'_, '_> {
+    /// The handle of an operation that `nb` starts. The runtime copies the value here.
+    pub(super) fn start_channel_operation(
+        &mut self,
+        op: CliOp,
+        mut args: Vec<Value>,
+    ) -> Result<Value, String> {
+        let runtime = self
+            .imports
+            .channel_start
+            .ok_or("E_CHANNEL_START_RUNTIME")?;
+        let function = if op == CliOp::ChannelStartRead {
+            runtime.read
+        } else {
+            args.push(self.value_access()?);
+            runtime.write
+        };
+        Ok(self.http_out(function, args))
+    }
     pub(super) fn channel_probe_operation(
         &mut self,
         op: CliOp,
