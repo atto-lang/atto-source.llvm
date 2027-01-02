@@ -1,0 +1,13 @@
+// An impl block writes no receiver, so the body decides. Exit 42.
+define class Tally as
+  let int total = 40;
+end
+impl Tally as
+  pub mtd add(int n): void { self.total = self.total + n; }
+  pub mtd read(): int { return self.total; }
+end
+pub fnc main(): int {
+  val t = new Tally();
+  t.add(2);
+  return t.read();
+}

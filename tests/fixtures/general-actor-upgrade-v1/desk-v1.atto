@@ -23,7 +23,7 @@ define serial actor Till as
   }
 end
 define serial actor Desk as
-  val ActorRef<Till> till;
+  state { val ActorRef<Till> till; }
   init(ActorRef<Till> till): void using state.write {
     self.handle_state(critical-write |s| -> { set s.till <- till; });
   }
@@ -49,8 +49,8 @@ define serial actor Desk as
           let int seed = 1;
           let int i = 0;
           while i < 150000000 do
-            seed = Integer.rem(seed * 48271, 2147483647);
-            i = i + 1;
+            set seed <- Integer.rem(seed * 48271, 2147483647);
+            set i <- i + 1;
           done
           stdio.println("desk1 is done " + to_string(seed));
         fi

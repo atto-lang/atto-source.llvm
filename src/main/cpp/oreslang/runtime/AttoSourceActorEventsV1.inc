@@ -10,7 +10,9 @@
 // A guest that was compiled for debugging says which statement is about to
 // spawn or send: atto_source_mail_site_v1(SITES, ROW), right before the call.
 // And which statement failed, and why: atto_source_mail_fault_v1(SITES, ROW, REASON).
-enum class MailEventKind : uint8_t { spawn, send, receive, panic_notice, restart, stop, cancel, mailbox_pressure };
+// And which statement went on from a failure: atto_source_mail_caught_v1(SITES, ROW).
+// And which one is about to wait: atto_source_mail_wait_v1(SITES, ROW), right before it suspends.
+enum class MailEventKind : uint8_t { spawn, send, receive, panic_notice, restart, stop, cancel, mailbox_pressure, caught, suspend, resume };
 // What a guest said about the failure of a turn or a hook. Empty in a runtime
 // that records nothing.
 struct MailFault {
@@ -36,6 +38,13 @@ struct MailSite {
     uint64_t row = 0;
 };
 thread_local MailSite mail_site;
+// The wait of a receive, a hook or main. Only its own turns use it.
+struct MailWait {
+    MailSite said;     // by the guest, for the wait that begins
+    uint64_t site = 0; // as MailEvent::site
+    uint64_t mail = 0; // one more than the number of the message that it received
+    bool open = false; // it has a `suspend` and no `resume` yet
+};
 // The reasons of atto_source_mail_fault_v1, by number.
 constexpr const char *mail_fault_reasons[] = {"-", "throw", "raise", "panic", "overflow", "division_by_zero", "shift_count", "out_of_bounds", "other"};
 // The statement belongs to one call, whatever comes of it.
@@ -43,11 +52,13 @@ struct MailSiteUse {
     ~MailSiteUse() { mail_site = {}; }
 };
 struct MailEvent {
-    uint64_t sequence = 0, incarnation = 0, image = 0, value = 0;
+    uint64_t sequence = 0, incarnation = 0, image = 0;
+    uint64_t value = 0; // the number of a message, and one more for suspend and resume, where 0 is none
     int64_t peer = 0;
     uint64_t site = 0; // one more than the row, 0 for none
     MailEventKind kind = MailEventKind::spawn;
-    uint8_t reason = 0; // of a panic_notice, as an index of mail_fault_reasons
+    uint8_t reason = 0;  // of a panic_notice or a caught one, as an index of mail_fault_reasons
+    uint32_t origin = 0; // where a caught failure began, as `site`
 };
 class MailEvents {
     std::array<MailEvent, mail_event_buffer> ring_{};
@@ -55,8 +66,9 @@ class MailEvents {
 
   public:
     uint64_t incarnation = 1;
-    void add(std::atomic<uint64_t> &sequence, uint64_t image, MailEventKind kind, int64_t peer, uint64_t value, uint64_t site, uint8_t reason = 0) noexcept {
-        ring_[recorded_++ % ring_.size()] = {sequence.fetch_add(1, std::memory_order_relaxed), incarnation, image, value, peer, site, kind, reason};
+    void add(std::atomic<uint64_t> &sequence, uint64_t image, MailEventKind kind, int64_t peer, uint64_t value, uint64_t site, uint8_t reason = 0,
+             uint64_t origin = 0) noexcept {
+        ring_[recorded_++ % ring_.size()] = {sequence.fetch_add(1, std::memory_order_relaxed), incarnation, image, value, peer, site, kind, reason, static_cast<uint32_t>(origin)};
     }
     uint64_t dropped() const { return recorded_ > ring_.size() ? recorded_ - ring_.size() : 0; }
     size_t kept() const { return static_cast<size_t>(recorded_ - dropped()); }
@@ -106,18 +118,20 @@ class MailEventFile {
             events_.emplace_back(events.at(i), id);
     }
     bool write(int fd) {
-        static constexpr const char *names[] = {"spawn", "send", "receive", "panic_notice", "restart", "stop", "cancel", "mailbox_pressure"};
+        static constexpr const char *names[] = {"spawn", "send", "receive", "panic_notice", "restart", "stop", "cancel", "mailbox_pressure", "catch", "suspend", "resume"};
         std::sort(events_.begin(), events_.end(), [](const auto &a, const auto &b) { return a.first.sequence < b.first.sequence; });
-        std::string text = "atto-actor-events-v3\n" + images_ + actors_;
+        std::string text = "atto-actor-events-v5\n" + images_ + actors_;
         for (const auto &[event, actor] : events_) {
             text += "event";
             for (const auto value : {event.sequence, static_cast<uint64_t>(actor), event.incarnation, event.image})
                 text += '\t' + std::to_string(value);
             text += std::string("\t") + names[static_cast<size_t>(event.kind)];
-            const bool mail = event.kind == MailEventKind::send || event.kind == MailEventKind::receive;
-            text += '\t' + (event.peer ? std::to_string(event.peer) : "-") + '\t' + (mail ? std::to_string(event.value) : "-");
+            const bool waits = event.kind == MailEventKind::suspend || event.kind == MailEventKind::resume;
+            const bool mail = waits ? event.value != 0 : event.kind == MailEventKind::send || event.kind == MailEventKind::receive;
+            text += '\t' + (event.peer ? std::to_string(event.peer) : "-") + '\t' + (mail ? std::to_string(event.value - waits) : "-");
             text += '\t' + (event.site ? std::to_string(event.site - 1) : "-");
-            text += std::string("\t") + mail_fault_reasons[event.reason] + '\n';
+            text += std::string("\t") + mail_fault_reasons[event.reason];
+            text += '\t' + (event.origin ? std::to_string(event.origin - 1) : "-") + '\n';
         }
         // A file without this line is not complete.
         text += "end\t" + std::to_string(events_.size()) + '\n';

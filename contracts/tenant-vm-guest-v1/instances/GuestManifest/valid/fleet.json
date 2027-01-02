@@ -3,7 +3,7 @@
   "library": "guest.dylib",
   "sha256": "96a869f827a38feab1956fbef1ca0a6d6c2890948aff59424e198ecbd1164822",
   "input": "fleet.atto",
-  "input_sha256": "7c170f32009be176c07a49b09c6ee0126251739c5bfad9107ac765da8334bc6c",
+  "input_sha256": "be1f05aba0ebd43bd3ce908f21c9d3c19c478ae1ed468e4f57615d82c5cc32a8",
   "wasm_sha256": "4a2178c1ddde3e6597200a4736a2142424e91fcc94707ae680cc6877b5680272",
   "mode": "bounds",
   "test_defines": [],

@@ -1,12 +1,12 @@
 define actor Worker as {
-  let state: int = 0;
+  state { let state: int = 0; }
   pub suspends fnc on_message(int n): int {
     let Task<int> child = task { return (10 <<< 2) + 2; };
     return await child;
   }
 }
 define actor Overflow as {
-  let state: int = 0;
+  state { let state: int = 0; }
   pub suspends fnc on_message(int n): int {
     let Task<int> child = task { return 9223372036854775807 + 1; };
     return await child;
@@ -14,7 +14,7 @@ define actor Overflow as {
 }
 @ActorFrameBudget(0)
 define actor NoFrame as {
-  let state: int = 0;
+  state { let state: int = 0; }
   pub suspends fnc on_message(int n): int {
     let Task<int> child = task { return 99; };
     return await child;
@@ -22,7 +22,7 @@ define actor NoFrame as {
 }
 @ActorFrameBudget(1) @ActorLifetimeFrameBudget(2)
 define actor Timed as {
-  let state: int = 0;
+  state { let state: int = 0; }
   pub suspends fnc on_message(int n): int {
     let Task<int> child = task {
       await sleep(0ns);
@@ -34,7 +34,7 @@ define actor Timed as {
   }
 }
 define actor Parked as {
-  let state: int = 0;
+  state { let state: int = 0; }
   pub suspends fnc on_message(int n): int {
     let Task<int> child = task {
       await sleep(30s);
@@ -44,13 +44,13 @@ define actor Parked as {
   }
 }
 define actor TcpReader as {
-  let state: int = 0;
+  state { let state: int = 0; }
   pub suspends fnc on_message(mut NioConnection socket): int {
     return await socket.read_byte_async(30s);
   }
 }
 define actor TcpDeadline as {
-  let state: int = 0;
+  state { let state: int = 0; }
   pub suspends fnc on_message(mut NioConnection socket): int {
     return await socket.read_byte_async(20ms);
   }

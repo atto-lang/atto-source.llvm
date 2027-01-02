@@ -400,10 +400,11 @@ reject_case(loop_local_ends_with_body
 reject_case(loop_local_shadows_outer
   "pub fnc main(): int { let int n = 0; loop { let int n = 1; break; } return n; }\n"
   "duplicate branch-local name 'n'")
-# A break or continue must not carry a move of an outer value out of the loop.
-reject_case(loop_break_after_outer_move
-  "pub fnc main(): int { let int score = 42; let int got = 0; loop { got = rt take score; break; } return got; }\n"
-  "break/continue must preserve outer owners and loans")
+# A loop may move an outer value and then leave. After the loop the value is moved.
+# `continue` starts the loop again, so it must not carry the move.
+reject_case(loop_use_after_move_and_break
+  "pub fnc main(): int { let int score = 42; let int got = 0; loop { got = rt take score; break; } return got + score; }\n"
+  "use of explicitly moved int 'score'")
 reject_case(loop_continue_after_outer_move
   "pub fnc main(): int { let int score = 42; let int got = 0; for (let int i = 0; i < 2; set i <- i + 1) { got = rt take score; continue; } return got; }\n"
   "break/continue must preserve outer owners and loans")

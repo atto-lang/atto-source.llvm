@@ -22,7 +22,8 @@ inline std::string emit_durable_counter_v1_ir(std::string_view src) {
         auto start=i++;
         if(alpha(c)){while(i<src.size()&&(alpha(src[i])||digit(src[i])))++i;}
         else if(digit(c)){while(i<src.size()&&digit(src[i]))++i;}
-        else if(c=='-'&&i<src.size()&&src[i]=='>')++i;
+        else if(i<src.size() && ((c=='-'&&src[i]=='>') ||
+                 (c=='+'&&src[i]=='=') || (c=='<'&&src[i]=='-')))++i;
         else if(std::string_view(":;()<>.={}+-|").find(c)==std::string_view::npos)deny();
         tokens.push_back(oreslang::frontend::canonical_primitive_after(
             tokens.empty()?std::string_view{}:tokens.back(),src.substr(start,i-start)));
@@ -33,13 +34,17 @@ inline std::string emit_durable_counter_v1_ir(std::string_view src) {
     auto take=[&](std::initializer_list<std::string_view> words){
         for(auto w:words){if(peek()!=w)deny();++i;}
     };
-    take({"define","durable","actor","Counter","as","state"});
+    take({"define","durable","actor","Counter","as","state","{","let","int"});
     auto field=peek();
     if(field!="count"&&field!="balance")deny();
-    take({field,":","int","=","0",";","receive","(","ActorMail","<","int",">"});
+    take({field});
+    const bool explicit_set=peek()==":";
+    take({explicit_set?":":"=","0",";","}","receive","(","ActorMail","<","int",">"});
     auto mail=peek();
     if(mail!="mail"&&mail!="event")deny();
-    take({mail,")","->","void","{"});
+    take({mail,")"});
+    if(explicit_set)take({":","void","using","state",".","write","{"});
+    else take({"->","void","{"});
     // Every actor, durable ones included, reaches its state through handle_state.
     for(std::size_t k=i;k+2<tokens.size();++k)
         if(tokens[k]=="self"&&tokens[k+1]=="."&&tokens[k+2]==field)
@@ -52,7 +57,15 @@ inline std::string emit_durable_counter_v1_ir(std::string_view src) {
     if(!alpha(guard.front())||guard==mail||guard==field)deny();
     for(std::string_view reserved:{"self","handle_state","critical","read","write","value"})
         if(guard==reserved)deny();
-    take({guard,"|","->","{",guard,".",field,"=",guard,".",field,"+",mail,".","value",";","}",")",";","}","end"});
+    take({guard,"|","->","{"});
+    if(explicit_set) {
+        take({"set",guard,".",field});
+        if(peek()=="+=")take({"+="});
+        else take({"<-",guard,".",field,"+"});
+    } else {
+        take({guard,".",field,"=",guard,".",field,"+"});
+    }
+    take({mail,".","value",";","}",")",";","}","end"});
     if(i!=tokens.size())deny();
     auto fnv=[](std::string_view bytes){
         std::uint64_t h=UINT64_C(0xcbf29ce484222325);

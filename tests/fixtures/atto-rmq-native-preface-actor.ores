@@ -1,7 +1,7 @@
 // Real LLVM source-actor guest; AMQP 0-9-1 eight-octet preface is sent as
 // eight bounded scalar actor mails. This does NOT read TCP or parse AMQP.
 define serial actor PrefaceActor as {
-  let digest: int = 0;
+  state { let digest: int = 0; }
   pub fnc on_message(int byte): int {
     self.handle_state(critical-write |s| -> { s.digest = s.digest * 17 + byte; });
     return self.handle_state(critical-read |s| -> s.digest);

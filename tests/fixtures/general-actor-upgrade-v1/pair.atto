@@ -2,7 +2,7 @@
 // then send that Add. So Front waits for Back, and for its own mailbox.
 define enum Step { Hold, Add }
 define actor Front as
-  let int total = 0;
+  state { let int total = 0; }
   susp receive(ActorMail<Step> mail): void using state.read, state.write {
     do match mail.value over
       on Hold -> {
@@ -22,7 +22,7 @@ define actor Front as
   }
 end
 define actor Back as
-  val ActorRef<Front> front;
+  state { val ActorRef<Front> front; }
   init(ActorRef<Front> front): void using state.write {
     self.handle_state(critical-write |s| -> { set s.front <- front; });
   }

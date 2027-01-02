@@ -245,6 +245,7 @@ tab-separated fields, starting with `atto-deploy-control/1`:
 | Stage | `stage`, cohort, namespace, sequence, epoch, SHA-256 (lower-case hex), absolute path. Then, if wanted, `argument:N`: actors with equal values of their Nth constructor argument, counted from 1, get the version together. And `drain:cancel` or `drain:roll-back`: what happens to actors that are not ready in time. And `signature:HEX`: see [Signed images](#signed-images) |
 | Traffic | `traffic`, cohort, namespace, sequence, epoch, basis points (0 to 10000) |
 | Promote or abort | `promote` or `abort`, cohort, namespace, sequence, epoch |
+| Compare | `compare`, cohort, namespace, sequence, epoch, how many receives, one in how many. Runs the candidate on copies of live messages |
 | Start a canary | `canary-start`, cohort, namespace, sequence, epoch, basis points of each step (`100,1000,10000`), then `samples,milliseconds,failures`: the first two per step, the last in total. A final `,held` makes it wait after each step |
 | Release a held canary | `canary-continue`, cohort, namespace, sequence, epoch of the step |
 | Stop a canary | `canary-cancel`, cohort, namespace, sequence |
@@ -285,6 +286,13 @@ that still finish work of the code they had before; spawned actors only.
 `receives_cancelled` and `messages_lost` say what late actors gave up under the policy
 `cancel`, since the last `stage` in this process or, before the first, since it started.
 The sums are final once `draining` is 0 and no more traffic is moved.
+
+`compare 1` at the top says that this endpoint knows `compare`. After a `compare`, `comparison` shows how many receives have been
+compared and how many are wanted (`40/1000`). Each counts under one of `comparison_same`, `comparison_state`,
+`comparison_messages`, `comparison_failed` (only the candidate failed) and `comparison_repaired` (only the stable version failed).
+`comparison_left_out` counts those that were chosen and could not be compared, and `comparison_field` names the first field that
+differed. The lines go away when actors get the candidate or it is dropped. Cohorts of source actors and tenants refuse the
+request. See [Comparing two versions](general-actor-hot-upgrade-v1.md#comparing-two-versions).
 
 `trusted_keys` after `epoch` is the number of keys that may sign images for this
 cohort. With 0 no signature is checked or taken. Older endpoints do not have the line.
@@ -335,6 +343,13 @@ Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
 
 `tests/atto_deploy_general_actors_v1.mjs` covers general actors with the same
 `atto-deploy` binary.
+
+`tests/atto_deploy_release_v1.mjs` covers `atto-deploy release`: a new version of a program whose actor types talk to each
+other, in processes under load. It needs a compiler that prints who sends what, which is only Cranelift's so far
+(`--emit emit-hosted-nominal-object-v1`).
+
+`tests/general_actor_compare_v1.mjs --deploy PATH` covers `atto-deploy compare`. It needs a compiler that writes
+`atto_source_mail_outside_v1`, which is only Cranelift's so far.
 
 `tests/tenant-vm/deploy_test.cpp` covers tenants.
 

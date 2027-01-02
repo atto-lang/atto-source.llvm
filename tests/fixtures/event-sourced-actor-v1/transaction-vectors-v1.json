@@ -1,0 +1,405 @@
+{
+  "note": "Two accounts of bank_account.atto and transfers between them. The journal of atto-eventlog.rs stored these rows, and a separate program encoded the commands and events. Actors in a step are numbers in the newest `take`.",
+  "steps": [
+    {
+      "take": [
+        "zoe",
+        "ada"
+      ]
+    },
+    {
+      "alone": true,
+      "operation": "open",
+      "commands": [
+        [
+          0,
+          "00000001000000035a6f65"
+        ]
+      ],
+      "status": "COMMITTED"
+    },
+    {
+      "alone": true,
+      "operation": "open",
+      "commands": [
+        [
+          1,
+          "0000000100000003416461"
+        ]
+      ],
+      "status": "COMMITTED"
+    },
+    {
+      "alone": true,
+      "operation": "in",
+      "commands": [
+        [
+          1,
+          "000000020000000000000064"
+        ]
+      ],
+      "status": "COMMITTED"
+    },
+    {
+      "operation": "transfer-17",
+      "commands": [
+        [
+          1,
+          "000000030000000000000005"
+        ],
+        [
+          0,
+          "000000020000000000000005"
+        ]
+      ],
+      "status": "COMMITTED"
+    },
+    {
+      "operation": "transfer-18",
+      "commands": [
+        [
+          1,
+          "0000000200000000000003e8"
+        ],
+        [
+          0,
+          "0000000300000000000003e8"
+        ]
+      ],
+      "status": "REFUSED"
+    },
+    {
+      "take": [
+        "zoe",
+        "ada"
+      ]
+    },
+    {
+      "operation": "transfer-19",
+      "commands": [
+        [
+          0,
+          "000000030000000000000003"
+        ],
+        [
+          1,
+          "000000020000000000000003"
+        ]
+      ],
+      "status": "COMMITTED"
+    },
+    {
+      "operation": "transfer-17",
+      "commands": [
+        [
+          0,
+          "000000020000000000000005"
+        ],
+        [
+          1,
+          "000000030000000000000005"
+        ]
+      ],
+      "status": "COMMITTED"
+    }
+  ],
+  "rows": {
+    "streams": [
+      {
+        "id": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "epoch": "2",
+        "head": "5",
+        "digest": {
+          "blob": "2b4c557cfb1f6d8a952488d9f24f0eb5951b8ea37554b5da91bcde78b94a081b"
+        }
+      },
+      {
+        "id": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e7401000000037a6f65"
+        },
+        "epoch": "2",
+        "head": "4",
+        "digest": {
+          "blob": "46df83d8e59989538b08a45ea13c282a49d191f48b7fe26caeb1872a82b2cfe3"
+        }
+      }
+    ],
+    "events": [
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "sequence": "1",
+        "epoch": "1",
+        "operation": "open",
+        "kind": "0",
+        "schema": "1",
+        "payload": {
+          "blob": "656e756d0a4f70656e65647b6f776e65723a737472696e677d0a4465706f73697465647b616d6f756e743a696e747d0a57697468647261776e7b616d6f756e743a696e747d0a436c6f7365647b7d0a"
+        },
+        "digest": {
+          "blob": "6fc51814c0e8914146bd8aa8f26f99693c9f7065aa19e688a4dd66123c92d67d"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "sequence": "2",
+        "epoch": "1",
+        "operation": "open",
+        "kind": "1",
+        "schema": "1",
+        "payload": {
+          "blob": "00000003416461"
+        },
+        "digest": {
+          "blob": "21fcb1ee6087fa4de9c43e7bbc63d234f8496f9e804732f0af12338b36116875"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "sequence": "3",
+        "epoch": "1",
+        "operation": "in",
+        "kind": "2",
+        "schema": "1",
+        "payload": {
+          "blob": "0000000000000064"
+        },
+        "digest": {
+          "blob": "c2e821a2a416a5bb5e06a1768b68f437194d13b843859eca403c98c4cff04927"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "sequence": "4",
+        "epoch": "1",
+        "operation": "transfer-17",
+        "kind": "3",
+        "schema": "1",
+        "payload": {
+          "blob": "0000000000000005"
+        },
+        "digest": {
+          "blob": "f0809a8c9e0884a8acf6d2744b746191b900157dd85f00df39bf73fa6d62a775"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "sequence": "5",
+        "epoch": "2",
+        "operation": "transfer-19",
+        "kind": "2",
+        "schema": "1",
+        "payload": {
+          "blob": "0000000000000003"
+        },
+        "digest": {
+          "blob": "2b4c557cfb1f6d8a952488d9f24f0eb5951b8ea37554b5da91bcde78b94a081b"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e7401000000037a6f65"
+        },
+        "sequence": "1",
+        "epoch": "1",
+        "operation": "open",
+        "kind": "0",
+        "schema": "1",
+        "payload": {
+          "blob": "656e756d0a4f70656e65647b6f776e65723a737472696e677d0a4465706f73697465647b616d6f756e743a696e747d0a57697468647261776e7b616d6f756e743a696e747d0a436c6f7365647b7d0a"
+        },
+        "digest": {
+          "blob": "7bf58401106e7cb79b2f03ce69bc96c8a7cc01a4a0a76ed459d58dd1b6fe1b6f"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e7401000000037a6f65"
+        },
+        "sequence": "2",
+        "epoch": "1",
+        "operation": "open",
+        "kind": "1",
+        "schema": "1",
+        "payload": {
+          "blob": "000000035a6f65"
+        },
+        "digest": {
+          "blob": "e7efbeff200108afeb547bfb767590b851580e9b7da5de7fb94b5ad354f774f8"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e7401000000037a6f65"
+        },
+        "sequence": "3",
+        "epoch": "1",
+        "operation": "transfer-17",
+        "kind": "2",
+        "schema": "1",
+        "payload": {
+          "blob": "0000000000000005"
+        },
+        "digest": {
+          "blob": "dd9b7be6751185f1a4fc99074e6cf4c79cfd6aed0e921db1c3c2cfc32ae0f04b"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e7401000000037a6f65"
+        },
+        "sequence": "4",
+        "epoch": "2",
+        "operation": "transfer-19",
+        "kind": "3",
+        "schema": "1",
+        "payload": {
+          "blob": "0000000000000003"
+        },
+        "digest": {
+          "blob": "46df83d8e59989538b08a45ea13c282a49d191f48b7fe26caeb1872a82b2cfe3"
+        }
+      }
+    ],
+    "operations": [
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "operation": "open",
+        "request": {
+          "blob": "dd1689152b860851b92d15775828b7b0c054eb4a66f68553c8290cb51d13af4b"
+        },
+        "head": "2",
+        "events": "2",
+        "reply": {
+          "blob": "01"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "operation": "in",
+        "request": {
+          "blob": "2ed657e09bbb527afdae33b5d7dd0472a798e489f5020211220a6692eacd474b"
+        },
+        "head": "3",
+        "events": "1",
+        "reply": {
+          "blob": "01"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "operation": "transfer-17",
+        "request": {
+          "blob": "d9d2900a6ef1f4bcd04a14aa7d12a1cb257631c4fbd5fd0e3e832a8a2b849e22"
+        },
+        "head": "4",
+        "events": "1",
+        "reply": {
+          "blob": "01"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "operation": "transfer-18",
+        "request": {
+          "blob": "0b4338cbfc27978180fa7247886c69617ada0616749c6b406ee978d64f58541b"
+        },
+        "head": "4",
+        "events": "0",
+        "reply": {
+          "blob": "03"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e740100000003616461"
+        },
+        "operation": "transfer-19",
+        "request": {
+          "blob": "fde66627935b1d2bad213ccb60464560b62135d562f925ead509426cf63e889e"
+        },
+        "head": "5",
+        "events": "1",
+        "reply": {
+          "blob": "01"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e7401000000037a6f65"
+        },
+        "operation": "open",
+        "request": {
+          "blob": "30ac325b2902d6c8103deed462213587c65f0d2b457c66c7932d65e0a7490f1c"
+        },
+        "head": "2",
+        "events": "2",
+        "reply": {
+          "blob": "01"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e7401000000037a6f65"
+        },
+        "operation": "transfer-17",
+        "request": {
+          "blob": "d9d2900a6ef1f4bcd04a14aa7d12a1cb257631c4fbd5fd0e3e832a8a2b849e22"
+        },
+        "head": "3",
+        "events": "1",
+        "reply": {
+          "blob": "01"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e7401000000037a6f65"
+        },
+        "operation": "transfer-18",
+        "request": {
+          "blob": "0b4338cbfc27978180fa7247886c69617ada0616749c6b406ee978d64f58541b"
+        },
+        "head": "3",
+        "events": "0",
+        "reply": {
+          "blob": "0200000012696e73756666696369656e742066756e6473"
+        }
+      },
+      {
+        "stream": {
+          "blob": "010000000874656e616e742d610000000964656d6f2e62616e6b0000001342616e6b4163636f756e742e6163636f756e7401000000037a6f65"
+        },
+        "operation": "transfer-19",
+        "request": {
+          "blob": "fde66627935b1d2bad213ccb60464560b62135d562f925ead509426cf63e889e"
+        },
+        "head": "4",
+        "events": "1",
+        "reply": {
+          "blob": "01"
+        }
+      }
+    ],
+    "outbox": []
+  }
+}

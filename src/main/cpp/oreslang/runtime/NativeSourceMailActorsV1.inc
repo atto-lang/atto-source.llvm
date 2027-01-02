@@ -95,6 +95,7 @@ class MailTexts {
 // Both are in the actor's own heap, like the arrays of its turns, so elements
 // can change hands. They have to be gone before that heap is.
 class MailArrays {
+  public:
     class Copy {
         OresNativeIntArrayRegion *region_ = nullptr;
         std::vector<OresNativeIntArrayHandle> tokens_;
@@ -127,6 +128,7 @@ class MailArrays {
         }
         OresNativeIntArrayRegion *region() const { return region_; }
         const std::vector<OresNativeIntArrayHandle> &tokens() const { return tokens_; }
+        size_t bytes(size_t at) const { return atto_int_array_view(region_, tokens_[at])->length * sizeof(int64_t); }
         // Releases the storage of one array. Its free slot serves the new one.
         void clear(size_t at) {
             oreslang_int_array_drop(region_, tokens_[at]);
@@ -140,6 +142,18 @@ class MailArrays {
                    ORES_NATIVE_ARRAY_OK;
         }
     };
+    // The elements outside any heap.
+    struct Kept {
+        struct Text {
+            std::unique_ptr<char[]> data; // none when it is empty
+            size_t bytes = 0;
+        };
+        Copy elements;                        // of an array of text only how many there are
+        std::vector<bool> text;               // which arrays hold text
+        std::vector<std::vector<Text>> texts; // of those, and empty for the others
+    };
+
+  private:
     MailTexts texts_; // the arrays use it, so it goes after them
     Copy live_, saved_;
     std::vector<bool> changed_, text_;
@@ -309,9 +323,12 @@ class MailArrays {
         seen.length_read = seen.length_written = seen.asked = false;
     }
 #endif
-    void commit() {
+    // Whether the turn changed any array.
+    bool commit() {
+        const bool any = std::find(changed_.begin(), changed_.end(), true) != changed_.end();
         texts_.commit();
         changed_.assign(size(), false);
+        return any;
     }
     std::vector<int64_t> elements(size_t at) const {
         std::vector<int64_t> found(oreslang_int_array_length(live_.region(), live_.tokens()[at]));
@@ -334,23 +351,77 @@ class MailArrays {
         texts_.rollback();
         commit();
     }
-    // The next incarnation's arrays, in its heap: the committed elements. Null when
-    // there is no room.
-    std::unique_ptr<MailArrays> restart(atto::runtime::ActorMemory &memory) {
-        rollback();
-        auto next = open(text_, memory);
-        if (!next)
-            return nullptr;
-        for (size_t i = 0; i < size(); ++i) {
-            if (!next->live_.copy(i, live_))
-                return nullptr;
-            if (!text_[i])
+    // Copies the texts of one array, and with `memory` takes each out of that heap
+    // before the next one is copied. `bytes` is what they take.
+    bool keep_texts(size_t at, Kept &kept, size_t &bytes, atto::runtime::ActorMemory *memory) const {
+        const auto &view = *atto_int_array_view(live_.region(), live_.tokens()[at]);
+        auto &texts = kept.texts[at];
+        texts.resize(view.length);
+        for (size_t i = 0; i < view.length; ++i) {
+            const auto text = texts_.view(view.values[i]);
+            if (text.empty())
                 continue;
-            // The copied elements still name texts of the old heap.
+            texts[i].data.reset(new (std::nothrow) char[text.size()]);
+            if (!texts[i].data)
+                return false;
+            std::memcpy(texts[i].data.get(), text.data(), text.size());
+            bytes += texts[i].bytes = text.size();
+            if (memory) {
+                memory->free_text(std::exchange(view.values[i], 0));
+                memory->freed(texts[i].bytes);
+            }
+        }
+        return true;
+    }
+    // Moves the committed elements out of a heap that is about to end, one array
+    // after the other. `bytes` is what they take. False when there is no memory.
+    bool take(atto::runtime::ActorMemory &memory, Kept &kept, size_t &bytes) {
+        rollback();
+        for (size_t i = 0; i < size(); ++i)
+            saved_.clear(i);
+        if (!kept.elements.open(size(), nullptr))
+            return false;
+        kept.text = text_;
+        kept.texts.resize(size());
+        for (size_t i = 0; i < size(); ++i) {
+            const auto moved = live_.bytes(i);
+            if ((text_[i] && !keep_texts(i, kept, bytes, &memory)) || !kept.elements.copy(i, live_))
+                return false;
+            live_.clear(i);
+            memory.freed(moved);
+            bytes += moved;
+        }
+        return true;
+    }
+    // Copies the elements between two turns. False when there is no memory.
+    bool copy(Kept &kept, size_t &bytes) const {
+        if (!kept.elements.open(size(), nullptr))
+            return false;
+        kept.text = text_;
+        kept.texts.resize(size());
+        for (size_t i = 0; i < size(); ++i) {
+            if ((text_[i] && !keep_texts(i, kept, bytes, nullptr)) || !kept.elements.copy(i, live_))
+                return false;
+            bytes += live_.bytes(i);
+        }
+        return true;
+    }
+    // The next incarnation's arrays, in its heap. Null when there is no room.
+    static std::unique_ptr<MailArrays> open(Kept &kept, atto::runtime::ActorMemory &memory, atto::runtime::ActorMemory::Charge &charge) {
+        auto next = open(kept.text, memory);
+        for (size_t i = 0; next && i < next->size(); ++i) {
+            charge.give(kept.elements.bytes(i));
+            if (!next->live_.copy(i, kept.elements))
+                return nullptr;
+            kept.elements.clear(i);
             const auto &copied = *atto_int_array_view(next->live_.region(), next->live_.tokens()[i]);
-            for (size_t j = 0; j < copied.length; ++j)
-                if (!next->texts_.take(texts_.view(copied.values[j]), copied.values[j]))
+            for (size_t j = 0; j < kept.texts[i].size(); ++j) {
+                auto &text = kept.texts[i][j];
+                charge.give(text.bytes);
+                if (!next->texts_.take({text.data.get(), text.bytes}, copied.values[j]))
                     return nullptr;
+                text.data.reset();
+            }
         }
         return next;
     }
@@ -371,6 +442,7 @@ struct MailImage {
     const AttoSourceMailSchemaV1 *schemas = nullptr;     // missing from an image built before migrations existed
     const AttoSourceMailArgumentsV1 *arguments = nullptr; // missing from an object of an older compiler
     const AttoSourceMailCodeV1 *code = nullptr;           // the same
+    const AttoSourceMailOutsideV1 *outside = nullptr;     // the same
     std::vector<size_t> types; // the process-wide number of each descriptor's actor name
     std::vector<const OresSourceMailActorDescriptorV1 *> by_type;
     std::vector<const MailType *> messages_by_type; // empty in a program that takes no upgrades
@@ -438,6 +510,12 @@ inline int64_t mail_digest(bool text, int64_t number, std::string_view view) {
 }
 #endif
 enum class MailRole { start, receive, tear_down, migrate, task };
+// What follows when a receive or hook has thrown and the other frames have run
+// their cleanup.
+enum class MailAfter { nothing, restart, fail };
+// The tear_down hook of an actor. When the program fails, the actor waits with
+// it until no receive is left anywhere and all newer actors have ended.
+enum class MailDown { no, waits, due, runs, over };
 struct MailFrame {
     MailLease image; // first, so that it is released last
     std::unique_ptr<OresSourceTaskContextV1> task;
@@ -462,24 +540,53 @@ struct MailMove {
     uint64_t generation = 0;
     MailPlan plan;
     std::unique_ptr<atto::runtime::ActorMemory> old;
+    bool forward = false; // away from code that failed for good (mail_fall_forward)
 };
+// The state of an actor outside any heap.
+struct MailState {
+    atto::runtime::ActorMemory::Saved cells;
+    MailArrays::Kept elements;
+    bool arrays = false;
+};
+// An upgrade on trial: the code that had proven itself, and the state that the
+// actor had when it left that code. It can go back to both until its present code
+// has proven itself as well (AttoSourceActorTrialV1.inc).
+struct MailTrial {
+    MailCode from;
+    MailState state;
+    uint64_t good = 0;  // receives that the present code completed since it last failed
+    uint64_t began = 0; // when the actor got that code, or when it last failed
+};
+struct MailSample;
 // The runtime's side of a saved actor (AttoSavedActorsV1.h). Such an actor is no
 // key of its own: its host loads it with the state of one key and one message,
 // takes the new state when everything has ended, and loads the next key.
 // Guarded by mailbox_mutex.
+// A value that a saved actor gave to self.send.
+struct MailOutput {
+    uint64_t kind;
+    int64_t number;
+    std::string text;
+};
+constexpr size_t mail_outputs = 4096; // of one message, as in atto-source.net
+constexpr const char *mail_taken_back = "the message was taken back";
 struct MailLane {
     bool convert = false;       // run the migration block of `move` first
     const char *failed = nullptr; // what failed. Nothing of this turn is kept then
+    bool cancelled = false;       // it fails next, with mail_taken_back
     std::condition_variable rested; // `spawned` is false again
     // What `convert` reads, when no loaded version has that state.
     OresSourceMailActorDescriptorV1 before{};
     std::vector<uint64_t> before_kinds;
+    std::vector<MailOutput> outputs; // of this turn
 };
 constexpr size_t mail_capacity = 512, mail_live_receives = 64, mail_restarts = 3;
 constexpr size_t mail_tasks = 128; // of one actor, until they are awaited
 constexpr size_t mail_waits = mail_live_receives + mail_tasks + 8; // its frames, each with one wait
 constexpr uint64_t mail_restart_window_ns = 10000000000ull;
+#include "AttoSourceActorBoundaryV1.inc"
 struct MailActor {
+    size_t capacity = mail_capacity;
     std::string name;
     size_t type = 0;
     // Guarded by mailbox_mutex.
@@ -495,6 +602,11 @@ struct MailActor {
     bool cancelling = false;        // the time for the change is over: unread mail and, if moving, receives are given up
     bool moving = false;            // the route is other code: once unread is 0, no new receive starts, and the code changes when no frame is left
     std::unique_ptr<MailMove> move; // set and cleared by the lane, which alone uses what is in it
+    uint64_t kept = 0;              // the image that `trial` can go back to, for others than the lane; 0: none
+    std::atomic<uint64_t> changes{0}; // commits that changed the state since the trial began
+    uint64_t may_lose = 0;          // so many of them may be lost if the change of route cannot carry them over
+    bool restoring = false;         // the route asks for the state of the trial, not for the present one
+    bool accepted = false;          // the trial is to end and its state to go
     std::deque<MailMessage> inbox;
     std::vector<OresNativeWakeTicket> waiters;
     uint64_t next_sequence = 0;
@@ -502,23 +614,38 @@ struct MailActor {
     size_t reserved = 0;    // accepted messages of senders that have not committed
     size_t waiting_bytes = 0; // MailMessage::bytes of the inbox and the reserved messages
     bool spawned = false, dropped = false; // a reserved slot until spawned
+    LocalActor *parent = nullptr; // whose receive or hook spawned it, until one of them has ended
+    std::map<int64_t, LocalActor *, std::greater<>> children; // newest first
+    MailDown down = MailDown::no;
     bool start_counted = false, stopping = false, forced = false, ended = false, kicked = false;
     // Lane state.
     MailCode code; // what new frames run; follows route between turns
     std::unique_ptr<atto::runtime::ActorMemory> memory; // this incarnation's state and frames
     std::unique_ptr<MailArrays> arrays;                 // none without an array in state
+    std::unique_ptr<MailTrial> trial;
     std::map<int64_t, MailFrame> frames;
     std::map<int64_t, std::unique_ptr<OresSourceTaskContextV1>> settled; // tasks that ended and that nobody has awaited
     std::deque<std::pair<int64_t, OresNativeWakeOutcome>> held;
     std::deque<uint64_t> failures;
     size_t receives = 0, tickets = 0;
-    bool unwinding = false; // forced, and the lane has marked the frames
+    bool unwinding = false; // it ends or recovers, and the lane has marked the frames
+    MailAfter after = MailAfter::nothing;  // not nothing: it recovers from a throw or raise
+    bool cleanup_over = false;             // that cleanup ran out of time, or panicked
+    OresNativeWakeTicket limit{};          // the timer of that cleanup
+    uint64_t limits = 0;                   // such timers so far
     int64_t exclusive = 0; // the start or tear_down hook runs alone
     int64_t holder = 0;    // waits for output the source did not await
     bool started = false, restarted = false;
     std::unique_ptr<MailLane> lane; // of a saved actor, and then it never changes
+    std::shared_ptr<MailSample> sample; // its running receive, if that is to be compared
+    bool hidden = false;                // a copy that only compares (AttoSourceActorCompareV1.inc)
+    bool completed = false;             // its receive
+    const std::vector<MailOutgoing> *twin = nullptr; // what the running version sent
 #if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
     MailEvents events;
+#endif
+#if defined(ATTO_SOURCE_ACTOR_BOUNDARY) && ATTO_SOURCE_ACTOR_BOUNDARY
+    MailBoundary boundary;
 #endif
 };
 // A message counts with its text and bytes, and with eight bytes for each value.
@@ -554,6 +681,8 @@ void mail_event([[maybe_unused]] OresSourceRootContextV1 &context, [[maybe_unuse
     if (context.config.actor_events < 0)
         return;
     const bool own = actor && actor->mail;
+    if (own && actor->mail->hidden)
+        return;
     (own ? actor->mail->events : context.mail_events).add(context.mail_event_sequence, image ? image->id : 0, kind, peer, value, site);
 #endif
 }
@@ -579,6 +708,39 @@ void mail_failure_event([[maybe_unused]] OresSourceRootContextV1 &context, [[may
     actor.mail->events.add(context.mail_event_sequence, image.id, MailEventKind::panic_notice, 0, 0, site, static_cast<uint8_t>(fault.reason));
 #endif
 }
+#if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
+// A wait begins, or is over. Output that the source did not wait for is none.
+// mailbox_mutex is held for main, and for a wait that begins.
+void mail_wait_locked(OresSourceRootContextV1 &context, MailEvents &events, const MailImage &image, MailWait &wait, bool begins, bool output) {
+    const auto said = std::exchange(wait.said, {});
+    if (begins ? output : !wait.open)
+        return;
+    if (begins)
+        wait.site = said.sites ? mail_named_site_locked(image, said.sites, said.row) : 0;
+    wait.open = begins;
+    events.add(context.mail_event_sequence, image.id, begins ? MailEventKind::suspend : MailEventKind::resume, 0, wait.mail, wait.site);
+}
+#endif
+// Records that a receive or a hook of `actor` waits, or goes on. Its tasks have no such events.
+void mail_wait_event([[maybe_unused]] OresSourceRootContextV1 &context, [[maybe_unused]] LocalActor &actor,
+                [[maybe_unused]] MailFrame &frame, [[maybe_unused]] bool begins) {
+#if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
+    if (context.config.actor_events < 0 || frame.role == MailRole::task || frame.role == MailRole::migrate)
+        return;
+    std::unique_lock<std::mutex> guard(context.mailbox_mutex, std::defer_lock);
+    if (begins)
+        guard.lock();
+    mail_wait_locked(context, actor.mail->events, *frame.image.get(), frame.task->wait, begins, frame.task->pending.kind == PendingKind::write);
+#endif
+}
+void mail_main_wait_event([[maybe_unused]] OresSourceRootContextV1 &context, [[maybe_unused]] bool begins) {
+#if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
+    if (context.config.actor_events < 0 || !context.mail_program)
+        return;
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    mail_wait_locked(context, context.mail_events, *context.mail_program, context.mail_wait, begins, context.pending.kind == PendingKind::write);
+#endif
+}
 // Records that main failed, before its actors are ended for it. A signal to the
 // process is no failure of main. mailbox_mutex is held.
 void mail_main_end_locked([[maybe_unused]] OresSourceRootContextV1 &context, [[maybe_unused]] bool success) {
@@ -591,15 +753,18 @@ void mail_main_end_locked([[maybe_unused]] OresSourceRootContextV1 &context, [[m
     context.mail_events.add(context.mail_event_sequence, image->id, MailEventKind::panic_notice, 0, 0, site, static_cast<uint8_t>(fault.reason));
 #endif
 }
+void mail_sample_drop(OresSourceRootContextV1 &context, MailActor &mail);
+void mail_boundary_route_locked(MailActor &mail);
 void mail_kick_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
-    if (mail.kicked || actor.stopped)
+    if (mail.kicked || actor.stopped || mail.hidden)
         return;
     mail.kicked = ores_native_actor_scheduler_try_send(actor_scheduler(context, actor), actor.ref, 0) == ORES_NATIVE_SEND_ACCEPTED;
     require(mail.kicked);
 }
 void mail_force_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
     actor.mail->forced = actor.mail->stopping = true;
+    ATTO_BOUNDARY(*actor.mail, shut(actor.mail->name));
     if (!actor.mail->ended)
         mail_kick_locked(context, actor);
 }
@@ -621,7 +786,19 @@ void mail_stop_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
     if (actor.mail->stopping)
         return;
     actor.mail->stopping = true;
+    ATTO_BOUNDARY(*actor.mail, stop(actor.mail->name));
     mail_kick_locked(context, actor);
+}
+// The actors that an ended one spawned end as well, as if it had told them to:
+// they take no more messages, handle what they have and run tear_down. A restart
+// is no end. The next incarnation has the state, and with it its references.
+void mail_stop_children_locked(OresSourceRootContextV1 &context, MailActor &mail) {
+    for (const auto &[id, child] : mail.children) {
+        (void)id;
+        child->mail->parent = nullptr;
+        mail_stop_locked(context, *child);
+    }
+    mail.children.clear();
 }
 void mail_wait_locked(LocalActor &actor, OresNativeWakeTicket ticket) {
     actor.mail->waiters.push_back(ticket);
@@ -674,6 +851,8 @@ void mail_settle_locked(OresSourceRootContextV1 &context, size_t count) {
         publish_waiter(context, context.drain_waiter);
 }
 void mail_report(const OresSourceRootContextV1 &context, const LocalActor &actor, std::string_view event) {
+    if (actor.mail->hidden)
+        return;
     const std::string text = "actor " + actor.mail->name + " " + std::string(event) + "\n";
     if (context.stdio[2] >= 0)
         (void)!::write(context.stdio[2], text.data(), text.size());
@@ -685,11 +864,19 @@ bool mail_readable_now_locked(const MailActor &mail, const MailMessage &message)
     return mail_readable(message, mail.code.message_type(mail.type)) &&
            (!mail.move || mail_readable(message, mail.move->to.message_type(mail.type)));
 }
+// An actor that failed for good leaves messages behind that it had accepted.
+void mail_report_lost(const OresSourceRootContextV1 &context, const LocalActor &actor, size_t lost) {
+    if (lost)
+        mail_report(context, actor, "lost " + std::to_string(lost) + (lost == 1 ? " message" : " messages") + " that it had not received");
+}
 void mail_publish(OresSourceRootContextV1 &context, LocalActor &sender) {
-    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    std::map<const LocalActor *, size_t> lost;
+    std::unique_lock<std::mutex> guard(context.mailbox_mutex);
     for (auto &[target, message] : sender.outbox) {
         if (target->mail->ended) {
             wipe(message.payload);
+            if (target->termination_failed)
+                ++lost[target];
             continue;
         }
         --target->mail->reserved;
@@ -699,6 +886,9 @@ void mail_publish(OresSourceRootContextV1 &context, LocalActor &sender) {
         mail_kick_locked(context, *target);
     }
     sender.outbox.clear();
+    guard.unlock();
+    for (const auto &[target, count] : lost)
+        mail_report_lost(context, *target, count);
 }
 void mail_discard(OresSourceRootContextV1 &context, LocalActor &sender) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
@@ -730,9 +920,11 @@ void mail_commit(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     if (!actor.outbox.empty())
         mail_publish(context, actor);
-    mail.memory->commit(mail_is_text(mail));
-    if (mail.arrays)
-        mail.arrays->commit();
+    bool changed = mail.memory->commit(mail_is_text(mail));
+    if (mail.arrays && mail.arrays->commit())
+        changed = true;
+    if (changed && mail.trial)
+        mail.changes.fetch_add(1, std::memory_order_relaxed);
 }
 bool mail_captures(MailActor &mail, OresSourceTaskContextV1 &task, MailRole role, MailMessage &message,
                    const std::vector<ores::source_transfer::FrozenValue> &init) {
@@ -817,6 +1009,14 @@ void mail_release_frame(OresSourceRootContextV1 &context, OresSourceTaskContextV
     }
     active_task = nullptr;
 }
+// A frame that is cut has no turn of its own that could record its end.
+void mail_cut_short([[maybe_unused]] const MailActor &mail, [[maybe_unused]] int64_t id) {
+#if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
+    const auto &frame = mail.frames.at(id);
+    if (mail.after != MailAfter::nothing && frame.role != MailRole::task && !frame.closing)
+        atto_schedule_record("E %lld 0", (long long)id);
+#endif
+}
 // A suspended frame that will never resume. Its armed wake is cancelled and
 // still delivered once; the lane then finds no frame for it.
 void mail_abandon_frame(OresSourceRootContextV1 &context, MailActor &mail, int64_t id) {
@@ -825,9 +1025,34 @@ void mail_abandon_frame(OresSourceRootContextV1 &context, MailActor &mail, int64
     if (task.ticket.slot_generation)
         (void)publish_wake(context, task.ticket, ORES_NATIVE_WAKE_CANCELLED);
     task.ticket = {};
+    mail_cut_short(mail, id);
     if (task.started && !frame.closing)
         mail_release_frame(context, task);
     mail_forget_frame(mail, id);
+}
+// A cleanup before a restart has a time limit. Its timer is a wake of the actor
+// that belongs to no frame.
+constexpr uint64_t mail_limit_slot = 1;
+void mail_arm_limit(OresSourceRootContextV1 &context, LocalActor &actor) {
+    auto &mail = *actor.mail;
+    auto *const scheduler = own_scheduler(context, actor.ref);
+    const auto generation = ++mail.limits;
+    require(ores_native_actor_scheduler_reserve_wake(scheduler, actor.ref, actor.ref, mail_limit_slot, generation, 1, generation, &mail.limit));
+    require(ores_native_actor_scheduler_transfer_wake(scheduler, mail.limit));
+    ++mail.tickets;
+    if (!ores_native_actor_scheduler_arm_wake_timer(scheduler, mail.limit, cleanup_deadline_ns))
+        (void)publish_wake(context, mail.limit, ORES_NATIVE_WAKE_FAILED);
+}
+void mail_drop_limit(OresSourceRootContextV1 &context, MailActor &mail) {
+    if (mail.limit.slot_generation)
+        (void)publish_wake(context, mail.limit, ORES_NATIVE_WAKE_CANCELLED);
+    mail.limit = {};
+}
+// The cleanup after a throw is over, or nothing of it is left to run.
+void mail_recovered(OresSourceRootContextV1 &context, MailActor &mail) {
+    mail.unwinding = mail.cleanup_over = false;
+    mail.after = MailAfter::nothing;
+    mail_drop_limit(context, mail);
 }
 size_t mail_abandon_all(OresSourceRootContextV1 &context, MailActor &mail) {
     const auto receives = mail.receives;
@@ -855,15 +1080,37 @@ void mail_trace_arrays(const MailActor &mail, int64_t frame) {
     }
 }
 #endif
+// The program has failed. Once no actor has a receive left, they run tear_down
+// one at a time, the newest first, so a child always before its creator.
+void mail_pass_down_locked(OresSourceRootContextV1 &context) {
+    if (!context.retiring)
+        return;
+    LocalActor *next = nullptr;
+    for (auto found = context.actors.rbegin(); found != context.actors.rend(); ++found) {
+        auto &actor = found->second;
+        if (!actor.mail || !actor.mail->forced || actor.mail->ended)
+            continue;
+        if (actor.mail->down != MailDown::waits)
+            return;
+        if (!next)
+            next = &actor;
+    }
+    if (!next)
+        return;
+    next->mail->down = MailDown::due;
+    mail_kick_locked(context, *next);
+}
 // A turn of a saved actor failed. The saved state stands.
 void mail_lane_failed(OresSourceRootContextV1 &context, LocalActor &actor, const char *what) {
     auto &mail = *actor.mail;
     mail_discard(context, actor);
     (void)mail_abandon_all(context, mail);
+    mail_recovered(context, mail);
     mail.arrays.reset();
     mail.memory.reset();
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     mail.lane->failed = what;
+    mail.lane->outputs.clear();
     for (auto &message : mail.inbox) // one that a migration came before. The file still has it
         wipe(message.payload);
     mail.inbox.clear();
@@ -881,7 +1128,7 @@ void mail_lane_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool d
 }
 // Has all of the turn ended? No wake can name a frame of it then either.
 bool mail_lane_rests_locked(const MailActor &mail) {
-    return mail.frames.empty() && !mail.tickets &&
+    return mail.after == MailAfter::nothing && mail.frames.empty() && !mail.tickets &&
            (mail.lane->failed || (!mail.lane->convert && mail.started && mail.inbox.empty()));
 }
 void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) {
@@ -889,6 +1136,7 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     if (mail.lane && failed)
         return mail_lane_failed(context, actor, "on_start failed");
     (void)mail_abandon_all(context, mail);
+    mail_drop_limit(context, mail);
     mail_discard(context, actor);
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
     for (size_t i = 0, arrays = 0; mail.memory && i < mail.memory->fields(); ++i) {
@@ -905,12 +1153,17 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     ATTO_SCHEDULE_RECORD("L 1 %lld", (long long)actor.id);
     mail.arrays.reset();
     mail.memory.reset();
-    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    mail.trial.reset();
+    std::unique_lock<std::mutex> guard(context.mailbox_mutex);
+    ATTO_BOUNDARY(mail, over(mail.name, failed));
+    const auto lost = failed ? mail.inbox.size() : 0;
+    mail_stop_children_locked(context, mail);
     if (!mail.dropped) // a slot that was never spawned did nothing
         mail_event(context, &actor, mail.code.image.get(), mail.forced && !failed ? MailEventKind::cancel : MailEventKind::stop);
     mail.ended = mail.stopping = true;
     mail.route = mail.code = {};
     mail.moving = false;
+    mail.kept = 0;
     mail.unread = 0;
     for (auto &message : mail.inbox)
         wipe(message.payload);
@@ -931,6 +1184,9 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
         actor.terminal_kind = ORES_NATIVE_CONTROL_CANCELLED;
     mail_notify_locked(context, mail);
     mail_settle_locked(context, std::exchange(mail.outstanding, 0) + std::exchange(mail.start_counted, false));
+    mail_pass_down_locked(context);
+    guard.unlock();
+    mail_report_lost(context, actor, lost);
 }
 void mail_started(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
@@ -938,49 +1194,111 @@ void mail_started(OresSourceRootContextV1 &context, LocalActor &actor) {
     mail.started = true;
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     actor.init_completed = actor.initialized = true;
+    ATTO_BOUNDARY(mail, started(mail.name));
+    mail_boundary_route_locked(mail);
     ATTO_SCHEDULE_RECORD("L 0 %lld", (long long)actor.id);
     mail_notify_locked(context, mail);
     mail.start_counted = false;
     mail_settle_locked(context, 1);
 }
-// The failed message and every suspended receive of this incarnation are
-// abandoned. Messages that never started wait for the next incarnation, which
-// takes over the last committed state and then runs its start hook again.
-void mail_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
+// Takes the last committed state out of a heap, which is gone afterwards.
+template <class IsText> bool mail_take(std::unique_ptr<atto::runtime::ActorMemory> &memory, std::unique_ptr<MailArrays> &arrays,
+                                       IsText is_text, MailState &state) {
+    size_t bytes = 0;
+    state.arrays = arrays != nullptr;
+    const bool kept = memory->take(is_text, state.cells) && (!arrays || arrays->take(*memory, state.elements, bytes));
+    arrays.reset(); // they are in the heap
+    memory.reset();
+    if (kept)
+        state.cells.charge.keep(state.cells.bytes() + bytes);
+    return kept;
+}
+// Gives an actor without a heap a new one with this state. False without room.
+bool mail_open(MailActor &mail, MailState &state) {
+    mail.memory = atto::runtime::ActorMemory::create(state.cells);
+    if (mail.memory && state.arrays)
+        mail.arrays = MailArrays::open(state.elements, *mail.memory, state.cells.charge);
+    if (state.arrays && !mail.arrays)
+        mail.memory.reset(); // no state without its elements
+    return mail.memory != nullptr;
+}
+// Gives the actor a new heap with the last committed state. The old one is
+// released before the new one exists, so that they never count twice. False
+// when there is no room.
+bool mail_renew(MailActor &mail) {
+    MailState state;
+    return mail_take(mail.memory, mail.arrays, mail_is_text(mail), state) && mail_open(mail, state);
+}
+void mail_try(MailActor &mail);
+void mail_fall_back(OresSourceRootContextV1 &context, LocalActor &actor);
+// The failed message and every suspended receive that is left of this
+// incarnation are abandoned; `failed` of them have no frame any more. Messages
+// that never started wait for the next incarnation, which takes over the last
+// committed state and then runs its start hook again.
+void mail_restart(OresSourceRootContextV1 &context, LocalActor &actor, size_t failed) {
     auto &mail = *actor.mail;
     if (mail.lane)
         return mail_lane_failed(context, actor, "the receive failed");
-    mail_discard(context, actor);
-    const auto now = now_ns();
-    while (!mail.failures.empty() && now - mail.failures.front() > mail_restart_window_ns)
-        mail.failures.pop_front();
-    mail.failures.push_back(now);
-    mail.memory->yield_to_next();
-    // Without memory for another incarnation the actor ends as well.
-    auto memory = mail.failures.size() > mail_restarts ? nullptr : mail.memory->restart(mail_is_text(mail));
-    std::unique_ptr<MailArrays> arrays;
-    if (memory && mail.arrays && !(arrays = mail.arrays->restart(*memory)))
-        memory.reset();
-    if (!memory) {
+    const bool again = mail.failures.size() <= mail_restarts;
+    const auto abandoned = failed + (again || mail.trial ? mail_abandon_all(context, mail) : 0);
+    // Without memory for another incarnation the actor ends as well, unless it
+    // can go back to what it was before an upgrade.
+    const bool renewed = again && mail_renew(mail);
+    if (!renewed && !mail.trial) {
         mail_report(context, actor, "ended after a failure");
         mail_end(context, actor, true);
         return;
     }
-    mail_report(context, actor, "restarted after a failure");
-    const auto abandoned = 1 + mail_abandon_all(context, mail);
-    mail.arrays = std::move(arrays); // the old ones are in the old heap
-    mail.memory = std::move(memory);
+    if (renewed)
+        mail_report(context, actor, "restarted after a failure");
+    mail_try(mail);
     mail.started = false;
     mail.restarted = true;
+    mail_recovered(context, mail);
 #if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
     ++mail.events.incarnation;
 #endif
     mail_event(context, &actor, mail.code.image.get(), MailEventKind::restart);
-    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-    mail.start_counted = true;
-    ++context.mail_outstanding;
-    mail.outstanding -= abandoned;
-    mail_settle_locked(context, abandoned);
+    {
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        ATTO_BOUNDARY(mail, restarted(mail.name, mail.stopping));
+        if (!std::exchange(mail.start_counted, true))
+            ++context.mail_outstanding;
+        mail.outstanding -= abandoned;
+        mail_settle_locked(context, abandoned);
+    }
+    if (!renewed)
+        mail_fall_back(context, actor);
+}
+// A start hook failed. That is final, unless an upgrade is on trial.
+void mail_start_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
+    auto &mail = *actor.mail;
+    if (!mail.trial) {
+        mail_end(context, actor, true);
+        return;
+    }
+    mail_discard(context, actor);
+    (void)mail_abandon_all(context, mail);
+    mail_recovered(context, mail);
+#if defined(ATTO_SOURCE_ACTOR_BOUNDARY) && ATTO_SOURCE_ACTOR_BOUNDARY
+    {
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        ATTO_BOUNDARY(mail, restarted(mail.name, mail.stopping));
+    }
+#endif
+    mail_fall_back(context, actor);
+}
+void mail_count_failure(MailActor &mail) {
+    const auto now = now_ns();
+    while (!mail.failures.empty() && now - mail.failures.front() > mail_restart_window_ns)
+        mail.failures.pop_front();
+    mail.failures.push_back(now);
+}
+// A receive panicked, or its wait could not be kept: no cleanup runs in the actor.
+void mail_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
+    mail_discard(context, actor);
+    mail_count_failure(*actor.mail);
+    mail_restart(context, actor, 1);
 }
 // Undoes a turn of an actor that does not restart.
 void mail_rollback(OresSourceRootContextV1 &context, LocalActor &actor) {
@@ -1005,6 +1323,7 @@ void mail_arm(OresSourceRootContextV1 &context, LocalActor &actor, OresSourceTas
 }
 void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, bool resume, MailMessage *message);
 #include "AttoSourceActorTasksV1.inc"
+#include "AttoSourceActorCompareV1.inc"
 void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, bool resume, MailMessage *message) {
     auto &mail = *actor.mail;
     auto &frame = mail.frames.at(id);
@@ -1012,7 +1331,11 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
     const auto role = frame.role;
     if (mail.holder == id)
         mail.holder = 0;
+    else if (resume && role == MailRole::receive)
+        ATTO_BOUNDARY(mail, resume(mail.name));
     require(!active && !active_actor && !active_task);
+    if (resume)
+        mail_wait_event(context, actor, frame, false);
     active_task = &task;
     int64_t status = ORES_SOURCE_ROOT_FAILED, value = 0;
     bool parked = false;
@@ -1069,13 +1392,26 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
         mail_moved(context, actor, !parked && status == ORES_SOURCE_ROOT_COMPLETED);
         return;
     }
+    if (mail.hidden) {
+        if (parked) // the compiler said that it waits for nothing
+            mail_abandon_frame(context, mail, id);
+        else
+            mail_forget_frame(mail, id);
+        mail.completed = !parked && status == ORES_SOURCE_ROOT_COMPLETED;
+        return;
+    }
     if (parked) {
         // Implicit output is not a suspension the source wrote: it keeps the
         // turn, so no other message interleaves and nothing is committed.
         if (task.pending.kind == PendingKind::write)
             mail.holder = id;
-        else
+        else {
+            mail_sample_drop(context, mail); // other receives can change the state meanwhile
             mail_commit(context, actor);
+            if (role == MailRole::receive)
+                ATTO_BOUNDARY(mail, suspend(mail.name));
+        }
+        mail_wait_event(context, actor, frame, true);
         if (!mail_parked(context, mail, id))
             mail_arm(context, actor, task);
         return;
@@ -1090,14 +1426,20 @@ void mail_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
         mail_task_finish(context, actor, id, status);
         return;
     }
-    if (mail_unheard(mail, id))
-        status = ORES_SOURCE_ROOT_FAILED;
+    if (const auto *const child = mail_unheard(mail, id); child && (status == ORES_SOURCE_ROOT_COMPLETED || child->panicked))
+        status = child->panicked ? ORES_SOURCE_ROOT_FAILED : ORES_SOURCE_ROOT_THROWN;
     const auto ran = std::move(frame.image); // keeps the image loaded until its result is counted
+    auto sample = mail.sample && mail.sample->frame == id ? std::move(mail.sample) : nullptr;
     const auto fault = frame.task->fault;
     const bool cancelled = frame.task->cancelled; // with its actor, which ends after its last frame, or to let it change its code
-    mail_forget_frame(mail, id);
+    const bool recovers = !cancelled && status != ORES_SOURCE_ROOT_COMPLETED && status != ORES_SOURCE_ROOT_FAILED && mail.frames.size() > 1;
+    if (!recovers)
+        mail_forget_frame(mail, id);
     if (cancelled) {
-        if (role == MailRole::receive && !mail.unwinding) { // only the receive ends
+        mail_sample_drop(context, std::move(sample));
+        if (role == MailRole::receive)
+            ATTO_BOUNDARY(mail, ended(mail.name));
+        if (role == MailRole::receive && (!mail.unwinding || mail.after != MailAfter::nothing)) { // only the receive ends
             std::lock_guard<std::mutex> guard(context.mailbox_mutex);
             --mail.outstanding;
             mail_settle_locked(context, 1);
@@ -1105,18 +1447,26 @@ void mail_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
         return;
     }
     if (status != ORES_SOURCE_ROOT_COMPLETED) {
+        ATTO_BOUNDARY(mail, failed(mail.name));
         mail_failure_event(context, actor, *ran.get(), fault);
         {
             std::lock_guard<std::mutex> guard(context.mailbox_mutex);
             ++mail_evidence_locked(*ran.get(), mail.type).failed;
             mail.faults += ran.get() == mail.route.image.get();
         }
-        if (role == MailRole::receive)
-            mail_failed(context, actor);
-        else {
+        if (role != MailRole::receive)
             mail_report(context, actor, role == MailRole::start ? "failed to start" : "failed in tear_down");
+        if (recovers) {
+            mail_sample_drop(context, std::move(sample));
+            mail_recover(context, actor, id);
+        } else if (role == MailRole::receive) {
+            mail_failed(context, actor);
+            if (sample)
+                mail_compare(context, actor, std::move(sample), true);
+        } else if (role == MailRole::start)
+            mail_start_failed(context, actor);
+        else
             mail_end(context, actor, true);
-        }
         return;
     }
     if (role == MailRole::start)
@@ -1125,11 +1475,20 @@ void mail_finish(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
         mail_publish(context, actor);
         mail_end(context, actor, false);
     } else {
+        if (sample)
+            sample->sent = mail_copies(actor.outbox);
         mail_commit(context, actor);
-        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-        ++mail_evidence_locked(*ran.get(), mail.type).completed;
-        --mail.outstanding;
-        mail_settle_locked(context, 1);
+        std::unique_ptr<MailTrial> over; // gone after the lock
+        {
+            std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+            ATTO_BOUNDARY(mail, ended(mail.name));
+            over = mail_proven_locked(context, mail);
+            ++mail_evidence_locked(*ran.get(), mail.type).completed;
+            --mail.outstanding;
+            mail_settle_locked(context, 1);
+        }
+        if (sample)
+            mail_compare(context, actor, std::move(sample), false);
     }
 }
 void mail_begin(OresSourceRootContextV1 &context, LocalActor &actor, MailRole role, MailMessage message = {}) {
@@ -1152,9 +1511,18 @@ void mail_begin(OresSourceRootContextV1 &context, LocalActor &actor, MailRole ro
     mail.frames.emplace(id, MailFrame{image, std::move(task), role});
     if (role == MailRole::receive) {
         ++mail.receives;
+        if (mail.sample)
+            mail.sample->frame = id;
         mail_event(context, &actor, image.get(), MailEventKind::receive, 0, message.sequence);
+#if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
+        mail.frames.at(id).task->wait.mail = message.sequence + 1;
+#endif
     } else
         mail.exclusive = id;
+    if (role == MailRole::tear_down) {
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        mail.down = MailDown::runs;
+    }
     ATTO_SCHEDULE_RECORD("B %lld %lld %d %llu %llu", (long long)id, (long long)actor.id, static_cast<int>(role),
                          (unsigned long long)message.sequence, (unsigned long long)message.ordinal);
     mail_run(context, actor, id, false, &message);
@@ -1199,17 +1567,21 @@ void mail_resume(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
     if (outcome != ORES_NATIVE_WAKE_READY &&
         (outcome == ORES_NATIVE_WAKE_CANCELLED || !mark_readiness_failure(context, task.pending))) {
         const auto role = found->second.role;
-        const bool ending = task.unwinding.active;
+        const bool ending = task.unwinding.active || task.cancelled;
         if (!ending)
             mail_failure_event(context, actor, *found->second.image.get(), task.fault);
         if (ending) {
+            mail_cut_short(mail, id);
             mail_release_frame(context, task);
             mail_returned(context, actor, id, ORES_SOURCE_ROOT_FAILED);
             return;
         }
         mail_abandon_frame(context, mail, id);
+        ATTO_BOUNDARY(mail, failed(mail.name));
         if (role == MailRole::receive)
             mail_failed(context, actor);
+        else if (role == MailRole::start)
+            mail_start_failed(context, actor);
         else
             mail_end(context, actor, true);
     } else if (complete_pending(context, task.pending))
@@ -1220,14 +1592,26 @@ void mail_resume(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
 // Takes up the routed code between turns, when the state is committed and no hook
 // is running. Receives and tasks of two versions never exist at the same time
 // (atto-spec chapter 27, rule 13), so other code waits until no frame is left.
-// True when the state has to migrate first.
-bool mail_adopt_locked(MailActor &mail) {
+// True when more than the code changes: the state has to migrate, to be kept, or
+// to go back to what it was.
+bool mail_adopt_locked(const OresSourceRootContextV1 &context, MailActor &mail) {
     if (mail.adopted == mail.generation || mail.exclusive || mail.holder || mail.unread)
         return false;
     if (mail.moving && !mail.frames.empty())
         return false;
-    if (mail.moving && !same_state(*mail.code.image.get(), *mail.route.image.get(), mail.type))
-        return mail.started;
+    if (mail.moving) {
+        const bool same = same_state(*mail.code.image.get(), *mail.route.image.get(), mail.type);
+        const bool back = mail.trial && mail.route.image.get() == mail.trial->from.image.get();
+        if (mail.restoring || (back && !same && !mail.changes))
+            return true;
+        if (!same)
+            return mail.started;
+        if (!mail.trial && (mail.started || mail.restarted) && mail_wants_trial(context))
+            return true;
+        mail_try(mail);
+        mail.accepted = mail.accepted || (back && !mail.changes); // nothing is left to go back to
+        ATTO_BOUNDARY(mail, switched(mail.name, true));
+    }
     mail.code = mail.route;
     mail.adopted = mail.generation;
     mail.moving = mail.cancelling = false;
@@ -1238,32 +1622,68 @@ bool mail_adopt_locked(MailActor &mail) {
 // started it. Each has its own stack, so one that waits does not hold up the
 // others. A task that a cleanup starts is not cancelled.
 void mail_cut(MailActor &mail) {
-    if (std::exchange(mail.unwinding, true))
-        return;
+    if (std::exchange(mail.unwinding, true) || mail.down == MailDown::runs)
+        return; // tear_down goes on to its end
     for (auto &[id, frame] : mail.frames) {
         (void)id;
-        if (frame.role != MailRole::task)
-            frame.task->cancelled = true;
-        if (!frame.closing && frame.task->unwinding.active && frame.task->unwinding.scope)
+        const bool cleans = frame.task->unwinding.cleans();
+        if (frame.role != MailRole::task || (cleans && !frame.closing))
             frame.task->cancelled = true; // taken up when that cleanup is over
-        if (frame.closing || frame.task->unwinding.active)
+        if (frame.closing || cleans)
             continue; // it waits for its tasks, or cleans up already
         frame.cut = frame.task->cancelled = true;
         frame.waits = false;
     }
 }
+// A receive or hook threw or raised. Its turn is undone, and it waits for its
+// tasks if it has any. They and the other receives run their cleanup, as in an
+// actor that ends, and what that commits is there for the next incarnation.
+// Messages that have not started stay in the mailbox.
+void mail_recover(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id) {
+    auto &mail = *actor.mail;
+    auto &frame = mail.frames.at(id);
+    const bool receive = frame.role == MailRole::receive, waits = frame.children;
+    mail_rollback(context, actor);
+    if (receive)
+        mail_count_failure(mail);
+    mail.after = receive ? MailAfter::restart : MailAfter::fail;
+    if (waits) {
+        frame.closing = frame.task->cancelled = true;
+        frame.status = ORES_SOURCE_ROOT_FAILED;
+    } else
+        mail_forget_frame(mail, id);
+    mail_arm_limit(context, actor);
+    mail.unwinding = false;
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    if (mail.down == MailDown::runs)
+        mail.down = MailDown::over;
+    mail_cut(mail);
+    if (!receive)
+        return;
+    mail.start_counted = true; // the program does not end before the restart
+    ++context.mail_outstanding;
+    if (!waits) {
+        --mail.outstanding;
+        mail_settle_locked(context, 1);
+    }
+}
+bool mail_cleanup_over(const OresSourceRootContextV1 &context, const MailActor &mail) {
+    return mail.cleanup_over || context.cleanup_over.load(std::memory_order_acquire);
+}
 // True when the lane has something to do for it now.
 bool mail_can_unwind(const OresSourceRootContextV1 &context, const MailActor &mail) {
-    if (!mail.unwinding || mail.frames.empty() || context.cleanup_over.load(std::memory_order_acquire))
+    if (!mail.unwinding || mail_cleanup_over(context, mail))
         return true;
+    if (mail.frames.empty())
+        return mail.down != MailDown::waits;
     if (mail.holder)
         return mail.frames.at(mail.holder).cut;
     return !mail.held.empty() || std::any_of(mail.frames.begin(), mail.frames.end(), [](const auto &item) { return item.second.cut; });
 }
-void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor) {
+void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor, bool forced) {
     auto &mail = *actor.mail;
     mail_cut(mail);
-    while (!context.cleanup_over.load(std::memory_order_acquire)) {
+    while (!mail.ended && !mail_cleanup_over(context, mail)) {
         // A turn that waits for its output has not committed yet: it goes first.
         int64_t id = mail.holder && mail.frames.at(mail.holder).cut ? mail.holder : 0;
         for (auto frame = mail.frames.rbegin(); !id && !mail.holder && frame != mail.frames.rend(); ++frame)
@@ -1280,13 +1700,39 @@ void mail_unwind(OresSourceRootContextV1 &context, LocalActor &actor) {
         frame.task->ticket = {};
         mail_interrupt(context, actor, id);
     }
-    if (!mail.holder && !mail.held.empty() && !context.cleanup_over.load(std::memory_order_acquire)) {
+    if (!mail.holder && !mail.held.empty() && !mail_cleanup_over(context, mail)) {
         const auto [id, outcome] = mail.held.front();
         mail.held.pop_front();
         mail_resume(context, actor, id, outcome);
     }
-    if (mail.frames.empty() || context.cleanup_over.load(std::memory_order_acquire))
-        mail_end(context, actor, false);
+    if (mail.ended) // that was the end of its tear_down
+        return;
+    const bool over = mail_cleanup_over(context, mail);
+    if (!mail.frames.empty() && !over)
+        return;
+    if (!forced && mail.after != MailAfter::fail) {
+        mail_restart(context, actor, 0);
+        return;
+    }
+    if (!forced && !mail.started) { // its start hook threw
+        mail_start_failed(context, actor);
+        return;
+    }
+    if (!over && !mail.lane && mail.started && mail.after != MailAfter::fail && mail.code.descriptor->tear_down.init) {
+        std::unique_lock<std::mutex> lock(context.mailbox_mutex);
+        if (mail.down == MailDown::due) {
+            lock.unlock();
+            mail_begin(context, actor, MailRole::tear_down);
+            return;
+        }
+        if (mail.down == MailDown::no) {
+            mail.down = MailDown::waits;
+            mail_pass_down_locked(context);
+        }
+        if (mail.down == MailDown::waits || mail.down == MailDown::due)
+            return;
+    }
+    mail_end(context, actor, mail.after == MailAfter::fail);
 }
 // Ends every lane callback: keep going while there is runnable work, and
 // retire the physical actor once no wake can still name it.
@@ -1297,6 +1743,8 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
         if (mail.tickets || actor.stopped)
             return;
         actor.stopped = actor.retired = true;
+        if (auto *const parent = std::exchange(mail.parent, nullptr))
+            parent->mail->children.erase(actor.id);
         if (actor.isolated)
             --context.isolated_actors; // whoever waits for its end may start another
         require(ores_native_actor_scheduler_stop_sealed(actor_scheduler(context, actor), actor.ref));
@@ -1308,6 +1756,7 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
     }
     if (!mail.spawned && !mail.forced)
         return;
+    const bool unwinds = mail.forced || mail.after != MailAfter::nothing;
     if (mail.lane && !mail.forced && (mail.lane->failed || mail_lane_rests_locked(mail))) {
         if (mail_lane_rests_locked(mail)) {
             mail.spawned = false;
@@ -1315,10 +1764,10 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
         }
         return;
     }
-    const bool move = mail_adopt_locked(mail);
+    const bool move = !unwinds && mail_adopt_locked(context, mail);
     const auto maximum = mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives;
     const bool idle = !mail.exclusive && !mail.holder;
-    if (mail.forced ? mail_can_unwind(context, mail) : move || (!mail.holder && !mail.held.empty()) || (idle && !mail.started) ||
+    if (unwinds ? mail_can_unwind(context, mail) : move || mail.accepted || (!mail.holder && !mail.held.empty()) || (idle && !mail.started) ||
         mail_gives_way_locked(mail) || (idle && mail_takes_mail(mail) && !mail.inbox.empty() && mail.receives < maximum) ||
         (idle && mail.stopping && !mail.outstanding))
         mail_kick_locked(context, actor);
@@ -1326,29 +1775,39 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
 void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     MailMessage message;
-    bool forced = false, move = false, give_way = false, receive = false, finish = false, convert = false;
+    bool forced = false, unwinds = false, move = false, give_way = false, receive = false, finish = false, convert = false, cancelled = false;
     size_t dropped = 0;
+    std::unique_ptr<MailTrial> over; // gone after the lock
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
         mail.kicked = false;
+        if (std::exchange(mail.accepted, false)) {
+            over = std::move(mail.trial);
+            mail.kept = 0;
+        }
         if (mail.ended || (!mail.spawned && !mail.forced))
             return;
         forced = mail.forced;
+        unwinds = forced || mail.after != MailAfter::nothing;
         if (mail.lane && !forced) {
             if (mail.lane->failed)
                 return;
-            convert = std::exchange(mail.lane->convert, false);
+            cancelled = std::exchange(mail.lane->cancelled, false);
+            convert = !unwinds && std::exchange(mail.lane->convert, false);
         }
-        if (!forced && mail_adopt_locked(mail)) {
+        if (!unwinds && !cancelled && mail_adopt_locked(context, mail)) {
             move = true;
             mail.move = std::make_unique<MailMove>();
             mail.move->to = mail.route;
             mail.move->generation = mail.generation;
         }
-        give_way = !forced && !move && mail_gives_way_locked(mail);
-        if (give_way)
+        give_way = !unwinds && !cancelled && !move && mail_gives_way_locked(mail);
+        if (give_way) {
+            ATTO_BOUNDARY(mail, late(mail.name, true));
             dropped = mail_drop_unread_locked(context, mail);
-        const bool idle = !forced && !move && !give_way && !convert && mail.started && !mail.exclusive && !mail.holder && mail.held.empty();
+            mail_boundary_route_locked(mail);
+        }
+        const bool idle = !unwinds && !cancelled && !move && !give_way && !convert && mail.started && !mail.exclusive && !mail.holder && mail.held.empty();
         if (idle && mail_takes_mail(mail) && !mail.inbox.empty() && mail.receives < (mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives)) {
             message = std::move(mail.inbox.front());
             mail.inbox.pop_front();
@@ -1356,20 +1815,26 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
             if (mail.unread && !mail_readable(message, mail.route.message_type(mail.type)))
                 --mail.unread;
             mail_translate(message, mail.code.message_type(mail.type));
+            ATTO_BOUNDARY(mail, mail(mail.name, mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives));
+            mail_boundary_route_locked(mail);
             receive = true;
         } else
             finish = idle && mail.stopping && !mail.outstanding;
     }
-    if (forced)
-        mail_unwind(context, actor);
+    if (cancelled) // also while it cleans up after a throw
+        mail_lane_failed(context, actor, mail_taken_back);
+    else if (unwinds)
+        mail_unwind(context, actor, forced);
     else if (move)
         mail_move(context, actor);
     else if (convert)
         mail_begin(context, actor, MailRole::migrate);
     else if (give_way)
         mail_give_way(context, actor, dropped);
-    else if (receive)
+    else if (receive) {
+        mail_sample_take(context, actor, message);
         mail_begin(context, actor, MailRole::receive, std::move(message));
+    }
     else if (finish && mail.code.descriptor->tear_down.init)
         mail_begin(context, actor, MailRole::tear_down);
     else if (finish)
@@ -1386,19 +1851,27 @@ void mail_wake(OresSourceRootContextV1 &context, LocalActor &actor, OresNativeWa
     auto &mail = *actor.mail;
     require(mail.tickets);
     --mail.tickets;
+    if (ticket.continuation_slot == mail_limit_slot) {
+        if (mail.limit.slot_generation == ticket.slot_generation && mail.limits == ticket.continuation_generation) {
+            mail.limit = {};
+            mail.cleanup_over = true; // its lane drops the frames
+        }
+        mail_next(context, actor);
+        return;
+    }
     const auto id = static_cast<int64_t>(ticket.continuation_slot - 2);
     const auto found = mail.frames.find(id);
-    bool forced = false;
+    bool unwinds = mail.after != MailAfter::nothing;
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-        forced = mail.forced;
+        unwinds |= mail.forced;
     }
-    if (forced)
+    if (unwinds)
         mail_cut(mail);
     // A cancelled frame gave up the wait it was in. Only what it waits for since
     // then resumes it.
     if (found != mail.frames.end() &&
-        (!forced || (!found->second.cut && found->second.task->ticket.slot_generation == ticket.slot_generation &&
+        (!unwinds || (!found->second.cut && found->second.task->ticket.slot_generation == ticket.slot_generation &&
                      found->second.task->generation == ticket.continuation_generation))) {
         auto &task = *found->second.task;
         require(task.ticket.slot_generation == ticket.slot_generation && task.generation == ticket.continuation_generation);
@@ -1412,6 +1885,7 @@ void mail_wake(OresSourceRootContextV1 &context, LocalActor &actor, OresNativeWa
 }
 #if defined(ORES_SOURCE_HAS_MAIL_ACTORS) && ORES_SOURCE_HAS_MAIL_ACTORS
 // Checks a guest's descriptor table and numbers its actor names.
+constexpr uint64_t mail_modes = ORES_SOURCE_MAIL_ACTOR_SERIAL | ORES_SOURCE_MAIL_ACTOR_ISOLATED | ATTO_SOURCE_MAIL_ACTOR_HOSTED;
 bool mail_admit_table(OresSourceRootContextV1 &context, MailImage &image, const OresSourceMailActorDescriptorV1 *table,
                       uint64_t count) {
     if (!table || !count || count > 4096)
@@ -1426,7 +1900,7 @@ bool mail_admit_table(OresSourceRootContextV1 &context, MailImage &image, const 
             !descriptor.name_utf8 || !descriptor.name_bytes || descriptor.name_bytes > 1024 ||
             !valid_text({descriptor.name_utf8, descriptor.name_bytes}) || !descriptor.messages ||
             !descriptor.message_count || descriptor.message_count > 64 || descriptor.init_count > 16 ||
-            descriptor.state_count > 64 || descriptor.serial > ORES_SOURCE_MAIL_ACTOR_ISOLATED || !valid(descriptor.start) || !valid(descriptor.receive) ||
+            descriptor.state_count > 64 || descriptor.serial > mail_modes || !valid(descriptor.start) || !valid(descriptor.receive) ||
             (descriptor.tear_down.init && !valid(descriptor.tear_down)))
             return false;
         for (uint64_t j = 0; j < descriptor.message_count; ++j)
@@ -1461,6 +1935,7 @@ bool load_mail_descriptors(OresSourceRootContextV1 &context) {
     program->schemas = atto_source_mail_schema_table_v1;
     program->arguments = static_cast<const AttoSourceMailArgumentsV1 *>(dlsym(RTLD_DEFAULT, "atto_source_mail_arguments_v1"));
     program->code = static_cast<const AttoSourceMailCodeV1 *>(dlsym(RTLD_DEFAULT, "atto_source_mail_code_v1"));
+    program->outside = static_cast<const AttoSourceMailOutsideV1 *>(dlsym(RTLD_DEFAULT, "atto_source_mail_outside_v1"));
 #endif
     if (!mail_admit_table(context, *program, oreslang_source_mail_actor_table_v1, oreslang_source_mail_actor_count_v1))
         return false;

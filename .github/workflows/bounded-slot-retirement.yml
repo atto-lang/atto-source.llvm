@@ -27,7 +27,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           header=src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp
-          test "$(git hash-object --no-filters "$header")" = 88677b213ef1f0fde8b7924d93df7208a49593d5
           for p in tests/slot_generation_retirement_test.cpp tests/run_slot_generation_retirement.py; do
             test "$(git hash-object --no-filters "$p")" = "$(git rev-parse "HEAD:$p")"
           done

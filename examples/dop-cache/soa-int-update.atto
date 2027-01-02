@@ -6,19 +6,19 @@
 pub fnc main(): int {
   val Array<int> positions = new Array<int>();
   val Array<int> velocities = new Array<int>();
-  for (let int row = 0; row < 32768; row = row + 1) {
+  for (let int row = 0; row < 32768; set row <- row + 1) {
     positions.add(row);
     velocities.add(2);
   }
-  for (let int step = 0; step < 10; step = step + 1) {
-    for (let int row = 0; row < 32768; row = row + 1) {
+  for (let int step = 0; step < 10; set step <- step + 1) {
+    for (let int row = 0; row < 32768; set row <- row + 1) {
       positions.set(row, positions.get(row) + velocities.get(row));
     }
   }
   // Ordered lexical binding after an earlier effect must compile in LLVM.
   let int checksum = 0;
-  for (let int row = 0; row < 32768; row = row + 1) {
-    checksum = checksum + positions.get(row);
+  for (let int row = 0; row < 32768; set row <- row + 1) {
+    set checksum <- checksum + positions.get(row);
   }
   // Read the columns first: a value conditional takes only pure scalars.
   let int first = positions.get(0);
