@@ -1,6 +1,6 @@
 {
   "schema": "oreslang-otel-backend-admission/v1",
-  "repository": "ores-truffle-oreslang/oreslang-source.llvm",
+  "repository": "atto-lang/atto-source.llvm",
   "backend": "llvm",
   "profiles": [
     "llvm-native"

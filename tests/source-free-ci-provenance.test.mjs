@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {assertCleanGitStatus,createEvidence,gitStatus,publicPayload,verifyEvidence} from "../scripts/source-free-ci-provenance.mjs";
-const repo="ores-truffle-oreslang/oreslang-source.llvm";
+const repo="atto-lang/atto-source.llvm";
 const head="a".repeat(40),tree="b".repeat(40);
 const payload=publicPayload(repo,head,tree);
 const record=()=>createEvidence(repo,head,tree);

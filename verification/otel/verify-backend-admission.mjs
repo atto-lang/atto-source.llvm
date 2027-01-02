@@ -5,11 +5,13 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const PROFILES = Object.freeze({
-  'oreslang-source.java': ['java', ['java-graalvm-jit', 'java-graalvm-native-aot'], 'STDLIB_GUEST_CANDIDATE_UNVERIFIED'],
-  'oreslang-source.llvm': ['llvm', ['llvm-native'], 'PARTIAL_NATIVE_STRING_CONSOLE_UNVERIFIED'],
-  'oreslang-source.wasm': ['wasm', ['wasm-node-worker'], 'NO_GUEST_STDOUT_ABI'],
-  'oreslang-source.forge': ['forge', ['forge-native'], 'SCALAR_BOOTSTRAP_NO_GUEST_OTEL'],
-  'oreslang-source.net': ['net', ['net-native-aot'], 'SCALAR_NATIVE_AOT_NO_GUEST_OTEL'],
+  // This repository moved to atto-lang. The other entries keep the old names.
+  'atto-lang/atto-source.llvm': ['llvm', ['llvm-native'], 'PARTIAL_NATIVE_STRING_CONSOLE_UNVERIFIED'],
+  'ores-truffle-oreslang/oreslang-source.java': ['java', ['java-graalvm-jit', 'java-graalvm-native-aot'], 'STDLIB_GUEST_CANDIDATE_UNVERIFIED'],
+  'ores-truffle-oreslang/oreslang-source.llvm': ['llvm', ['llvm-native'], 'PARTIAL_NATIVE_STRING_CONSOLE_UNVERIFIED'],
+  'ores-truffle-oreslang/oreslang-source.wasm': ['wasm', ['wasm-node-worker'], 'NO_GUEST_STDOUT_ABI'],
+  'ores-truffle-oreslang/oreslang-source.forge': ['forge', ['forge-native'], 'SCALAR_BOOTSTRAP_NO_GUEST_OTEL'],
+  'ores-truffle-oreslang/oreslang-source.net': ['net', ['net-native-aot'], 'SCALAR_NATIVE_AOT_NO_GUEST_OTEL'],
 });
 const REQUIRED = [
   'real_compiler_source_head_sha',
@@ -38,13 +40,11 @@ export function validate(document, expectedRepository) {
     ALLOWED_FIELDS.every(key => Object.hasOwn(document, key)),
     'manifest has missing/extra keys');
   check(document.schema === 'oreslang-otel-backend-admission/v1', 'wrong contract schema');
-  const suffix = document.repository?.replace('ores-truffle-oreslang/', '');
-  check(typeof suffix === 'string' && Object.hasOwn(PROFILES, suffix) &&
-    document.repository === 'ores-truffle-oreslang/' + suffix,
+  check(typeof document.repository === 'string' && Object.hasOwn(PROFILES, document.repository),
     'unexpected repository');
   check(expectedRepository === undefined || expectedRepository === document.repository,
     'source repo differs from GitHub job identity');
-  const [backend, profiles, status] = PROFILES[suffix];
+  const [backend, profiles, status] = PROFILES[document.repository];
   check(document.backend === backend, 'backend name mismatch');
   check(JSON.stringify(document.profiles) === JSON.stringify(profiles), 'target profiles changed');
   check(document.current_status === status, 'unverified runtime promoted without guest evidence');
@@ -85,6 +85,8 @@ function run() {
       o => { o.blocking_capabilities = []; },
       o => { o.parity_gained_from_mock = true; },
       o => { o.repository = 'unreviewed/oesource'; },
+      o => { o.repository = 'atto-lang/atto-source.java'; },
+      o => { o.repository = 'constructor'; },
       o => { o.repository = 'ores-truffle-oreslang/constructor'; },
       o => { o.repository = 'ores-truffle-oreslang/toString'; },
       o => { o.repository = 'ores-truffle-oreslang/__proto__'; },
