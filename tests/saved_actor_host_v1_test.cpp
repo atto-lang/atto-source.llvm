@@ -669,6 +669,13 @@ void deploys_change_the_version() {
         need(atto.ask("inspect") == 0 && atto.field("stable_code") == code && atto.field("candidate_code").size() == 64 && atto.field("candidate_code") != code, atto.reply);
         need(atto.change("compare", "10\t1") == ATTO_DEPLOY_INVALID_ARGUMENT && atto.field("reason") == "the versions of saved actors cannot be compared", atto.reply);
         need(atto.ask("inspect") == 0 && atto.field("candidate_code").size() == 64, "a refused compare leaves the candidate: " + atto.reply);
+        const auto routing = [&atto] {
+            need(atto.ask("inspect") == 0, atto.reply);
+            return atto.field("epoch") + ' ' + atto.field("stable") + ' ' + atto.field("candidate") + ' ' + atto.field("candidate_bps") + ' ' + atto.field("on_candidate");
+        };
+        const auto before = routing();
+        need(atto.change("restore", "1000") == ATTO_DEPLOY_INVALID_ARGUMENT && atto.field("reason") == "saved actors keep no state from before an upgrade", atto.reply);
+        need(routing() == before, "a refused restore leaves the routing: " + atto.reply);
         tell_all("two");
         need(h.run().empty(), "both versions");
         for (size_t i = 0; i < keys.size(); ++i)

@@ -365,6 +365,15 @@
 +                    future => future,
 +                });
              }
+@@ -6560,5 +6579,5 @@
+     in_init: bool,
+-    /// Array fields the current state loan reads: their local, and whether
+-    /// the loan may write them.
+-    state_arrays: BTreeMap<usize, (usize, bool)>,
++    /// Array and object fields the current state loan reads: their local, and
++    /// whether the loan may write them.
++    state_owners: BTreeMap<usize, (usize, bool)>,
+     state_guard: Option<(String, bool)>,
 @@ -6589,2 +6608,6 @@
      loan_control_depth: usize,
 +    /// How many `task scope` blocks the code is in.
@@ -372,6 +381,11 @@
 +    /// The value is a name that moves to another name.
 +    moves_controls: bool,
      temporary_loans: HashSet<usize>,
+@@ -6687,3 +6710,3 @@
+             in_init: false,
+-            state_arrays: BTreeMap::new(),
++            state_owners: BTreeMap::new(),
+             state_guard: None,
 @@ -6705,2 +6728,4 @@
              loan_control_depth: 0,
 +            task_blocks: 0,
@@ -400,12 +414,36 @@
 +            return Err(error("task result already consumed"));
 +        }
          // `take!` ends the use of a value too, such as a string or an int.
-@@ -8625,3 +8658,3 @@
+@@ -8189,5 +8222,6 @@
+             let ty = output.ty;
+-            let mut instructions = self.bind_state_arrays();
++            let (mut instructions, after) = self.bind_state_owners()?;
++            let (body, output) = self.close_state_loan(body, after, ty, output.value)?;
+             instructions.extend(body);
+-            let value = Value::StateGuard(instructions, Box::new(output.value));
++            let value = Value::StateGuard(instructions, Box::new(output));
+             Ok(if ty.owner() {
+@@ -8625,3 +8659,3 @@
                  }
 -                if let Some(value) = self.old_state(receiver, name) {
 +                if let Some(value) = self.old_state(receiver, name)? {
                      return Ok(value);
-@@ -9837,3 +9870,7 @@
+@@ -8908,2 +8942,8 @@
+                 "copy!!" => {
++                    if self.mail_actor().is_some() && self.state_guard.is_some() {
++                        let inner = self.expression(scope, operand)?;
++                        return self
++                            .copied_state(inner, true)?
++                            .ok_or_else(|| error("copy!! copies an object of the actor's state"));
++                    }
+                     let Expr::Member(receiver, name) = operand.as_ref() else {
+@@ -9107,2 +9147,5 @@
+                     if inner.ty.owner() {
++                        if let Some(copy) = self.copied_state(inner, false)? {
++                            return Ok(copy);
++                        }
+                         return Err(error("object copy requires typed copy lowering"));
+@@ -9837,3 +9880,7 @@
                          receiver.ty,
 -                        Ty::ActorRef(_) | Ty::GenericMail(_) | Ty::UnionMail(_) | Ty::TaskFuture(_)
 +                        Ty::ActorRef(_)
@@ -414,7 +452,7 @@
 +                            | Ty::TaskFuture(_)
 +                            | Ty::Future(_)
                      ) {
-@@ -10960,3 +10997,8 @@
+@@ -10960,3 +11007,8 @@
                          .transpose()?;
 -                    let value = self.expression_expected(scope, expression, annotation)?;
 +                    self.moves_controls = !matches!(annotation, Some(Ty::Future(_)))
@@ -424,7 +462,7 @@
 +                    self.moves_controls = false;
 +                    let value = value?;
                      // The name keeps the task, and with it every rule about where
-@@ -11580,2 +11622,8 @@
+@@ -11580,2 +11632,8 @@
                              )?;
 +                            if self.task_blocks > 0
 +                                && matches!(value.ty, Ty::Future(_) | Ty::TaskFuture(_))
@@ -433,7 +471,7 @@
 +                                return Err(error(IN_TASK_SCOPE));
 +                            }
                              Some(
-@@ -11723,6 +11771,7 @@
+@@ -11723,6 +11781,7 @@
                          }
 -                        result.push(Instruction::Eval(
 -                            self.http_value(Ty::Void, HttpOp::FutureDiscard, vec![value.value])
@@ -445,26 +483,26 @@
 +                            vec![value.value],
 +                        )));
                      } else {
-@@ -11905,3 +11954,3 @@
+@@ -11905,3 +11964,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11912,3 +11961,3 @@
+@@ -11912,3 +11971,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11927,3 +11976,3 @@
+@@ -11927,3 +11986,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12196,2 +12245,3 @@
+@@ -12196,2 +12255,3 @@
              spawns_tasks: !checker.tasks.is_empty(),
 +            gives_task: false,
              actor: signature.actor.filter(|_| method_effects.is_none()),
-@@ -12237,4 +12287,7 @@
+@@ -12237,4 +12297,7 @@
      uses_cli |= kept.awaits;
 -    uses_http |= awaits_future && kept.awaits_runtime;
 +    uses_cli |= kept.awaits_task || kept.discards_task;

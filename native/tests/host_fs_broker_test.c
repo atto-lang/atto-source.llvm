@@ -103,6 +103,13 @@ int main(void) {
     char up[512]; join_path(up,sizeof(up),root,"out/up"); assert(symlink("../..",up)==0);
     assert(atto_fs_broker_write(&broker,42,17,"out/up/outside.txt",(const unsigned char*)"BAD",3)==-ELOOP);
     assert(atto_fs_broker_read(&broker,42,17,"data/escape.txt",output,sizeof(output),&nread)==-ELOOP);
+    assert(atto_fs_broker_read(&broker,42,17,"data/none/input.txt",output,sizeof(output),&nread)==-ENOENT);
+    assert(atto_fs_broker_read(&broker,42,17,"data/input.txt/more",output,sizeof(output),&nread)==-ENOTDIR);
+    /* And two folders down. */
+    char deep[512]; join_path(deep,sizeof(deep),data,"a"); assert(mkdir(deep,0700)==0);
+    join_path(deep,sizeof(deep),data,"a/b"); assert(mkdir(deep,0700)==0);
+    join_path(deep,sizeof(deep),data,"a/b/c.txt"); put_file(deep,"deep");
+    assert(atto_fs_broker_read(&broker,42,17,"data/a/b/c.txt",output,sizeof(output),&nread)==0 && nread==4);
     expect_file(outside,"outside");
     /* Actively race symlink replacement against the trusted openat2 reader.
      * A successful read must be solely from the in-root regular file. */

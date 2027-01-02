@@ -21,6 +21,10 @@ The app links that library with the C++ library, and with SQLite if the guest us
 - **Stopping.** `atto_app_stop_v1` does what SIGTERM does to an Atto program: cleanup
   runs, for at most 5 seconds. Closing the input is the gentler way, if the guest's
   `main` returns then.
+- **Files.** Start with `--folder PATH` first, and then for example `--allow-read=.` and
+  `--allow-write=.`, to give the guest a folder of the app, such as its data folder. Paths
+  are beneath it, and the guest reaches nothing outside it. Without `--folder` they are
+  beneath the working folder of the app.
 - **One at a time.** Another process can start after the last one was closed.
 - **No door for an operator.** An app can't be combined with actor hot upgrade, saved
   actors or chosen schedules.

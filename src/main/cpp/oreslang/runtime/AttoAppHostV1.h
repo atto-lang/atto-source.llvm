@@ -25,7 +25,10 @@ extern "C" {
 typedef struct AttoAppV1 AttoAppV1;
 
 /* `arguments` are the options of an Atto program, such as "--carriers", "2", then
- * "--" and the guest's own arguments. Returns 0, EBUSY if an Atto process exists, or
+ * "--" and the guest's own arguments. "--folder" and an absolute path may come before all
+ * others: the guest's file paths, and those of --allow-read and --allow-write, are then
+ * beneath that folder. Otherwise they are beneath the app's working folder, which on a phone
+ * is of no use. The folder has to exist. Returns 0, EBUSY if an Atto process exists, or
  * another errno value. `error` may be NULL, and then `error_bytes` is 0. */
 int32_t atto_app_start_v1(int32_t count, const char *const *arguments, AttoAppV1 **out,
                           char *error, size_t error_bytes);

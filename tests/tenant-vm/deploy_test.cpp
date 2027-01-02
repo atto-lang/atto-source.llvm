@@ -229,6 +229,8 @@ void by_hand() {
     CHECK(early["status"] == "BUSY" && early["reason"] == "the version does not have all traffic" && early["ran"] == "1");
     CHECK(process.ask("receipt\tshop\t" + process.last).at("reason") == early["reason"]); // also after a lost reply
     CHECK(process.change("abort")["status"] == "BUSY");
+    Fields restore = process.change("restore", "\t1000");
+    CHECK(restore["status"] == "INVALID_ARGUMENT" && restore["reason"] == "a tenant keeps no state from before an upgrade" && process.on(BETTER) == more);
     CHECK(process.change("traffic", "\t10000")["on_candidate"] == "120" && process.on(BETTER) == 120);
     CHECK(process.change("promote")["status"] == "OK");
     now = process.inspect();

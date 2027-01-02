@@ -57,6 +57,7 @@ if [[ "${ATTO_APP_HOST:-0}" == 1 ]]; then
         printf 'ATTO_APP_HOST does not go with ATTO_SAVED_ACTOR_HOST, ATTO_ACTOR_UPGRADE or ATTO_SCHEDULE_CONTROL\n' >&2; exit 2
     fi
     app_flag=-DATTO_APP_HOST=1
+    flags+=(-fPIC) # an app may put it into a shared library, as on Android
 fi
 if [[ "${ATTO_ACTOR_UPGRADE:-0}" == 1 || "$host_flag" == *=1 ]]; then
     nm -g "$object" | awk '$2 != "U" && $3 ~ /^_?atto_source_mail_(contract|schema)_table_v1$/ {found++} END {exit found != 2}' ||
@@ -127,8 +128,10 @@ fi
 images=()
 if [[ "$upgrade_flag" == *=1 ]]; then images=(AttoActorDeployV1 AttoDeployControlV1 AttoDeployStoreV1 AttoDeploySignatureV1)
 elif [[ "$events_flag" == *=1 ]]; then images=(AttoActorDeployV1); fi # the digest of a file
+code_flag=()
+if [[ "$upgrade_flag" == *=1 ]]; then code_flag=("-DATTO_RUNTIME_CODE=\"$("$root/scripts/runtime-code.sh" cli)\""); fi
 for name in ${images[@]+"${images[@]}"}; do
-    unit "$name" "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$name.c"
+    unit "$name" "$clang" "${flags[@]}" ${code_flag[@]+"${code_flag[@]}"} -std=c11 -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$name.c"
 done
 product="$output/native-cli"
 if [[ "$app_flag" == *=1 ]]; then

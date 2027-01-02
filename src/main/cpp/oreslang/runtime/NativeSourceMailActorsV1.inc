@@ -1049,22 +1049,22 @@ void mail_release_frame(OresSourceRootContextV1 &context, OresSourceTaskContextV
     active_task = nullptr;
 }
 // A frame that is cut has no turn of its own that could record its end.
-void mail_cut_short([[maybe_unused]] const MailActor &mail, [[maybe_unused]] int64_t id) {
+void mail_cut_short([[maybe_unused]] const MailActor &mail, [[maybe_unused]] int64_t id, [[maybe_unused]] bool failed = false) {
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
     const auto &frame = mail.frames.at(id);
-    if (mail.after != MailAfter::nothing && frame.role != MailRole::task && !frame.closing)
-        atto_schedule_record("E %lld 0", (long long)id);
+    if (frame.role != MailRole::task && frame.role != MailRole::migrate && !frame.closing)
+        atto_schedule_record("E %lld %d", (long long)id, failed ? 0 : 2);
 #endif
 }
 // A suspended frame that will never resume. Its armed wake is cancelled and
 // still delivered once; the lane then finds no frame for it.
-void mail_abandon_frame(OresSourceRootContextV1 &context, MailActor &mail, int64_t id) {
+void mail_abandon_frame(OresSourceRootContextV1 &context, MailActor &mail, int64_t id, bool failed = false) {
     const auto &frame = mail.frames.at(id);
     auto &task = *frame.task;
     if (task.ticket.slot_generation)
         (void)publish_wake(context, task.ticket, ORES_NATIVE_WAKE_CANCELLED);
     task.ticket = {};
-    mail_cut_short(mail, id);
+    mail_cut_short(mail, id, failed);
     if (task.started && !frame.closing)
         mail_release_frame(context, task);
     mail_forget_frame(mail, id);
@@ -1423,7 +1423,7 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
             if (role == MailRole::task)
                 mail_keep_result(task, status, value);
             else
-                ATTO_SCHEDULE_RECORD("E %lld %d", (long long)id, status == ORES_SOURCE_ROOT_COMPLETED);
+                ATTO_SCHEDULE_RECORD("E %lld %d", (long long)id, status == ORES_SOURCE_ROOT_COMPLETED ? 1 : task.cancelled ? 2 : 0);
             mail_drop_frame(context, task);
         }
     }
@@ -1621,7 +1621,7 @@ void mail_resume(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
             mail_returned(context, actor, id, ORES_SOURCE_ROOT_FAILED);
             return;
         }
-        mail_abandon_frame(context, mail, id);
+        mail_abandon_frame(context, mail, id, true);
         ATTO_BOUNDARY(mail, failed(mail.name));
         if (role == MailRole::receive)
             mail_failed(context, actor);
