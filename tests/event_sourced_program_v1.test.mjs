@@ -1,9 +1,10 @@
 // Atto programs that send commands to their own event-sourced actors, on a real journal.
 //   ATTO_LLVM=path/to/atto-llvm node --test tests/event_sourced_program_v1.test.mjs
+// orescranelift works too, with ATTO_ACTOR_OUTPUT=.o.
 import {after, describe, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
-import {cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -14,7 +15,7 @@ const root = new URL('..', import.meta.url).pathname;
 const compiler = process.env.ATTO_LLVM ?? join(root, 'nominal-compiler/target/debug/atto-llvm');
 // build-native-source-cli.sh takes 1 for the address and undefined-behaviour sanitizers.
 const checks = process.env.ES_SANITIZE ?? '', SANITIZE = {'': '0', 'address,undefined': '1', thread: 'thread'}[checks];
-const dir = mkdtempSync(join(tmpdir(), 'atto-program-'));
+const dir = mkdtempSync(join(realpathSync(tmpdir()), 'atto-program-'));
 const running = new Set();
 let files = 0;
 const fresh = suffix => join(dir, `${++files}${suffix}`);
@@ -27,21 +28,27 @@ function sources(change = {}) {
   return folder;
 }
 const original = file => readFileSync(join(root, 'tests/fixtures/event-sourced-program-v1', file), 'utf8');
-const emit = (folder, file, out) => run(compiler, ['--emit-nominal-llvm-v1', join(folder, file), '-o', out]);
-const refusal = (change, file = 'answers.atto') => emit(sources(change), file, fresh('.ll')).then(() => '', error => error.stderr);
+// The compiler from atto-source.cranelift writes an object to its standard output.
+const objects = process.env.ATTO_ACTOR_OUTPUT === '.o';
+async function emit(folder, file, out) {
+  if (!objects) return run(compiler, ['--emit-nominal-llvm-v1', join(folder, file), '-o', out]);
+  const {stdout} = await run(compiler, ['emit-hosted-nominal-object-v1', join(folder, file)], {encoding: 'buffer', maxBuffer: 1 << 26});
+  writeFileSync(out, stdout);
+}
+const refusal = (change, file = 'answers.atto') => emit(sources(change), file, fresh('.ll')).then(() => '', error => String(error.stderr));
 
 // One after the other: they share the objects of the runtime.
 let queue = Promise.resolve();
 const program = (file, change) => queue = queue.catch(() => {}).then(async () => {
   const [ir, object, out] = [fresh('.ll'), fresh('.o'), fresh('.out')];
-  await emit(sources(change), file, ir);
-  await run('clang', ['-c', '-O1', '-Wno-override-module', ir, '-o', object]);
+  await emit(sources(change), file, objects ? object : ir);
+  if (!objects) await run('clang', ['-c', '-O1', '-Wno-override-module', ir, '-o', object]);
   await run('bash', [join(root, 'scripts/build-native-source-cli.sh'), object, out],
     {env: {ATTO_RUNTIME_OBJECTS: join(dir, 'runtime'), ...process.env, SANITIZE}, maxBuffer: 1 << 26});
   return join(out, 'native-cli');
 });
-const transfers = program('transfers.atto'), answers = program('answers.atto'), many = program('many.atto');
-for (const one of [transfers, answers, many]) one.catch(() => {});
+const transfers = program('transfers.atto'), answers = program('answers.atto'), many = program('many.atto'), waits = program('waits.atto');
+for (const one of [transfers, answers, many, waits]) one.catch(() => {});
 
 /// Runs a program to its end, or kills it `after` milliseconds after it has printed `lines` lines.
 async function start(path, args, kill) {
@@ -154,14 +161,16 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
   });
 
   test('32 transfers at once, killed at random moments', async () => {
-    const path = await many, db = fresh('.db');
+    const path = await many;
+    let db = fresh('.db');
     const finished = () => start(path, ['--journal', fresh('.db')]);
     await finished(); // macOS checks a new program at its first start
     const begin = Date.now();
     assert.deepEqual(await finished(), {code: 0, lines: ['ended'], errors: ''});
     const whole = Date.now() - begin;
     let kills = 0, most = 0;
-    for (let i = 0; i < 20; ++i) {
+    for (let i = 0; i < 20 || kills < 5; ++i) {
+      assert(i < 100, `only ${kills} kills`);
       // Later, so that it gets further than the time before.
       const {code} = await start(path, ['--journal', db], {lines: 0, after: whole * (0.1 + Math.random() * 0.8)});
       if (code === 'SIGKILL') ++kills;
@@ -171,8 +180,9 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
       most = now.operations;
       assert.equal(now.half, 0, 'one account has the transfer and the other one does not');
       assert.equal(sum(now.balances) % 100, 0, 'money appeared or disappeared');
+      // A repeat is too fast to be killed, so begin again.
+      if (code === 0) [db, most] = [fresh('.db'), 0];
     }
-    assert(kills > 0);
     assert.deepEqual(await start(path, ['--journal', db]), {code: 0, lines: ['ended'], errors: ''});
     assert.deepEqual(stored(db), {balances: [...Array(32).fill(30), ...Array(32).fill(70)], operations: 32 * 21, half: 0});
   });
@@ -217,6 +227,33 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
       assert.match(errors, /a journal with actors cannot become one of several/);
     }
     assert.deepEqual(await start(path, ['--journal', one]), {code: 0, lines: expected.lines, errors: ''});
+  });
+
+  test('a transfer that a killed program left open ends while another program runs', async () => {
+    const path = await transfers, idle = await waits, files = [1, 2, 3].map(() => fresh('.db')), args = files.flatMap(file => ['--journal', file]);
+    const open = () => files.flatMap(file => {
+      const db = new DatabaseSync(file, {readOnly: true});
+      try { return db.prepare('SELECT operation FROM prepared').all(); } finally { db.close(); }
+    });
+    await start(path, args, {lines: 8, after: 0});
+    for (let tries = 0; open().length === 0; ++tries) {
+      assert(tries < 400, 'no transfer was open after a kill');
+      const {code} = await start(path, args, {lines: 8 + tries % 20, after: Math.random() * 20});
+      if (code === 0) for (const file of files) rmSync(file); // All are done, so begin again.
+      if (code === 0) await start(path, args, {lines: 8, after: 0});
+    }
+    const child = spawn(idle, args, {stdio: ['ignore', 'pipe', 'inherit']});
+    running.add(child);
+    let said = '';
+    child.stdout.on('data', text => { said += text; });
+    for (const end = Date.now() + 25_000; open().length; await new Promise(done => setTimeout(done, 100))) assert(Date.now() < end, 'it is still open');
+    assert.equal(child.exitCode, null);
+    child.kill('SIGKILL');
+    await new Promise(done => child.on('close', done));
+    assert.equal(said, 'ready\n');
+    running.delete(child);
+    assert.deepEqual(await start(path, args), {code: 0, lines: expected.lines, errors: ''});
+    assert.deepEqual(files.map(stored).flatMap(one => one.balances).sort((a, b) => a - b), [0, ...expected.balances].sort((a, b) => a - b));
   });
 
   test('a program without its journal does not start', async () => {

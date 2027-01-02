@@ -11,6 +11,7 @@
 //   operation ID is then the next attempt, with an ID of its own in the journals.
 // - An actor that waits for a decision gets it when someone opens it. If the home has not
 //   decided, that one becomes the owner of the home and cancels there.
+// - Programs also look for actors that wait, and do the same for those that nobody opens.
 //
 // The actors need not see the change at the same moment.
 #include "EventSourcedTransactionV1.hpp"
@@ -83,7 +84,7 @@ public:
         for (int tries = 0; tries < 3; ++tries) {
             auto actor = std::make_unique<Actor>(at(journal), program, key, probe_);
             try {
-                if (!settle(*actor)) return actor;
+                if (!settle(actor->store_, actor->machine_.stream(), actor->machine_.epoch())) return actor;
             } catch (...) {
                 actor->release();
                 throw;
@@ -111,7 +112,60 @@ public:
         }
     }
 
+    /// Ends transactions that a program has left open. Call it every few seconds: an actor that
+    /// still waits for the same transaction as in the last call is taken, and gets its decision.
+    /// So a program that is still working on one has the time in between. If it needs longer, it
+    /// loses its actors, and can repeat the transaction.
+    ///
+    /// Each call looks at some actors of each journal, and the next call goes on after them. A
+    /// journal that does not answer is left alone for a few calls, because the caller has other
+    /// work to do. Returns how many actors it finished.
+    std::size_t finish_open(std::size_t most = 64) {
+        if (all_.size() < 2) return 0;
+        std::size_t finished = 0;
+        looks_.resize(all_.size());
+        for (std::size_t i = 0; i < all_.size(); ++i) {
+            Look& look = looks_[i];
+            if (look.rest > 0) {
+                --look.rest;
+                continue;
+            }
+            try {
+                finished += finish_open(*all_[i], look, most);
+            } catch (const Error&) {
+                look.rest = 5;
+            }
+        }
+        return finished;
+    }
+
 private:
+    struct Look {
+        Bytes after;
+        std::map<Bytes, TransactionName> seen;
+        int rest = 0;
+    };
+    std::size_t finish_open(Storage& store, Look& look, std::size_t most) const {
+        const std::vector<Bytes> streams = store.waiting(look.after, most);
+        const bool last = streams.size() < most;
+        for (auto old = look.seen.upper_bound(look.after); old != look.seen.end() && (last || old->first <= streams.back());)
+            old = std::binary_search(streams.begin(), streams.end(), old->first) ? std::next(old) : look.seen.erase(old);
+        std::size_t finished = 0;
+        for (const Bytes& stream : streams) {
+            look.after = stream;
+            const auto waits = store.in_doubt(stream);
+            const auto old = look.seen.find(stream);
+            if (waits && (old == look.seen.end() || old->second.operation != waits->name.operation || old->second.request != waits->name.request)) {
+                look.seen.insert_or_assign(stream, waits->name);
+                continue;
+            }
+            if (waits && !finish(store, stream)) continue;
+            finished += waits.has_value();
+            look.seen.erase(stream);
+        }
+        if (last) look.after.clear();
+        return finished;
+    }
     static constexpr std::size_t MAX_JOURNALS = 1024, MAX_ATTEMPTS = 1000;
     /// Replies of a cancelled transaction. The first is a 4, and the stream and the reason of
     /// each actor that said no. After the second, the operation can be tried again.
@@ -162,10 +216,28 @@ private:
         return out;
     }
 
-    /// Ends the transaction that an actor waits for. False if there is none.
-    bool settle(Actor& actor) const {
-        Storage& store = actor.store_;
-        const Bytes& stream = actor.machine_.stream();
+    /// Ends the transaction that an actor waits for. False if another program has one of the
+    /// actors, or has just taken it.
+    bool finish(Storage& store, const Bytes& stream) const {
+        try {
+            if (let_go_) let_go_(stream);
+            const Taken owner = store.take(stream);
+            try {
+                settle(store, stream, owner.epoch);
+            } catch (const Error&) {
+                store.release(stream, owner.epoch);
+                throw;
+            }
+            store.release(stream, owner.epoch);
+            return true;
+        } catch (const Error& error) {
+            const std::string_view code = error.what();
+            if (code == "HELD" || code == "STALE_EPOCH" || code == "STREAM_RESERVED") return false;
+            throw;
+        }
+    }
+    /// Ends the transaction that an actor waits for. False if there is none. The caller owns it.
+    bool settle(Storage& store, const Bytes& stream, std::int64_t epoch) const {
         const auto waits = store.in_doubt(stream);
         if (!waits) return false;
         const Bytes& where = waits->home;
@@ -188,7 +260,6 @@ private:
             }
             decides.release(home, owner.epoch);
         }
-        const std::int64_t epoch = actor.machine_.epoch();
         if (end.decision == Decision::Committed) sure([&] { return store.commit_prepared(stream, epoch, waits->name); });
         else sure([&] { return store.cancel(stream, epoch, waits->name, cancelled_reply(end.receipt)); });
         return true;
@@ -474,5 +545,6 @@ private:
     std::vector<Storage*> all_;
     Probe probe_;
     std::function<void(const Bytes&)> let_go_;
+    std::vector<Look> looks_;  // One for each journal.
 };
 }  // namespace atto::event_sourced_v1

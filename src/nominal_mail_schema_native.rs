@@ -81,8 +81,11 @@ fn fields(module: &mut IrModule, name: &str, fields: &[MailField]) -> Result<Dat
         let Some(default) = &field.default else {
             continue;
         };
-        put64(&mut table.bytes, base + 24, 1);
+        // Older programs refuse an image in which an array has a default.
+        let has_default = *default != MailDefault::Empty;
+        put64(&mut table.bytes, base + 24, u64::from(has_default));
         match default {
+            MailDefault::Empty => put64(&mut table.bytes, base + 32, 1),
             MailDefault::Word(value) => put64(&mut table.bytes, base + 32, *value as u64),
             MailDefault::Text(text) => {
                 table.text(module, &format!("{name}_{index}_default"), base + 40, text)?;

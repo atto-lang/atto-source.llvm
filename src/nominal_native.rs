@@ -45,6 +45,8 @@ mod control;
 use control::{Control, Reason};
 #[path = "nominal_actor_sites.rs"]
 pub(crate) mod actor_sites;
+#[path = "nominal_counted.rs"]
+pub(crate) mod counted;
 #[path = "nominal_actor_code.rs"]
 mod actor_code;
 #[cfg(test)]
@@ -827,7 +829,6 @@ impl Round {
     }
 }
 /// What a function does with `Instruction::Cover`.
-#[allow(dead_code)] // this backend refuses coverage and call counters
 #[derive(Clone, Copy)]
 enum Counters<'a, T> {
     /// Fails, so that no lane can drop a counter silently.
@@ -865,7 +866,7 @@ impl Counters<'_, cranelift_codegen::ir::GlobalValue> {
         if let Counters::Calls(block, [Some(row)]) = *self {
             let base = builder.ins().symbol_value(I64, block);
             let counter = row * 3 + event as u32;
-            unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter} {CALLS_MAX}");
+            counted::count_to(builder, base, counter, CALLS_MAX);
         }
     }
 }
@@ -2203,7 +2204,7 @@ impl Lower<'_, '_> {
             Counters::At(block, order) => {
                 let base = self.builder.ins().symbol_value(I64, block);
                 let counter = order[site as usize];
-                unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
+                counted::count_hit(self.builder, base, counter);
             }
         }
         Ok(())
