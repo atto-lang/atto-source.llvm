@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -112,6 +113,60 @@ void a_stopped_actor_finishes_its_receives(TypedHost& host, OresVmCFiles* files,
         CHECK((a + b).find("tally 4one43one3-|43one3-") != std::string::npos && (a + b).find("nested 13") != std::string::npos);
     }
 }
+
+// The requests of a tenant to std.fs, which this test answers when it likes.
+struct Held {
+    Tenant& on;
+    OresVmCServices* asked = ores_vm_c_services_new();
+    OresVmCServiceMail mail{};
+    explicit Held(Tenant& tenant) : on(tenant) {
+        std::int32_t status = -1;
+        on.service = ores_vm_c_spawn_service(on.on.host, on.vm, FILES, asked, 0, &status);
+        CHECK(asked && on.service);
+    }
+    ~Held() {
+        ores_vm_c_services_close(asked);
+        ores_vm_c_services_free(asked);
+    }
+    // Takes the next request, which has to be to read this.
+    std::string take(const std::string& path) {
+        CHECK(ores_vm_c_services_take(asked, &mail) == 1);
+        std::string json(1000, 0);
+        std::uint64_t length = 0;
+        CHECK(ores_vm_c_message_from_frame(on.on.types, FILES, mail.payload, mail.payload_length, &json[0], json.size(), &length) == ORES_VM_C_VALUE_OK);
+        json.resize(length);
+        const std::string before = "{\"type\":\"std.fs.ReadText\",\"value\":{\"id\":", after = ",\"path\":\"" + path + "\"}}";
+        CHECK(json.size() > before.size() + after.size());
+        SAME(json.substr(0, before.size()), before);
+        SAME(json.substr(json.size() - after.size()), after);
+        return json.substr(before.size(), json.size() - before.size() - after.size());
+    }
+    void answer(const std::string& id, const std::string& text) {
+        const Bytes bytes = on.on.frame(READER, "std.fs.FileAnswer", "{\"id\": " + id + ", \"outcome\": {\"Ok\": \"" + text + "\"}}");
+        CHECK(ores_vm_c_service_answer(&mail, bytes.data(), static_cast<std::uint32_t>(bytes.size())) == ORES_VM_C_OK);
+        ores_vm_c_service_mail_free(&mail);
+    }
+};
+
+void an_upgrade_waits_for_receives_that_wait(TypedHost& host, TypedHost& next) {
+    Tenant t(host, nullptr, nullptr);
+    Held files(t);
+    t.ask("nested", "to_a.txt", 10);
+    const std::string first = files.take("to_a.txt");
+    AttoVmCUpgrade done{};
+    CHECK(atto_vm_c_upgrade(host.host, t.vm, next.guest, 50, &done) == ORES_VM_C_BUSY); // and it goes on with the old code
+    std::int32_t status = -1;
+    std::thread upgrade([&] { status = atto_vm_c_upgrade(host.host, t.vm, next.guest, 60000, &done); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    t.ask("read", "b.txt"); // for the new code
+    files.answer(first, "a.txt");
+    files.answer(files.take("a.txt"), "one"); // it waits once more, still on the old code
+    SAME(t.next(), "1 nested 13 after none");
+    files.answer(files.take("b.txt"), "two");
+    SAME(t.next(), "2 read two since nested");
+    upgrade.join();
+    CHECK(status == ORES_VM_C_OK && done.code_generation == 2 && done.switched == 1);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -139,6 +194,9 @@ int main(int argc, char** argv) {
             test.run(host, files, root);
         }
         ores_vm_c_files_free(files);
+        TypedHost next(std::string(argv[1]) + "/atto_typed_waits_next");
+        std::printf("an_upgrade_waits_for_receives_that_wait\n");
+        an_upgrade_waits_for_receives_that_wait(host, next);
     }
     for (const char* file : {"/a.txt", "/to_a.txt", "/stop.txt", "/new.txt"}) unlink((root + file).c_str());
     return rmdir(root.c_str());
