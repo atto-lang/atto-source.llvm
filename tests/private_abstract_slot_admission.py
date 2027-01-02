@@ -40,13 +40,13 @@ end
 pub fnc main(): int { return 0; }
 """, ACTOR_DIAG),
     "actor-unsupported-mail-payload": ("""define actor Worker as
-  let state: int = 0;
+  state { let state: int = 0; }
   receive(ActorMail<bool> mail): void { return; }
 end
 pub fnc main(): int { return 0; }
 """, "NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED"),
     "actor-private-abstract-receive": ("""define actor Worker as
-  let state: int = 0;
+  state { let state: int = 0; }
   private abstract receive(ActorMail<int> mail): void;
 end
 pub fnc main(): int { return 0; }

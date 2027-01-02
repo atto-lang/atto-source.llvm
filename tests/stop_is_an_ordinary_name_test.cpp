@@ -23,7 +23,7 @@ int main() try {
     require(names.functions.size() == 2, "stop must name a function, a parameter and a local");
 
     const std::string worker =
-        "define serial actor Worker as { let total: int = 0; "
+        "define serial actor Worker as { state { let total: int = 0; } "
         "pub fnc on_message(int n): int { "
         "self.handle_state(critical-write |s| -> { s.total = s.total + n; }); "
         "return self.handle_state(critical-read |s| -> s.total); } } "

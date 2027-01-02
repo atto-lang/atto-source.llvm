@@ -22,7 +22,7 @@ inline std::string emit_durable_scalar_v1_ir(std::string_view source) {
         auto start=i++;
         if(alpha(c)){while(i<source.size()&&(alpha(source[i])||digit(source[i])))++i;}
         else if(digit(c)){while(i<source.size()&&digit(source[i]))++i;}
-        else if(std::string_view(":;=-").find(c)==std::string_view::npos)deny();
+        else if(std::string_view("{};=-").find(c)==std::string_view::npos)deny();
         if(ts.size()>=4096)deny();
         ts.push_back(oreslang::frontend::canonical_primitive(source.substr(start,i-start)));
     }
@@ -39,9 +39,11 @@ inline std::string emit_durable_scalar_v1_ir(std::string_view source) {
     take("define");take("durable");take("actor");sized(name());take("as");
     std::set<std::string_view> seen;
     struct Field {unsigned tag;std::int64_t value;};std::vector<Field> fields;
-    while(peek()=="state"){
+    if(peek()=="state"){take("state");take("{");
+    while(peek()!="}"){
         if(fields.size()>=256)deny();
-        take("state");auto n=name();if(!seen.insert(n).second)deny();sized(n);take(":");auto type=next();take("=");
+        if(peek()=="val")next();else take("let");
+        auto type=next();auto n=name();if(!seen.insert(n).second)deny();sized(n);take("=");
         if(type=="int"){
             bool negative=peek()=="-";if(negative)next();auto lit=next();
             if(lit.empty()||lit.size()>19||!digit(lit.front())||(lit.size()>1&&lit.front()=='0'))deny();
@@ -51,7 +53,7 @@ inline std::string emit_durable_scalar_v1_ir(std::string_view source) {
         }else if(type=="bool"){
             auto b=next();if(b!="true"&&b!="false")deny();fields.push_back({2,b=="true"?1:0});sig.push_back(2);
         }else deny();take(";");
-    }
+    }take("}");}
     take("end");if(!peek().empty())deny();
     std::string initial="ATTOST01";initial.push_back(1);le(initial,hash(sig),8);le(initial,fields.size(),2);
     for(auto f:fields){initial.push_back(static_cast<char>(f.tag));le(initial,static_cast<std::uint64_t>(f.value),f.tag==1?8:1);}

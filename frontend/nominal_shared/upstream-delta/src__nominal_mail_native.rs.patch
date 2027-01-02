@@ -10,32 +10,60 @@
 -use crate::nominal_frontend::{CliOp, MailActorProgram, SEND_ERROR_SCHEMA, SupervisorSelection};
 +use crate::nominal_frontend::{CliOp, MailActorProgram, SupervisorSelection, SEND_ERROR_SCHEMA};
  use cranelift_module::DataId;
-@@ -42,3 +42,3 @@
+@@ -15,2 +15,3 @@
+     spawn: T,
++    bounded_spawn: T,
+     send: T,
+@@ -42,3 +43,3 @@
  impl MailImports<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule, program: &Program) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule, program: &Program) -> Result<Self, String> {
          let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
-@@ -80,3 +80,3 @@
+@@ -46,2 +47,3 @@
+             spawn: import("ores_source_mail_spawn", 6)?,
++            bounded_spawn: import("ores_source_mail_spawn_bounded", 7)?,
+             send: import("ores_source_mail_send", 6)?,
+@@ -80,3 +82,3 @@
      /// Lets spawns, sends and failures say which statement they are.
 -    pub(super) fn declare_sites(&mut self, module: &mut ObjectModule) -> Result<(), String> {
 +    pub(super) fn declare_sites(&mut self, module: &mut IrModule) -> Result<(), String> {
          let mut import = |name, count| declare(module, name, Linkage::Import, count, &[]);
-@@ -88,3 +88,3 @@
+@@ -88,3 +90,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -326,3 +326,3 @@
+@@ -94,2 +96,3 @@
+             spawn: r(self.spawn),
++            bounded_spawn: r(self.bounded_spawn),
+             send: r(self.send),
+@@ -210,3 +213,3 @@
+         match op {
+-            CliOp::MailSpawn(ordinal, selection, site) => {
++            CliOp::MailSpawn(ordinal, selection, site, capacity) => {
+                 self.mail_site(site)?;
+@@ -224,3 +227,9 @@
+                 );
+-                Ok(self.http_out(runtime.spawn, vec![ordinal, ptr, count, access, workers]))
++                let mut values = vec![ordinal, ptr, count, access, workers];
++                if let Some(capacity) = capacity {
++                    values.push(constant(self.builder, i64::from(capacity)));
++                    Ok(self.http_out(runtime.bounded_spawn, values))
++                } else {
++                    Ok(self.http_out(runtime.spawn, values))
++                }
+             }
+@@ -326,3 +335,3 @@
  fn layout_array(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -349,3 +349,3 @@
+@@ -349,3 +358,3 @@
  pub(super) fn export(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -362,6 +362,10 @@
+@@ -362,6 +371,10 @@
  /// because it covers everything else.
 -pub(super) fn emit_code(module: &mut ObjectModule, program: &Program) -> Result<ActorCode, String> {
 +pub(super) fn emit_code(
@@ -48,7 +76,7 @@
 -    let code = module.recorded().finish(module.declarations(), &names)?;
 +    let code = recorder.finish(module.declarations(), &names)?;
      let mut bytes = vec![0; 8];
-@@ -383,4 +387,10 @@
+@@ -383,4 +396,10 @@
  /// only renames an argument still fits.
 -fn emit_arguments(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_arguments(module: &mut IrModule, program: &Program) -> Result<(), String> {
@@ -60,23 +88,23 @@
 +        ));
 +    }
      let mut bytes = vec![0; actors.len() * ARGUMENTS];
-@@ -406,3 +416,3 @@
+@@ -406,3 +425,3 @@
  /// accepts new actor code while it runs reads this table.
 -fn emit_contracts(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-@@ -439,3 +449,3 @@
+@@ -439,3 +458,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -455,4 +465,3 @@
+@@ -455,4 +474,3 @@
          put64(&mut bytes, base + 64, actor.state_kinds.len() as u64);
 -        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own,
 -        // 4 only when a host starts it.
 +        // How it takes its turns: 1 one message at a time, 2 on a carrier of its own.
          put64(
-@@ -460,3 +469,3 @@
+@@ -460,3 +478,3 @@
              base + 72,
 -            u64::from(actor.serial) | u64::from(actor.isolated) << 1 | u64::from(actor.hosted) << 2,
 +            u64::from(actor.serial) | u64::from(actor.isolated) << 1,

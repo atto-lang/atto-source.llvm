@@ -32,10 +32,7 @@ define actor Log as
   }
 end
 define actor Counter as
-  val ActorRef<Log> log;
-  let int total = 0;
-  let String label = "none";
-  let Price price = Price.Free;
+  state { val ActorRef<Log> log; let int total = 0; let String label = "none"; let Price price = Price.Free; }
   init(ActorRef<Log> log): void using state.write {
     self.handle_state(critical-write |s| -> { set s.log <- log; });
   }
