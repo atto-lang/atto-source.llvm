@@ -52,7 +52,7 @@ pub fnc main(): int { return apply(|x| -> x | 8, 2) * 100 + apply(|int x| -> { r
 fn a_capture_keeps_the_value_from_when_the_lambda_was_made() {
     main_returns(
         "let int sum = 0;
-         for (let int i = 0; i < 4; i++) { val int k = i * 10; val f = |int x| -> x + k; sum = sum + f(1); }
+         for (let int i = 0; i < 4; i++) { val int k = i * 10; val f = |int x| -> x + k; set sum <- sum + f(1); }
          return sum;",
         64,
     );
@@ -319,7 +319,7 @@ fn stored_rows_work_with_function_values() {
         "{class} pub fnc main(): int {{ {rows}
            val (fnc(int) => int) f = |n| -> n * 2;
            let int sum = 0;
-           for (const p of ps) {{ sum = sum + f(p.x); }}
+           for (const p of ps) {{ set sum <- sum + f(p.x); }}
            return sum - ps[1].shift(f) + ps[1].shift(|n| -> n + 1);
          }}"
     );

@@ -12,11 +12,11 @@ def main():
     probes = [
         ("", "receive"),
         ("", "mtd receive"),
-        ("let int count = 0;", "private abstract receive"),
-        ("let int count = 0;", "mtd receive"),
-        ("let int count = 0;", "pub mtd receive"),
-        ("let int count = 0;", "pub suspends mtd receive"),
-        ("let int count = 0;", "external mtd receive"),
+        ("state { let int count = 0; }", "private abstract receive"),
+        ("state { let int count = 0; }", "mtd receive"),
+        ("state { let int count = 0; }", "pub mtd receive"),
+        ("state { let int count = 0; }", "pub suspends mtd receive"),
+        ("state { let int count = 0; }", "external mtd receive"),
     ]
     with tempfile.TemporaryDirectory() as d:
         for i, (fields, marker) in enumerate(probes):

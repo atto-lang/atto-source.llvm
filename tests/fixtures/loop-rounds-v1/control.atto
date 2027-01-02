@@ -28,10 +28,10 @@ susp fnc climb(int rounds, int depth, int first): int {
   while i < rounds do
     val step = new Step(i, "s" + to_string(i));
     val other = new Step(depth, step.name + "." + to_string(depth));
-    if depth > 0 { sum = sum + await climb(1, depth - 1, first + i); }
+    if depth > 0 { set sum <- sum + await climb(1, depth - 1, first + i); }
     if Integer.rem(first + i, 30000) == 0 { await process.sleep_async(1); }
     set kept <- other.name;
-    sum = sum + step.at - i + 1;
+    set sum <- sum + step.at - i + 1;
     i++;
   done
   if kept != "s" + to_string(rounds - 1) + "." + to_string(depth) { return -1; }
