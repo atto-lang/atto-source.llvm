@@ -966,6 +966,8 @@ struct OresSourceRootContextV1 {
     std::vector<LocalActor *> mail_slots;
     size_t mail_outstanding = 0; // accepted messages and start hooks not settled
     size_t unobserved_mail_failures = 0;
+    // One declared supervisor per entry program. Its children share admission.
+    std::deque<uint64_t> supervisor_restarts;
     OresNativeWakeTicket drain_waiter{};
     std::map<int64_t, std::unique_ptr<Request>> requests;
     std::map<int64_t, std::unique_ptr<OresSourceTaskContextV1>> tasks;
@@ -6636,8 +6638,8 @@ extern "C" int32_t ores_source_mail_supervise(int64_t id, int64_t limit, int64_t
     std::lock_guard<std::mutex> guard(context->mailbox_mutex);
     if (actor->mail->configured || actor->mail->ended) return ORES_SOURCE_OP_DENIED;
     actor->mail->configured = true;
-    actor->mail->restart_limit.store(static_cast<size_t>(limit));
-    actor->mail->restart_window.store(static_cast<uint64_t>(window) * 1000000);
+    actor->mail->restart_limit = static_cast<size_t>(limit);
+    actor->mail->restart_window = static_cast<uint64_t>(window) * 1000000;
     *out = id;
     return ORES_SOURCE_OP_OK;
 }

@@ -616,8 +616,9 @@ struct MailActor {
     int64_t behavior_tag = 0;
     bool configured = false;
     bool failure_observed = false;
-    std::atomic<size_t> restart_limit{mail_restarts};
-    std::atomic<uint64_t> restart_window{mail_restart_window_ns};
+    size_t restart_limit = mail_restarts;
+    uint64_t restart_window = mail_restart_window_ns;
+    bool restart_admitted = false;
     uint64_t incarnation = 1;
     bool terminal_failure = false;
     MailDown down = MailDown::no;
@@ -1278,7 +1279,7 @@ void mail_restart(OresSourceRootContextV1 &context, LocalActor &actor, size_t fa
     auto &mail = *actor.mail;
     if (mail.lane)
         return mail_lane_failed(context, actor, "the receive failed");
-    const bool again = mail.failures.size() <= mail.restart_limit.load();
+    const bool again = mail.restart_admitted;
     const auto abandoned = failed + (again || mail.trial ? mail_abandon_all(context, mail) : 0);
     // Without memory for another incarnation the actor ends as well, unless it
     // can go back to what it was before an upgrade.
@@ -1322,16 +1323,19 @@ void mail_start_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
     mail_recovered(context, mail);
     mail_fall_back(context, actor);
 }
-void mail_count_failure(MailActor &mail) {
+void mail_count_failure(OresSourceRootContextV1 &context, MailActor &mail) {
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    auto &history = mail.configured ? context.supervisor_restarts : mail.failures;
     const auto now = now_ns();
-    while (!mail.failures.empty() && now - mail.failures.front() >= mail.restart_window.load())
-        mail.failures.pop_front();
-    mail.failures.push_back(now);
+    while (!history.empty() && now - history.front() >= mail.restart_window)
+        history.pop_front();
+    mail.restart_admitted = history.size() < mail.restart_limit;
+    if (mail.restart_admitted) history.push_back(now);
 }
 // A receive panicked, or its wait could not be kept: no cleanup runs in the actor.
 void mail_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
     mail_discard(context, actor);
-    mail_count_failure(*actor.mail);
+    mail_count_failure(context, *actor.mail);
     mail_restart(context, actor, 1);
 }
 // Undoes a turn of an actor that does not restart.
@@ -1639,7 +1643,7 @@ void mail_recover(OresSourceRootContextV1 &context, LocalActor &actor, int64_t i
     const bool receive = frame.role == MailRole::receive, waits = frame.children;
     mail_rollback(context, actor);
     if (receive)
-        mail_count_failure(mail);
+        mail_count_failure(context, mail);
     mail.after = receive ? MailAfter::restart : MailAfter::fail;
     if (waits) {
         frame.closing = frame.task->cancelled = true;
