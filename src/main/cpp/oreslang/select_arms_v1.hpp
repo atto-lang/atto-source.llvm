@@ -454,12 +454,15 @@ class Compiler {
     if (token().line != tokens_[at_ - 1].line) fail("SYNTAX", "do after else belongs on the same line");
     ++at_;
   }
+  // The last `;` of a body, which is optional before `else`, `fi` or `}`.
+  void last_semicolon() { if (!any({"else", "fi", "}"})) need(";"); }
+  void end_if() { need("fi"); eat(";"); }
   Expr block() {
     enter();
     Expr e;
     if (eat("return") || eat("^")) {
       e = expr();
-      need(";");
+      last_semicolon();
     } else if (is("if") || prefixed()) {
       const bool prefix = eat("do");
       ++at_;
@@ -470,13 +473,13 @@ class Compiler {
       restore(saved);
       const bool has_else = eat("else");
       if (has_else) else_do(marked);
-      else need("fi");
+      else end_if();
       saved = assume(c, false);
       const auto from = at_;
       const auto b = block();
       restore(saved);
       expect_type(from, type_of(b), type_of(a));
-      if (has_else) need("fi");
+      if (has_else) end_if();
       e = pick(c, a, b);
     } else {
       fail("SYNTAX", "arm block must end every path with ^ value or return value");
@@ -1023,11 +1026,12 @@ class Compiler {
     return exit != Exit::Break;
   }
   // `break;` or `continue;`, when this pass takes it.
-  Exit leave(bool taken) {
+  Exit leave(bool taken, bool in_if = false) {
     const auto exit = is("break") ? Exit::Break : Exit::Continue;
     if (loops_.empty()) fail("SYNTAX", token().text + " outside a loop");
     ++at_;
-    need(";");
+    if (in_if) last_semicolon();
+    else need(";");
     settled(loops_.back().from);
     return taken && !dry_ ? exit : Exit::None;
   }
@@ -1044,7 +1048,7 @@ class Compiler {
       const std::string close = eat("{") ? "}" : "fi";
       if (close == "fi") opener(prefix);
       if (!any({"break", "continue"})) fail("UNSUPPORTED", "a statement if can only break or continue in this profile");
-      const auto exit = leave(decide(from, c) != 0);
+      const auto exit = leave(decide(from, c) != 0, true);
       need(close);
       eat(";");
       return exit;
