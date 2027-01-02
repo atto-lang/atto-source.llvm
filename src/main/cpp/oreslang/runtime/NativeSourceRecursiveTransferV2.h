@@ -21,7 +21,11 @@ enum {
     /* A function value. Its children are the records it can be, which have different schemas.
      * A function may keep another one of the same type, so this kind may close a cycle. */
     ORES_SOURCE_VALUE_FUNCTION = 12,
-    ORES_SOURCE_ACTOR_ABI_V2 = 2
+    ORES_SOURCE_ACTOR_ABI_V2 = 2,
+    /* Bits of `serial`. CONVERSES: the actor implements a protocol, so it stops
+     * when the task or turn that started it ends. */
+    ATTO_SOURCE_ACTOR_SERIAL_V2 = 1,
+    ATTO_SOURCE_ACTOR_CONVERSES_V2 = 2
 };
 typedef struct {
     uint32_t kind, reserved;

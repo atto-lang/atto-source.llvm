@@ -212,15 +212,19 @@
                  init_once,
 +                converses: actor.converses,
                  durable: actor.durable,
-@@ -1129,2 +1192,3 @@
+@@ -776,2 +839,3 @@
+             serial: actor.serial,
++            converses: actor.converses,
+             unary: false,
+@@ -1129,2 +1193,3 @@
          let mut seen = HashSet::new();
 +        let mut ordinals = Vec::new();
          for (ty, name, body) in arms {
-@@ -1138,2 +1202,3 @@
+@@ -1138,2 +1203,3 @@
              }
 +            ordinals.push(ordinal);
              lowered.push((
-@@ -1148,3 +1213,7 @@
+@@ -1148,3 +1214,7 @@
          }
 -        self.exclusive_arms(scope, vec![], lowered, false, None)
 +        // In an arm it is known which message a reply answers.
@@ -229,17 +233,17 @@
 +        self.reply_protocol = None;
 +        matched
      }
-@@ -1238,2 +1307,3 @@
+@@ -1238,2 +1308,3 @@
          let (mut left, mut audit_ends) = (arms.len(), Vec::new());
 +        let messages = std::mem::take(&mut self.message_arms);
          if let Some(audit) = &mut self.audit {
-@@ -1244,2 +1314,5 @@
+@@ -1244,2 +1315,5 @@
              left -= 1;
 +            if let Some(message) = messages.get(left) {
 +                self.reply_protocol = Some(*message);
 +            }
              // One of the arms runs, so the last one needs no branch of its own.
-@@ -1356,7 +1429,31 @@
+@@ -1356,7 +1430,31 @@
          }
 +        if let Ty::Class(class) = ty {
 +            let (mut at, mut values) = (first, vec![]);
@@ -274,7 +278,7 @@
 +    /// local.
 +    pub(super) fn mail_state_owner(
          &mut self,
-@@ -1368,10 +1465,3 @@
+@@ -1368,10 +1466,3 @@
          let write = self.state_guard.as_ref().is_some_and(|(_, write)| *write);
 -        let local = match self.state_arrays.get(&index) {
 -            Some((local, _)) => *local,
@@ -286,7 +290,7 @@
 -        };
 +        let local = self.state_local(index, ty, mutable && write)?;
          let root = MAX_LOCALS + index;
-@@ -1394,14 +1484,25 @@
+@@ -1394,14 +1485,25 @@
      }
 -    /// Names the actor's own arrays. A loan that may write also makes the
 -    /// runtime keep what a failed turn returns to.
@@ -323,12 +327,12 @@
 +            } else {
 +                let first = mail.state_array(cell);
                  let count = self.declarations.state_arrays(ty).expect("state array");
-@@ -1411,3 +1512,3 @@
+@@ -1411,3 +1513,3 @@
                  });
 -                let value = match ty {
 +                match ty {
                      Ty::Class(store) => {
-@@ -1416,6 +1517,33 @@
+@@ -1416,6 +1518,33 @@
                      _ => arrays.next().expect("one array"),
 -                };
 -                Instruction::Let(local, value)
@@ -366,7 +370,7 @@
 +        let code = Instruction::Protect(body, ended, left, after, false);
 +        Ok((vec![code], output))
      }
-@@ -1467,4 +1595,82 @@
+@@ -1467,4 +1596,82 @@
          }
 +        if matches!(ty, Ty::Class(_)) && self.state_guard.is_some() {
 +            let local = self.state_local(index, ty, true)?;
@@ -449,7 +453,7 @@
 +            _ => Ok(place),
 +        }
      }
-@@ -1504,2 +1710,8 @@
+@@ -1504,2 +1711,8 @@
          let set = |at: usize, value| Value::Cli(CliOp::MailStateSet(first + at), vec![value]);
 +        if let Ty::Class(class) = ty {
 +            let local = self.hidden_local(ty)?;
@@ -458,7 +462,7 @@
 +            return Ok(Value::Block(code, Box::new(Value::Int(0))));
 +        }
          if let Ty::Option(_) = ty {
-@@ -1578,2 +1790,97 @@
+@@ -1578,2 +1791,97 @@
      }
 +    fn answers(&self, actor: usize) -> bool {
 +        let mail = self.declarations.mail(actor);
@@ -556,12 +560,12 @@
 +        Ok(Some(self.cli_value(result, answer, vec![reply])))
 +    }
      pub(super) fn mail_method(
-@@ -1592,3 +1899,3 @@
+@@ -1592,3 +1900,3 @@
          match (name, args) {
 -            ("send" | "try_send" | "try_send_result", [message]) => {
 +            ("send" | "try_send" | "try_send_result", [message]) if !self.answers(actor) => {
                  if self.in_init {
-@@ -1630,2 +1937,8 @@
+@@ -1630,2 +1938,8 @@
              }
 +            ("request" | "ask", args) if self.answers(actor) => {
 +                self.mail_request(scope, actor, receiver, name, args)
@@ -570,7 +574,7 @@
 +                "E_TYPE: this actor answers every message, so use request or ask",
 +            )),
              ("get_done", []) => Ok(TypedValue::owned(Ty::DoneFuture, receiver)),
-@@ -1673,4 +1986,9 @@
+@@ -1673,4 +1987,9 @@
          });
 +        let mut messages = list(&mail.messages);
 +        if !mail.answers.is_empty() {
@@ -581,7 +585,7 @@
 -            messages: list(&mail.messages),
 +            messages,
              init: list(&mail.init_types),
-@@ -1789,4 +2107,10 @@
+@@ -1789,4 +2108,10 @@
                      hosted: mail.durable || mail.outputs,
 +                    converses: mail.converses,
                      outputs: mail.outputs,
@@ -592,7 +596,7 @@
 +                        .map(|answer| answer.reply_layout.clone())
 +                        .collect(),
                      init: mail.init_layouts.clone(),
-@@ -1810,3 +2134,3 @@
+@@ -1810,3 +2135,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

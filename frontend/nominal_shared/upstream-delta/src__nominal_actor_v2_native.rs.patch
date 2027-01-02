@@ -119,7 +119,15 @@
 +    };
 +    if program.actors.iter().any(mixed) {
          return Err("E_V2_ACTOR_INVENTORY_MIXED".into());
-@@ -1335,3 +1332,3 @@
+@@ -1283,3 +1280,6 @@
+             (56, i64::from(actor.unary)),
+-            (60, i64::from(actor.serial)),
++            (
++                60,
++                i64::from(actor.serial) | i64::from(actor.converses) << 1,
++            ),
+             (64, 0),
+@@ -1335,3 +1335,3 @@
  pub(super) fn emit_pipe_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

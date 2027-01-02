@@ -1459,7 +1459,7 @@ bool materialize(const TransferValue &value, int64_t &out) {
             !descriptor.name_utf8 || !descriptor.name_bytes || descriptor.name_bytes > 1024 ||
             !descriptor.protocols || !descriptor.protocol_count || descriptor.protocol_count > 64 ||
             descriptor.init_count > 16 || (descriptor.init_count && (!descriptor.init || !descriptor.init_shapes)) ||
-            descriptor.unary > 1 || descriptor.serial > 1 || descriptor.reserved[0] || descriptor.reserved[1] ||
+            descriptor.unary > 1 || descriptor.serial > (ATTO_SOURCE_ACTOR_SERIAL_V2 | ATTO_SOURCE_ACTOR_CONVERSES_V2) || descriptor.reserved[0] || descriptor.reserved[1] ||
             !descriptor.prepare || !descriptor.receive || !descriptor.retire ||
             !descriptor.scratch_begin || !descriptor.scratch_end)
             return false;
@@ -2417,11 +2417,13 @@ bool stop_actor_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
     }
     return true;
 }
-// The request actors that a failed task or turn leaves running. Nobody else can stop them.
-void stop_request_actors_locked(OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task) {
+// The actors that an ended task or turn leaves running and that nobody else can stop: its
+// conversations, and if it failed also its other request actors.
+void stop_request_actors_locked(OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task, bool failed) {
     for (const auto id : task.actor_authority) {
         auto &actor = context.actors.at(id);
-        if (!actor.mail && actor.owner_task == task.id && !actor.stopped)
+        const bool converses = actor.descriptor_v2 && actor.descriptor_v2->serial & ATTO_SOURCE_ACTOR_CONVERSES_V2;
+        if (!actor.mail && actor.owner_task == task.id && !actor.stopped && (failed || converses))
             require(stop_actor_locked(context, actor));
     }
     mail_stop_conversations_locked(context, task.id);
@@ -3201,8 +3203,7 @@ void task_finish(OresSourceTaskContextV1 &task, bool success, int64_t result) {
         // where all stages finish before the cancelled task gets its turn.
         abandon_task_pending_locked(context, task);
         abandon_task_requests_locked(context, task.id);
-        if (!success)
-            stop_request_actors_locked(context, task);
+        stop_request_actors_locked(context, task, !success);
         require(pipe_children_done(context, task.id));
         for (auto graph = context.pipe_graphs.begin(); graph != context.pipe_graphs.end();) {
             if (graph->second.owner_task == task.id) {
@@ -3638,8 +3639,10 @@ void retire(OresSourceRootContextV1 &context, bool success) {
                     success = false;
                 }
             } else if (!actor.stopped) {
+                // Main may leave a request actor running, as it may any other actor. A pipeline has to end first.
                 require(stop_actor_locked(context, actor));
-                success = false;
+                if (actor.descriptor_pipe)
+                    success = false;
             }
         }
         if (context.pending.kind == PendingKind::task_scope) {

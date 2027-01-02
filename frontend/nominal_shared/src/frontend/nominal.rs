@@ -4587,6 +4587,8 @@ pub struct ActorSignature {
     pub mail: Option<MailActorSignature>,
     pub isolated: bool,
     pub serial: bool,
+    /// It implements a protocol, so only whoever started it talks to it.
+    pub converses: bool,
     pub unary: bool,
     pub function: usize,
     pub fields: Vec<ActorStateField>,
@@ -6356,6 +6358,7 @@ impl Declarations {
                     mail: None,
                     isolated: actor.isolated,
                     serial: actor.serial,
+                    converses: actor.converses,
                     unary: actor.unary,
                     function: index,
                     fields,
