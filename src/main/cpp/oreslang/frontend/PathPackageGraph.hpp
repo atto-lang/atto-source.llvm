@@ -227,7 +227,6 @@ class PathPackageGraph {
     /// Packages may depend on each other: each dependency that leads back to an
     /// active package adds one way round to `cycles_`.
     void visit(Package package, std::vector<std::string>& active) {
-        if (active.size() > 32) throw std::runtime_error("E_PACKAGE_LIMIT: path dependency graph is too deep");
         const auto existing = packages_.find(package.name);
         if (existing != packages_.end()) {
             if (existing->second.directory != package.directory)

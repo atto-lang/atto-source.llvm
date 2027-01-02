@@ -25,7 +25,6 @@ const MAX_SOURCE_GRAPH_DEPTH: usize = 16;
 const MAX_MANIFEST_BYTES: u64 = 4096;
 const MAX_SPECIFIER_BYTES: usize = 256;
 const MAX_PACKAGES: usize = 128;
-const MAX_PACKAGE_DEPTH: usize = 32;
 /// Folders and files looked at to find the files of one namespace.
 const MAX_PACKAGE_ENTRIES: usize = 4096;
 
@@ -1040,9 +1039,6 @@ fn collect_path_dependencies(
     open: &mut Vec<(String, PathBuf)>,
     cycles: &mut Vec<String>,
 ) -> Result<(), String> {
-    if open.len() > MAX_PACKAGE_DEPTH {
-        return Err("E_PACKAGE_LIMIT: dependency graph is too deep".into());
-    }
     open.push((owner.name.clone(), owner.directory.clone()));
     // In name order, so that the same graph always gives the same warnings.
     let mut dependencies: Vec<_> = owner.dependencies.iter().collect();
@@ -1287,12 +1283,61 @@ fn dependency<'p>(
         .ok_or_else(|| "E_PACKAGE_MISSING: package graph entry is missing".into())
 }
 
-/// The names in a source text, also those in comments and quoted text.
-fn mentioned(source: &str) -> HashSet<&str> {
-    source
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .filter(|word| !word.is_empty())
-        .collect()
+/// The names that a source text uses as `alias.name`, outside comments. Quoted
+/// text counts, because it may hold expressions.
+fn names_used_through<'s>(
+    alias: &str,
+    source: &'s str,
+    quoted: bool,
+    names: &mut HashSet<&'s str>,
+) -> Result<(), String> {
+    #[derive(PartialEq)]
+    enum Last {
+        Alias,
+        AliasDot,
+        Dot,
+        Other,
+    }
+    let bytes = source.as_bytes();
+    let mut last = Last::Other;
+    let mut at = 0;
+    while at < bytes.len() {
+        if !quoted && bytes[at..].starts_with(b"//") {
+            while at < bytes.len() && line_break_width(bytes, at) == 0 {
+                at += 1;
+            }
+        } else if !quoted && bytes[at..].starts_with(b"/*") {
+            at = skip_block_comment(bytes, at)?;
+        } else if !quoted && matches!(bytes[at], b'\'' | b'"' | b'`') {
+            let end = scan_quoted(source, at)?;
+            names_used_through(alias, &source[at..end], true, names)?;
+            at = end;
+            last = Last::Other;
+        } else if bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_' {
+            let start = at;
+            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                at += 1;
+            }
+            let word = &source[start..at];
+            if last == Last::AliasDot {
+                names.insert(word);
+            }
+            last = if last == Last::Other && word == alias {
+                Last::Alias
+            } else {
+                Last::Other
+            };
+        } else {
+            last = match bytes[at] {
+                b'.' if last == Last::Alias => Last::AliasDot,
+                b'.' => Last::Dot,
+                space if space.is_ascii_whitespace() => last,
+                _ => Last::Other,
+            };
+            at += 1;
+        }
+    }
+    Ok(())
 }
 
 /// The names that a file offers to other packages, each up to its first dot.
@@ -1307,11 +1352,13 @@ fn published_names(source: &str) -> Option<Vec<String>> {
 
 /// The files that `import namespace` of a package needs: the one that the
 /// manifest names, and the others of that namespace that publish a name in
-/// `used`.
+/// `used`. A file that does not parse is needed, so that its error is reported,
+/// unless it is one of those being read.
 fn namespace_files(
     package: &PackageRoot,
     namespace: &str,
     used: &HashSet<&str>,
+    reading: &HashSet<PathBuf>,
     module_bytes: u64,
 ) -> Result<Vec<PathBuf>, String> {
     let name = &package.name;
@@ -1362,7 +1409,11 @@ fn namespace_files(
         }
         let names = published_names(&file.source);
         check(&names)?;
-        if names.is_none_or(|names| names.iter().any(|name| used.contains(name.as_str()))) {
+        let needed = match names {
+            Some(names) => names.iter().any(|name| used.contains(name.as_str())),
+            None => !reading.contains(&file.path),
+        };
+        if needed {
             files.push(file.path);
         }
     }
@@ -1954,9 +2005,11 @@ impl SourceGraph<'_> {
             if import.package && import.kind == LinkedImportKind::Namespace {
                 let packages = self.packages;
                 let owner = dependency(root, packages, &import.specifier)?;
-                let used = mentioned(body);
+                let mut used = HashSet::new();
+                names_used_through(&import.local_name, body, false, &mut used)?;
                 let names = &import.exported_name;
-                let files = namespace_files(owner, names, &used, self.module_bytes)?;
+                let files =
+                    namespace_files(owner, names, &used, &self.visiting, self.module_bytes)?;
                 let mut parts = Vec::with_capacity(files.len());
                 for (at, path) in files.into_iter().enumerate() {
                     self.expanded_edges += 1;
@@ -2086,6 +2139,22 @@ struct Importer<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_namespace_import_uses_the_names_behind_its_alias() {
+        for (source, expected) in [
+            ("return app.inc(n);", vec!["inc"]),
+            ("new app.Dot(app.sums.add(1))", vec!["Dot", "sums"]),
+            ("app\n  /* x */ . inc", vec!["inc"]),
+            ("`http://a ${app.inc(1)}`", vec!["inc"]),
+            ("// app.inc\n/* app.inc */ inc; main; n.inc()", vec![]),
+            ("my.app.inc; myapp.inc; app; x.inc; 1.app", vec![]),
+        ] {
+            let mut names = HashSet::new();
+            names_used_through("app", source, false, &mut names).unwrap();
+            assert_eq!(names, expected.into_iter().collect(), "{source}");
+        }
+    }
+
     #[test]
     fn hosted_http_namespace_alias_resolves_verified_unit() {
         for spelling in [

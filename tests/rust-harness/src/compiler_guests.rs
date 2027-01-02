@@ -259,5 +259,30 @@ pub fn package_cycles(compiler: &Path, clang: &Path) -> Result<(), String> {
             format!("expected {diagnostic}: {refused:?}"),
         )?;
     }
+
+    // The language asks for 64 packages; 128 is the limit here, also in one long ring.
+    for (count, diagnostic) in [(64, "W_PACKAGE_CYCLE"), (128, "W_PACKAGE_CYCLE"), (129, "E_PACKAGE_LIMIT")] {
+        for at in 0..count {
+            let next = (at + 1) % count;
+            write(
+                &format!("ring{count}/p{at}/.atto.pkg.toml"),
+                &package(&format!("p{at}"), &[(&format!("p{next}"), &format!("p{next}"))], "m", "m.atto"),
+            )?;
+        }
+        write(
+            &format!("ring{count}/p1/m.atto"),
+            "namespace m; define pub module M as pub fnc n():int{return 42;} end",
+        )?;
+        let entry = write(
+            &format!("ring{count}/p0/main.atto"),
+            "import module M from pkg \"@acme.demo.p1/m\"; pub fnc main():int{return M.n();}",
+        )?;
+        let built = run(compiler, [&entry])?;
+        require(
+            built.status.success() == (diagnostic == "W_PACKAGE_CYCLE")
+                && stderr(&built).matches(diagnostic).count() == 1,
+            format!("a ring of {count} packages: {}", stderr(&built)),
+        )?;
+    }
     Ok(())
 }

@@ -5,7 +5,11 @@
 -use crate::functional_pipelines::{Fn as ScalarFn, LinkedImportKind, LinkedUnit};
 +use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
  use crate::open_source_file;
-@@ -55,8 +55,8 @@
+@@ -27,3 +27,2 @@
+ const MAX_PACKAGES: usize = 128;
+-const MAX_PACKAGE_DEPTH: usize = 32;
+ /// Folders and files looked at to find the files of one namespace.
+@@ -55,8 +54,8 @@
          "core/budget_growth_v2" | "alloc/budget_growth_v2" => {
 -            Some(include_str!("../stdlib/core/budget_growth_v2.atto"))
 +            Some(include_str!("../../../stdlib/core/budget_growth_v2.atto"))
@@ -18,29 +22,29 @@
 +        }
 +        "core/utf8_width_v1" => Some(include_str!("../../../stdlib/core/utf8_width_v1.atto")),
          // These compiler-owned namespace interfaces carry only a trusted
-@@ -69,4 +69,4 @@
+@@ -69,4 +68,4 @@
          "std/db/sqlite" => Some("define pub module sqlite as end"),
 -        "std/json_text_object" => Some(include_str!("../stdlib/std/json_text_object.atto")),
 -        "alloc/string" => Some(include_str!("../stdlib/alloc/string.atto")),
 +        "std/json_text_object" => Some(include_str!("../../../stdlib/std/json_text_object.atto")),
 +        "alloc/string" => Some(include_str!("../../../stdlib/alloc/string.atto")),
          _ => None,
-@@ -265,3 +265,3 @@
+@@ -265,3 +264,3 @@
      {
 -        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());
 +        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed sum constructors are reserved import identifiers".into());
      }
-@@ -687,2 +687,3 @@
+@@ -687,2 +686,3 @@
  
 +#[derive(Clone)]
  struct PackageRoot {
-@@ -1032,2 +1033,5 @@
+@@ -1032,2 +1032,5 @@
  
 +/// Reads what `owner` depends on. `open` holds the packages that the walk is in,
 +/// from the root down. Packages may depend on each other: `cycles` gets one way
 +/// round for each dependency that leads back to an open package.
  fn collect_path_dependencies(
-@@ -1035,20 +1039,31 @@
+@@ -1035,20 +1038,28 @@
      packages: &mut HashMap<String, PackageRoot>,
 -    visiting: &mut HashSet<String>,
 -    depth: usize,
@@ -54,9 +58,6 @@
 -        if visiting.contains(name) {
 -            return Err("E_PACKAGE_CYCLE: path dependency cycle".into());
 -        }
-+    if open.len() > MAX_PACKAGE_DEPTH {
-+        return Err("E_PACKAGE_LIMIT: dependency graph is too deep".into());
-+    }
 +    open.push((owner.name.clone(), owner.directory.clone()));
 +    // In name order, so that the same graph always gives the same warnings.
 +    let mut dependencies: Vec<_> = owner.dependencies.iter().collect();
@@ -84,7 +85,7 @@
 -        if packages.len() + visiting.len() >= MAX_PACKAGES {
 +        if packages.len() + open.len() >= MAX_PACKAGES {
              return Err("E_PACKAGE_LIMIT: dependency graph is too large".into());
-@@ -1063,7 +1078,22 @@
+@@ -1063,7 +1074,22 @@
          }
 -        collect_path_dependencies(&dependency, packages, visiting, depth + 1)?;
 +        collect_path_dependencies(&dependency, packages, open, cycles)?;
@@ -109,12 +110,12 @@
 +        }
 +    }
  }
-@@ -1274,3 +1304,3 @@
+@@ -1274,3 +1300,3 @@
      };
 -    crate::nominal_frontend::published_names(&body).ok()
 +    crate::frontend::nominal::published_names(&body).ok()
  }
-@@ -1420,20 +1450,3 @@
+@@ -1420,20 +1446,3 @@
  
 -/// Link explicitly named public scalar helpers and modules in a manifest-backed
 -/// single-package source graph. The resulting validated graph is lowered
@@ -136,7 +137,7 @@
 -
 +/// Resolve the named nominal source graph.
  pub(crate) fn load_nominal_linked_units(
-@@ -1443,39 +1456,4 @@
+@@ -1443,39 +1452,4 @@
      let max = MAX_NOMINAL_MODULE_BYTES;
 -    let (body, units, _) = load_source_graph(entry_path, source, max, false, None)?;
 +    let (body, units, _) = load_source_graph(entry_path, source, max, false)?;
@@ -177,16 +178,16 @@
 -        siblings,
 -    })
  }
-@@ -1505,3 +1483,3 @@
+@@ -1505,3 +1479,3 @@
      let (body, units, siblings) =
 -        load_source_graph(entry_path, header, MAX_NOMINAL_MODULE_BYTES, true, None)?;
 +        load_source_graph(entry_path, header, MAX_NOMINAL_MODULE_BYTES, true)?;
      Ok((!siblings.is_empty()).then_some(WholeProgram {
-@@ -1518,3 +1496,2 @@
+@@ -1518,3 +1492,2 @@
      whole_namespaces: bool,
 -    reads: Option<&mut Reads>,
  ) -> Result<(String, Vec<LinkedUnit>, Vec<PathBuf>), String> {
-@@ -1545,3 +1522,12 @@
+@@ -1545,3 +1518,12 @@
          root.admit_source(&entry)?;
 -        collect_path_dependencies(root, &mut packages, &mut HashSet::new(), 0)?;
 +        let mut cycles = Vec::new();
@@ -200,15 +201,15 @@
 +            packages.insert(root.name.clone(), root.clone());
 +        }
      }
-@@ -1554,3 +1540,2 @@
+@@ -1554,3 +1536,2 @@
          module_bytes,
 -        reads,
      };
-@@ -1711,3 +1696,2 @@
+@@ -1711,3 +1692,2 @@
      module_bytes: u64,
 -    reads: Option<&'a mut Reads>,
  }
-@@ -1715,8 +1699,2 @@
+@@ -1715,8 +1695,2 @@
  impl SourceGraph<'_> {
 -    fn note_read(&mut self, path: &Path, source: Option<&str>) {
 -        if let Some(reads) = &mut self.reads {
@@ -217,16 +218,26 @@
 -        }
 -    }
      /// A namespace holds at most one module of a given name, whichever files of
-@@ -1814,3 +1792,3 @@
+@@ -1814,3 +1788,3 @@
                  // A file that does not parse is loaded, which reports why.
 -                let names = crate::nominal_frontend::shared_names(&body);
 +                let names = crate::frontend::nominal::shared_names(&body);
                  if names.is_ok_and(|names| !names.iter().any(|name| used.contains(name))) {
-@@ -1825,3 +1803,2 @@
+@@ -1825,3 +1799,2 @@
                  }
 -                self.note_read(&file.path, Some(&file.source));
                  self.admit_module_names(package, &file.path, &file.source)?;
-@@ -2066,5 +2043,4 @@
+@@ -1981,3 +1954,8 @@
+                 let names = &import.exported_name;
+-                let files = namespace_files(owner, names, &used, self.module_bytes)?;
++                let mut files = namespace_files(owner, names, &used, self.module_bytes)?;
++                // `used` holds words of comments too. A file that is being read, such
++                // as the program's own, cannot be what this import is for.
++                let first = files.remove(0);
++                files.retain(|path| !self.visiting.contains(path));
++                files.insert(0, first);
+                 let mut parts = Vec::with_capacity(files.len());
+@@ -2066,5 +2044,4 @@
              }
 -            let source = load_bounded(&path, self.module_bytes);
 -            self.note_read(&path, source.as_deref().ok());
