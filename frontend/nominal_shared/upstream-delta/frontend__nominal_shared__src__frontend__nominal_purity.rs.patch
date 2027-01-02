@@ -5,6 +5,11 @@
 -                Instruction::Protect(body, _, _, cleanup) => {
 +                Instruction::Protect(body, _, _, cleanup, _) => {
                      self.statements(body);
+@@ -250,3 +250,3 @@
+                 match op {
+-                    CliOp::MailSpawn(actor, _, site) => {
++                    CliOp::MailSpawn(actor, _, site, _) => {
+                         self.mail.push((self.site, *site));
 @@ -579,3 +579,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
