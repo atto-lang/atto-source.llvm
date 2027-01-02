@@ -1,4 +1,4 @@
-// exit 42
+// exit: 42
 define class Src as pub val int n; pub constructor(int n) { self.n = n; } end
 fnc filter(rebind Src s, rebind (fnc(int) => bool) keep): (fnc() => bool) {
   val int n = s.n;
@@ -12,4 +12,4 @@ fnc throttle(rebind Src source, int period): (fnc() => bool) {
     return true;
   });
 }
-pub fnc main(): int { val f = throttle(new Src(6), 1); val a = f(); val b = f(); return if a && !b then 42 else 1 fi; }
+pub susp fnc main(): int { val f = throttle(new Src(6), 1); val a = f(); val b = f(); return if a && !b then 42 else 1 fi; }

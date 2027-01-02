@@ -137,13 +137,17 @@ pub fnc main(): int {
   return 42;
 }
 ";
-    let facts = facts("closures", source);
+    let tree = Tree::new(source);
+    let (status, error) = tree.run(&ARGS);
+    assert_eq!(status, Some(0), "{error}");
+    let facts = tree.facts().unwrap();
     let number = |row: &str, name: &str| {
         let rest = row.split(name).nth(1).unwrap();
         rest.split([',', '}']).next().unwrap().to_owned()
     };
-    let places: Vec<_> = of_kind(&facts, "site")
-        .into_iter()
+    let places: Vec<_> = facts
+        .lines()
+        .filter(|row| row.starts_with(r#"{"kind":"site""#))
         .filter(|row| row.contains(r#""fn":"main/0""#))
         .map(|row| {
             let (line, column) = (number(row, r#""line":"#), number(row, r#""col":"#));

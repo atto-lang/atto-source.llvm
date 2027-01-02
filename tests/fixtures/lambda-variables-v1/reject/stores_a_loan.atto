@@ -1,4 +1,4 @@
-// E_BORROW: kept belongs to a function value, so it cannot keep a loan
+// expect: E_BORROW: kept belongs to a function value, so it cannot keep a loan
 // replaced with a loan of a parameter
 fnc bad(): (fnc(Array<int>) => int) {
   let mut Array<int> kept = new Array<int>();

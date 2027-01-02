@@ -1,4 +1,4 @@
-// exit 42
+// exit: 42
 // A function value changes and replaces an array and an object that it keeps.
 define class Counter as
   pub let int n;
@@ -19,7 +19,7 @@ fnc counting(): (fnc(int) => int) {
     return total.n + seen.size;
   };
 }
-pub fnc main(): int {
+pub susp fnc main(): int {
   val f = counting();
   val g = counting();
   val int a = f(1);
