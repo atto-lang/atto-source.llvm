@@ -1,20 +1,25 @@
 // Saved actors: the bytes and the SQLite tables that LLVM shares with Java and .NET.
 // The schemas, states and messages below were written by those two; their tests check
 // the same ones (AttoDurableGeneralActorsGuestTest.java, Ores.Net.DurableGeneralActors).
+#include "oreslang/runtime/AttoSavedActorReportV1.hpp"
 #include "oreslang/runtime/AttoSavedActorStoreV1.hpp"
 
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <atomic>
+#include <chrono>
 #include <functional>
+#include <fstream>
 #include <iostream>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 using namespace atto::saved_actor_v1;
 namespace {
-int checks = 0;
+std::atomic<int> checks = 0;
 void require(bool good, const std::string &what) {
     ++checks;
     if (!good) {
@@ -215,6 +220,82 @@ void a_turn_is_saved_as_one() {
     }); }, "not the one that was read");
     require(in(store, [&] { return store.activate(other); }).saved.version == 0, "neither was changed");
 }
+/// The first is alone in its transaction, and the others wait until it ends. Returns what each was refused for.
+std::vector<std::string> together(Store &store, sqlite3 *other, const std::vector<std::function<void()>> &runs) {
+    const auto sql = [&](const char *text) { require(sqlite3_exec(other, text, nullptr, nullptr, nullptr) == SQLITE_OK, text); };
+    std::vector<std::string> refusals(runs.size());
+    std::vector<std::thread> threads;
+    std::atomic<std::size_t> started{0};
+    sql("BEGIN IMMEDIATE"); // while another process writes, the first waits for it
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+        threads.emplace_back([&, i] {
+            ++started;
+            try {
+                store.save(runs[i]);
+            } catch (const Error &refusal) {
+                refusals[i] = refusal.what();
+            }
+        });
+        if (!i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    while (started != runs.size())
+        std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    sql("COMMIT");
+    for (auto &thread : threads)
+        thread.join();
+    return refusals;
+}
+void saves_that_wait_share_a_transaction() {
+    const File file;
+    const auto type = State::read("Ledger", ledger);
+    Store store(file.path);
+    sqlite3 *other = nullptr;
+    require(sqlite3_open(file.path.c_str(), &other) == SQLITE_OK, "another connection");
+    const auto key = [](std::size_t i) { return Address{"tenant", "test", "Ledger", "k" + std::to_string(i)}; };
+    in(store, [&] {
+        store.describe(type);
+        for (std::size_t i = 0; i < 20; ++i)
+            (void)store.bootstrap(key(i), type.schema, state_of(type, 0));
+        (void)store.enqueue(key(7), {"m1", {'I', 9}});
+    });
+    const auto tell = [&](const char *id) {
+        std::vector<std::function<void()>> runs;
+        for (std::size_t i = 0; i < 20; ++i)
+            runs.push_back([&, i, id] { require(store.enqueue(key(i), {id, {'I', 1}}), "a new message"); });
+        return runs;
+    };
+    const auto waiting = [&](std::size_t i) { return store.unread(key(i)).size(); };
+    auto refusals = together(store, other, tell("m1"));
+    for (std::size_t i = 0; i < 20; ++i) {
+        require(refusals[i].empty() != (i == 7), "only the same ID with other contents is refused: " + refusals[i]);
+        require(waiting(i) == 1, "one message");
+    }
+    // A failure that ends the transaction fails all that are in it, and none of them is saved.
+    require(sqlite3_exec(other, "CREATE TRIGGER ends BEFORE INSERT ON durable_inbox WHEN NEW.node='k9' BEGIN SELECT RAISE(ROLLBACK,'disk full'); END", nullptr, nullptr, nullptr) == SQLITE_OK, "trigger");
+    refusals = together(store, other, tell("m2"));
+    for (std::size_t i = 0; i < 20; ++i) {
+        require(i ? refusals[i].find("disk full") != std::string::npos : refusals[i].empty(), "all but the first fail: " + refusals[i]);
+        require(waiting(i) == (i ? 1u : 2u), "and only the first is saved");
+    }
+    require(sqlite3_exec(other, "DROP TRIGGER ends", nullptr, nullptr, nullptr) == SQLITE_OK, "no trigger");
+    for (const auto &refusal : together(store, other, tell("m3")))
+        require(refusal.empty(), "the store goes on: " + refusal);
+    sqlite3_close(other);
+
+    // Many at once, each several times.
+    std::vector<std::thread> threads;
+    for (std::size_t i = 0; i < 20; ++i)
+        threads.emplace_back([&, i] {
+            for (int n = 0; n < 50; ++n)
+                store.save([&] { (void)store.enqueue(key(i), {"n" + std::to_string(n), {'I', 1}}); });
+        });
+    for (auto &thread : threads)
+        thread.join();
+    for (std::size_t i = 0; i < 20; ++i)
+        require(waiting(i) == (i ? 52u : 53u), "all are saved");
+}
 void what_an_upgrade_asks_for() {
     const File file;
     const auto type = State::read("Ledger", ledger), newer = State::read("Ledger", ledger + "let tag:String;");
@@ -293,12 +374,37 @@ void a_killed_owner_leaves_whole_turns(int kills) {
     std::cout << "killed " << killed << " owners\n";
 }
 } // namespace
+void the_report_is_that_of_java_and_net() {
+    Report report;
+    report.actor = "Order";
+    report.shards = 8;
+    report.active = 3;
+    report.stopped = 2;
+    report.waiting_messages = 6;
+    report.waiting_outputs = 1;
+    report.nodes = {{"v2", {7, 1, 5}}, {"v\"1\\", {40, 1, 0}}};
+    report.saves.took = {0, 2, 1, 0, 0, 1, 0, 0};
+    report.saves.nanoseconds = 1'500'000'002;
+    report.saves.failed = 1;
+    report.removal_fails = true;
+    std::ifstream file(std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/') + 1) + "fixtures/saved-actors-v1/report.txt");
+    const std::string expected{std::istreambuf_iterator<char>(file), {}};
+    require(!expected.empty(), "the text of the other backends");
+    same_text(expected, open_metrics(report), "the report");
+    Saves saves;
+    for (const std::uint64_t time : {1'000'000ULL, 1'000'001ULL, 10'000'000'000ULL, 10'000'000'001ULL})
+        saves.add(time, time != 1'000'001);
+    require(saves.took == decltype(saves.took){1, 1, 0, 0, 0, 0, 1, 1} && saves.failed == 1 && saves.nanoseconds == 20'002'000'002, "a bound belongs to its bucket");
+}
+
 int main(int argc, char **argv) {
+    the_report_is_that_of_java_and_net();
     the_bytes_are_those_of_java_and_net();
     a_type_is_known_by_its_definition();
     what_cannot_be_saved_is_refused();
     damaged_state_is_not_read();
     a_turn_is_saved_as_one();
+    saves_that_wait_share_a_transaction();
     what_an_upgrade_asks_for();
     a_killed_owner_leaves_whole_turns(argc > 1 ? std::atoi(argv[1]) : 10);
     std::cout << "PASS saved actors, bytes and store: " << checks << " checks\n";
