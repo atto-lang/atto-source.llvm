@@ -71,6 +71,8 @@ mod inverted;
 mod liveness;
 #[path = "nominal_mail.rs"]
 mod mail;
+#[path = "nominal_messages.rs"]
+mod messages;
 #[path = "nominal_migration.rs"]
 mod migration;
 #[path = "nominal_namespace.rs"]
@@ -90,6 +92,7 @@ pub use generic_actor::{
     PIPE_ERROR_SCHEMA, PipeActorSignature, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA,
 };
 pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA};
+pub use messages::actor_messages;
 pub use migration::{MailDefault, MailField};
 pub use stream::StreamStage;
 
@@ -381,6 +384,11 @@ struct RawActor {
     isolated: bool,
     serial: bool,
     unary: bool,
+    /// The host stores its state; nothing but the host starts it.
+    durable: bool,
+    /// Calls `self.send`, which only a host can take.
+    outputs: bool,
+    has_state: bool,
     receive: RawFunction,
     fields: Vec<RawField>,
     receive_effects: (bool, bool),
@@ -414,7 +422,8 @@ enum Expr {
     Sleep(i64),
     Spawn(TypeSyntax, Vec<Expr>, Option<i64>, SupervisorSelection),
     PipeBuffer(TypeSyntax, Box<Expr>),
-    Task(TypeSyntax, Vec<Stmt>),
+    /// Without a type, the result comes from where the task is used.
+    Task(Option<TypeSyntax>, Vec<Stmt>),
     List(Vec<Expr>),
     /// One untyped parameter and an expression; also a stage of a stream.
     Lambda(String, bool, Box<Expr>),
@@ -528,6 +537,34 @@ fn leaves_guard(body: &[Stmt]) -> bool {
         Some(Stmt::Protect(body, _) | Stmt::TaskScope(body)) => leaves_guard(body),
         _ => false,
     }
+}
+const TASK_OWNER: &str = "E_TASK_OWNER: a task stays with the function that started it, so it cannot become this Future; await it there";
+fn task_as_future(found: Ty, expected: Ty) -> bool {
+    matches!((found, expected), (Ty::TaskFuture(at), Ty::Future(wanted)) if at == wanted)
+}
+/// Whether a task that starts here is given to a `Future` of its result.
+fn fresh_task_as_future(value: &TypedValue, expected: Ty) -> bool {
+    task_as_future(value.ty, expected)
+        && matches!(
+            value.value,
+            Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..)
+        )
+}
+/// Whether a block returns a value. Tasks and lambdas inside it return their own.
+fn returns_value(body: &[Stmt]) -> bool {
+    body.iter().any(|statement| match statement {
+        Stmt::Return(value) => value.is_some(),
+        Stmt::If(_, yes, no) | Stmt::Try(yes, _, no) => returns_value(yes) || returns_value(no),
+        Stmt::For(_, _, _, body)
+        | Stmt::ForEach(_, _, _, body)
+        | Stmt::Loop(body)
+        | Stmt::Protect(body, _)
+        | Stmt::TaskScope(body) => returns_value(body),
+        Stmt::ActorMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.2)),
+        Stmt::TryWriteMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.2)),
+        Stmt::EnumMatch(_, arms) => arms.iter().any(|arm| returns_value(&arm.1)),
+        _ => false,
+    })
 }
 /// Whether a statement can leave the block by failing, which is not a guard exit.
 fn fails(statement: &Stmt) -> bool {
@@ -1020,6 +1057,19 @@ impl Parser {
         self.need(")")?;
         Ok((params, receiver))
     }
+    /// The capacity of a new channel, after any spelling of its type.
+    fn channel_of(
+        &mut self,
+        channel: TypeSyntax,
+        written: &str,
+        depth: usize,
+    ) -> Result<Expr, String> {
+        let mut args = self.arguments(depth + 1)?;
+        match (args.pop(), args.is_empty()) {
+            (Some(capacity), true) => Ok(Expr::ChannelNew(channel, Box::new(capacity))),
+            _ => Err(error(format!("{written} takes one argument, its capacity"))),
+        }
+    }
     fn arguments(&mut self, depth: usize) -> Result<Vec<Expr>, String> {
         self.need("(")?;
         let mut args = Vec::new();
@@ -1245,19 +1295,41 @@ impl Parser {
             let channel = self.ty(0)?;
             self.need(".")?;
             self.need("bounded")?;
-            let mut args = self.arguments(depth + 1)?;
-            if args.len() != 1 {
-                return Err(error("Channel.bounded arity"));
-            }
-            Expr::ChannelNew(channel, Box::new(args.pop().unwrap()))
+            self.channel_of(channel, "Channel.bounded", depth)?
+        } else if self.peek() == "Channel"
+            && self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|token| token == ".")
+            && self
+                .tokens
+                .get(self.at + 2)
+                .is_some_and(|token| token == "new")
+        {
+            // `Channel.new<T>(n)` is `Channel<T>.bounded(n)`.
+            self.at += 3;
+            self.need("<")
+                .map_err(|_| error("Channel.new needs its element type: Channel.new<T>(n)"))?;
+            let element = self.ty(1)?;
+            self.need(">")?;
+            let channel = TypeSyntax {
+                name: vec!["Channel".into()],
+                args: vec![element],
+                lifetime: None,
+            };
+            self.channel_of(channel, "Channel.new", depth)?
         } else if self.target_type_name() || self.store_type_name() {
             Expr::Type(self.ty(0)?)
         } else if self.peek() == "task" && self.tokens.get(self.at + 1).is_none_or(|v| v != ".") {
             // `task.can_admit(...)` reads what `import task from std.task;` binds.
             self.at += 1;
-            self.need("<")?;
-            let result = self.ty(0)?;
-            self.need(">")?;
+            let result = if self.eat("<") {
+                let result = self.ty(0)?;
+                self.need(">")?;
+                Some(result)
+            } else {
+                None
+            };
             self.need("{")?;
             let body = self.statements(&["}"], depth + 1)?;
             self.need("}")?;
@@ -1379,10 +1451,14 @@ impl Parser {
         } else if self.eat("new") {
             let token = self.at - 1;
             let ty = self.ty(0)?;
-            let args = self.arguments(depth + 1)?;
-            let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
-            self.cover_call(token, written, args.len());
-            Expr::New(ty, args)
+            if ty.name.as_slice() == ["Channel"] {
+                self.channel_of(ty, "new Channel", depth)?
+            } else {
+                let args = self.arguments(depth + 1)?;
+                let written = format!("{}.constructor/{}", ty.name.join("."), args.len());
+                self.cover_call(token, written, args.len());
+                Expr::New(ty, args)
+            }
         } else if self.peek() == "-"
             && self
                 .tokens
@@ -2564,6 +2640,8 @@ impl Parser {
         })
     }
     fn actor(&mut self, public: Visibility) -> Result<RawActor, String> {
+        let first = self.at;
+        let mut durable = self.durable_modifier()?;
         let isolated = self.eat("isolated");
         let serial = if isolated { false } else { self.eat("serial") };
         let unary = !isolated && !serial && self.eat("unary");
@@ -2571,11 +2649,22 @@ impl Parser {
         if !isolated && !serial && !unary {
             self.eat("shared");
         }
+        if self.durable_modifier()? {
+            if durable {
+                return Err(mail::one_persistence_modifier());
+            }
+            durable = true;
+        }
+        if durable && self.peek() != "actor" {
+            return Err(error(
+                "E_ACTOR_PERSISTENCE_MODIFIER: `durable` and `persistent` are only for actors",
+            ));
+        }
         self.need("actor")?;
         let name = self.name()?;
         self.cover_type(Some(("actor", &name)));
         let implemented = if self.eat("implements") {
-            if isolated || unary {
+            if isolated || unary || durable {
                 return Err(error(
                     "E_TYPE: an actor with a protocol is `define actor` or `define serial actor`",
                 ));
@@ -2667,6 +2756,7 @@ impl Parser {
         let mut fields = Vec::new();
         let mut members = Vec::new();
         let mut migrations = Vec::new();
+        let mut has_state = false;
         let mut mailbox_capacity = None;
         let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
         while !self.eat("end") {
@@ -2710,6 +2800,7 @@ impl Parser {
             }
             if self.peek() == "state" && self.tokens.get(self.at + 1).is_some_and(|t| t == "{") {
                 self.at += 2;
+                has_state = true;
                 while !self.eat("}") {
                     let field = self.actor_field(false)?;
                     mail::add_actor_field(&mut fields, field)?;
@@ -2717,6 +2808,7 @@ impl Parser {
                 continue;
             }
             if matches!(self.peek(), "let" | "val") {
+                has_state = true;
                 let field = self.actor_field(false)?;
                 mail::add_actor_field(&mut fields, field)?;
                 continue;
@@ -2732,7 +2824,13 @@ impl Parser {
                     self.eat("private");
                 }
                 self.eat("fnc");
-                self.name()?
+                let name = self.name()?;
+                if durable && matches!(name.as_str(), "load_state" | "save_state") {
+                    return Err(error(format!(
+                        "E_DURABLE_HOOK_OVERRIDE: the runtime stores the state of a durable actor; remove {name}"
+                    )));
+                }
+                name
             } else if private {
                 return Err(error("actor hooks cannot be private"));
             } else {
@@ -2792,6 +2890,11 @@ impl Parser {
             init = on_start.take();
         }
         self.cover_type(None);
+        let own_send = members.iter().any(|(member, _)| member.name == "send");
+        let outputs = !own_send
+            && self.tokens[first..self.at]
+                .windows(4)
+                .any(|words| words == ["self", ".", "send", "("]);
         Ok(RawActor {
             mailbox_capacity,
             name,
@@ -2801,6 +2904,9 @@ impl Parser {
             isolated,
             serial,
             unary,
+            durable,
+            outputs,
+            has_state,
             receive,
             fields,
             receive_effects,
@@ -2853,7 +2959,13 @@ impl Parser {
                 .find(|word| {
                     !matches!(
                         *word,
-                        "inverted" | "isolated" | "serial" | "unary" | "shared"
+                        "inverted"
+                            | "isolated"
+                            | "serial"
+                            | "unary"
+                            | "shared"
+                            | "durable"
+                            | "persistent"
                     )
                 })
                 .is_some_and(|word| {
@@ -3032,7 +3144,7 @@ impl Parser {
                     ));
                 } else if matches!(
                     self.peek(),
-                    "actor" | "isolated" | "serial" | "unary" | "shared"
+                    "actor" | "isolated" | "serial" | "unary" | "shared" | "durable" | "persistent"
                 ) {
                     actors.push(self.actor(public)?);
                 } else {
@@ -4044,6 +4156,9 @@ impl TypedValue {
             }
             if (self.ty, expected) == (Ty::Double, Ty::Int) {
                 return Err(error(double::NO_INT));
+            }
+            if task_as_future(self.ty, expected) {
+                return Err(error(TASK_OWNER));
             }
             return Err(error(format!(
                 "type mismatch: expected {expected:?}, found {:?}",
@@ -5648,6 +5763,11 @@ impl Declarations {
                     result.register_mail_actor(unit, qualified, actor)?;
                     continue;
                 }
+                if actor.durable {
+                    return Err(error(
+                        "E_ACTOR_PERSISTENCE_MODIFIER: a durable actor receives ActorMail of a value type",
+                    ));
+                }
                 if !actor.migrations.is_empty() {
                     return Err(error(format!(
                         "actor {qualified}: only a general actor, whose receive takes ActorMail<T>, can migrate its state yet"
@@ -6075,8 +6195,10 @@ impl Declarations {
     /// Find the `mut` and `rebind` parameters whose body keeps the value: it
     /// checks when the value is owned, but not when it is lent. A body that
     /// fails both ways keeps the loan as written, and the ordinary check
-    /// reports the error. The answer never depends on another function, because
-    /// passing `take!` on needs an owned value however the callee uses it.
+    /// reports the error. If it uses an owned value after a move, the value
+    /// counts as kept, so that the report names the move and not the loan. The
+    /// answer never depends on another function, because passing `take!` on
+    /// needs an owned value however the callee uses it.
     fn infer_kept_parameters(&mut self) {
         let marks = self.structural_marks();
         let mut kept = Vec::new();
@@ -6098,14 +6220,21 @@ impl Declarations {
                 if signature.implicit_receiver {
                     checker.receiver_effects = Some(ReceiverEffects::default());
                 }
-                checker.callable(&mut None).is_ok()
+                checker.callable(&mut None).map(drop)
             };
-            if checks(HashSet::new()) || !checks(open.iter().copied().collect()) {
+            if checks(HashSet::new()).is_ok() {
+                continue;
+            }
+            let owned = checks(open.iter().copied().collect());
+            if owned
+                .as_ref()
+                .is_err_and(|failure| !failure.contains("E_MOVED:"))
+            {
                 continue;
             }
             for &lent in &open {
                 let others = open.iter().copied().filter(|other| *other != lent);
-                if open.len() == 1 || !checks(others.collect()) {
+                if open.len() == 1 || checks(others.collect()) != owned {
                     kept.push((index, lent));
                 }
             }
@@ -6192,6 +6321,8 @@ struct Binding {
     widened: bool,
     /// It borrowed a local that has gone out of scope.
     lender_gone: bool,
+    /// A task that was declared as a `Future`, so it has no task controls.
+    task_as_future: bool,
     returned_read_loan: bool,
 }
 type Scope = HashMap<String, Binding>;
@@ -6432,6 +6563,9 @@ impl<'d> Checker<'d> {
             && value.access == Access::Own
         {
             return Ok(TypedValue::owned(expected, value.value));
+        }
+        if task_as_future(value.ty, expected) {
+            return Err(error(TASK_OWNER));
         }
         if matches!(value.ty, Ty::Row(_)) {
             return Err(error(inverted::ESCAPE));
@@ -6756,6 +6890,7 @@ impl<'d> Checker<'d> {
                 loan_ended: false,
                 widened: false,
                 lender_gone: false,
+                task_as_future: false,
                 returned_read_loan: false,
             },
         );
@@ -7387,6 +7522,12 @@ impl<'d> Checker<'d> {
         {
             return Ok(value);
         }
+        if let (Expr::Task(None, body), Some(Ty::Future(at) | Ty::TaskFuture(at))) =
+            (expr, expected)
+        {
+            let result = self.declarations.future_types.borrow()[at];
+            return self.generic_task(scope, result, body);
+        }
         if matches!(expr, Expr::Name(name) if name == "None") {
             let Some(ty @ Ty::Option(_)) = expected else {
                 return Err(error("None requires contextual Option type"));
@@ -7977,6 +8118,8 @@ impl<'d> Checker<'d> {
                     | Expr::Task(..)
                     | Expr::Spawn(..)
                     | Expr::StateGuard(..)
+                    | Expr::IsError(..)
+                    | Expr::Caught(..)
             ) {
                 audit.unsupported("expression outside bounded ownership observation");
             }
@@ -8039,7 +8182,18 @@ impl<'d> Checker<'d> {
             Expr::PipeBuffer(..) => {
                 return Err(error("buffer must be connected into a typed actor pipe"));
             }
-            Expr::Task(ty, body) => return self.generic_task(scope, ty, body),
+            Expr::Task(Some(ty), body) => {
+                let result = self.declarations.resolve_type(self.signature.unit, ty)?;
+                return self.generic_task(scope, result, body);
+            }
+            Expr::Task(None, body) => {
+                if returns_value(body) {
+                    return Err(error(
+                        "E_TASK_RETURN_TYPE: write the result type of this task, as in task<int> { … }, or give it to a Future<T>",
+                    ));
+                }
+                return self.generic_task(scope, Ty::Void, body);
+            }
             Expr::ChannelNew(ty, capacity) => return self.cli_channel_new(scope, ty, capacity),
             Expr::TryChannelWrite(channel, value) => {
                 return self.cli_try_channel_write(scope, channel, value);
@@ -9033,6 +9187,9 @@ impl<'d> Checker<'d> {
         if let Some(value) = self.stream_global(scope, callee, args)? {
             return Ok(value);
         }
+        if let Some(value) = self.mail_output(scope, callee, args)? {
+            return Ok(value);
+        }
         if let Some(method) = self.mail_method_callee(callee, args.len())? {
             return self.call(scope, &method, args, immediately_awaited);
         }
@@ -9741,7 +9898,7 @@ impl<'d> Checker<'d> {
         let ty = signature.result;
         if signature.suspends {
             if !immediately_awaited {
-                self.require_awaited(&signature, ty)?;
+                self.require_awaited(signature, ty)?;
                 Self::no_rows(&actuals)?;
                 if let Some(audit) = &mut self.audit {
                     audit.unsupported("kept suspending call outside observed ownership profile");
@@ -9802,6 +9959,9 @@ impl<'d> Checker<'d> {
     fn record_exceptional_ownership(&mut self, scope: &Scope) {
         for handler in &mut self.exceptional_ownership {
             Self::merge_moves(handler, scope);
+        }
+        if let Some(audit) = &mut self.audit {
+            audit.may_throw(scope);
         }
     }
     fn enter_loop_edges(&mut self) {
@@ -10416,8 +10576,12 @@ impl<'d> Checker<'d> {
                         .map(|ty| self.declarations.resolve_type(self.signature.unit, ty))
                         .transpose()?;
                     let value = self.expression_expected(scope, expression, annotation)?;
+                    // The name keeps the task, and with it every rule about where
+                    // a task may go. It only loses the controls.
+                    let as_future = annotation.is_some_and(|ty| fresh_task_as_future(&value, ty));
                     let ty = match (value.ty, annotation) {
                         (Ty::Row(row), Some(Ty::Class(class))) if row == class => value.ty,
+                        _ if as_future => value.ty,
                         (found, annotation) => annotation.unwrap_or(found),
                     };
                     if ty == Ty::Void {
@@ -10497,6 +10661,7 @@ impl<'d> Checker<'d> {
                     }
                     let index = self.bind(scope, name.clone(), ty, access, *flavor, root)?;
                     scope.get_mut(name).expect("checked binding").named_loan = root.is_some();
+                    scope.get_mut(name).expect("checked binding").task_as_future = as_future;
                     if returned_read_loan {
                         scope
                             .get_mut(name)
@@ -10958,12 +11123,22 @@ impl<'d> Checker<'d> {
                 Stmt::TaskScope(body) => {
                     returned = self.task_scope(scope, body, &mut result)?;
                 }
+                // Outside an actor's own turn, a sleep of zero does the same: it ends
+                // the turn and lets the other tasks run.
+                Stmt::Cooperate if self.signature.actor.is_none() => {
+                    if !self.can_suspend() || self.state_guard.is_some() {
+                        return Err(error("rt cooperate requires a function that can suspend"));
+                    }
+                    let sleep =
+                        Expr::Member(Box::new(Expr::Name("process".into())), "sleep_async".into());
+                    let sleep = Expr::Call(Box::new(sleep), vec![Expr::Int(0)]);
+                    let pause = Stmt::Eval(Expr::Prefix("await".into(), Box::new(sleep)));
+                    let (mut code, _) = self.statements(scope, &[pause])?;
+                    result.append(&mut code);
+                }
                 Stmt::Cooperate => {
                     self.require_suspendable_cleanup()?;
-                    if self.signature.actor.is_none()
-                        || !self.can_suspend()
-                        || self.state_guard.is_some()
-                    {
+                    if !self.can_suspend() || self.state_guard.is_some() {
                         return Err(error("rt cooperate requires a suspendable actor frame"));
                     }
                     self.expire_local_loans(scope)?;
@@ -11598,7 +11773,9 @@ fn checked_units(
         if let Some(audit) = &mut checker.audit
             && (signature.routine
                 || signature.name.contains('<')
-                || signature.result.owner() && signature.named_lifetime.is_none()
+                || signature.result.owner()
+                    && signature.named_lifetime.is_none()
+                    && !matches!(signature.result, Ty::Class(_))
                 || declarations
                     .classes
                     .iter()
