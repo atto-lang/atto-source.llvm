@@ -1,0 +1,13 @@
+// (self: Tally) promises no write, also not through another method.
+define class Tally as
+  let int total = 41;
+end
+pub mtd (mut self: Tally) bump(): int {
+  self.total = self.total + 1;
+  return self.total;
+}
+pub mtd (self: Tally) sneak(): int { return self.bump(); }
+pub fnc main(): int {
+  val t = new Tally();
+  return t.sneak();
+}

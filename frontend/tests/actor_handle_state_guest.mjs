@@ -30,8 +30,7 @@ function run(module) {
 }
 
 const counter = (members, receive) => `define actor Counter as
-  let int total = 0;
-  let bool odd = false;
+  state { let int total = 0; let bool odd = false; }
   ${members}
   receive(ActorMail<int> mail): void { ${receive} return; }
 end
@@ -66,7 +65,7 @@ const cases = {
 // in the order it was sent, so a child prints after all of the parent's turns
 // that were already waiting.
 const family = (members, receive, main) => `define actor Child as
-  let int seen = 0;
+  state { let int seen = 0; }
   receive(ActorMail<int> mail): void {
     val seen = self.handle_state(critical-write |s| -> { s.seen = s.seen + 1; return s.seen; });
     stdio.println(mail.value * 10 + seen); return;

@@ -407,10 +407,10 @@ impl<'a> FunctionEmitter<'a> {
             }
             // The runtime refuses a spawn or send once `main` has finished, even
             // from a turn that is still running, so these would depend on timing.
-            TExpr::Spawn(_) | TExpr::Send { .. } if self.in_actor() => {
+            TExpr::Spawn(..) | TExpr::Send { .. } if self.in_actor() => {
                 Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor that starts actors or sends messages".into())
             }
-            TExpr::Spawn(actor_type) => {
+            TExpr::Spawn(actor_type, _) => {
                 if self.program.actors.is_empty() {
                     return Err("E_UNSUPPORTED_NATIVE_ACTOR: no actor table".into());
                 }
@@ -1334,6 +1334,12 @@ fn admit_ir_impl(
     if !native_actor_mode && (!typed.imports.is_empty() || !typed.globals.is_empty()) {
         return Err("E_UNSUPPORTED_NATIVE_RUNTIME: standalone I/O and actor state require actor runtime".into());
     }
+    // This compiler lowers starting values itself, for one shape of actor
+    // (src/actor_init.rs). Without this check, other actors would compile
+    // to a program that never runs on_start.
+    if typed.actors.iter().any(|a| a.start.is_some()) {
+        return Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start outside the integer startup profile".into());
+    }
     for import in &typed.imports {
         if !native_actor_mode || !matches!(import,
             Import::ActorSpawn | Import::ActorSend | Import::PrintI64 |
@@ -2067,6 +2073,25 @@ mod tests {
     }
 
     #[test]
+    fn on_start_outside_the_startup_profile_is_refused_not_skipped() {
+        let program = |init: &str, take: &str, with: &str| format!("define actor First as
+              receive(ActorMail<int> mail): void {{ return; }}
+            end
+            define actor Worker as
+              {init}
+              state {{ let int count; }}
+              on_start(): void {{ {take} self.handle_state(critical-write |s| -> {{ s.count = 7; }}); return; }}
+              receive(ActorMail<int> mail): void {{ stdio.println(self.handle_state(critical-read |s| -> s.count)); return; }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(){with}; w.send(1); return 0; }}");
+        for source in [program("", "", ""),
+            program("init { int seed; }", "const data = self.take_init();", " with { init { seed = 1; } }")] {
+            let error = compile_ir(&source).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor with on_start"), "{error}");
+        }
+    }
+
+    #[test]
     fn module_symbols_never_collide() {
         // Every module, dotted or not, keeps its own member of the same name.
         let names = ["A", "A_B", "B", "B_C", "A.B", "A.B_C", "A_B.C", "A.B.C"];
@@ -2336,7 +2361,7 @@ mod incoming_scalar_ssa_tests {
 
     #[test]
     fn conditional_write_retains_slot_and_caller_value() {
-        let source = "fnc bump(int mut n): int { if n > 0 then n = n + 2; fi return n; } pub fnc main(): int { val int n = 20; return bump(n) + n; }";
+        let source = "fnc bump(int mut n): int { if n > 0 then set n <- n + 2; fi return n; } pub fnc main(): int { val int n = 20; return bump(n) + n; }";
         let ir = compile_ir(source).expect("legacy writable copied scalar");
         assert!(ir.contains("%local0 = alloca i64"), "{ir}");
         assert!(ir.contains("store i64 %arg0, ptr %local0"), "{ir}");
@@ -2345,7 +2370,7 @@ mod incoming_scalar_ssa_tests {
 
     #[test]
     fn fixed_parameter_assignment_still_rejected() {
-        let source = "fnc bump(int n): int { n = n + 2; return n; } pub fnc main(): int { return bump(40); }";
+        let source = "fnc bump(int n): int { set n <- n + 2; return n; } pub fnc main(): int { return bump(40); }";
         assert!(compile_ir(source).is_err());
     }
 }

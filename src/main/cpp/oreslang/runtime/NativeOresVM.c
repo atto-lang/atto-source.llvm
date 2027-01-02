@@ -65,7 +65,8 @@ static int valid_domain(enum OresNativeVMDomain domain) {
 static OresNativeVM* open_vm_internal(
         const OresNativeVMConfig* config,
         const OresNativeVMWakeConfig* wakes,
-        const OresNativeVMTaskConfig* tasks) {
+        const OresNativeVMTaskConfig* tasks,
+        OresNativeSchedulerLockProtocol lock_protocol) {
     if (!config) return NULL;
     OresNativeVM* vm = (OresNativeVM*)calloc(1, sizeof(*vm));
     if (!vm) return NULL;
@@ -104,7 +105,7 @@ static OresNativeVM* open_vm_internal(
             .on_panic = p->on_failure,
             .on_wake = on_wake,
             .ctx = p->context,
-            .lock_protocol = ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT,
+            .lock_protocol = lock_protocol,
             .on_task = tasks ? tasks->on_task[i] : NULL,
             .on_task_cancel = tasks ? tasks->on_task_cancel[i] : NULL
         };
@@ -143,26 +144,37 @@ OresNativeActorScheduler* ores_native_vm_host_scheduler(
 }
 
 OresNativeVM* ores_native_vm_open(const OresNativeVMConfig* config) {
-    return open_vm_internal(config, NULL, NULL);
+    return open_vm_internal(config, NULL, NULL,
+        ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT);
 }
 
 OresNativeVM* ores_native_vm_open_with_wakes(
         const OresNativeVMConfig* config,
         const OresNativeVMWakeConfig* wakes) {
-    return config && wakes ? open_vm_internal(config, wakes, NULL) : NULL;
+    return config && wakes ? open_vm_internal(config, wakes, NULL,
+        ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT) : NULL;
 }
 
 OresNativeVM* ores_native_vm_open_with_tasks(
         const OresNativeVMConfig* config,
         const OresNativeVMTaskConfig* tasks) {
-    return config && tasks ? open_vm_internal(config, NULL, tasks) : NULL;
+    return config && tasks ? open_vm_internal(config, NULL, tasks,
+        ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT) : NULL;
 }
 
 OresNativeVM* ores_native_vm_open_with_wakes_and_tasks(
         const OresNativeVMConfig* config,
         const OresNativeVMWakeConfig* wakes,
         const OresNativeVMTaskConfig* tasks) {
-    return config && wakes && tasks ? open_vm_internal(config, wakes, tasks) : NULL;
+    return config && wakes && tasks ? open_vm_internal(config, wakes, tasks,
+        ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT) : NULL;
+}
+
+OresNativeVM* ores_native_vm_open_for_throughput(
+        const OresNativeVMConfig* config,
+        const OresNativeVMWakeConfig* wakes) {
+    return config && wakes ? open_vm_internal(config, wakes, NULL,
+        ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT) : NULL;
 }
 
 static void control_lock(OresNativeVM* vm);

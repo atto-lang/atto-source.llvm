@@ -75,6 +75,8 @@ int32_t ores_source_cli_actor_spawn_under_workers_v2(uint64_t descriptor, const 
                                       const OresSourceValueAccessV2* access, int64_t* out_future);
 int32_t ores_source_cli_actor_await_spawn_v2(int64_t future, int64_t pc);
 int32_t ores_source_cli_actor_spawn_result_v2(int64_t* actor, OresSourceErrorV1* error);
+int32_t ores_source_cli_actor_ask_v2(int64_t actor, uint64_t protocol, int64_t payload, int64_t ms,
+                                     const OresSourceValueAccessV2 *access, int64_t *out_future);
 int32_t ores_source_cli_actor_request_v2(int64_t actor, uint64_t protocol, int64_t payload,
                                         const OresSourceValueAccessV2* access, int64_t* out_future);
 int32_t ores_source_cli_actor_stage_reply_v2(int64_t mail, int64_t reply, OresSourceErrorV1* error);
@@ -102,6 +104,9 @@ int32_t ores_source_cli_task_cancel(int64_t future);
 int32_t ores_source_cli_task_discard_result(int64_t future);
 int32_t ores_source_cli_task_scope_begin(int64_t* scope);
 int32_t ores_source_cli_task_scope_finish(int64_t scope, int64_t pc);
+/* The running function returns this task, so its caller's scope takes it over. A
+   task that the function did not start stays where it is. */
+int32_t ores_source_cli_task_hand_over(int64_t future);
 /* A `task scope` block. Closing it waits for the children, and cancels them first
    if the body failed. A failed child stops the body on its failure edge. */
 int32_t ores_source_cli_task_scope_open(int64_t* scope);
