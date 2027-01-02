@@ -1081,9 +1081,13 @@ NativeHttpInvocationResources *owned_client_body(HttpActorTurn *turn, int64_t ha
 } // namespace
 extern "C" int32_t ores_source_http_actor_invocation_storage(uint64_t bytes, uint64_t alignment,
                                                              OresSourceHttpInvocationRetireV1 retire, void **out) {
+    return ores_source_http_actor_invocation_storage_v2(bytes, bytes, alignment, retire, out);
+}
+extern "C" int32_t ores_source_http_actor_invocation_storage_v2(uint64_t bytes, uint64_t cleared, uint64_t alignment,
+                                                                OresSourceHttpInvocationRetireV1 retire, void **out) {
     auto *turn = authenticated_turn();
     // Persistent frame allocation precedes the initial mail claim.
-    if (!turn || !turn->can_suspend || !out || !retire || !bytes || bytes > 64u * 1024 * 1024 ||
+    if (!turn || !turn->can_suspend || !out || !retire || !bytes || bytes > 64u * 1024 * 1024 || cleared > bytes ||
         alignment < sizeof(void *) || alignment > 4096 || (alignment & (alignment - 1)))
         return ORES_HTTP_DENIED;
     if (!turn->resources)
@@ -1094,7 +1098,7 @@ extern "C" int32_t ores_source_http_actor_invocation_storage(uint64_t bytes, uin
     if (!r.storage) {
         if (turn->resuming || posix_memalign(&r.storage, alignment, bytes))
             return ORES_HTTP_DENIED;
-        std::memset(r.storage, 0, bytes);
+        std::memset(r.storage, 0, cleared);
         r.storage_size = bytes;
         r.storage_alignment = alignment;
         r.retire_storage = retire;
