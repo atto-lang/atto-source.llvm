@@ -19,6 +19,9 @@ applies to programs compiled by LLVM and by Cranelift.
   `--actor-heap-bytes` cannot be larger than the default.
 - A heap counts with the memory it has committed, in steps of up to 64 KiB. That
   memory counts until the actor ends or restarts, also while it is unused.
+- A receive takes room for 4,096 arrays, which is 66 KB, unless the compiler knows that
+  neither its code nor anything that it calls can have one. A small actor without arrays
+  counts with 64 KiB.
 - An actor whose receive needs more than either limit allows fails: that turn is
   undone and the actor restarts with its last committed state. Other actors are
   not affected. If there is no room for a new actor, `spawn` fails or the actor
@@ -40,6 +43,18 @@ applies to programs compiled by LLVM and by Cranelift.
   handled, because main failed`, or `because the program was stopped`.
 - If the turn that sent them fails, its messages are never delivered and their room
   is free again.
+
+## How many actors a program can have
+
+With LLVM, 1,024 general actors can live at the same time. After that, `spawn` fails
+with `E_SPAWN_QUOTA: native actor limit`. An actor that has ended makes room for a new
+one, so a program can spawn any number of them one after the other.
+
+- An `ActorRef` of an ended actor stays valid and never names a later one: `send`
+  returns an error and `get_done()` completes. About 2 KB stay in memory for that, for
+  each actor that has ended, until the program ends.
+- An actor that a worker scope supervises keeps its place until the program ends,
+  because its end is still to be reported to that scope.
 
 ## When an actor ends, so do the actors that it spawned
 

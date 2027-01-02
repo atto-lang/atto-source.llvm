@@ -176,9 +176,13 @@ atto_deploy_control_started_v1(control);
   every 30 seconds.
 - A canary counts messages that were saved, and keys that stopped or could not start.
 - If the process ends while a version is being tried, the next one starts on the
-  version before. Keys that only the tried version can read stop with their next
-  message, the others run, and `atto_saved_error` says so after the table opens.
-  Stage that version again and they go on; after an abort they no longer need it.
+  version before, as after an abort. With a store it also loads the tried version, which
+  runs nothing: the keys that it saved go on through its `downgrade to` block, and it is
+  unloaded once all are converted. So no key is lost to a crash between a promote and its
+  record either.
+- Without a store, or if that version cannot be loaded, keys that only it can read stop
+  with their next message, the others run, and `atto_saved_error` says so after the table
+  opens. Stage that version again and they go on; after an abort they no longer need it.
   Without an endpoint such a table does not open.
 - An `on_start` that fails counts as a failure of its version. One that is running
   when its shard goes back is stopped, and the old version starts the key. Until

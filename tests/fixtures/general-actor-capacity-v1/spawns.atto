@@ -1,0 +1,31 @@
+// Many more actors than the 1,024 that can live at once, one batch after the
+// other. The first one stays, and so does a reference to one that has ended.
+define actor Cell receives int as
+  state { let int sum = 0; }
+  receive(ActorMail<int> mail): void using state.write {
+    val int sum = self.handle_state(critical-write |s| -> { set s.sum <- s.sum + mail.value; return s.sum; });
+    if sum > 2 do stdio.println("sum " + to_string(sum)); fi
+    if mail.value eq 0 do panic! new Error("asked to fail"); fi
+  }
+end
+pub susp fnc main(): int {
+  val first = spawn Cell();
+  first.send(1);
+  val old = spawn Cell();
+  old.send(1);
+  stop! old;
+  await old.get_done();
+  let int refused = 0;
+  for (let int i = 0; i < COUNT; set i <- i + 1) {
+    val cell = spawn Cell();
+    cell.send(1); cell.send(1);
+    if Integer.rem(i, 500) eq 0 do cell.send(0); fi
+    stop! cell;
+    await cell.get_done();
+    if old.send(50).is_err() do set refused <- refused + 1; fi
+  }
+  await old.get_done();
+  first.send(40);
+  stdio.println("refused " + to_string(refused));
+  return 0;
+}
