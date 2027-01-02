@@ -69,7 +69,7 @@ if [[ "${ATTO_ACTOR_EVENTS:-0}" == 1 ]]; then
     [[ "$mail_flag" == *=1 ]] || { printf 'ATTO_ACTOR_EVENTS needs a program with general actors\n' >&2; exit 2; }
     events_flag=-DATTO_SOURCE_ACTOR_EVENTS=1
 fi
-if [[ "$events_flag" == *=0 ]] && nm -g "$object" | awk '$NF ~ /^_?atto_source_mail_(site|fault)_v1$/ {found=1} END {exit !found}'; then
+if [[ "$events_flag" == *=0 ]] && nm -g "$object" | awk '$NF ~ /^_?atto_source_mail_(site|fault|caught)_v1$/ {found=1} END {exit !found}'; then
     printf 'this guest was compiled for debugging: build it with ATTO_ACTOR_EVENTS=1\n' >&2; exit 2
 fi
 # A program that uses std.fs has the operations under it. Any other has none of them.

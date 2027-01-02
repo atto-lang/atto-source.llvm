@@ -68,7 +68,7 @@ function read(file, binary) {
   const text = readFileSync(file, 'utf8');
   assert(text.endsWith('\n'));
   const [version, ...rows] = text.slice(0, -1).split('\n').map((line) => line.split('\t'));
-  assert.deepEqual(version, ['atto-actor-events-v3']);
+  assert.deepEqual(version, ['atto-actor-events-v4']);
   assert.deepEqual(rows.pop(), ['end', String(rows.filter(([kind]) => kind === 'event').length)]);
   const actors = new Map(), events = [], images = new Map();
   for (const [row, ...fields] of rows) {
@@ -82,9 +82,9 @@ function read(file, binary) {
       actors.set(id, { name, kept: Number(kept), dropped: Number(dropped), seen: 0, incarnation: 1 });
     } else {
       assert.equal(row, 'event');
-      assert.equal(fields.length, 9);
-      const [sequence, actor, incarnation, image, kind, peer, mail, site, reason] = fields;
-      events.push({ sequence: Number(sequence), actor, incarnation: Number(incarnation), image, kind, peer, mail, site, reason });
+      assert.equal(fields.length, 10);
+      const [sequence, actor, incarnation, image, kind, peer, mail, site, reason, origin] = fields;
+      events.push({ sequence: Number(sequence), actor, incarnation: Number(incarnation), image, kind, peer, mail, site, reason, origin });
     }
   }
   // The only code is the program, and the file names exactly the one that ran.
@@ -106,8 +106,10 @@ function read(file, binary) {
     assert.equal(event.peer !== '-', ['spawn', 'send', 'mailbox_pressure'].includes(event.kind));
     assert(event.peer === '-' || actors.has(event.peer));
     assert.equal(event.mail !== '-', ['send', 'receive'].includes(event.kind));
-    assert(event.site === '-' || (sites !== '-' && ['spawn', 'send', 'mailbox_pressure', 'panic_notice'].includes(event.kind)));
-    assert(REASONS.includes(event.reason) && (event.reason === '-' || event.kind === 'panic_notice'));
+    assert(event.site === '-' || (sites !== '-' && ['spawn', 'send', 'mailbox_pressure', 'panic_notice', 'catch'].includes(event.kind)));
+    assert(REASONS.includes(event.reason) && (event.reason === '-' || ['panic_notice', 'catch'].includes(event.kind)));
+    assert.equal(event.origin !== '-', event.kind === 'catch' && event.reason !== '-', 'a caught failure has both or none');
+    if (event.kind === 'catch') assert.notEqual(event.site, '-');
     if (event.kind === 'panic_notice') assert.equal(event.site === '-', event.reason === '-', 'a failure has both or none');
     if (event.kind === 'spawn') spawned.add(event.peer);
     if (event.kind === 'send') { assert(!sent.has(key)); sent.add(key); }
@@ -182,7 +184,7 @@ try {
     // Without the build switch the program has no part of this.
     const file = join(work, `${name}-none.tsv`);
     assert.notEqual(execute(plain, '1', file).code, 0);
-    assert(!existsSync(file) && !readFileSync(plain).includes('atto-actor-events-v3\n'));
+    assert(!existsSync(file) && !readFileSync(plain).includes('atto-actor-events-v4\n'));
   }
   // An event has the statement of its own call, and none if that call named none.
   const calls = { spawn: ['spawn', 'start'], send: ['send', 'broadcast'], mailbox_pressure: ['send', 'broadcast'] };
@@ -226,6 +228,42 @@ try {
       assert.equal(failed.length, 4);
       assert.equal(new Set(failed.map(({ site }) => site)).size, 1);
       assert(failed.every((event) => event.reason === reason && ['10', '20'].includes(event.site)));
+    }
+  }
+  // A failure that was caught is an event of its own, and the turn forgets it.
+  for (const [failed, later] of emit ? [] : [[true, true], [true, false], [false, true]]) {
+    const base = join(work, `caught-${failed}-${later}`);
+    let calls = 0;
+    const note = (row, why) => `  call void @atto_source_mail_fault_v1(ptr @test_sites, i64 ${row}, i64 ${why})\n`;
+    const source = readFileSync(join(work, 'failures.ll'), 'utf8').replace(/^.* call i32 @ores_source_mail_send\(/gm, (line) => {
+      const row = 10 * ++calls;
+      return `${failed ? note(row, 4) + note(row + 1, 8) : ''}  call void @atto_source_mail_caught_v1(ptr @test_sites, i64 ${row + 2})\n${later ? note(row + 3, 1) : ''}${line}`;
+    });
+    writeFileSync(`${base}.ll`, `${source}\n@test_sites = private constant [32 x i8] c"${'\\07'.repeat(32)}"\ndeclare void @atto_source_mail_fault_v1(ptr, i64, i64)\ndeclare void @atto_source_mail_caught_v1(ptr, i64)\n`);
+    await run(clang, ['-Wno-override-module', '-O1', '-c', `${base}.ll`, '-o', `${base}.o`]);
+    await assert.rejects(link(`${base}.o`, base, '0'), /build it with ATTO_ACTOR_EVENTS=1/);
+    const program = await link(`${base}.o`, base, '1');
+    for (const lanes of carriers) {
+      const file = `${base}-${lanes}.tsv`;
+      assert.deepEqual(execute(program, lanes, file), execute(program, lanes));
+      const { events, actors } = read(file, program);
+      const caught = events.filter(({ kind }) => kind === 'catch');
+      // Five turns of Fragile and the sends of main, each at its own statement.
+      const places = Object.groupBy(caught, ({ actor }) => actors.get(actor).name);
+      assert.deepEqual(Object.keys(places).sort(), ['Fragile', 'main']);
+      assert.equal(places.Fragile.length, 5);
+      for (const [name, group] of Object.entries(places)) {
+        const row = Number(group[0].site) - 2;
+        assert([10, 20].includes(row));
+        group.forEach(({ site, reason, origin }, at) => {
+          // main goes on after `later`, so its next catch is of that one.
+          const began = name === 'main' && later && at > 0 ? ['throw', row + 3] : failed ? ['overflow', row] : ['-', '-'];
+          assert.deepEqual([site, reason, origin], [row + 2, ...began].map(String));
+        });
+      }
+      const ends = events.filter(({ kind }) => kind === 'panic_notice');
+      assert.equal(ends.length, 4);
+      assert(ends.every(({ site, reason }) => later ? reason === 'throw' && ['13', '23'].includes(site) : reason === '-' && site === '-'));
     }
   }
   console.log(`ATTO_ACTOR_EVENTS_PASS programs=${Object.keys(checks).length} carriers=${carriers} sanitized=${option('sanitize', '0')}`);

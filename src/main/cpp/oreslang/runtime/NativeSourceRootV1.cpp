@@ -6221,13 +6221,34 @@ static bool mail_init_values(const OresSourceMailActorDescriptorV1 &descriptor, 
 extern "C" void atto_source_mail_site_v1(const uint8_t *sites, uint64_t row) {
     mail_site = {sites, row};
 }
+// What the running turn, hook or main said about its failure. Null for other code.
+static MailFault *mail_running_fault() {
+    auto *main = active_task || active_actor ? nullptr : current();
+    return main ? &main->mail_fault : active_task && active_task->home ? &active_task->fault : nullptr;
+}
 extern "C" void atto_source_mail_fault_v1(const uint8_t *sites, uint64_t row, uint64_t reason) {
     // The first one is where it began. Callers that pass the failure on name it again.
-    auto *main = active_task || active_actor ? nullptr : current();
-    auto *fault = main ? &main->mail_fault : active_task && active_task->home ? &active_task->fault : nullptr;
+    auto *fault = mail_running_fault();
     if (!sites || !reason || !fault || fault->reason)
         return;
     *fault = {sites, row, std::min<uint64_t>(reason, std::size(mail_fault_reasons) - 1)};
+}
+extern "C" void atto_source_mail_caught_v1(const uint8_t *sites, uint64_t row) {
+    auto *fault = mail_running_fault();
+    auto *context = active_task ? active_task->owner : current();
+    if (!sites || !fault || !context)
+        return;
+    const auto began = std::exchange(*fault, {});
+    if (context->config.actor_events < 0)
+        return;
+    std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+    const auto *image = mail_caller(*context);
+    if (!image)
+        return;
+    const auto origin = began.reason ? mail_named_site_locked(*image, began.sites, began.row) : 0;
+    auto &events = active_task ? active_task->home->mail->events : context->mail_events;
+    events.add(context->mail_event_sequence, image->id, MailEventKind::caught, 0, 0, mail_named_site_locked(*image, sites, row),
+               static_cast<uint8_t>(began.reason), origin);
 }
 // The statement behind this call, as MailEvent::site. The caller's image then
 // says which list the row belongs to. mailbox_mutex is held.
