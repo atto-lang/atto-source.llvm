@@ -132,7 +132,11 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
         if (lines.length > seen.length) seen = lines;
         if (!existsSync(db)) continue;
         let now;
-        try { now = stored(db); } catch (error) { if (/no such table/.test(error.message)) continue; throw error; }
+        try { now = stored(db); } catch (error) {
+          // Killed while it made the file. The next start finishes that, and a reader cannot (776: SQLITE_READONLY_ROLLBACK).
+          if (/no such table/.test(error.message) || error.errcode === 776) continue;
+          throw error;
+        }
         assert(now.operations >= most, 'an operation is lost');
         most = now.operations;
         assert.equal(now.half, 0, 'one account has the transfer and the other one does not');
