@@ -95,7 +95,10 @@ class MailLife {
     // A saved actor, for one message, and the copy of a comparison. The next one may be
     // another actor, so nothing of this one is left when it rests.
     void load(bool first) {
-        slot_ = shut() ? ATTO_SLOT_STATE_PRESENT_STOPPING : first ? ATTO_SLOT_STATE_PRESENT_STARTING : present;
+        if (shut())
+            slot_ = ATTO_SLOT_STATE_PRESENT_STOPPING;
+        else
+            slot_ = first ? uint8_t{ATTO_SLOT_STATE_PRESENT_STARTING} : present;
         child_ = first ? uint8_t{ATTO_CHILD_INITIAL_V1} : live;
     }
     void rest() {
