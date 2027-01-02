@@ -5,12 +5,6 @@ on:
       - 'src/main/cpp/oreslang/runtime/ActorHotUpgradeGate.hpp'
       - 'tests/native_hot_upgrade_ticket_host_test.cpp'
       - '.github/workflows/native-hot-upgrade-ticket-host.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/main/cpp/oreslang/runtime/ActorHotUpgradeGate.hpp'
-      - 'tests/native_hot_upgrade_ticket_host_test.cpp'
-      - '.github/workflows/native-hot-upgrade-ticket-host.yml'
   workflow_dispatch:
 permissions:
   contents: read

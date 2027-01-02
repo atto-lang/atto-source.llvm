@@ -10,11 +10,6 @@ on:
       - main
     paths:
       - .github/workflows/source-free-runner-canary.yml
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/source-free-runner-canary.yml
 
 permissions: {}
 

@@ -15,22 +15,7 @@ on:
       - 'scripts/test_private_ci_ref_custody.py'
       - 'docs/security/ATTO_LLVM_PRIVATE_CI_SOURCE_IDENTITY_REVIEW.md'
       - 'scripts/run-in-private-ci-destination.sh'
-  push:
-    branches: [main]
-    paths:
-      - '.github/CODEOWNERS'
-      - '.github/private-ci-approved-repositories.txt'
-      - '.github/private-ci-carrier-contracts.json'
-      - '.github/workflows/private-ci-governance.yml'
-      - 'docs/security/CI_PRIVATE_SOURCE_MIRRORING.md'
-      - 'scripts/audit-private-ci-governance.py'
-      - 'scripts/test-audit-private-ci-governance.py'
-      - 'tests/test_private_ci_approval_reset.py'
-      - 'scripts/publish-private-ci-source-v3.py'
-      - 'scripts/test-publish-private-ci-source-v3.py'
-      - 'scripts/test_private_ci_ref_custody.py'
-      - 'docs/security/ATTO_LLVM_PRIVATE_CI_SOURCE_IDENTITY_REVIEW.md'
-      - 'scripts/run-in-private-ci-destination.sh'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

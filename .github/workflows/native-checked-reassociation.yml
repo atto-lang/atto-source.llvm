@@ -2,9 +2,7 @@ name: LLVM native checked reassociation differential
 on:
   pull_request:
     paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', 'formal/CheckedI64AllGroupings.smt2', '.github/workflows/native-checked-reassociation.yml']
-  push:
-    branches: [main]
-    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', 'formal/CheckedI64AllGroupings.smt2', '.github/workflows/native-checked-reassociation.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

@@ -13,19 +13,6 @@ on:
       - 'scripts/test-source-actor-checked-id-guest-v1.sh'
       - 'scripts/audit_no_gc_ir.rs'
       - '.github/workflows/source-actor-checked-id-aba-v1.yml'
-  push:
-    paths:
-      - 'src/main/cpp/oreslang/runtime/SourceActorBootstrap.c'
-      - 'src/main/cpp/oreslang/runtime/SourceActorBootstrap.h'
-      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
-      - 'tests/source_actor_checked_identity_aba_v1.c'
-      - 'tests/source_actor_checked_identity_await_v1.c'
-      - 'tests/source_actor_e2e.py'
-      - 'tests/fixtures/source-actor-checked-id-v1/**'
-      - 'scripts/test-source-actor-checked-id-aba-v1.sh'
-      - 'scripts/test-source-actor-checked-id-guest-v1.sh'
-      - 'scripts/audit_no_gc_ir.rs'
-      - '.github/workflows/source-actor-checked-id-aba-v1.yml'
   workflow_dispatch:
 permissions:
   contents: read

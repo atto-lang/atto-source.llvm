@@ -1,14 +1,6 @@
 name: Compiled source task frame pin settlement
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - tests/source_actor_task_await*
-      - tests/fixtures/source-actor-task-await*
-      - .github/workflows/source-task-frame-pin.yml
-      - tests/source_actor_task_await_e2e.py
   pull_request:
     paths:
       - tests/source_actor_task_await*

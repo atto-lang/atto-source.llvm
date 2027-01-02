@@ -2,9 +2,6 @@ name: Native capacity bounded linearizability
 on:
   pull_request:
     paths: ['tests/native_capacity_linearizability_test.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-capacity-linearizability.yml']
-  push:
-    branches: [main]
-    paths: ['tests/native_capacity_linearizability_test.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-capacity-linearizability.yml']
   workflow_dispatch:
 permissions:
   contents: read

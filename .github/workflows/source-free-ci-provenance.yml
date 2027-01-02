@@ -5,12 +5,7 @@ on:
       - '.github/workflows/source-free-ci-provenance.yml'
       - 'scripts/source-free-ci-provenance.mjs'
       - 'tests/source-free-ci-provenance.test.mjs'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/source-free-ci-provenance.yml'
-      - 'scripts/source-free-ci-provenance.mjs'
-      - 'tests/source-free-ci-provenance.test.mjs'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

@@ -4,11 +4,7 @@ on:
     paths:
       - formal/WalReadBounds.smt2
       - .github/workflows/wal-read-bounds.yml
-  push:
-    branches: [main]
-    paths:
-      - formal/WalReadBounds.smt2
-      - .github/workflows/wal-read-bounds.yml
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

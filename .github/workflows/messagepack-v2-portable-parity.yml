@@ -2,12 +2,6 @@ name: Native MessagePack v2 portable golden parity
 
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    paths:
-      - .github/workflows/messagepack-v2-portable-parity.yml
-      - contracts/v1/design/messagepack_collection_vectors.json
-      - tests/messagepack_wire_v2_matrix.py
-      - tests/messagepack_wire_v2_test.cpp
   pull_request:
     paths:
       - .github/workflows/messagepack-v2-portable-parity.yml

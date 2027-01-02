@@ -15,21 +15,7 @@ on:
       - 'src/main/cpp/oreslang/runtime/LogicalMutex.hpp'
       - 'scripts/test-native-actor-retirement-host-v1.sh'
       - '.github/workflows/actor-receive-retirement-host-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'CMakeLists.txt'
-      - 'src/main/cpp/oreslang/runtime/NativeActorReceiveFence.hpp'
-      - 'src/main/cpp/oreslang/runtime/NativeActorRetirementBarrier.hpp'
-      - 'src/main/cpp/oreslang/runtime/ActorGroupLifecycle.hpp'
-      - 'src/main/cpp/oreslang/runtime/ActorResourceRegistry.hpp'
-      - 'src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c'
-      - 'tests/native_actor_retirement_barrier_test.cpp'
-      - 'tests/actor_group_lifecycle_test.cpp'
-      - 'tests/actor_resource_registry_test.cpp'
-      - 'src/main/cpp/oreslang/runtime/LogicalMutex.hpp'
-      - 'scripts/test-native-actor-retirement-host-v1.sh'
-      - '.github/workflows/actor-receive-retirement-host-v1.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

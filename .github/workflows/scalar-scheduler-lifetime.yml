@@ -7,14 +7,6 @@ on:
       - 'src/main/cpp/oreslang/runtime/AttoAuthenticatedScalarState.h'
       - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.c'
       - '.github/workflows/scalar-scheduler-lifetime.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tests/scalar_scheduler_lifetime_test.c'
-      - 'src/main/cpp/oreslang/runtime/AttoScheduledScalarState.h'
-      - 'src/main/cpp/oreslang/runtime/AttoAuthenticatedScalarState.h'
-      - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.c'
-      - '.github/workflows/scalar-scheduler-lifetime.yml'
   workflow_dispatch:
 permissions:
   contents: read

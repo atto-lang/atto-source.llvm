@@ -6,12 +6,6 @@ on:
       - 'scripts/verify_persistent_actor_data_contract.py'
       - 'scripts/test_persistent_actor_data_contract.py'
       - '.github/workflows/persistent-actor-data-contract.yml'
-  push:
-    paths:
-      - 'contracts/v1/persistent_actor_data_v1.json'
-      - 'scripts/verify_persistent_actor_data_contract.py'
-      - 'scripts/test_persistent_actor_data_contract.py'
-      - '.github/workflows/persistent-actor-data-contract.yml'
   workflow_dispatch:
 permissions:
   contents: read

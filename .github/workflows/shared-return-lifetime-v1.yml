@@ -6,13 +6,7 @@ on:
       - 'verification/shared_return_lifetime_v1_test.cpp'
       - 'verification/check-shared-return-parity.sh'
       - '.github/workflows/shared-return-lifetime-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'native/include/atto/*lifetime*v1.hpp'
-      - 'verification/shared_return_lifetime_v1_test.cpp'
-      - 'verification/check-shared-return-parity.sh'
-      - '.github/workflows/shared-return-lifetime-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

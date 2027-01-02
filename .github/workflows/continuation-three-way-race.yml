@@ -2,9 +2,7 @@ name: Native continuation three-way race parity
 on:
   pull_request:
     paths: ['tests/native_continuation_three_way_test.cpp','tests/research_continuation_history_test.cpp','src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp','.github/workflows/continuation-three-way-race.yml']
-  push:
-    branches: [main]
-    paths: ['tests/native_continuation_three_way_test.cpp','tests/research_continuation_history_test.cpp','src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp','.github/workflows/continuation-three-way-race.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

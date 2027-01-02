@@ -1,10 +1,6 @@
 name: Exact-head LLVM parallel-copy native execution
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    paths:
-      - tests/native_recur_parallel_copy.mjs
-      - .github/workflows/llvm-recur-copy-replay.yml
   pull_request:
     paths:
       - tests/native_recur_parallel_copy.mjs

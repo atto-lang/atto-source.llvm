@@ -25,21 +25,6 @@ on:
       - contracts/atto-parity-v1/add.atto
       - tests/fixtures/numerics-atto-main.atto
       - .github/workflows/aot-optimization-smoke.yml
-  push:
-    paths:
-      - scripts/compile-aot.sh
-      - scripts/link-scalar-object.sh
-      - scripts/audit_no_gc_ir.rs
-      - scripts/audit-aot-linked-image.sh
-      - tests/test-aot-linked-image-audit.sh
-      - scripts/test-compile-aot-optimization.sh
-      - scripts/test-compile-aot-guest-parity.sh
-      - scripts/test-compile-aot-guest-parity-contract.sh
-      - scripts/test-dispatch-guest-v1.sh
-      - 'contracts/dispatch-v1/**'
-      - contracts/atto-parity-v1/add.atto
-      - tests/fixtures/numerics-atto-main.atto
-      - .github/workflows/aot-optimization-smoke.yml
   workflow_dispatch:
 permissions:
   contents: read

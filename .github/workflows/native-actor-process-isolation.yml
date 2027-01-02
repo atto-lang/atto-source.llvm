@@ -1,10 +1,6 @@
 name: Native actor process fault containment substrate
 on:
-  push:
-    paths:
-      - native/**
-      - runtime/actor_runtime.c
-      - .github/workflows/native-actor-process-isolation.yml
+  workflow_dispatch:
   pull_request:
     paths:
       - native/**

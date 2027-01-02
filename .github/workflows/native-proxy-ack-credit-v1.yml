@@ -1,7 +1,6 @@
 name: Native proxy authenticated credit gate
 on:
-  push:
-    paths: ['native/**/proxy_ack_*v1*', 'formal/proxy_ack_credit_v1.smt2', '.github/workflows/native-proxy-ack-credit-v1.yml']
+  workflow_dispatch:
   pull_request:
     paths: ['native/**/proxy_ack_*v1*', 'formal/proxy_ack_credit_v1.smt2', '.github/workflows/native-proxy-ack-credit-v1.yml']
 permissions:

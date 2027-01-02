@@ -2,8 +2,7 @@ name: Native continuation generation reuse bounded refinement
 on:
   pull_request:
     paths: ['tests/native_continuation_generation_model.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-generation-model.yml']
-  push:
-    paths: ['tests/native_continuation_generation_model.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-generation-model.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

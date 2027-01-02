@@ -3,7 +3,7 @@ on:
   pull_request:
   merge_group:
     types: [checks_requested]
-  push:
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

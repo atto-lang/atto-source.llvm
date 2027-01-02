@@ -15,21 +15,7 @@ on:
       - 'tests/atto_box_main_v1_oracle_test.sh'
       - 'tests/atto-box-main-v1/**'
       - '.github/workflows/atto-box-main-v1.yml'
-  push:
-    paths:
-      - 'src/main/cpp/oreslang/frontend/Parser.cpp'
-      - 'src/main/cpp/oreslang/frontend/Parser.hpp'
-      - 'src/main/cpp/oreslang/types/OwnershipChecker.cpp'
-      - 'src/main/cpp/oreslang/types/NativeScalarTypes.cpp'
-      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
-      - 'src/main/cpp/oreslang/types/SendSyncContract.hpp'
-      - 'tests/native_send_sync_contract_test.cpp'
-      - 'tests/atto_box_main_v1.sh'
-      - 'tests/alloc-parity-llvm-v1.sh'
-      - 'tests/alloc-parity-llvm-v1.tsv'
-      - 'tests/atto_box_main_v1_oracle_test.sh'
-      - 'tests/atto-box-main-v1/**'
-      - '.github/workflows/atto-box-main-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

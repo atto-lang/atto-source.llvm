@@ -4,16 +4,6 @@ name: Native actor heaps on 32-bit and 64-bit hosts
 # checked ref32 LLVM lowering on real i686 and ARMv7 code, not just 64-bit.
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/native-heap-pointer-width.yml
-      - tests/dop_layout_test.cpp
-      - tests/managed_ref_llvm_e2e.rs
-      - tests/managed_ref_llvm_e2e_harness.cpp
-      - tests/managed_ref_llvm_lowering_test.cpp
-      - tests/native_heap_pointer_width_gate.rs
   pull_request:
     paths:
       - .github/workflows/native-heap-pointer-width.yml

@@ -5,11 +5,6 @@ on:
       - 'contracts/v3/**'
       - 'src/main/cpp/oreslang/frontend/Parser.cpp'
       - '.github/workflows/parameter-presence-v3-contract.yml'
-  push:
-    paths:
-      - 'contracts/v3/**'
-      - 'src/main/cpp/oreslang/frontend/Parser.cpp'
-      - '.github/workflows/parameter-presence-v3-contract.yml'
   workflow_dispatch:
 permissions:
   contents: read

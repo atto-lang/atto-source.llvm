@@ -2,9 +2,6 @@ name: Weighted checkpoint certificate C++ reference (not guest parity)
 on:
   pull_request:
     paths: ['tests/weighted_checkpoint_certificate_v1.cpp', 'src/main/cpp/oreslang/backend/ContinuationCheckpointGraphV1.hpp', '.github/workflows/weighted-checkpoint-certificate-v1.yml']
-  push:
-    branches: [main]
-    paths: ['tests/weighted_checkpoint_certificate_v1.cpp', 'src/main/cpp/oreslang/backend/ContinuationCheckpointGraphV1.hpp', '.github/workflows/weighted-checkpoint-certificate-v1.yml']
   workflow_dispatch:
 permissions:
   contents: read

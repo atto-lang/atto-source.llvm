@@ -2,9 +2,7 @@ name: Actual continuation allocator lifetime
 on:
   pull_request:
     paths: ['tests/native_continuation_allocator_lifetime.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-allocator-lifetime.yml']
-  push:
-    branches: [main]
-    paths: ['tests/native_continuation_allocator_lifetime.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-allocator-lifetime.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

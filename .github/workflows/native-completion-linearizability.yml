@@ -6,13 +6,6 @@ on:
       - 'verification/CompletionIdentityHistoryReceipt.mjs'
       - 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp'
       - '.github/workflows/native-completion-linearizability.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tests/native_completion_linearizability_test.cpp'
-      - 'verification/CompletionIdentityHistoryReceipt.mjs'
-      - 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp'
-      - '.github/workflows/native-completion-linearizability.yml'
   workflow_dispatch:
 permissions:
   contents: read

@@ -9,15 +9,7 @@ on:
       - 'contracts/atto-llvm-arena-cleanup-v1.json'
       - 'tools/repo-policy/tests/arena_source_v1.rs'
       - '.github/workflows/atto-arena-source-v1.yml'
-  push:
-    paths:
-      - 'stdlib/policy/core/arena_limits.atto'
-      - 'stdlib/policy/alloc/arena_lifecycle.atto'
-      - 'stdlib/policy/alloc/scoped_arena.atto'
-      - 'stdlib/policy/std/arena_advice.atto'
-      - 'contracts/atto-llvm-arena-cleanup-v1.json'
-      - 'tools/repo-policy/tests/arena_source_v1.rs'
-      - '.github/workflows/atto-arena-source-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

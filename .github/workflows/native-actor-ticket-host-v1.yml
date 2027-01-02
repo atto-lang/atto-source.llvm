@@ -2,8 +2,7 @@ name: LLVM native per-mail M6-compatible receipt proof (host only)
 on:
   pull_request:
     paths: ['runtime/actor_runtime.c', 'runtime/actor_ticket_v1.h', 'tests/native_actor_ticket_v1.c', 'tests/native_actor_mailbox_stress.c', '.github/workflows/native-actor-ticket-host-v1.yml']
-  push:
-    paths: ['runtime/actor_runtime.c', 'runtime/actor_ticket_v1.h', 'tests/native_actor_ticket_v1.c', 'tests/native_actor_mailbox_stress.c', '.github/workflows/native-actor-ticket-host-v1.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

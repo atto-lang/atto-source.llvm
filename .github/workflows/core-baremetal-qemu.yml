@@ -2,13 +2,6 @@ name: atto.core bare-metal Cortex-M3 (no libc, QEMU)
 
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/core-baremetal-qemu.yml
-      - stdlib/numeric.atto
-      - tests/fixtures/core_baremetal/app.atto
   pull_request:
     paths:
       - .github/workflows/core-baremetal-qemu.yml

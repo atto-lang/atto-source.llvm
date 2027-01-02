@@ -1,11 +1,5 @@
 name: LLVM actor-owned binary Map native host proof (not guest)
 on:
-  push:
-    paths:
-      - 'src/main/cpp/oreslang/runtime/NativeActorBytesMap.hpp'
-      - 'tests/native_actor_bytes_map_test.cpp'
-      - 'CMakeLists.txt'
-      - '.github/workflows/native-actor-bytes-map-host.yml'
   pull_request:
     paths:
       - 'src/main/cpp/oreslang/runtime/NativeActorBytesMap.hpp'

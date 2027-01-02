@@ -1,14 +1,6 @@
 name: LLVM bounded growable Array guests
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - tests/growing-array*
-      - .github/workflows/growing-array-guest-v1.yml
-      - tests/growing-array-ir-state.mjs
-      - tests/growing-array-native-corpus-v1.mjs
   pull_request:
     paths:
       - tests/growing-array*

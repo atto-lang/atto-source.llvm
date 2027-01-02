@@ -1,12 +1,6 @@
 name: Explicit legacy borrow compiler contract
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/explicit-legacy-borrow-admission.yml
-      - tests/borrow-admission-executable-v1.mjs
   pull_request:
     paths:
       - .github/workflows/explicit-legacy-borrow-admission.yml

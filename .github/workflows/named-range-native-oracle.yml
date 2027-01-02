@@ -1,12 +1,6 @@
 name: Named-range native guest oracle
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - ci/named_range_partition_oracle_native.mjs
-      - .github/workflows/named-range-native-oracle.yml
   pull_request:
     paths:
       - ci/named_range_partition_oracle_native.mjs

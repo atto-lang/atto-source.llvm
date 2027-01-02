@@ -1,10 +1,5 @@
 name: Actor pool density (host experiment)
 on:
-  push:
-    paths:
-      - tests/actor_pool_density.c
-      - docs/actor-pool-density-experiment.md
-      - .github/workflows/actor-pool-density.yml
   pull_request:
     paths:
       - tests/actor_pool_density.c

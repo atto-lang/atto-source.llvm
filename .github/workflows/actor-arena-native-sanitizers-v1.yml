@@ -16,22 +16,6 @@ on:
       - 'scripts/compile-aot.sh'
       - 'scripts/audit_no_gc_ir.rs'
       - '.github/workflows/actor-arena-native-sanitizers-v1.yml'
-  push:
-    paths:
-      - 'src/main/cpp/oreslang/runtime/ActorArena.c'
-      - 'src/main/cpp/oreslang/runtime/ActorArena.h'
-      - 'src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c'
-      - 'src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.h'
-      - 'tests/actor_owned_heap_lifecycle_test.cpp'
-      - 'scripts/test-source-actor-heap-carrier-v1.sh'
-      - 'tests/actor_arena_lifecycle_stress_v1.c'
-      - 'scripts/test-actor-arena-lifecycle-v1.sh'
-      - 'scripts/test-actor-arena-guest-churn-v1.sh'
-      - 'tests/fixtures/actor-arena-lifecycle-v1/churn-128.atto'
-      - 'tests/fixtures/actor-state-e2e-v1/sealed-direct-state-reject.atto'
-      - 'scripts/compile-aot.sh'
-      - 'scripts/audit_no_gc_ir.rs'
-      - '.github/workflows/actor-arena-native-sanitizers-v1.yml'
   workflow_dispatch:
 permissions:
   contents: read

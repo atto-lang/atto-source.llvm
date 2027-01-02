@@ -1,14 +1,6 @@
 name: Actual native carrier terminal lifecycle
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - tests/hungry_carrier*
-      - .github/workflows/hungry-carrier-terminal-lifecycle.yml
-      - tests/hungry_carrier_terminal_lifecycle_test.cpp
-      - tests/hungry_carrier_test.cpp
   pull_request:
     paths:
       - tests/hungry_carrier*

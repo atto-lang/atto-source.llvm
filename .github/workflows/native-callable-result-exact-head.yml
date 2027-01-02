@@ -1,15 +1,6 @@
 name: Exact-head native callable result guests
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-      - feat/closed-nullary-callable-native-20261129
-    paths:
-      - tests/native_closed_nullary_callable.sh
-      - tests/closed_scalar_llvm*
-      - tests/gpu_typed_launch_ir_test.cpp
-      - .github/workflows/native-callable-result-exact-head.yml
   pull_request:
     paths:
       - tests/native_closed_nullary_callable.sh

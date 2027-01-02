@@ -1,11 +1,6 @@
 name: AttoLang value-block/range guest harness self-tests (SOURCE-FREE)
 on:
-  push:
-    paths:
-      - 'contracts/value-block-range-v0/**'
-      - 'scripts/run-value-block-range-v0.mjs'
-      - 'tests/value-block-range-v0-harness.test.mjs'
-      - '.github/workflows/value-block-range-v0-harness.yml'
+  workflow_dispatch:
   pull_request:
     paths:
       - 'contracts/value-block-range-v0/**'

@@ -1,13 +1,6 @@
 name: Native compiler recovery regression
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - build.rs
-      - .github/workflows/native-compiler-recovery-v1.yml
-      - ci/test_native_compiler_recovery_v1.sh
   pull_request:
     paths:
       - build.rs

@@ -2,9 +2,7 @@ name: Bounded left-right metadata C++ probe (host only)
 on:
   pull_request:
     paths: ['experiments/left_right_metadata_probe.cpp', '.github/workflows/left-right-metadata-cpp.yml']
-  push:
-    branches: [main]
-    paths: ['experiments/left_right_metadata_probe.cpp', '.github/workflows/left-right-metadata-cpp.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

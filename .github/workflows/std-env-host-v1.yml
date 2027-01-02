@@ -7,14 +7,7 @@ on:
       - 'native/tests/host_env_snapshot_v1_test.c'
       - 'scripts/test-native-host-env-v1.sh'
       - '.github/workflows/std-env-host-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'native/include/atto/host_env_snapshot_v1.h'
-      - 'native/src/host_env_snapshot_v1.c'
-      - 'native/tests/host_env_snapshot_v1_test.c'
-      - 'scripts/test-native-host-env-v1.sh'
-      - '.github/workflows/std-env-host-v1.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

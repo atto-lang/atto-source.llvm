@@ -1,13 +1,6 @@
 name: Native checked distributivity differential
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - tests/native_checked_distributivity.py
-      - tests/native_checked_add_sub.py
-      - .github/workflows/native-checked-distributivity.yml
   pull_request:
     paths:
       - tests/native_checked_distributivity.py

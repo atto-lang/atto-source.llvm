@@ -2,9 +2,6 @@ name: Checked i32 multiplication interval reference
 on:
   pull_request:
     paths: ['tests/formal/checked_i32_interval_multiplication.smt2', '.github/workflows/checked-i32-interval-multiplication.yml']
-  push:
-    branches: [main]
-    paths: ['tests/formal/checked_i32_interval_multiplication.smt2', '.github/workflows/checked-i32-interval-multiplication.yml']
   workflow_dispatch:
 permissions:
   contents: read

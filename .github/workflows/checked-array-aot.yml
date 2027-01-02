@@ -2,9 +2,6 @@ name: Checked LLVM array execution
 on:
   pull_request:
     paths: ["array-aot/**",".github/workflows/checked-array-aot.yml"]
-  push:
-    branches: [main]
-    paths: ["array-aot/**",".github/workflows/checked-array-aot.yml"]
   workflow_dispatch:
 permissions:
   contents: read

@@ -10,12 +10,6 @@ on:
       - "src/main/cpp/oreslang/types/OwnershipChecker.cpp"
       - "src/test/java/dev/oreslang/BorrowFormalBoundaryRegressionTest.java"
       - "tests/native_borrow_admission.rs"
-  push:
-    branches: [main]
-    paths:
-      - "verification/borrow_protocol_model.py"
-      - "verification/borrow_inductive.smt2"
-      - ".github/workflows/borrow-protocol-formal.yml"
   workflow_dispatch:
 
 permissions:

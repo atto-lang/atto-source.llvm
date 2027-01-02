@@ -1,12 +1,6 @@
 name: Deployment profiles fail-closed
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/deployment-admission.yml
-      - scripts/verify-deployment-admission.sh
   pull_request:
     paths:
       - .github/workflows/deployment-admission.yml

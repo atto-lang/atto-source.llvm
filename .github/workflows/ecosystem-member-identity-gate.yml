@@ -1,10 +1,6 @@
 name: compiler member identity (metadata only)
 # Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  push:
-    paths:
-      - .github/workflows/ecosystem-member-identity-gate.yml
-      - tests/ecosystem-member-identity-gate-20261105.test.mjs
   pull_request:
     paths:
       - .github/workflows/ecosystem-member-identity-gate.yml
