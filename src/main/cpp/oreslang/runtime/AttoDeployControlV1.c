@@ -739,8 +739,11 @@ void atto_deploy_control_main_code_v1(AttoDeployControlV1* c, const uint8_t sha2
 
 static void inspect(AttoDeployControlV1* c, Reply* r) {
     head(r, ATTO_DEPLOY_OK);
-    put(r, "pid\t%ld\nheld_canary\t1\nrollout_key\t1\ndrain_policy\t1\ncompare\t1\nimages\t%zu\n", (long)getpid(), atto_deploy_control_images_v1(c));
+    put(r, "pid\t%ld\nheld_canary\t1\nrollout_key\t1\ndrain_policy\t1\ncompare\t1\nrestore\t1\nimages\t%zu\n", (long)getpid(), atto_deploy_control_images_v1(c));
     put_code(r, "main_code", c->main_code_known ? c->main_code : NULL);
+#ifdef ATTO_RUNTIME_CODE
+    put(r, "runtime_code\t%s\n", ATTO_RUNTIME_CODE);   /* of scripts/runtime-code.sh */
+#endif
     for (size_t i = 0; i < c->count; ++i) {
         const Cohort* e = &c->cohorts[i];
         AttoDeployHealthReportV1 h = {0};
@@ -802,18 +805,19 @@ static const char* reason_for(Cohort* e, AttoDeployStatusV1 st, const AttoDeploy
 /* A receipt means the operation ran (perhaps earlier). No receipt lines mean
  * that nothing ran for this request. */
 static void put_receipt(Reply* r, Cohort* e, AttoDeployStatusV1 st, const AttoDeployOperationReceiptV1* got) {
-    static const char* const kinds[] = {"none", "stage", "traffic", "promote", "abort", "canary-start", "canary-cancel", "canary-continue", "compare"};
+    static const char* const kinds[] = {"none", "stage", "traffic", "promote", "abort", "canary-start", "canary-cancel", "canary-continue", "compare", "restore"};
     head(r, st);
     const char* const reason = reason_for(e, st, got);
     if (*reason) put(r, "reason\t%s\n", reason);
     if (!got->operation.sequence) { put(r, "ran\t0\n"); return; }
     put(r, "ran\t1\nreplayed\t%d\nkind\t%s\noperation\t%" PRIu64 ":%" PRIu64 "\nresult\t%s\n", got->replayed != 0,
-        got->kind >= 1 && got->kind <= 8 ? kinds[got->kind] : "unknown",
+        got->kind >= 1 && got->kind <= 9 ? kinds[got->kind] : "unknown",
         got->operation.namespace_id, got->operation.sequence, status_name(got->status));
     put(r, "epoch\t%" PRIu64 "\ncandidate_bps\t%" PRIu32 "\nmembers\t%zu\non_candidate\t%zu\n",
         got->routing.routing_epoch, got->routing.candidate_bps, got->routing.members, got->routing.on_candidate);
     put(r, "moved_to_candidate\t%zu\nmoved_to_stable\t%zu\n",
         got->routing.moved_to_candidate, got->routing.moved_to_stable);
+    if (got->kind == ATTO_DEPLOY_OP_RESTORE) put(r, "restored\t%zu\ncarried\t%zu\n", got->routing.restored, got->routing.carried);
 }
 
 static AttoDeployPromotedByV1 by_of(const AttoDeployOperationReceiptV1* got, const AttoDeployRequestV1* q, const char* kind) {
@@ -1053,6 +1057,7 @@ static int answer(AttoDeployControlV1* c, char* line, Reply* r) {
                 return 1;
             }
             if (n == 8 && strcmp(verb, "compare") == 0 && parse_u64(f[6], &q.compare_receives) && parse_u64(f[7], &q.compare_every)) q.kind = ATTO_DEPLOY_OP_COMPARE;
+            else if (n == 7 && strcmp(verb, "restore") == 0 && parse_u64(f[6], &q.lose_changes)) q.kind = ATTO_DEPLOY_OP_RESTORE;
             else if (n == 7 && strcmp(verb, "traffic") == 0 && parse_u64(f[6], &bps) && bps <= ATTO_DEPLOY_BPS_TOTAL) {
                 q.kind = ATTO_DEPLOY_OP_SET_TRAFFIC;
                 q.candidate_bps = (uint32_t)bps;

@@ -251,6 +251,7 @@ tab-separated fields, starting with `atto-deploy-control/1`:
 | Traffic | `traffic`, cohort, namespace, sequence, epoch, basis points (0 to 10000) |
 | Promote or abort | `promote` or `abort`, cohort, namespace, sequence, epoch |
 | Compare | `compare`, cohort, namespace, sequence, epoch, how many receives, one in how many. Runs the candidate on copies of live messages |
+| Restore | `restore`, cohort, namespace, sequence, epoch, how many changes each actor may lose. All actors go back to the stable version and their state from before the upgrade |
 | Start a canary | `canary-start`, cohort, namespace, sequence, epoch, basis points of each step (`100,1000,10000`), then `samples,milliseconds,failures`: the first two per step, the last in total. A final `,held` makes it wait after each step |
 | Release a held canary | `canary-continue`, cohort, namespace, sequence, epoch of the step |
 | Stop a canary | `canary-cancel`, cohort, namespace, sequence |
@@ -265,7 +266,10 @@ process would run as `after_restart`. Both are a digest or `host`, the built-in
 version. `stable_code` and `candidate_code` are what the compiler says that the
 code of this actor type is, and `main_code` the same for the code outside the
 actors. They are left out when the process does not know them, as for cohorts of
-source actors and tenants. `unconfirmed_starts` appears when starts have been counted. The reply to
+source actors and tenants. `runtime_code` is the digest of the runtime that the program was
+built with, which no image can change. `scripts/runtime-code.sh` prints it for a checkout: it
+covers the runtime's sources, both C compilers and the flags of the build, but not the linker.
+`unconfirmed_starts` appears when starts have been counted. The reply to
 `promote` has the same lines. After a canary has started, `canary`,
 `canary_step`, `canary_samples` (in this step) and `canary_failures` follow. A held canary
 also has `canary_waiting`: 1 when its step has passed and can be released. Another
@@ -298,6 +302,11 @@ compared and how many are wanted (`40/1000`). Each counts under one of `comparis
 `comparison_left_out` counts those that were chosen and could not be compared, and `comparison_field` names the first field that
 differed. The lines go away when actors get the candidate or it is dropped. Cohorts of source actors and tenants refuse the
 request. See [Comparing two versions](general-actor-hot-upgrade-v1.md#comparing-two-versions).
+
+`restore 1` at the top says that this endpoint knows `restore`. Its receipt has `restored`, the actors that got their state from
+before the upgrade, and `carried`, those that had none and went back with their present state. Cohorts of source actors, saved
+actors and tenants refuse the request. See
+[Until the new code has proven itself](general-actor-hot-upgrade-v1.md#until-the-new-code-has-proven-itself).
 
 `trusted_keys` after `epoch` is the number of keys that may sign images for this
 cohort. With 0 no signature is checked or taken. Older endpoints do not have the line.

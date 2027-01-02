@@ -28,3 +28,16 @@
 -    pub(crate) task: usize,
 +    pub task: usize,
  }
+@@ -458,3 +458,3 @@
+     fn read_old(&mut self, slot: &StateSlot) -> Result<Option<Instruction>, String> {
+-        let (field, code) = if let Ty::Option(_) = slot.ty {
++        let (field, code) = if let Ty::Option(_) | Ty::Class(_) = slot.ty {
+             (OldField::Cells(slot.ty, slot.cell), None)
+@@ -501,2 +501,7 @@
+                         reads.push(name.clone());
++                    } else if matches!(receiver.as_ref(), Expr::Member(..))
++                        && !self.names_enum(receiver)?
++                    {
++                        // A field of an object in the old state.
++                        work.push(receiver);
+                     } else if !self.names_enum(receiver)? {
