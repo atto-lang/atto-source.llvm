@@ -61,24 +61,125 @@
 -    pub(crate) fn state_arrays(&self) -> usize {
 +    pub fn state_arrays(&self) -> usize {
          let kinds = self.state_kinds.iter();
-@@ -1094,2 +1094,4 @@
+@@ -507,19 +507,31 @@
+     }
++    /// The cells of a state field that holds a value, not memory of its own.
++    /// An `Option` is one cell that says whether there is a value, and the
++    /// cells of that value, which are zero or "" when there is none.
++    pub(super) fn state_cells(&self, ty: Ty) -> Option<Vec<Ty>> {
++        match ty {
++            Ty::Int | Ty::Double | Ty::Bool | Ty::Text => Some(vec![ty]),
++            Ty::ActorRef(target) if self.is_mail_actor(target) => Some(vec![ty]),
++            Ty::Option(id) => {
++                let payload = self.option_types.borrow()[id];
++                let mut cells = vec![Ty::Bool];
++                cells.extend(self.state_cells(payload)?);
++                Some(cells)
++            }
++            _ => self.enum_cells(ty).map(<[Ty]>::to_vec),
++        }
++    }
+     /// Runtime kind of every cell of a state field.
+     pub(super) fn state_kinds(&self, ty: Ty) -> Result<Vec<u64>, String> {
+-        if let Some(cells) = self.enum_cells(ty) {
+-            let kind = |cell: &Ty| if *cell == Ty::Text { 3 } else { 1 };
+-            return Ok(cells.iter().map(kind).collect());
+-        }
+-        Ok(vec![match ty {
+-            Ty::Int | Ty::Double => 1,
+-            Ty::ActorRef(target) if self.is_mail_actor(target) => 1,
++        let cells = self.state_cells(ty).ok_or_else(|| {
++            error(
++                "E_STATE: actor state fields are int, double, bool, String, enum, ActorRef, an Option of these, Array or InvertedArray",
++            )
++        })?;
++        let kind = |cell: &Ty| match cell {
+             Ty::Bool => 2,
+             Ty::Text => 3,
+-            _ => {
+-                return Err(error(
+-                    "E_STATE: actor state fields are int, double, bool, String, enum, ActorRef, Array or InvertedArray",
+-                ));
+-            }
+-        }])
++            _ => 1,
++        };
++        Ok(cells.iter().map(kind).collect())
+     }
+@@ -1094,2 +1106,4 @@
          let mut continuing: Option<Scope> = None;
 +        let reply_before = self.claimed_http;
 +        let mut continuing_reply = false;
          let mut ends = Vec::new();
-@@ -1100,2 +1102,3 @@
+@@ -1100,2 +1114,3 @@
          for (condition, bindings, body) in arms.into_iter().rev() {
 +            self.claimed_http = reply_before;
              left -= 1;
-@@ -1156,2 +1159,3 @@
+@@ -1156,2 +1171,3 @@
                  self.require_consumed_try_writes(&arm_scope, payload)?;
 +                continuing_reply |= self.claimed_http;
                  if let Some(previous) = &continuing {
-@@ -1164,2 +1168,3 @@
+@@ -1164,2 +1180,3 @@
          }
 +        self.claimed_http = continuing_reply;
          if let Some(audit) = &mut self.audit {
-@@ -1597,3 +1602,3 @@
+@@ -1193,2 +1210,17 @@
+             return TypedValue::plain(ty, Value::Product(Declarations::enum_schema(id), cells));
++        }
++        if let Ty::Option(_) = ty {
++            let payload = self.declarations.sum_payload(ty, true).expect("Option");
++            let schema = Declarations::sum_schema(ty).expect("Option schema");
++            let present = self.cli_value(Ty::Bool, CliOp::MailStateGet(first), vec![]);
++            let some = Box::new(self.read_cells(first + 1, payload).value);
++            // Every read makes a value of its own.
++            return TypedValue::owned(
++                ty,
++                Value::Choose(
++                    Box::new(present.value),
++                    Box::new(Value::Sum(schema, 1, Some(some))),
++                    Box::new(Value::Sum(schema, 0, None)),
++                ),
++            );
+         }
+@@ -1300,2 +1332,28 @@
+     }
++    /// Copies the `Option` at `place` into its cells. `place` is only looked
++    /// at, so an `Option` inside it keeps its one owner.
++    fn write_option(&mut self, first: usize, ty: Ty, place: &Value) -> Result<Instruction, String> {
++        let set = |at: usize, value| {
++            Instruction::Eval(Value::Cli(CliOp::MailStateSet(first + at), vec![value]))
++        };
++        let payload = self.declarations.sum_payload(ty, true)?;
++        let schema = Declarations::sum_schema(ty).expect("Option schema");
++        let inner = Value::SumUnwrap(schema, 1, Box::new(place.clone()));
++        let some = match payload {
++            Ty::Option(_) => self.write_option(first + 1, payload, &inner)?,
++            _ => Instruction::Eval(self.write_cells(first + 1, payload, inner)?),
++        };
++        // Nothing of the old value stays behind, such as its text.
++        let cells = self.declarations.state_cells(ty).expect("Option cells");
++        self.uses_text |= cells.contains(&Ty::Text);
++        let none = cells.iter().enumerate().map(|(at, cell)| match cell {
++            Ty::Text => set(at, Value::Text(String::new())),
++            _ => set(at, Value::Int(0)),
++        });
++        Ok(Instruction::If(
++            Value::SumTest(schema, 1, Box::new(place.clone())),
++            vec![set(0, Value::Int(1)), some],
++            none.collect(),
++        ))
++    }
+     pub(super) fn write_cells(
+@@ -1308,2 +1366,8 @@
+         let set = |at: usize, value| Value::Cli(CliOp::MailStateSet(first + at), vec![value]);
++        if let Ty::Option(_) = ty {
++            let local = self.hidden_local(ty)?;
++            let write = self.write_option(first, ty, &Value::Local(local))?;
++            let code = vec![Instruction::Let(local, value), write];
++            return Ok(Value::Block(code, Box::new(Value::Int(0))));
++        }
+         if !matches!(ty, Ty::Data(_)) {
+@@ -1597,3 +1661,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

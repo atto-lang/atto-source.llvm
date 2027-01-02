@@ -95,3 +95,8 @@
 +    pub init_layouts: Vec<ActorValueLayout>,
 +    pub init_actor_mask: u64,
  }
+@@ -247,3 +247,3 @@
+             }
+-            if ty.owner() {
++            if self.declarations.state_cells(ty).is_none() {
+                 return self.mail_state_array(index, ty, mutable);
