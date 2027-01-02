@@ -2373,6 +2373,13 @@ static int compile_command(int argc, char** argv) {
             stable_local_scalar_modules);
         source_module = ast.module;
         source_namespace = ast.namespace_name;
+        if (ast.counter_plan &&
+            (tree_shake || native_hard_rt_profile || rt_check_only || rt_report_seen ||
+             constraint_descriptors_only || analyze_only || sealed_scalar_aot || sealed_class_fields_aot ||
+             actor_region_v1_aot || actor_region_v1_guest || actor_region_v2_guest || isolate_entry_seen ||
+             tenant_execution_seen || bounded_allocator_provider || source_log_manifest_seen ||
+             build_profile == BuildProfile::StrictAot || !hosted_linux_triple.empty()))
+            throw std::runtime_error("counter program requires ordinary hosted AOT");
         // Refuse a non-derivable actor upgrade before any artifact exists.
         namespace upgrade = atto::actor_state_manifest_v1;
         const auto actor_states =

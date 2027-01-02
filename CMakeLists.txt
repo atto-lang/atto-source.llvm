@@ -906,6 +906,13 @@ target_include_directories(atto-llvm-borrow-report PRIVATE
 target_link_libraries(atto-llvm-borrow-report PRIVATE ${ORE_LLVM_LIBS})
 target_compile_options(atto-llvm-borrow-report PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+
+find_package(Threads REQUIRED)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CounterSnapshot.cmake")
+add_library(atto_hosted_counter STATIC src/main/cpp/oreslang/runtime/HostedCounter.cpp)
+target_compile_features(atto_hosted_counter PRIVATE cxx_std_20)
+target_include_directories(atto_hosted_counter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/native/include")
+target_link_libraries(atto_hosted_counter PUBLIC Threads::Threads)
 option(ATTO_TEST_INTERFACE_CONSUMER "Enable fixed interface consumer test CLI" OFF)
 if(ATTO_TEST_INTERFACE_CONSUMER)
   target_compile_definitions(oreslang-llvmc PRIVATE ATTO_TEST_INTERFACE_CONSUMER=1)
@@ -913,6 +920,28 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(atto_counter_pool_test tests/hosted_counter_pool.cpp)
+    target_compile_features(atto_counter_pool_test PRIVATE cxx_std_20)
+    target_include_directories(atto_counter_pool_test PRIVATE native/include src/main/cpp)
+    target_link_libraries(atto_counter_pool_test PRIVATE atto_hosted_counter)
+    add_test(NAME hosted_counter_pool COMMAND atto_counter_pool_test)
+    set_tests_properties(hosted_counter_pool PROPERTIES TIMEOUT 30)
+    find_program(ATTO_COUNTER_CLANGXX NAMES clang++-${LLVM_VERSION_MAJOR} clang++
+        HINTS "${LLVM_TOOLS_BINARY_DIR}")
+    find_program(ATTO_COUNTER_RUSTC rustc)
+    if(UNIX AND ATTO_COUNTER_CLANGXX AND ATTO_COUNTER_RUSTC)
+        set(counter_test "${CMAKE_CURRENT_BINARY_DIR}/native_sharded_counter_test")
+        add_test(NAME build_sharded_counter_test
+            COMMAND "${ATTO_COUNTER_RUSTC}" --edition 2021 -Dwarnings
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_sharded_counter.rs" -o "${counter_test}")
+        set_tests_properties(build_sharded_counter_test PROPERTIES FIXTURES_SETUP counter_test)
+        add_test(NAME native_sharded_counter_guest
+            COMMAND "${counter_test}" "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_COUNTER_CLANGXX}"
+                "$<TARGET_FILE:atto_hosted_counter>" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        # This is a complete corpus with separate Clang links at -O0 and -O2,
+        # plus diagnostics and worker-count cases, all under one CTest timer.
+        set_tests_properties(native_sharded_counter_guest PROPERTIES TIMEOUT 600 FIXTURES_REQUIRED counter_test)
+    endif()
     # Canonical if/then guest through the real compiler and Clang, run by the
     # StateGraph workflow. The script needs GNU timeout and sha256sum.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

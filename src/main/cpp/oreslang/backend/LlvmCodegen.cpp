@@ -1,6 +1,7 @@
 #include "oreslang/types/NativeNumericErrorAbi.hpp"
 #include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
+#include "oreslang/backend/CounterCodegen.hpp"
 #include "oreslang/backend/CLibraryNames.hpp"
 #include "oreslang/frontend/ArraySignatures.hpp"
 #include "oreslang/backend/VerifiedScalarPromotionV1.hpp"
@@ -2142,6 +2143,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     if (bounded_scalar_recursion && (wasm32_target || cortex_m_target))
         throw std::runtime_error(
             "native recursive scalar frames require a host TLS carrier ABI");
+    if (source.counter_plan && (coverage || !mcp_descriptor_payload.empty() || print_strict_i64 || atto_scalar_actor_abi ||
+            wasm32_target || cortex_m_target || bounded_allocator_provider ||
+            !isolate_entry.empty() || actor_region_v1 || hosted_linux_triple || tenant_vm_guest ||
+            cfg_functions || !checked_routines.empty() || !checked_sites.empty() ||
+            !interface_declarations.empty() || source.native_continuation || source.pointer_int_plan))
+        throw std::runtime_error("counter program requires ordinary hosted AOT");
     if (atto_scalar_actor_abi && (!wasm32_target || tenant_vm_guest || source.actors.size() != 1 ||
             cortex_m_target || bounded_allocator_provider || !isolate_entry.empty() || actor_region_v1 ||
             hosted_linux_triple || cfg_functions || !checked_routines.empty() || !checked_sites.empty() ||
@@ -7376,6 +7383,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             pending_cleanup_v1::isolate_turn(*handler);
         }
     }
+    if (source.counter_plan)
+        counter::Emitter(module, *source.counter_plan, declarations).emit();
     pending_cleanup_v1::report(module, !wasm32_target && !cortex_m_target);
     if (native_main && record_runtime) native_record_rounds_v1::release(module, record_facts);
     // A zero mask starts no writer, so such programs gain no runtime import.

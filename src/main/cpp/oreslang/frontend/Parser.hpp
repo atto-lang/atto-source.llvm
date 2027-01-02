@@ -18,6 +18,7 @@
 #include "oreslang/types/NativeHasFutureContract.hpp"
 
 namespace oreslang {
+namespace counter { struct Plan; }
 bool has_direct_pair_formal(std::string_view source);
 std::string emit_direct_pair_module(std::string_view source);
 
@@ -1050,6 +1051,7 @@ struct VerifiedProtocolActor;
 struct VerifiedProtocolGuest;
 
 struct Program {
+    std::shared_ptr<const counter::Plan> counter_plan;
     // Host-selected: bound guest call depth and report exhaustion as status 75.
     bool bounded_guest_recursion = false;
     std::optional<NativeContinuationProgram> native_continuation;
