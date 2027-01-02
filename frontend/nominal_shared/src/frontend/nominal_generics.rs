@@ -131,7 +131,6 @@ impl Parser {
                 )));
             }
         }
-        self.cover_refuse("generic declarations");
         Ok(names)
     }
     /// Builders are made per written `ActorTargets<T>`, before copies exist.
@@ -265,6 +264,43 @@ pub(super) fn labeled(label: &str, ty: TypeSyntax) -> TypeSyntax {
 fn mentions(ty: &TypeSyntax, names: &dyn Fn(&str) -> bool) -> bool {
     matches!(ty.name.as_slice(), [name] if names(name))
         || ty.args.iter().any(|ty| mentions(ty, names))
+}
+/// A suspending function or lambda may go on in another thread, so a type
+/// parameter in its signature needs `T: Sendable` (atto-spec,
+/// `language/generic-callables-v1.md`). Classes and methods cannot say that: a
+/// call of a suspending method checks its type arguments.
+pub(super) fn waits_with_sendable(function: &mut RawFunction) -> Result<(), String> {
+    let open: Vec<_> = (function.type_parameters.iter())
+        .filter(|parameter| parameter.limit != Some(Limit::Sendable))
+        .map(|parameter| parameter.name.clone())
+        .collect();
+    let refuse = |what: &str, types: &[&TypeSyntax]| {
+        let used = |name: &&String| {
+            let is = |written: &str| written == name.as_str();
+            types.iter().any(|ty| mentions(ty, &is))
+        };
+        open.iter().find(used).map_or(Ok(()), |name| {
+            Err(error(format!(
+                "E_GENERIC_BOUND: a suspending {what} takes or returns a value of type {name}, and may go on in another thread; declare <{name}: Sendable>"
+            )))
+        })
+    };
+    if open.is_empty() {
+        return Ok(());
+    }
+    if function.suspends {
+        let params = function.params.iter().map(|param| &param.ty);
+        let types: Vec<_> = params.chain([&function.result]).collect();
+        refuse("function", &types)?;
+    }
+    walk_function(function, &mut |node| match node {
+        Node::Expr(Expr::Function(lambda)) if lambda.suspends => {
+            let params = lambda.params.iter().filter_map(|(ty, _)| ty.as_ref());
+            let types: Vec<_> = params.chain(&lambda.result).collect();
+            refuse("lambda", &types)
+        }
+        _ => Ok(()),
+    })
 }
 /// Type arguments in the order of the parameters, as far as they are given:
 /// first by position, then by name (atto-spec 02-types-and-patterns).
@@ -468,6 +504,7 @@ fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), Str
         | Stmt::Panic(value)
         | Stmt::Throw(value)
         | Stmt::Raise(value)
+        | Stmt::Give(value)
         | Stmt::Eval(value) => walk_expr(value, visit),
         Stmt::Set(place, value) => {
             visit(Node::Store(place, value))?;
@@ -588,7 +625,8 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
         }
         Expr::Index(left, right)
         | Expr::Binary(_, left, right)
-        | Expr::TryChannelWrite(left, right) => {
+        | Expr::TryChannelWrite(left, right)
+        | Expr::StartChannelWrite(left, right) => {
             walk_expr(left, visit)?;
             walk_expr(right, visit)
         }
@@ -615,6 +653,7 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
             walk_expr(yes, visit)?;
             walk_expr(no, visit)
         }
+        Expr::Try(attempt) => walk_statements(attempt, visit),
         Expr::Arm(before, value) => {
             // The value sees what the arm binds.
             visit(Node::Open)?;
@@ -983,6 +1022,13 @@ impl Expander {
             .ok_or_else(|| error(format!("E_GENERIC: no generic method {name}")))?;
         let places = (*unit, *unit);
         let (_, arguments) = self.bind(places, name, &method.type_parameters, arguments)?;
+        if method.suspends {
+            // The method cannot state the limit, so each of its copies proves it.
+            for ty in arguments.values() {
+                let limit = (Limit::Sendable, name.clone(), ty.clone());
+                self.templates.limits.push(limit);
+            }
+        }
         self.site = (*unit, format!("{class}.{copy}/{arity}"), 0);
         method.name = copy;
         method.type_parameters.clear();
