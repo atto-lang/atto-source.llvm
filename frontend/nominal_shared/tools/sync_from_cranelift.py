@@ -155,6 +155,9 @@ def main():
           "//! Linked source graph identities from the original shared frontend.\n\n"
           + sum_name + "\n" + linked)
 
+    calls = "event_sourced_calls::" in git("show", commit + ":src/module_link.rs")
+    if calls:
+        write("src/event_sourced_calls.rs", read("src/event_sourced_calls.rs"))
     linkage = read("src/module_link.rs")
     linkage = linkage.replace("use crate::functional_pipelines::{Fn as ScalarFn, LinkedImportKind, LinkedUnit};",
                               "use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};")
@@ -301,6 +304,36 @@ fn read_graph(path: &Path) -> Result<(String, String, Vec<LinkedUnit>), String> 
 }
 
 """
+    if calls:
+        # The reader of these actors is in the crate above this one.
+        lib = lib.replace("mod frontend;\n", """mod event_sourced_calls;
+/// The reader of event-sourced actors, which Cranelift keeps a copy of.
+mod event_sourced_reader {
+    pub(crate) use atto_compiler::event_sourced;
+}
+mod frontend;
+""", 1)
+        lib = lib.replace("/// A program of one file, for tools", """/// As [`parse_file`], with the source of each file that defines an event-sourced actor and
+/// that the program imports. The program itself has only a class that sends commands to it.
+pub fn parse_file_with_actors(path: &Path) -> Result<(Program, Vec<String>), String> {
+    fn find(units: &[LinkedUnit], files: &mut std::collections::BTreeSet<std::path::PathBuf>) {
+        for unit in units {
+            if let (true, Some(file)) = (event_sourced_calls::is_callable(&unit.source), &unit.source_identity) {
+                files.insert(file.clone());
+            }
+            find(&unit.imports, files);
+        }
+    }
+    compile_graph(path, |body, units| {
+        let program = parse(body, units)?;
+        let mut files = std::collections::BTreeSet::new();
+        find(units, &mut files);
+        let sources = files.iter().map(|file| module_link::load_source(file)).collect::<Result<_, _>>()?;
+        Ok((program, sources))
+    })
+}
+
+/// A program of one file, for tools""", 1)
     if "pub(crate) fn check(source:" in nominal:
         lib = lib.replace("Ty, Unary, Value, parse,", "Ty, Unary, Value, check, parse,")
         lib += """/// Validate a declaration-only unit through the same package graph and

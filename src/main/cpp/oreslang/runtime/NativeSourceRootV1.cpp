@@ -26,6 +26,17 @@
 #include "AttoHostFileTextV1.hpp"
 #include "AttoSourceFilesV1.h"
 #endif
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+#include "EventSourcedCallsV1.hpp"
+#include <filesystem>
+#include <random>
+#if defined(ATTO_SOURCE_EVENTLOG) && ATTO_SOURCE_EVENTLOG
+#include "atto_eventlog_storage.hpp"
+#endif
+// The event-sourced actors that the compiler found in the program.
+extern "C" const int64_t atto_event_sourced_program_count_v1;
+extern "C" const atto::event_sourced_v1::Program *const atto_event_sourced_programs_v1[];
+#endif
 #if defined(ATTO_SOURCE_ENV) && ATTO_SOURCE_ENV
 #include "AttoSourceEnvV1.h"
 extern char **environ;
@@ -88,6 +99,7 @@ constexpr size_t max_line = 65536;
 constexpr size_t max_output_record = 1024 * 1024;
 constexpr size_t max_local_actors = 128;
 constexpr size_t max_tasks = 256; // of main and its tasks, at once
+constexpr size_t max_kept_tasks = 4096; // the same, with those that ended and that nobody has awaited
 #if defined(ORES_SOURCE_HAS_MAIL_ACTORS) && ORES_SOURCE_HAS_MAIL_ACTORS
 constexpr bool has_mail_actors = true;
 constexpr size_t max_actor_slots = 1024;
@@ -458,6 +470,8 @@ struct ProcessOptions {
     std::vector<std::string> arguments;
     std::set<std::string> allowed_paths, denied_paths;
     FileGrants files;
+    // The files with the events of event-sourced actors, or the folders that name their computers.
+    std::vector<std::string> journals;
     EnvGrants env;
     std::vector<std::string> network_listen_grants;
     int actor_control = -1; // the operator's end of actor hot upgrade
@@ -580,6 +594,13 @@ ProcessOptions options(int argc, char **argv, std::string folder = working_folde
             (arg == "--allow-write" ? files.allow_write : arg == "--deny-read" ? files.deny_read : files.deny_write) = "*";
             if (arg == "--deny-read")
                 result.denied_paths.insert("/");
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+        } else if (arg == "--journal" && i + 1 < argc) {
+            const auto path = absolute_path(argv[++i], working_folder());
+            if (!path)
+                throw std::runtime_error("--journal needs the path of a file or folder");
+            result.journals.push_back(*path);
+#endif
         } else if (arg.rfind("--allow-env=", 0) == 0) {
             grant_env(result.env.allow, arg.substr(12));
         } else if (arg.rfind("--deny-env=", 0) == 0) {
@@ -767,6 +788,7 @@ struct LocalActor {
     std::shared_ptr<ActorPool> pool; // of an isolated actor until its carrier is gone; guarded by mailbox_mutex
     int64_t id = 0, owner_task = 0;
     const OresSourceGenericActorDescriptorV1 *descriptor = nullptr;
+    std::shared_ptr<void> lease; // keeps the actor image loaded that a request actor's code is in
     bool stopped = false, under_workers = false;
     uint64_t terminal_kind = ORES_NATIVE_CONTROL_STOPPED;
     uint64_t terminal_correlation = 0;
@@ -827,6 +849,7 @@ struct LocalChannel {
     size_t capacity = 0;
     int64_t owner_task = 0;
     bool closed = false, owner_retired = false;
+    bool once = false; // it was handed to a task for one value, and goes when that is read
     std::deque<ores::source_transfer::FrozenValue> values;
     std::deque<int64_t> started_reads, started_writes; // operations that `nb` started, in that order
 };
@@ -871,6 +894,8 @@ struct OresSourceTaskContextV1 {
     Pending pending;
     bool started = false, completed = false, scratch = false, cancelled = false, guest_prepared = false;
     bool result_discarded = false;
+    bool kept = false;  // the program stored it, so its result outlives its scope
+    bool heard = false; // a scope has passed its failure on
     bool operation = false; // a started channel operation, which never has a turn
     bool in_cleanup = false; // a cleanup started it, so a signal to the process does not stop it
     Unwinding unwinding;
@@ -910,17 +935,73 @@ struct AttoSourceThreadV1 {
 #if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
 using FileOutcome = atto::runtime::files::Outcome;
 struct FileWork {
-    bool write = false;
+    bool write = false, actors = false;
     std::string path, text;
     FileOutcome outcome;
     bool done = false, abandoned = false; // abandoned: nobody waits for it any more
     OresNativeWakeTicket waiter{};
+    std::optional<std::chrono::steady_clock::time_point> give_up; // set when another program has the actor
 };
-struct Files { // guarded by mailbox_mutex, except for the broker
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+struct Journal {
+    explicit Journal(const std::vector<std::string> &paths)
+        : stores(open(paths)), calls(all(), atto_event_sourced_programs_v1, static_cast<size_t>(atto_event_sourced_program_count_v1)) {
+        // Another program can do the same now, or has ended without letting go.
+        for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(12);;) {
+            try {
+                calls.journals().number();
+                break;
+            } catch (const atto::event_sourced_v1::Error &error) {
+                const std::string_view code = error.what();
+                if ((code != "HELD" && code != "STALE_EPOCH") || std::chrono::steady_clock::now() > give_up)
+                    throw;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    static std::vector<std::unique_ptr<atto::event_sourced_v1::Storage>> open(const std::vector<std::string> &paths) {
+        std::vector<std::unique_ptr<atto::event_sourced_v1::Storage>> out;
+        for (const auto &path : paths) {
+            try {
+                out.push_back(open(path));
+            } catch (const atto::event_sourced_v1::Error &error) {
+                throw std::runtime_error("cannot open the journal " + path + ": " + error.what());
+            }
+        }
+        return out;
+    }
+    std::vector<atto::event_sourced_v1::Storage *> all() const {
+        std::vector<atto::event_sourced_v1::Storage *> out;
+        for (const auto &one : stores)
+            out.push_back(one.get());
+        return out;
+    }
+    // A folder describes a journal on several computers, and a file is one on this computer.
+    // The program does not renew its leases: it can still write after one has ended, until
+    // another program takes the actor. So several programs can share the actors.
+    static std::unique_ptr<atto::event_sourced_v1::Storage> open(const std::string &path) {
+        std::error_code none;
+        if (!std::filesystem::is_directory(path, none))
+            return std::make_unique<atto::event_sourced_v1::Store>(path, "default", true);
+#if defined(ATTO_SOURCE_EVENTLOG) && ATTO_SOURCE_EVENTLOG
+        return std::make_unique<atto::event_sourced_v1::EventlogStorage>(path);
+#else
+        throw atto::event_sourced_v1::Error("it is a folder, and this program was built without ATTO_EVENTLOG, which a journal on several computers needs");
+#endif
+    }
+    std::vector<std::unique_ptr<atto::event_sourced_v1::Storage>> stores;
+    atto::event_sourced_v1::Calls calls;
+};
+#endif
+struct Files { // guarded by mailbox_mutex, except for the broker and the journal
     atto_fs_broker broker{};
+#if defined(ATTO_SOURCE_DURABLE_CALLS) && ATTO_SOURCE_DURABLE_CALLS
+    std::unique_ptr<Journal> journal;
+#endif
     bool open = false, closing = false;
     std::map<int64_t, std::shared_ptr<FileWork>> works;
     std::deque<int64_t> queue;
+    std::multimap<std::chrono::steady_clock::time_point, int64_t> later; // commands for actors that another program has
     std::condition_variable wake;
     std::thread thread;
 };
@@ -993,6 +1074,7 @@ struct OresSourceRootContextV1 {
     std::vector<MailUnloadedImage> mail_unloaded_images; // guarded by mailbox_mutex
 #endif
     std::vector<LocalActor *> mail_slots;
+    std::vector<LocalActor *> request_slots; // the request actor in each slot; guarded by mailbox_mutex
     // Slots of actors that have ended, oldest first, and of those the ones that
     // the scheduler has given back. Guarded by mailbox_mutex.
     std::deque<OresNativeActorRef> ended_slots;
@@ -1328,15 +1410,15 @@ bool materialize(const TransferValue &value, int64_t &out) {
     out = record ? ores_record_new(value.shape.schema, fields, restored.data()) : restored[0];
     return !record || out != 0;
 }
-bool load_descriptors(OresSourceRootContextV1 &context) {
-#if defined(ORES_SOURCE_HAS_GENERIC_ACTORS_V2) && ORES_SOURCE_HAS_GENERIC_ACTORS_V2
-    const auto count = oreslang_source_actor_count_v2();
+// The request actors of the program or of a loaded image.
+[[maybe_unused]] bool read_descriptors(uint64_t count, decltype(&oreslang_source_actor_descriptor_v2) describe,
+                                       std::vector<OresSourceGenericActorDescriptorV2> &out) {
     if (count > max_local_actors)
         return false;
     std::set<std::string> names;
     for (uint64_t i = 0; i < count; ++i) {
         OresSourceGenericActorDescriptorV2 descriptor{};
-        if (!oreslang_source_actor_descriptor_v2(i, sizeof descriptor, &descriptor) ||
+        if (!describe(i, sizeof descriptor, &descriptor) ||
             descriptor.abi_version != ORES_SOURCE_ACTOR_ABI_V2 || descriptor.struct_size != sizeof descriptor ||
             !descriptor.name_utf8 || !descriptor.name_bytes || descriptor.name_bytes > 1024 ||
             !descriptor.protocols || !descriptor.protocol_count || descriptor.protocol_count > 64 ||
@@ -1355,20 +1437,18 @@ bool load_descriptors(OresSourceRootContextV1 &context) {
             if (!ores::source_transfer::valid_layout(descriptor.protocols[j].payload) ||
                 !ores::source_transfer::valid_layout(descriptor.protocols[j].reply))
                 return false;
-        context.descriptors_v2.push_back(descriptor);
+        out.push_back(descriptor);
     }
     return true;
-#elif !defined(ORES_SOURCE_HAS_GENERIC_ACTORS) || !ORES_SOURCE_HAS_GENERIC_ACTORS
-    (void)context;
-    return true;
-#else
-    const auto count = oreslang_source_actor_count_v1();
+}
+[[maybe_unused]] bool read_descriptors(uint64_t count, decltype(&oreslang_source_actor_descriptor_v1) describe,
+                                       std::vector<OresSourceGenericActorDescriptorV1> &out) {
     if (count > max_local_actors)
         return false;
     std::set<std::string> names;
     for (uint64_t i = 0; i < count; ++i) {
         OresSourceGenericActorDescriptorV1 descriptor{};
-        if (!oreslang_source_actor_descriptor_v1(i, sizeof descriptor, &descriptor) ||
+        if (!describe(i, sizeof descriptor, &descriptor) ||
             descriptor.abi_version != ORES_SOURCE_ACTOR_ABI_V1 || descriptor.struct_size != sizeof descriptor ||
             !descriptor.name_utf8 || !descriptor.name_bytes || descriptor.name_bytes > 1024 ||
             !valid_shape(descriptor.payload) || !valid_shape(descriptor.reply) ||
@@ -1378,8 +1458,16 @@ bool load_descriptors(OresSourceRootContextV1 &context) {
         std::string name(descriptor.name_utf8, descriptor.name_bytes);
         if (!valid_text(name) || !names.insert(std::move(name)).second)
             return false;
-        context.descriptors.push_back(descriptor);
+        out.push_back(descriptor);
     }
+    return true;
+}
+bool load_descriptors([[maybe_unused]] OresSourceRootContextV1 &context) {
+#if defined(ORES_SOURCE_HAS_GENERIC_ACTORS_V2) && ORES_SOURCE_HAS_GENERIC_ACTORS_V2
+    return read_descriptors(oreslang_source_actor_count_v2(), oreslang_source_actor_descriptor_v2, context.descriptors_v2);
+#elif defined(ORES_SOURCE_HAS_GENERIC_ACTORS) && ORES_SOURCE_HAS_GENERIC_ACTORS
+    return read_descriptors(oreslang_source_actor_count_v1(), oreslang_source_actor_descriptor_v1, context.descriptors);
+#else
     return true;
 #endif
 }
@@ -1617,7 +1705,7 @@ bool children_finished(const OresSourceRootContextV1 &context, int64_t parent) {
 void cancel_task_locked(OresSourceRootContextV1 &context, OresSourceTaskContextV1 &task);
 // A failure of a child that nobody awaited. Cancelling a child is not one.
 bool unheard(const OresSourceTaskContextV1 &task) {
-    return task.completed && task.error && !task.cancelled && !task.operation;
+    return task.completed && task.error && !task.cancelled && !task.operation && !task.heard;
 }
 // A cleanup that still runs waits for this task.
 bool serves_cleanup(const OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task) {
@@ -2134,9 +2222,11 @@ void arm_local_pending_locked(OresSourceRootContextV1 &context, Pending &pending
 #endif
     // DONE has no external arrival callback; observe actual terminal accounting
     // through a bounded scheduler timer instead of spinning on a carrier.
-    require(ores_native_actor_scheduler_arm_wake_timer(context.scheduler, ticket, tail_check_ns));
+    require(ores_native_actor_scheduler_arm_wake_timer(own_scheduler(context, ticket.target), ticket, tail_check_ns));
 }
 LocalActor *actor_for_slot_locked(OresSourceRootContextV1 &context, size_t slot) {
+    if (slot < context.request_slots.size() && context.request_slots[slot])
+        return context.request_slots[slot];
     for (auto &[id, actor] : context.actors) {
         (void)id;
         if (actor.ref.actor_slot == slot)
@@ -2274,12 +2364,23 @@ bool stop_actor_locked(OresSourceRootContextV1 &context, LocalActor &actor) {
     if (!ores_native_actor_scheduler_stop_sealed(context.scheduler, actor.ref))
         return false;
     actor.stopped = true;
+    // One that a worker scope owns keeps its slot for the receipt of its end.
+    if (!actor.descriptor_pipe && !actor.under_workers)
+        context.ended_slots.push_back(actor.ref);
     for (auto &[id, request] : context.requests) {
         (void)id;
         if (same_actor_ref(context.actors.at(request->actor).ref, actor.ref) && !request->completed)
             publish_waiter(context, request->waiter);
     }
     return true;
+}
+// The request actors that a failed task or turn leaves running. Nobody else can stop them.
+void stop_request_actors_locked(OresSourceRootContextV1 &context, const OresSourceTaskContextV1 &task) {
+    for (const auto id : task.actor_authority) {
+        auto &actor = context.actors.at(id);
+        if (!actor.mail && actor.owner_task == task.id && !actor.stopped)
+            require(stop_actor_locked(context, actor));
+    }
 }
 void actor_init_v2(OresSourceRootContextV1 &context, size_t slot) {
     LocalActor *actor = nullptr;
@@ -2572,8 +2673,15 @@ void actor_turn(OresSourceRootContextV1 &context, size_t slot, uint64_t payload)
         actor = &context.actors.at(request->actor);
         uint64_t sequence = 0;
         require(actor->ref.actor_slot == slot && !request->started && !request->completed &&
-                ores_native_actor_scheduler_current_data_mail_sequence(context.scheduler, actor->ref, &sequence) &&
-                sequence == request->sequence);
+                ores_native_actor_scheduler_is_current_actor(context.scheduler, actor->ref));
+        // A stop may arrive after the scheduler took this message and before its turn began.
+        if (!ores_native_actor_scheduler_current_data_mail_sequence(context.scheduler, actor->ref, &sequence)) {
+            fail_request(context, *request, ORES_SOURCE_REQUEST_REPLY_ERROR, io_failure(ECANCELED, "actor stopped"));
+            if (request->abandoned)
+                context.requests.erase(found);
+            return;
+        }
+        require(sequence == request->sequence);
         request->started = true;
     }
     require(!active && !active_actor && !active_task);
@@ -3049,6 +3157,8 @@ void task_finish(OresSourceTaskContextV1 &task, bool success, int64_t result) {
         // where all stages finish before the cancelled task gets its turn.
         abandon_task_pending_locked(context, task);
         abandon_task_requests_locked(context, task.id);
+        if (!success)
+            stop_request_actors_locked(context, task);
         require(pipe_children_done(context, task.id));
         for (auto graph = context.pipe_graphs.begin(); graph != context.pipe_graphs.end();) {
             if (graph->second.owner_task == task.id) {
@@ -3383,6 +3493,31 @@ void detach(OresSourceRootContextV1 &context) {
     require(ores_record_region_root_detach(context.records));
     context.strings = ores_string_region_detach(string_bytes, string_handles);
     require(context.strings != nullptr);
+}
+// Takes back the slot of an ended actor: 1 if it is free now, -1 if its last turn is
+// just returning, 0 if something else still needs it.
+int reclaim_slot_locked(OresSourceRootContextV1 &context, OresNativeActorRef ref) {
+    const int reclaimed = ores_native_actor_scheduler_reclaim_ended_leaf_v1(context.scheduler, ref);
+    if (reclaimed > 0) {
+        // No reference is left that could be taken for the slot's next actor.
+        const auto slot = ref.actor_slot;
+        auto &slots = slot < context.mail_slots.size() && context.mail_slots[slot] ? context.mail_slots : context.request_slots;
+        auto &ended = *std::exchange(slots[slot], nullptr);
+        ended.ref = {};
+        ended.lease = nullptr;
+        context.free_slots.push_back(slot);
+    }
+    return reclaimed;
+}
+// Ended request actors give up the actor images that their code is in.
+[[maybe_unused]] void release_ended_images_locked(OresSourceRootContextV1 &context) {
+    for (auto left = context.ended_slots.size(); left; --left) {
+        const auto ref = context.ended_slots.front();
+        context.ended_slots.pop_front();
+        const auto *actor = ref.actor_slot < context.request_slots.size() ? context.request_slots[ref.actor_slot] : nullptr;
+        if (!actor || !actor->lease || reclaim_slot_locked(context, ref) <= 0)
+            context.ended_slots.push_back(ref);
+    }
 }
 #include "NativeSourceMailActorsV1.inc"
 #include "AttoSourceActorPoolTurnsV1.inc"
@@ -4855,30 +4990,83 @@ int main(int argc, char **argv) {
     }
 }
 #endif
-static int32_t spawn_actor_v1(uint64_t descriptor, const int64_t *arguments,
-                              uint64_t count, int64_t *out, bool under_workers) {
-    auto *context = current();
-    (void)arguments;
-    if (!context || !out || descriptor >= context->descriptors.size() || count ||
-        context->next_actor_slot > max_local_actors)
-        return ORES_SOURCE_OP_DENIED;
-    std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+// Looks for the slot of an ended actor. False if one may come free in a moment.
+static bool free_slot_locked(OresSourceRootContextV1 &context) {
+    bool returning = false;
+    for (auto left = context.ended_slots.size(); left && context.free_slots.empty(); --left) {
+        const auto ref = context.ended_slots.front();
+        context.ended_slots.pop_front();
+        const int reclaimed = reclaim_slot_locked(context, ref);
+        if (reclaimed <= 0) {
+            returning = returning || reclaimed < 0;
+            context.ended_slots.push_back(ref); // it may still have requests to refuse
+        }
+    }
+    return !context.free_slots.empty() || !returning;
+}
+// Waits while an ended actor's last turn is just returning. True if the next actor
+// takes the slot of an ended one.
+static bool reuse_slot_locked(OresSourceRootContextV1 &context, std::unique_lock<std::mutex> &guard) {
+    while (context.next_actor_slot > max_actor_slots && !free_slot_locked(context)) {
+        guard.unlock();
+        std::this_thread::yield();
+        guard.lock();
+    }
+    return context.next_actor_slot > max_actor_slots;
+}
+// The code of a general actor's frame, if it is an image loaded into the program.
+// The program's request actors are in the context, an image's are in the image.
+static const MailImage *loaded_image(const OresSourceRootContextV1 &context) {
+    return active_task && active_task->image && active_task->image != context.mail_program ? active_task->image : nullptr;
+}
+// Main (0), a task or a turn of a general actor spawns a request actor, and only that
+// one may stop it or wait for its end.
+static int32_t add_request_actor_locked(OresSourceRootContextV1 &context, std::unique_lock<std::mutex> &guard, int64_t caller,
+                                        LocalActor &&entry, LocalActor *&out) {
+    const bool reuse = reuse_slot_locked(context, guard);
     OresNativeActorRef parent{};
-    const auto admission = spawn_parent_locked(*context, under_workers, parent);
+    const auto admission = spawn_parent_locked(context, entry.under_workers, parent);
     if (admission != ORES_SOURCE_OP_OK)
         return admission;
-    const auto id = context->new_handle();
-    const auto actor = spawn_registered_actor_locked(*context, parent, under_workers);
-    if (!actor.scheduler_domain)
+    if (reuse && context.free_slots.empty()) {
+        (caller ? active_task->operation_failure : context.terminal_failure) = io_failure(EAGAIN, "E_SPAWN_QUOTA: native actor limit");
+        return ORES_SOURCE_OP_DENIED;
+    }
+    entry.id = context.new_handle();
+    entry.owner_task = caller;
+    if (const auto *image = loaded_image(context))
+        entry.lease = std::make_shared<MailLease>(*image);
+    entry.ref = spawn_registered_actor_locked(context, parent, entry.under_workers, reuse);
+    if (!entry.ref.scheduler_domain)
+        return ORES_SOURCE_OP_DENIED;
+    out = &context.add_actor(std::move(entry));
+    context.request_slots.resize(max_actor_slots + 1);
+    context.request_slots[out->ref.actor_slot] = out;
+    if (caller)
+        active_task->actor_authority.insert(out->id);
+    return ORES_SOURCE_OP_OK;
+}
+static int32_t spawn_actor_v1(uint64_t descriptor, const int64_t *arguments,
+                              uint64_t count, int64_t *out, bool under_workers) {
+    int64_t caller = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller, pending, true);
+    (void)arguments;
+    if (!context || caller < 0 || !out || count)
+        return ORES_SOURCE_OP_DENIED;
+    const auto *image = loaded_image(*context);
+    const auto &descriptors = image ? image->request_actors : context->descriptors;
+    if (descriptor >= descriptors.size())
         return ORES_SOURCE_OP_DENIED;
     LocalActor entry;
-    entry.id = id;
     entry.under_workers = under_workers;
-    entry.ref = actor;
-    entry.descriptor = &context->descriptors[descriptor];
-    context->add_actor(std::move(entry));
-    *out = id;
-    return ORES_SOURCE_OP_OK;
+    entry.descriptor = &descriptors[descriptor];
+    LocalActor *actor = nullptr;
+    std::unique_lock<std::mutex> guard(context->mailbox_mutex);
+    const auto status = add_request_actor_locked(*context, guard, caller, std::move(entry), actor);
+    if (status == ORES_SOURCE_OP_OK)
+        *out = actor->id;
+    return status;
 }
 extern "C" int32_t ores_source_cli_actor_spawn(uint64_t descriptor, const int64_t *arguments,
                                                 uint64_t count, int64_t *out) {
@@ -4902,7 +5090,7 @@ static bool admit_deadline(OresSourceRootContextV1 &context, Request &request, s
 static int32_t actor_request_v1(int64_t actor, int64_t payload, std::optional<int64_t> ms, int64_t *out_future) {
     int64_t task_id = 0;
     Pending *pending = nullptr;
-    auto *context = request_caller(task_id, pending);
+    auto *context = request_caller(task_id, pending, true);
     if (!context || !out_future || pending->kind != PendingKind::none ||
         (task_id > 0 && !active_task->actor_authority.count(actor)) ||
         (task_id < 0 && !active_actor->actor->actor_authority.count(actor)))
@@ -4957,7 +5145,7 @@ extern "C" int32_t ores_source_cli_actor_stage_reply(int64_t mail, int64_t reply
 extern "C" int32_t ores_source_cli_actor_await_request(int64_t future, int64_t pc) {
     int64_t task_id = 0;
     Pending *pending = nullptr;
-    auto *context = request_caller(task_id, pending);
+    auto *context = request_caller(task_id, pending, true);
     if (!context || pc <= 0 || pending->kind != PendingKind::none)
         return ORES_SOURCE_AWAIT_DENIED;
     std::lock_guard<std::mutex> guard(context->mailbox_mutex);
@@ -4972,7 +5160,7 @@ extern "C" int32_t ores_source_cli_actor_await_request(int64_t future, int64_t p
 extern "C" int32_t ores_source_cli_actor_request_result(OresSourceRequestReceiptV1 *out) {
     int64_t task_id = 0;
     Pending *pending = nullptr;
-    auto *context = request_caller(task_id, pending);
+    auto *context = request_caller(task_id, pending, true);
     if (!context || !out || pending->kind != PendingKind::actor_request || !pending->completed)
         return ORES_SOURCE_OP_DENIED;
     std::lock_guard<std::mutex> guard(context->mailbox_mutex);
@@ -5072,6 +5260,14 @@ extern "C" int32_t ores_source_cli_actor_done_result(void) {
 static bool may_capture_actor(int64_t caller, const LocalActor &actor) {
     return actor.mail || (!actor.stopped && (!caller || active_task->actor_authority.count(actor.id)));
 }
+// A task that ended waits for its await, but it no longer runs. A program can keep many of those in a list.
+static bool tasks_full(const OresSourceRootContextV1 &context) {
+    const auto &tasks = context.tasks;
+    if (tasks.size() < max_tasks)
+        return false;
+    const auto running = std::count_if(tasks.begin(), tasks.end(), [](const auto &task) { return !task.second->completed; });
+    return static_cast<size_t>(running) >= max_tasks || tasks.size() >= max_kept_tasks;
+}
 extern "C" int32_t ores_source_cli_task_spawn(OresSourceTaskInitV1 init, OresSourceTaskResumeV1 resume,
     OresSourceTaskRetireV1 retire, const int64_t *captures, uint64_t count, uint64_t actor_mask,
     uint64_t text_mask, const OresSourceValueShapeV1 *shape, int64_t *out_future) {
@@ -5080,7 +5276,7 @@ extern "C" int32_t ores_source_cli_task_spawn(OresSourceTaskInitV1 init, OresSou
     auto *context = request_caller(caller_id, pending, true);
     if (!context || caller_id < 0 || pending->kind != PendingKind::none || !init || !resume || !shape || !out_future ||
         (count && !captures) || count > 16 || (actor_mask & text_mask) || ((actor_mask | text_mask) >> count) ||
-        !valid_shape(*shape) || (!mail_frame() && context->tasks.size() >= max_tasks) ||
+        !valid_shape(*shape) || (!mail_frame() && tasks_full(*context)) ||
         scope_refuses_child(*context, active_task))
         return ORES_SOURCE_OP_DENIED;
     auto task = std::make_unique<OresSourceTaskContextV1>();
@@ -5214,11 +5410,16 @@ extern "C" int32_t ores_source_cli_task_result(int64_t *out, OresSourceErrorV1 *
 }
 static int32_t spawn_actor_v2(uint64_t descriptor, const int64_t *args, uint64_t count,
                               const OresSourceValueAccessV2 *access, int64_t *out_future, bool under_workers) {
-    auto *context = current();
-    if (!context || !out_future || descriptor >= context->descriptors_v2.size() ||
-        context->next_actor_slot > max_local_actors || (count && !args))
+    int64_t caller = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller, pending, true);
+    if (!context || caller < 0 || !out_future || (count && !args))
         return ORES_SOURCE_OP_DENIED;
-    const auto &signature = context->descriptors_v2[descriptor];
+    const auto *image = loaded_image(*context);
+    const auto &descriptors = image ? image->request_actors_v2 : context->descriptors_v2;
+    if (descriptor >= descriptors.size())
+        return ORES_SOURCE_OP_DENIED;
+    const auto &signature = descriptors[descriptor];
     if (count != signature.init_count)
         return ORES_SOURCE_OP_DENIED;
     LocalActor entry;
@@ -5227,24 +5428,19 @@ static int32_t spawn_actor_v2(uint64_t descriptor, const int64_t *args, uint64_t
     for (uint64_t i = 0; i < count; ++i)
         if (!ores::source_transfer::freeze_owned(signature.init_shapes[i], access, args[i], entry.init_values[i]))
             return ORES_SOURCE_OP_DENIED;
-    std::lock_guard<std::mutex> guard(context->mailbox_mutex);
-    OresNativeActorRef parent{};
-    const auto admission = spawn_parent_locked(*context, under_workers, parent);
-    if (admission != ORES_SOURCE_OP_OK)
-        return admission;
-    const auto id = context->new_handle();
-    entry.id = id;
     entry.under_workers = under_workers;
-    entry.ref = spawn_registered_actor_locked(*context, parent, under_workers);
-    if (!entry.ref.scheduler_domain)
-        return ORES_SOURCE_OP_DENIED;
-    auto &actor = context->add_actor(std::move(entry));
+    LocalActor *added = nullptr;
+    std::unique_lock<std::mutex> guard(context->mailbox_mutex);
+    const auto status = add_request_actor_locked(*context, guard, caller, std::move(entry), added);
+    if (status != ORES_SOURCE_OP_OK)
+        return status;
+    auto &actor = *added;
     if (ores_native_actor_scheduler_try_send(context->scheduler, actor.ref, 0) != ORES_NATIVE_SEND_ACCEPTED) {
         actor.init_completed = true;
         actor.init_error = io_failure(EAGAIN, "actor initialization admission failed");
         require(stop_actor_locked(*context, actor));
     }
-    *out_future = id;
+    *out_future = actor.id;
     return ORES_SOURCE_OP_OK;
 }
 extern "C" int32_t ores_source_cli_actor_spawn_v2(uint64_t descriptor, const int64_t *args, uint64_t count,
@@ -5270,7 +5466,8 @@ extern "C" int32_t ores_source_cli_actor_await_spawn_v2(int64_t future, int64_t 
     std::lock_guard<std::mutex> guard(context->mailbox_mutex);
     const auto found = context->actors.find(future);
     if (found == context->actors.end() ||
-        (!found->second.mail && (caller_id || !found->second.descriptor_v2 || found->second.spawn_consumed)))
+        (!found->second.mail &&
+         (found->second.owner_task != caller_id || !found->second.descriptor_v2 || found->second.spawn_consumed)))
         return ORES_SOURCE_AWAIT_DENIED;
     pending->kind = PendingKind::actor_spawn;
     pending->pc = pc;
@@ -5302,7 +5499,7 @@ static int32_t actor_request_v2(int64_t actor_id, uint64_t protocol, int64_t pay
                                                      const OresSourceValueAccessV2 *access, int64_t *out_future) {
     int64_t task_id = 0;
     Pending *pending = nullptr;
-    auto *context = request_caller(task_id, pending);
+    auto *context = request_caller(task_id, pending, true);
     if (!context || !out_future || pending->kind != PendingKind::none ||
         (task_id > 0 && !active_task->actor_authority.count(actor_id)) ||
         (task_id < 0 && !active_actor->actor->actor_authority.count(actor_id)))
@@ -5370,7 +5567,7 @@ extern "C" int32_t ores_source_cli_actor_request_result_v2(const OresSourceValue
                                                             OresSourceRequestReceiptV1 *out) {
     int64_t task_id = 0;
     Pending *pending = nullptr;
-    auto *context = request_caller(task_id, pending);
+    auto *context = request_caller(task_id, pending, true);
     if (!context || !out || pending->kind != PendingKind::actor_request || !pending->completed)
         return ORES_SOURCE_OP_DENIED;
     std::lock_guard<std::mutex> guard(context->mailbox_mutex);
@@ -5450,7 +5647,7 @@ extern "C" int32_t ores_source_cli_task_spawn_v3(OresSourceTaskPrepareV2 prepare
     }
     if (!context || caller_id < 0 || caller_pending->kind != PendingKind::none || !prepare || !init || !resume ||
         !layout || !out_future || (count && !captures) || count > 16 || (all_masks >> count) ||
-        !ores::source_transfer::valid_layout(*layout) || (!mail_frame() && context->tasks.size() >= max_tasks) ||
+        !ores::source_transfer::valid_layout(*layout) || (!mail_frame() && tasks_full(*context)) ||
         scope_refuses_child(*context, active_task))
         return ORES_SOURCE_OP_DENIED;
     auto task = std::make_unique<OresSourceTaskContextV1>();
@@ -5730,6 +5927,8 @@ extern "C" int32_t ores_source_cli_channel_try_read_v2(int64_t channel, const Or
         return ORES_SOURCE_OP_DENIED;
     ATTO_SCHEDULE_RECORD("Q %lld r %lld", (long long)caller.task, (long long)channel);
     owned->values.pop_front();
+    if (owned->once)
+        owned->closed = owned->owner_retired = true;
     *ready = 1;
     notify_local_waits(context);
     return ORES_SOURCE_OP_OK;
@@ -5755,6 +5954,25 @@ extern "C" int32_t ores_source_cli_channel_close_v2(int64_t channel) {
         return ORES_SOURCE_OP_DENIED;
     owned->closed = true;
     notify_local_waits(*caller.root);
+    return ORES_SOURCE_OP_OK;
+}
+extern "C" int32_t atto_source_channel_hand_over_v1(int64_t channel, int64_t future) {
+    const auto caller = io_caller();
+    if (!caller || caller.pending->kind != PendingKind::none)
+        return ORES_SOURCE_OP_DENIED;
+    auto &context = *caller.root;
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    auto *const owned = owned_channel(caller, channel);
+    const auto task = context.tasks.find(future);
+    if (!owned || owned->owner_task != caller.task || owned->once || task == context.tasks.end() ||
+        task->second->owner_task != caller.task || !task->second->channel_authority.count(channel))
+        return ORES_SOURCE_OP_DENIED;
+    owned->once = true;
+    owned->owner_task = future;
+    if (owned->values.empty() || task->second->completed)
+        owned->closed = owned->owner_retired = true;
+    if (caller.task)
+        active_task->channel_authority.erase(channel);
     return ORES_SOURCE_OP_OK;
 }
 extern "C" int32_t ores_source_cli_channel_read_v2(int64_t channel, int64_t pc) {
@@ -5814,7 +6032,7 @@ static int32_t start_channel_operation(PendingKind kind, int64_t channel, int64_
     auto &context = *caller.root;
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     auto *const owned = owned_channel(caller, channel);
-    if (!owned || context.tasks.size() >= max_tasks)
+    if (!owned || tasks_full(context))
         return ORES_SOURCE_OP_DENIED;
     auto operation = std::make_unique<OresSourceTaskContextV1>();
     operation->owner = &context;
@@ -6069,6 +6287,20 @@ extern "C" int32_t ores_source_cli_task_scope_finish(int64_t scope_id, int64_t p
     pending->owner_task = caller_id;
     return complete_local_pending_locked(*context, *pending) ? ORES_SOURCE_AWAIT_READY : ORES_SOURCE_AWAIT_PARKED;
 }
+static void move_to_scope_locked(OresSourceRootContextV1 &context, OresSourceTaskContextV1 &task, int64_t to) {
+    context.scopes.at(task.scope_id).children.erase(task.id);
+    task.scope_id = to;
+    if (!to)
+        return;
+    auto &scope = context.scopes.at(to);
+    scope.children.insert(task.id);
+    if (joins_failed_scope(scope, task))
+        for (const auto id : scope.children) {
+            const auto child = context.tasks.find(id);
+            if (child != context.tasks.end())
+                cancel_task_locked(context, *child->second);
+        }
+}
 extern "C" int32_t ores_source_cli_task_hand_over(int64_t future) {
     if (auto *const parent = mail_frame())
         return mail_hand_over(*parent, future);
@@ -6082,19 +6314,26 @@ extern "C" int32_t ores_source_cli_task_hand_over(int64_t future) {
     const auto found = context->tasks.find(future);
     if (stack.empty() || found == context->tasks.end() || found->second->owner_task != caller_id || found->second->scope_id != stack.back())
         return ORES_SOURCE_OP_OK;
-    auto &task = *found->second;
-    context->scopes.at(stack.back()).children.erase(future);
-    task.scope_id = stack.size() > 1 ? stack[stack.size() - 2] : 0;
-    if (!task.scope_id)
+    move_to_scope_locked(*context, *found->second, stack.size() > 1 ? stack[stack.size() - 2] : 0);
+    return ORES_SOURCE_OP_OK;
+}
+extern "C" int32_t ores_source_cli_task_keep(int64_t future) {
+    if (auto *const parent = mail_frame())
+        return mail_keep(*parent, future);
+    int64_t caller_id = 0;
+    Pending *pending = nullptr;
+    auto *context = request_caller(caller_id, pending);
+    if (!context || caller_id < 0 || pending->kind != PendingKind::none)
+        return ORES_SOURCE_OP_DENIED;
+    const auto &stack = caller_id ? active_task->scope_stack : context->scope_stack;
+    std::lock_guard<std::mutex> guard(context->mailbox_mutex);
+    const auto found = context->tasks.find(future);
+    if (found == context->tasks.end() || found->second->owner_task != caller_id)
         return ORES_SOURCE_OP_OK;
-    auto &scope = context->scopes.at(task.scope_id);
-    scope.children.insert(future);
-    if (joins_failed_scope(scope, task))
-        for (const auto id : scope.children) {
-            const auto child = context->tasks.find(id);
-            if (child != context->tasks.end())
-                cancel_task_locked(*context, *child->second);
-        }
+    found->second->kept = true;
+    const auto scope = keeping_scope(stack, found->second->scope_id, [&](int64_t id) { return context->scopes.at(id).block; });
+    if (scope != found->second->scope_id)
+        move_to_scope_locked(*context, *found->second, scope);
     return ORES_SOURCE_OP_OK;
 }
 extern "C" int32_t ores_source_cli_task_scope_result(void) {
@@ -6119,6 +6358,11 @@ extern "C" int32_t ores_source_cli_task_scope_result(void) {
         if (child == context->tasks.end())
             continue; // Its affine result was already consumed by this scope.
         auto &task = *child->second;
+        if (task.kept && !task.panicked) {
+            task.scope_id = 0;
+            task.heard = true;
+            continue;
+        }
         if (task.operation && !task.completed) {
             orphan_started_locked(task);
             continue;
@@ -6433,21 +6677,6 @@ extern "C" int32_t ores_source_cli_pipe_emit_result(void) {
 static const MailImage *mail_caller(OresSourceRootContextV1 &context) {
     return active_task && active_task->image ? active_task->image : context.mail_program;
 }
-// Looks for the slot of an ended actor. False if one may come free in a moment.
-static bool mail_free_slot_locked(OresSourceRootContextV1 &context) {
-    for (auto left = context.ended_slots.size(); left && context.free_slots.empty(); --left) {
-        const auto ref = context.ended_slots.front();
-        context.ended_slots.pop_front();
-        const int reclaimed = ores_native_actor_scheduler_reclaim_ended_leaf_v1(context.scheduler, ref);
-        if (reclaimed > 0) {
-            // No reference is left that could be taken for the slot's next actor.
-            std::exchange(context.mail_slots[ref.actor_slot], nullptr)->ref = {};
-            context.free_slots.push_back(ref.actor_slot);
-        } else if (reclaimed < 0)
-            context.ended_slots.push_back(ref);
-    }
-    return !context.free_slots.empty() || context.ended_slots.empty();
-}
 static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, uint64_t index, bool workers, LocalActor *&out,
                             std::vector<ores::source_transfer::FrozenValue> values = {}) {
     if (mail_saved_turn())
@@ -6475,18 +6704,12 @@ static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, ui
         }
     }
     std::unique_lock<std::mutex> guard(context.mailbox_mutex);
-    const auto full = [&] { return !entry.isolated && context.next_actor_slot > max_actor_slots; };
-    while (full() && !mail_free_slot_locked(context)) {
-        // An actor has ended, and its last turn is just returning.
-        guard.unlock();
-        std::this_thread::yield();
-        guard.lock();
-    }
+    const bool reuse = !entry.isolated && reuse_slot_locked(context, guard);
     OresNativeActorRef parent{};
     const auto admission = spawn_parent_locked(context, under_workers, parent);
     if (admission != ORES_SOURCE_OP_OK)
         return admission;
-    if (full() && context.free_slots.empty()) {
+    if (reuse && context.free_slots.empty()) {
         (caller ? active_task->operation_failure : context.terminal_failure) =
             io_failure(EAGAIN, "E_SPAWN_QUOTA: native actor limit");
         return ORES_SOURCE_OP_DENIED;
@@ -6508,7 +6731,7 @@ static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, ui
     }
     entry.owner_task = caller;
     entry.under_workers = under_workers;
-    entry.ref = entry.isolated ? claim.pool->ref : spawn_registered_actor_locked(context, parent, entry.under_workers, full());
+    entry.ref = entry.isolated ? claim.pool->ref : spawn_registered_actor_locked(context, parent, entry.under_workers, reuse);
     if (!entry.ref.scheduler_domain)
         return ORES_SOURCE_OP_DENIED;
     const auto id = entry.id;

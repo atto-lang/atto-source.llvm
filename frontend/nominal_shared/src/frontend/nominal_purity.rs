@@ -279,7 +279,7 @@ impl<'a> Effects<'a> {
             Value::Cli(op, args) => {
                 if !actor_cli(*op) {
                     self.rooted
-                        .get_or_insert("a file, database, channel, network or request operation");
+                        .get_or_insert("a file, database, channel or network operation");
                 }
                 if !thread_cli(*op) {
                     self.scheduled
@@ -431,7 +431,11 @@ fn actor_cli(op: CliOp) -> bool {
             CliOp::Bytes(..)
                 | CliOp::ByteOptionSet(_)
                 | CliOp::Nio(
-                    NioOp::Sleep | NioOp::ThreadJoin(_) | NioOp::ReadText | NioOp::WriteText
+                    NioOp::Sleep
+                        | NioOp::ThreadJoin(_)
+                        | NioOp::ReadText
+                        | NioOp::WriteText
+                        | NioOp::DurableCall
                 )
                 | CliOp::ThreadCreate(..)
                 | CliOp::ThreadRun
@@ -441,7 +445,13 @@ fn actor_cli(op: CliOp) -> bool {
                 | CliOp::TaskScopeOpen
                 | CliOp::TaskScopeClose
                 | CliOp::Write(..)
+                | CliOp::ActorSpawn(_, SupervisorSelection::InheritedLegacy)
+                | CliOp::ActorSpawnV2(_, SupervisorSelection::InheritedLegacy)
                 | CliOp::ActorAwaitSpawn
+                | CliOp::ActorRequest
+                | CliOp::ActorRequestV2(_)
+                | CliOp::ActorAwaitRequest(_)
+                | CliOp::ActorAwaitRequestV2(_)
                 | CliOp::ActorAwaitDone
                 | CliOp::ActorStop
                 | CliOp::MailSpawn(..)
@@ -472,9 +482,15 @@ fn outside_cli(op: CliOp) -> Option<&'static str> {
         | CliOp::MailStateSet(_)
         | CliOp::MailStateArray(..)
         | CliOp::MailStateAssign(_) => None,
-        CliOp::MailSpawn(..) | CliOp::MailReserve(_) | CliOp::MailStart(_) => {
-            Some("starting an actor")
-        }
+        CliOp::MailSpawn(..)
+        | CliOp::MailReserve(_)
+        | CliOp::MailStart(_)
+        | CliOp::ActorSpawn(..)
+        | CliOp::ActorSpawnV2(..) => Some("starting an actor"),
+        CliOp::ActorRequest
+        | CliOp::ActorRequestV2(_)
+        | CliOp::ActorAwaitRequest(_)
+        | CliOp::ActorAwaitRequestV2(_) => Some("a request to another actor"),
         CliOp::MailTargets | CliOp::MailBroadcast(_) => Some("a broadcast"),
         CliOp::ActorStop => Some("stopping an actor"),
         CliOp::ThreadCreate(..) | CliOp::ThreadRun | CliOp::ThreadRunResult(_) => {
