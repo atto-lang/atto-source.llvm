@@ -1824,6 +1824,7 @@ fn cli() -> Result<(), String> {
         };
         let program = nominal_frontend::parse_file(std::path::Path::new(src))?;
         print!("{}", nominal_native::actor_code(&program)?);
+        print!("{}", nominal_frontend::actor_messages(&program));
         return Ok(());
     }
 

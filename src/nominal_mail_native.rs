@@ -27,6 +27,8 @@ pub(super) struct MailImports<T> {
     report: T,
     state_get: T,
     state_set: T,
+    /// Only in a program with `self.send`.
+    output: Option<T>,
     /// Only in a program that keeps arrays in actor state, so that every
     /// other program links with a runtime that has none.
     arrays: Option<StateArrayImports<T>>,
@@ -55,6 +57,12 @@ impl MailImports<FuncId> {
             fault: None,
             state_get: import("ores_source_mail_state_get", 2)?,
             state_set: import("ores_source_mail_state_set", 2)?,
+            output: program
+                .mail_actors
+                .iter()
+                .any(|actor| actor.outputs)
+                .then(|| import("atto_source_mail_output_v1", 2))
+                .transpose()?,
             arrays: program
                 .mail_actors
                 .iter()
@@ -97,6 +105,7 @@ impl MailImports<FuncId> {
             fault: self.fault.map(&mut r),
             state_get: r(self.state_get),
             state_set: r(self.state_set),
+            output: self.output.map(&mut r),
             arrays: self.arrays.map(|arrays| StateArrayImports {
                 attach: r(arrays.attach),
                 touch: r(arrays.touch),
@@ -277,6 +286,16 @@ impl Lower<'_, '_> {
                 self.cli_success(status);
                 Ok(constant(self.builder, 0))
             }
+            CliOp::MailOutput(kind) => {
+                let output = runtime.output.ok_or("E_MAIL_OUTPUT")?;
+                let [value] = args.as_slice() else {
+                    return Err("E_MAIL_OUTPUT_ARITY".into());
+                };
+                let kind = constant(self.builder, kind);
+                let status = call(self.builder, output, &[kind, *value]);
+                self.cli_success(status);
+                Ok(constant(self.builder, 0))
+            }
             CliOp::MailStateArray(index, touch) => {
                 let arrays = runtime.arrays.ok_or("E_MAIL_STATE_ARRAYS")?;
                 if touch != 0 {
@@ -368,6 +387,12 @@ const ARGUMENTS: usize = 16;
 /// only renames an argument still fits.
 fn emit_arguments(module: &mut IrModule, program: &Program) -> Result<(), String> {
     let actors = &program.mail_actors;
+    if let Some(actor) = actors.iter().find(|actor| actor.hosted) {
+        return Err(format!(
+            "E_UNSUPPORTED_PERSISTENCE: {} is a durable actor or uses self.send, and this compiler cannot run saved actors yet",
+            actor.name
+        ));
+    }
     let mut bytes = vec![0; actors.len() * ARGUMENTS];
     let mut texts = Vec::new();
     for (index, actor) in actors.iter().enumerate() {
