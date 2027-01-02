@@ -21,6 +21,9 @@ typedef struct {
 typedef int32_t (*OresSourceHttpInvocationRetireV1)(void *);
 int32_t ores_source_http_actor_invocation_storage(uint64_t bytes, uint64_t alignment,
                                                   OresSourceHttpInvocationRetireV1 retire, void **out);
+/* The same, but only the first `cleared` bytes are zero. The rest is undefined. */
+int32_t ores_source_http_actor_invocation_storage_v2(uint64_t bytes, uint64_t cleared, uint64_t alignment,
+                                                     OresSourceHttpInvocationRetireV1 retire, void **out);
 int32_t ores_source_http_actor_byte_buffer(uint64_t count, uint8_t **out);
 int32_t ores_source_http_client_configure_pool(int64_t origin, int64_t max_connections, int64_t max_waiters,
                                                int64_t idle_ms, int64_t max_age_ms, int64_t timeout_ms,
