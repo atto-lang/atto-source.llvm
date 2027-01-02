@@ -103,16 +103,33 @@
  impl Declarations {
 @@ -590,2 +595,5 @@
                      .ok_or_else(|| error("task control requires owned handle"))?;
-+                if scope[&name_of_owner].task_as_future && name != "cancel" {
++                if scope[&name_of_owner].task.projected && name != "cancel" {
 +                    return Err(no_control(name, &name_of_owner));
 +                }
                  if !args.is_empty() {
-@@ -603,3 +611,3 @@
+@@ -596,6 +604,8 @@
+                         let owner = scope.get_mut(&name_of_owner).unwrap();
+-                        if owner.task_result_consumed {
+-                            return Err(error("task result already consumed"));
++                        if owner.task.result_consumed {
++                            return Err(error(
++                                "E_TASK_RESULT_CONSUMED: task result already consumed",
++                            ));
+                         }
+-                        owner.task_result_consumed = true;
++                        owner.task.result_consumed = true;
+                         self.record_exceptional_ownership(scope);
+@@ -603,3 +613,8 @@
                      }
 -                    "cancel_task" => {
 +                    "cancel" | "cancel_task" => {
++                        // A completed join retires the runtime handle. Cancelling
++                        // that terminal task is idempotent. Never send a stale ID.
++                        if scope[&name_of_owner].task.joined {
++                            return Ok(TypedValue::plain(Ty::Void, Value::Int(0)));
++                        }
                          // Cancellation is part of the recursive value runtime,
-@@ -612,2 +620,18 @@
+@@ -612,2 +627,18 @@
              }
 +            // Where the Future comes from is known once every body is checked.
 +            Ty::Future(_) => {
@@ -131,8 +148,10 @@
 +                Ok(self.cli_value(Ty::Void, CliOp::TaskCancel, vec![receiver.value]))
 +            }
              Ty::ActorRef(actor) if self.declarations.is_mail_actor(actor) => {
-@@ -713,2 +737,44 @@
-     }
+@@ -711,2 +742,44 @@
+             _ => Err(error("unknown actor capability method")),
++        }
++    }
 +    /// Task record handles are local to a task's arena. Submit only scalar
 +    /// fields through the existing capture ABI and reconstruct the record in
 +    /// the child on entry, without re-running constructors or initializers.
@@ -173,10 +192,8 @@
 +                Ok(Value::Local(slot))
 +            }
 +            _ => Err(error("E_TASK_CAPTURE: unsupported owned field transfer")),
-+        }
-+    }
-     pub(super) fn generic_task(
-@@ -716,11 +782,13 @@
+         }
+@@ -716,11 +789,13 @@
          scope: &mut Scope,
 -        ty: &TypeSyntax,
 +        requested: Option<Ty>,
@@ -195,12 +212,12 @@
 -        let shape = self.declarations.actor_value_shape(result).ok();
 -        let layout = self.declarations.actor_value_layout(result)?;
          let signature = Signature {
-@@ -738,3 +806,3 @@
+@@ -738,3 +813,3 @@
              params: vec![],
 -            result,
 +            result: requested.unwrap_or(Ty::Void),
              named_lifetime: None,
-@@ -745,14 +813,15 @@
+@@ -745,14 +820,15 @@
              .filter(|(_, binding)| {
 -                !binding.moved
 -                    && (matches!(
@@ -228,18 +245,18 @@
 +                            && binding.access == Access::Own
 +                            && binding.loan_root.is_none()))
              })
-@@ -792,3 +861,4 @@
+@@ -792,3 +868,4 @@
              capture_limit: Some(self.locals),
 -            external_reads: HashSet::new(),
 +            return_type: requested,
 +            external_reads: Vec::new(),
              uses_pop: false,
-@@ -819,2 +889,4 @@
+@@ -819,2 +896,4 @@
              loan_control_depth: 0,
 +            task_blocks: 0,
 +            moves_controls: false,
              temporary_loans: HashSet::new(),
-@@ -831,5 +903,8 @@
+@@ -831,5 +910,8 @@
          let (mut instructions, returned) = inner.statements(&mut task_scope, body)?;
 +        let result = inner.return_type.unwrap_or(Ty::Void);
 +        let shape = self.declarations.actor_value_shape(result).ok();
@@ -249,7 +266,7 @@
 -                return Err(error("task has no return on all paths"));
 +                return Err(error("E_TASK_RETURN_TYPE: task has no return on all paths"));
              }
-@@ -840,9 +915,3 @@
+@@ -840,9 +922,3 @@
          }
 -        let mut indexes = std::mem::take(&mut inner.external_reads)
 -            .into_iter()
@@ -260,7 +277,7 @@
 -        }
 +        let indexes = std::mem::take(&mut inner.external_reads);
          if let Some(audit) = &mut self.audit
-@@ -854,6 +923,33 @@
+@@ -854,6 +930,33 @@
          }
 -        let captures = indexes
 -            .iter()
@@ -298,28 +315,28 @@
 +        }
 +        entry.append(&mut instructions);
          let mut actor_mask = 0u64;
-@@ -885,5 +981,3 @@
+@@ -885,5 +988,3 @@
              }
 -            if self.capture_limit.is_some_and(|limit| *index < limit) {
 -                self.external_reads.insert(*index);
 -            }
 +            self.note_capture(*index);
          }
-@@ -899,2 +993,3 @@
+@@ -899,2 +1000,3 @@
              spawns_tasks,
 +            gives_task: false,
              actor: None,
-@@ -904,3 +999,3 @@
+@@ -904,3 +1006,3 @@
              local_types: inner.local_types,
 -            body: instructions,
 +            body: entry,
          };
-@@ -934,3 +1029,3 @@
+@@ -934,3 +1036,3 @@
                      nio_masks,
 -                    indexes.into_iter().map(Value::Local).collect(),
 +                    arguments,
                  )
-@@ -943,12 +1038,6 @@
+@@ -943,12 +1045,6 @@
                      channel_mask,
 -                    indexes.into_iter().map(Value::Local).collect(),
 +                    arguments,
