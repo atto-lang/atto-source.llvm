@@ -624,6 +624,20 @@ impl Emitter<'_> {
                 self.vtype(result()?)?,
                 i64::from(imm)
             )),
+            InstructionData::NullAry { .. } if opcode == "get_stack_pointer" => {
+                // The start of the frame, not its end: reading the stack pointer
+                // itself would count as an access to memory, and two checks would
+                // not become one. The stack check has room for the difference.
+                let frame = self.fresh();
+                self.intrinsics
+                    .insert("declare ptr @llvm.frameaddress.p0(i32 immarg)".into());
+                self.line(format!("{frame} = call ptr @llvm.frameaddress.p0(i32 0)"));
+                self.line(format!(
+                    "{} = ptrtoint ptr {frame} to {}",
+                    output(self)?,
+                    self.vtype(result()?)?
+                ));
+            }
             InstructionData::IntCompare { cond, args, .. } => {
                 let comparison = self.fresh();
                 self.line(format!(
