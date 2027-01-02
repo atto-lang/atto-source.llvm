@@ -67,7 +67,8 @@ ATTO_EVENT_SOURCED_API atto_event_sourced_store_v1 *atto_event_sourced_store_ope
 /* Several files that are one store. The name of an actor decides in which one it lives, so
  * always give the same files in the same order. Each file stores its place, and another order
  * is refused. A file that already has actors cannot become one of several, and a file that is
- * one of several does not open alone. `error` has room for 512 bytes here. Blocks.
+ * one of several does not open alone. `error` has room for 512 bytes here. Blocks, and waits up
+ * to 12 seconds if another program opens them at the same moment or was killed while it did.
  *
  * Everything else stays the same. Transactions can have actors in different files. Call
  * atto_event_sourced_store_finish_open_v1 every few seconds. */
@@ -87,6 +88,17 @@ ATTO_EVENT_SOURCED_API int64_t atto_event_sourced_store_finish_open_v1(atto_even
  * and link libatto_eventlog_c. Both are in capi/ of atto-eventlog.rs. */
 ATTO_EVENT_SOURCED_API atto_event_sourced_store_v1 *atto_event_sourced_store_open_nodes_v1(
     atto_event_sourced_bytes_v1 directory, char *error);
+/* Several groups of computers that are one store, each with a directory as above. The rules
+ * for several files hold here too. Each group needs all of its nodes when it is opened as one
+ * of several for the first time, or the error is JOURNAL_OUTDATED. After that, most of them are
+ * enough. All groups have the same tenant, or the error is DIFFERENT_TENANTS.
+ *
+ * Call both atto_event_sourced_store_renew_v1 and atto_event_sourced_store_finish_open_v1. While
+ * a group does not answer, a transaction or an opening that needs it can take half a minute, and
+ * the store does not renew the leases of the other groups in all of this time. Then another
+ * program can take their actors. */
+ATTO_EVENT_SOURCED_API atto_event_sourced_store_v1 *atto_event_sourced_store_open_several_nodes_v1(
+    const atto_event_sourced_bytes_v1 *directories, int64_t count, char *error);
 /* Call this several times in each lease if the storage is on other computers. Blocks. */
 ATTO_EVENT_SOURCED_API void atto_event_sourced_store_renew_v1(atto_event_sourced_store_v1 *);
 /* After all its actors are freed. */

@@ -62,6 +62,9 @@ jobs:
           cargo build --release --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           export ATTO_LLVM="$PWD/nominal-compiler/target/release/atto-llvm"
           node --test ${{ matrix.tests }}
+          if [ "$ES_HOST" = c ] && [ "$ES_SANITIZE" != thread ]; then
+            ES_NODES=1 node --test tests/event_sourced_journals_v1.test.mjs
+          fi
           if [ -n "${{ matrix.power_cuts }}" ]; then
             sudo --preserve-env=ATTO_LLVM "$(command -v node)" tests/event_sourced_service_v1_power_cut.mjs ${{ matrix.power_cuts }}
           fi

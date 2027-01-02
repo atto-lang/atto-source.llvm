@@ -8,6 +8,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -135,6 +137,23 @@ static void transactions(atto_event_sourced_store_v1* store) {
     atto_event_sourced_transaction_free_v1(all);
 }
 
+/// Opens an actor once, and then looks whether it is in this file of the store.
+static bool in_file(const std::string& file, atto_event_sourced_store_v1* store, const std::string& key) {
+    char error[64];
+    auto* actor = atto_event_sourced_actor_new_v1(store, atto_event_sourced_program_v1, view(key), error);
+    CHECK(finish(actor, atto_event_sourced_open_v1(actor)).rfind("0 ", 0) == 0);
+    atto_event_sourced_actor_free_v1(actor);
+    sqlite3* db = nullptr;
+    sqlite3_stmt* found = nullptr;
+    CHECK(sqlite3_open(file.c_str(), &db) == SQLITE_OK);
+    CHECK(sqlite3_prepare_v2(db, "SELECT 1 FROM streams WHERE instr(id, CAST(? AS BLOB))", -1, &found, nullptr) == SQLITE_OK);
+    CHECK(sqlite3_bind_text(found, 1, key.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
+    const bool here = sqlite3_step(found) == SQLITE_ROW;
+    sqlite3_finalize(found);
+    sqlite3_close(db);
+    return here;
+}
+
 /// A program has stopped in the middle of a transaction, and another actor of it is opened here.
 /// The home is half open, and must not lose its owner. Or it is open, but nobody knows what
 /// storage did for it last. Then somebody else has to take it, before it can cancel.
@@ -162,15 +181,7 @@ static void left_open(const std::string& file, bool half) {
     auto* store = open();
     for (int i = 0; keys[0].empty() || keys[1].empty(); ++i) {
         const std::string key = "key-" + std::to_string(i);
-        atto_event_sourced_actor_free_v1(actor(store, key));
-        sqlite3* db = nullptr;
-        sqlite3_stmt* found = nullptr;
-        CHECK(sqlite3_open(files[0].c_str(), &db) == SQLITE_OK);
-        CHECK(sqlite3_prepare_v2(db, "SELECT 1 FROM streams WHERE instr(id, CAST(? AS BLOB))", -1, &found, nullptr) == SQLITE_OK);
-        CHECK(sqlite3_bind_text(found, 1, key.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
-        keys[sqlite3_step(found) == SQLITE_ROW ? 0 : 1] = key;
-        sqlite3_finalize(found);
-        sqlite3_close(db);
+        keys[in_file(files[0], store, key) ? 0 : 1] = key;
     }
     atto_event_sourced_store_close_v1(store);
 
@@ -223,6 +234,37 @@ static void left_open(const std::string& file, bool half) {
     atto_event_sourced_store_close_v1(store);
 }
 
+/// Several programs open the same files at the same moment.
+static void open_together(const std::string& file) {
+    std::vector<pid_t> programs;
+    int pipes[2];
+    CHECK(pipe(pipes) == 0);
+    for (int i = 0; i < 4; ++i) {
+        programs.push_back(fork());
+        CHECK(programs.back() >= 0);
+        if (programs.back() != 0) continue;
+        close(pipes[1]);
+        char none;
+        CHECK(read(pipes[0], &none, 1) == 0);  // All of them go on when this is closed.
+        for (int round = 0; round < 25; ++round) {
+            const std::string one = file + ".8-" + std::to_string(round), two = file + ".9-" + std::to_string(round), tenant = "tenant-a";
+            const Input paths[] = {view(one), view(two)};
+            char error[512];
+            auto* store = atto_event_sourced_store_open_several_v1(paths, 2, view(tenant), error);
+            if (!store) std::fprintf(stderr, "round %d: %s\n", round, error);
+            CHECK(store);
+            atto_event_sourced_store_close_v1(store);
+        }
+        _exit(0);
+    }
+    close(pipes[0]);
+    close(pipes[1]);
+    for (const pid_t program : programs) {
+        int status;
+        CHECK(waitpid(program, &status, 0) == program && status == 0);
+    }
+}
+
 /// Two files that are one store, and its users on several threads.
 static void several(const std::string& file) {
     const std::string deposit("\0\0\0\2\0\0\0\0\0\0\0\7", 12), tenant = "tenant-a", one = file + ".1", two = file + ".2";
@@ -235,6 +277,8 @@ static void several(const std::string& file) {
     CHECK(!open({}) && error == std::string("INVALID_JOURNALS"));
     CHECK(!open({one}) && error == std::string("INVALID_JOURNALS"));
     CHECK(!open({one, one}) && error == std::string("SAME_JOURNAL_TWICE"));
+    const Input groups[] = {view(one), view(two)};
+    CHECK(!atto_event_sourced_store_open_several_nodes_v1(groups, 2, error) && error == std::string("NOT_BUILT_IN"));
     // It was used alone, and has actors.
     CHECK(!open({file, one}) && std::string(error).rfind("JOURNAL_ORDER", 0) == 0);
     auto* store = open({two, file + ".3"});
@@ -244,6 +288,39 @@ static void several(const std::string& file) {
     CHECK(!atto_event_sourced_store_open_v1(view(two), view(tenant), error) && error == std::string("ONE_OF_SEVERAL_JOURNALS"));
     store = open({two, file + ".3"});
     CHECK(store && atto_event_sourced_store_finish_open_v1(store) == 0);
+
+    // While one file does not answer, actors in the other one can be opened.
+    {
+        char why[64];
+        std::string here, there;
+        for (int i = 0; here.empty() || there.empty(); ++i) {
+            const std::string key = "place-" + std::to_string(i);
+            (in_file(two, store, key) ? here : there) = key;
+        }
+        auto* waits = atto_event_sourced_actor_new_v1(store, atto_event_sourced_program_v1, view(there), why);
+        CHECK(finish(waits, atto_event_sourced_open_v1(waits)).rfind("0 ", 0) == 0);
+        sqlite3* db = nullptr;
+        CHECK(sqlite3_open((file + ".3").c_str(), &db) == SQLITE_OK);
+        CHECK(sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+        std::atomic<bool> started{false}, ended{false};
+        std::thread slow([&] {
+            CHECK(atto_event_sourced_submit_v1(waits, view("slow"), view(deposit)) == 1);
+            started = true;
+            atto_event_sourced_work_v1(waits);
+            ended = true;
+        });
+        while (!started) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        auto* quick = atto_event_sourced_actor_new_v1(store, atto_event_sourced_program_v1, view(here), why);
+        CHECK(finish(quick, atto_event_sourced_open_v1(quick)).rfind("0 ", 0) == 0);
+        CHECK(!ended);
+        CHECK(sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
+        slow.join();
+        sqlite3_close(db);
+        CHECK(atto_event_sourced_next_v1(waits) == 0 && said(waits).rfind("0 ", 0) == 0);
+        atto_event_sourced_actor_free_v1(waits);
+        atto_event_sourced_actor_free_v1(quick);
+    }
 
     // Each has eight actors, and some are in each file.
     const auto user = [&](const std::string& name) {
@@ -373,6 +450,7 @@ int main(int count, char** args) {
     CHECK(atto_event_sourced_store_finish_open_v1(store) == 0);
     atto_event_sourced_store_close_v1(store);
     if (!nodes) {
+        open_together(file);
         left_open(file, true);
         left_open(file, false);
         several(file);

@@ -2,12 +2,15 @@
 #include "EventSourcedCallsV1.hpp"
 #include "EventSourcedJournalsV1.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string_view>
+#include <thread>
 
 #ifdef ATTO_EVENT_SOURCED_NODES
 #include ATTO_EVENT_SOURCED_NODES
@@ -60,8 +63,8 @@ struct atto_event_sourced_store_v1 {
 
     /// The actors that have their owner here and can go on, also while they still read their
     /// events. If one of them has to cancel a transaction of somebody else, it keeps its owner.
-    /// All others are taken for that, as from another program. The caller holds the locks of all
-    /// journals since it became the owner, so nobody can be in between.
+    /// All others are taken for that, as from another program. The caller holds the lock of the
+    /// actor's journal since it became the owner, so nobody can be in between.
     void opened(const Bytes& stream, std::int64_t epoch) {
         std::lock_guard<std::mutex> guard(epochs_lock_);
         if (several) epochs_[stream] = epoch;
@@ -184,16 +187,30 @@ atto_event_sourced_store_v1* atto_event_sourced_store_open_v1(Input path, Input 
     return new atto_event_sourced_store_v1(std::move(one));
 } catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what()); }
 
-atto_event_sourced_store_v1* atto_event_sourced_store_open_several_v1(const Input* paths, std::int64_t count, Input tenant, char* error) try {
+template <class Open> static atto_event_sourced_store_v1* open_several(const Input* names, std::int64_t count, Open open) {
     if (count < 2) fail("INVALID_JOURNALS");
     std::vector<std::unique_ptr<Storage>> all;
     for (std::int64_t i = 0; i < count; ++i) {
-        for (std::int64_t j = 0; j < i; ++j) if (text(paths[i]) == text(paths[j])) fail("SAME_JOURNAL_TWICE");
-        all.push_back(std::make_unique<ATTO_EVENT_SOURCED_FILE>(text(paths[i]), text(tenant), true));
+        for (std::int64_t j = 0; j < i; ++j) if (text(names[i]) == text(names[j])) fail("SAME_JOURNAL_TWICE");
+        all.push_back(open(text(names[i])));
+        // The tenant is a part of the name of every actor.
+        if (all.back()->tenant() != all[0]->tenant()) fail("DIFFERENT_TENANTS");
     }
     auto out = std::make_unique<atto_event_sourced_store_v1>(std::move(all));
-    out->several->number();
-    return out.release();
+    // Another program can do the same now, or was killed while it did. Atto programs wait as long.
+    for (const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(12);;) {
+        try {
+            out->several->number();
+            return out.release();
+        } catch (const Error& error) {
+            const std::string_view code = error.what();
+            if ((code != "HELD" && code != "STALE_EPOCH") || std::chrono::steady_clock::now() > give_up) throw;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+atto_event_sourced_store_v1* atto_event_sourced_store_open_several_v1(const Input* paths, std::int64_t count, Input tenant, char* error) try {
+    return open_several(paths, count, [&](const std::string& path) { return std::make_unique<ATTO_EVENT_SOURCED_FILE>(path, text(tenant), true); });
 } catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what(), 512); }
 std::int64_t atto_event_sourced_store_finish_open_v1(atto_event_sourced_store_v1* store) {
     if (!store->several) return 0;
@@ -208,6 +225,16 @@ atto_event_sourced_store_v1* atto_event_sourced_store_open_nodes_v1(Input direct
     return new atto_event_sourced_store_v1(std::move(one));
 #else
     (void)directory;
+    fail("NOT_BUILT_IN");
+#endif
+} catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what(), 512); }
+
+atto_event_sourced_store_v1* atto_event_sourced_store_open_several_nodes_v1(const Input* directories, std::int64_t count, char* error) try {
+#ifdef ATTO_EVENT_SOURCED_NODES
+    return open_several(directories, count, [](const std::string& directory) { return std::make_unique<EventlogStorage>(directory); });
+#else
+    (void)directories;
+    (void)count;
     fail("NOT_BUILT_IN");
 #endif
 } catch (const std::exception& e) { return failed<atto_event_sourced_store_v1>(error, e.what(), 512); }
@@ -255,15 +282,17 @@ std::int32_t atto_event_sourced_release_v1(Actor_* actor) {
 static Outcome take(Actor_& actor) {
     atto_event_sourced_store_v1& store = actor.store;
     const Job& job = *actor.job;
-    // Any journal can have the decision.
-    const auto locks = store.hold();
     Storage& own = *store.journals[actor.place].storage;
-    for (int tries = 0; tries < 3; ++tries) {
+    for (int tries = 0; tries < 4; ++tries) {
+        // Most actors wait for nothing. So the first try needs only their own journal, and
+        // another one that does not answer holds up nobody. After that, any can have the decision.
+        const bool first = tries == 0;
+        const auto locks = store.hold([&](std::size_t place) { return !first || place == actor.place; });
         Outcome out = perform(own, job);
         if (!out.error.empty()) return out;
         const std::int64_t epoch = out.taken.epoch;
         try {
-            if (!store.several->settle(own, job.stream, epoch)) {
+            if (first ? !own.in_doubt(job.stream) : !store.several->settle(own, job.stream, epoch)) {
                 store.opened(job.stream, actor.epoch = epoch);
                 return out;
             }
