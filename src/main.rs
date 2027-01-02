@@ -2634,7 +2634,7 @@ mod native_mixed_scalar_ssa_tests {
     #[test]
     fn readonly_mixed_parameters_deny_rebinding_and_unproved_shapes() {
         for bad in [
-            MIXED.replace("val int left", "let int left").replace("val int right", "left = 1; val int right"),
+            MIXED.replace("val int left", "let int left").replace("val int right", "set left <- 1; val int right"),
             MIXED.replace("val int result = sum(p, n, p);", "let q = p; val int result = sum(q, n, p);"),
             MIXED.replace("sum(p, n, p)", "sum(p, n, new Parcel())"),
             MIXED.replace("Parcel a, int n", "Parcel a, int mut n"),
