@@ -107,5 +107,5 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S tests/tenant-vm -B build/assembly -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DTENANT_VM_ASSEMBLY=ON
-          cmake --build build/assembly -j 4 --target tenant_vm_assembly_suite
+          cmake --build build/assembly -j 4 --target tenant_vm_assembly_suite tenant_vm_torn_start_test tenant_vm_torn_state_test
           ctest --test-dir build/assembly --no-tests=error --output-on-failure -R '^tenant_vm_assembly'
