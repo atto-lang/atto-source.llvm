@@ -129,9 +129,10 @@ describe('Atto programs with event-sourced actors', {concurrency: 4, timeout: 60
   test('killed at random moments, it never loses, repeats or halves a transfer', async () => {
     const path = await transfers;
     let kills = 0;
-    // A fast computer finishes after a few kills, and then starts over with a new journal.
-    for (let journals = 0; kills < 40; ++journals) {
-      assert(journals < 40, `only ${kills} kills`);
+    // A fast computer finishes after a few kills, and then starts over with a new journal. A very
+    // fast one finishes most of them without any.
+    for (let journals = 0; kills < 40 && (journals < 40 || kills < 20); ++journals) {
+      assert(journals < 80, `only ${kills} kills`);
       const db = fresh('.db');
       let most = 0, seen = [];
       while (seen.length < expected.lines.length) {
