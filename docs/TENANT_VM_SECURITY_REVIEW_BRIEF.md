@@ -38,7 +38,7 @@ because of what `lower-guest` admits, generates and checks.
 
 | # | Claim | Where |
 | --- | --- | --- |
-| 1 | Only known Wasm structure is accepted, with a short list of imports. Everything else is refused. | `lower-guest/src/admit.rs` |
+| 1 | Only known Wasm structure is accepted, with a short list of imports. Everything else is refused, such as bulk memory, SIMD and threads. | `lower-guest/src/admit.rs` |
 | 2 | Tenant code cannot name memory outside its window. | wasm2c output, `TenantVmGuestAbi.h` |
 | 3 | The finished library has no system calls, no clock, cache or permission instructions, no writable globals and no unknown imports. | `machine.rs`, `library.rs` |
 | 4 | When the processor guesses a check wrongly, a memory access stays in the tenant's window and an indirect call goes to a checked target. | `guest_speculation.h`, `guest_clamp.h`, `machine.rs` |
@@ -65,7 +65,9 @@ Both can be set to `Required`. The host then does not start without them.
 - The last check of the library does not look at the addresses of ordinary loads and stores. It relies on wasm2c and clang there.
 - Time differences that come from shared caches, memory and the scheduler.
 - The manifest beside a library is not signed.
-- AttoAssembly as a tenant format (`lower-assembly`) is experimental.
+- AttoAssembly as a tenant format (`lower-assembly`) is experimental. Its Cranelift backend still uses version 0.116.1, which has
+  four published critical flaws in very large functions (GHSA-897f-g5gm-fmxm, GHSA-mghf-wjfp-p5xm, GHSA-wpp4-fx5c-2pjv and
+  GHSA-grwg-pjfq-cww7). It must be updated before untrusted code may use it. Wasm guests go through wasm2c and clang, not Cranelift.
 - clang and wasm2c read data that a tenant chose. The operator has to run them in a sandbox.
 - File calls are refused on macOS 15, whose kernel does not keep a path below a folder. They work on macOS 26.
 
