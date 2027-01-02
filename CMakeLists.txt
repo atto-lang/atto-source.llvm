@@ -2991,13 +2991,9 @@ if(BUILD_TESTING)
         endif()
         foreach(ORE_ASSERT_OPT IN ITEMS 0 2)
             add_test(NAME native_assert_scalar_ir_execute_O${ORE_ASSERT_OPT}
-                COMMAND "${Python3_EXECUTABLE}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_assert_scalar_ir_execute.py"
-                    --driver "$<TARGET_FILE:oreslang-assert-scalar-ir-driver>"
-                    --clang "${ORE_ASSERT_IR_CLANG}"
-                    --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
-                    --opt "${ORE_ASSERT_OPT}"
-                    --pointer-mode "${ORE_ASSERT_PTR_MODE}")
+                COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" assert-ir
+                    "$<TARGET_FILE:oreslang-assert-scalar-ir-driver>" "${ORE_ASSERT_IR_CLANG}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}" "${ORE_ASSERT_OPT}" "${ORE_ASSERT_PTR_MODE}")
             set_tests_properties(native_assert_scalar_ir_execute_O${ORE_ASSERT_OPT}
                 PROPERTIES TIMEOUT 240)
         endforeach()
@@ -3155,8 +3151,7 @@ if(BUILD_TESTING)
         PROPERTIES TIMEOUT 60)
 
     add_test(NAME native_tuple_v2_compiler_owned_gate
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_tuple_v2_gate.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission tuple-types
             "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_tuple_v2_compiler_owned_gate PROPERTIES TIMEOUT 45)
 
@@ -3183,15 +3178,13 @@ if(BUILD_TESTING)
     # admit both that spelling and its legacy ':' form, without accepting
     # split/malformed arrows or widening supported return types.
     add_test(NAME native_return_arrow_signature_parity
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_return_arrow_signatures.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission return-arrows
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_return_arrow_signature_parity PROPERTIES TIMEOUT 120)
 
     # Bounded abstract ownership model, separate from compiler-native proof.
     add_test(NAME formal_native_ownership_loan_safety
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/formal_ownership_loan_model.py")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" loan-model)
     set_tests_properties(formal_native_ownership_loan_safety PROPERTIES TIMEOUT 20)
     # Compiler-backed rejection-only tuple value-pipe source conformance.
     # A passing rejection gate does not enable tuple ABI or guest execution.
@@ -3204,9 +3197,8 @@ if(BUILD_TESTING)
     # Native compiler admission only. Does not certify a critical mutex,
     # suspended continuation or five-backend guest runtime parity.
     add_test(NAME native_critical_suspends_modifier_admission
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_critical_suspends_modifiers.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission critical-suspends
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_critical_suspends_modifier_admission PROPERTIES TIMEOUT 120)
 
     add_test(NAME native_realtime_profile_cli
@@ -3266,9 +3258,8 @@ if(BUILD_TESTING)
     # supported, but unchecked runtime use and unimplemented refinement forms
     # must fail before emitting LLVM IR.
     add_test(NAME native_refinement_admission_failclosed
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/refinement_admission_gate.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission refinements
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_refinement_admission_failclosed PROPERTIES TIMEOUT 90)
     add_test(NAME native_nominal_type_binder_boundary
         COMMAND "${ORES_RUST_TEST_HARNESS_BIN}"
@@ -3316,9 +3307,8 @@ if(BUILD_TESTING)
         PROPERTIES TIMEOUT 60)
 
     add_test(NAME native_private_abstract_slot_capability_boundary
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/private_abstract_slot_admission.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission abstract-methods
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_private_abstract_slot_capability_boundary PROPERTIES TIMEOUT 60)
     add_test(NAME native_build_profile_cli_admission
         COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission build-profiles
@@ -3489,10 +3479,8 @@ if(BUILD_TESTING)
     # Real .atto compiled positive control and negative host-I/O source admission.
     # This is fail-closed unsupported-surface evidence, NOT runtime parity.
     add_test(NAME llvm_atto_unsupported_host_permissions_fail_closed
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_permissions_guest_failclosed.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>"
-            --clang "${ORE_SOURCE_I64_CLANG}")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" host-permissions
+            "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(llvm_atto_unsupported_host_permissions_fail_closed
         PROPERTIES TIMEOUT 120)
     # Source-executable Java-style signed integer remainder subset:
@@ -4401,12 +4389,9 @@ if(BUILD_TESTING)
         message(FATAL_ERROR "AOT scalar continuation requires Clang and Clang++ to run")
     endif()
     add_test(NAME native_source_scalar_while_compiler_aot_resume
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_aot_scalar_while.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>"
-            --clang "${ORE_RT_AOT_CLANG}"
-            --cxx "${ORE_RT_AOT_CXX}"
-            --source-root "${CMAKE_CURRENT_SOURCE_DIR}")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" resumed-loop
+            "$<TARGET_FILE:oreslang-llvmc>" "${ORE_RT_AOT_CLANG}" "${ORE_RT_AOT_CXX}"
+            "${CMAKE_CURRENT_SOURCE_DIR}")
     set_tests_properties(native_source_scalar_while_compiler_aot_resume
         PROPERTIES TIMEOUT 120)
 
@@ -4449,16 +4434,16 @@ if(BUILD_TESTING)
                 --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_CLANG}" ${native_method_extra})
         set_tests_properties(native_source_class_methods_${mode} PROPERTIES TIMEOUT 240)
         add_test(NAME native_source_shared_identity_${mode}
-            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_shared_identity.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_CLANG}" ${native_method_extra})
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" shared-identity
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${CMAKE_CURRENT_SOURCE_DIR}" ${native_method_extra})
         set_tests_properties(native_source_shared_identity_${mode} PROPERTIES TIMEOUT 240)
         add_test(NAME native_source_owned_array_elements_${mode}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_owned_array_elements.py"
                 --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_CLANG}" ${native_method_extra})
         set_tests_properties(native_source_owned_array_elements_${mode} PROPERTIES TIMEOUT 180)
         add_test(NAME native_source_owned_nominal_sum_${mode}
-            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_owned_nominal_sum_source.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_CLANG}" ${native_method_extra})
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" owned-sums
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${CMAKE_CURRENT_SOURCE_DIR}" ${native_method_extra})
         set_tests_properties(native_source_owned_nominal_sum_${mode} PROPERTIES TIMEOUT 180)
     endforeach()
 
@@ -4500,9 +4485,8 @@ if(BUILD_TESTING)
     # Positive .atto controls must compile/link/execute; unsupported forms
     # must be rejected by the real native source compiler with no LLVM IR.
     add_test(NAME native_optional_named_parameter_presence_fail_closed
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_optional_named_parameters.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_CLANG}")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" case-table parameters
+            "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
     set_tests_properties(native_optional_named_parameter_presence_fail_closed
         PROPERTIES TIMEOUT 120)
 
@@ -8237,8 +8221,7 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_reborrow_mut_ir native-reborrow-mut.ores --ir "call i64 @inspect_mut")
     oreslang_contract_test(native_reborrow_mut_to_shared_ir native-reborrow-mut-shared.ores --ir "call i64 @inspect")
     add_test(NAME native_ownership_async_boundary_matrix
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_ownership_boundary_matrix.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission ownership
             "$<TARGET_FILE:oreslang-llvmc>")
     # LLVM has no native I/O binding registry or continuation lowering yet.
     # Both spellings must fail closed with no IR until implementation lands.
@@ -8709,59 +8692,38 @@ if(BUILD_TESTING)
             --compiler "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_field_and_region_move_admission PROPERTIES TIMEOUT 90)
     add_test(NAME native_colon_class_field_admission
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_colon_class_fields.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission class-fields
+            "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_colon_class_field_admission PROPERTIES TIMEOUT 90)
     if(ORE_CLANG)
         add_test(NAME native_colon_class_field_execution
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_colon_class_fields.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>"
-                --clang "${ORE_CLANG}")
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" case-table class-fields
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
         set_tests_properties(native_colon_class_field_execution PROPERTIES TIMEOUT 120)
         # Genuine source -> LLVM IR -> clang -> native exit, plus strict
         # negative admission (no partial IR on unsafe initializer source).
         add_test(NAME native_implicit_val_initialize_v1
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_implicit_val_initialize.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>"
-                --clang "${ORE_CLANG}")
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" case-table initializers
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
         set_tests_properties(native_implicit_val_initialize_v1 PROPERTIES TIMEOUT 180)
     endif()
     # Executable transfer + exact-once conditional owned-region drop flags.
     # Wasm has no native region ABI; unsafe transfers must reject with no IR.
     if(ORE_CLANG)
         add_test(NAME native_owned_region_conditional_drop_matrix
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/owned_region_conditional_drop_matrix.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>"
-                --clang "${ORE_CLANG}"
-                --runtime "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime/NativeOwnedI64Region.c"
-                --include "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" owned-drops
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${CMAKE_CURRENT_SOURCE_DIR}")
         set_tests_properties(native_owned_region_conditional_drop_matrix PROPERTIES TIMEOUT 240)
         add_test(NAME native_owned_region_conditional_drop_sanitized
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/owned_region_conditional_drop_matrix.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>"
-                --clang "${ORE_CLANG}"
-                --runtime "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime/NativeOwnedI64Region.c"
-                --include "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp" --sanitize)
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" owned-drops
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${CMAKE_CURRENT_SOURCE_DIR}" --sanitize)
         set_tests_properties(native_owned_region_conditional_drop_sanitized PROPERTIES TIMEOUT 240)
         add_test(NAME native_single_cleanup_epilogue
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_single_cleanup_epilogue_matrix.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>"
-                --clang "${ORE_CLANG}"
-                --runtime "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime/NativeOwnedI64Region.c"
-                --include "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" single-cleanup
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${CMAKE_CURRENT_SOURCE_DIR}")
         add_test(NAME native_single_cleanup_epilogue_sanitized
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_single_cleanup_epilogue_matrix.py"
-                --compiler "$<TARGET_FILE:oreslang-llvmc>"
-                --clang "${ORE_CLANG}"
-                --runtime "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime/NativeOwnedI64Region.c"
-                --include "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp" --sanitize)
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" single-cleanup
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${CMAKE_CURRENT_SOURCE_DIR}" --sanitize)
         set_tests_properties(native_single_cleanup_epilogue
             native_single_cleanup_epilogue_sanitized PROPERTIES TIMEOUT 240)
     endif()
@@ -10621,10 +10583,8 @@ endif()
 # Cross-family composition is not source-supported on native LLVM yet.
 # Keep unsupported syntax fail-closed until each case has real guest execution.
 if(BUILD_TESTING)
-    find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME elm_composition_unsupported_source_admission
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/elm_composition_admission.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission composition
             "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(elm_composition_unsupported_source_admission
         PROPERTIES TIMEOUT 90)
@@ -10765,10 +10725,9 @@ if(BUILD_TESTING)
     find_program(ORE_FORWARD_TYPE_CLANG
         NAMES clang-18 clang-19 clang clang-17 clang-16 clang-15 clang-14 REQUIRED)
     add_test(NAME native_declare_type_scalar_source_parity
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_declare_type_parity.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>"
-            --clang "${ORE_FORWARD_TYPE_CLANG}")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" declared-types
+            "$<TARGET_FILE:oreslang-llvmc>" "${ORE_FORWARD_TYPE_CLANG}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/forward-scalar-alias-parity.ores")
     set_tests_properties(native_declare_type_scalar_source_parity PROPERTIES TIMEOUT 120)
 endif()
 
@@ -13763,15 +13722,12 @@ endif()
 # Keep a positive scalar execution control and require a semantic compiler
 # rejection rather than treating arbitrary parse failure as conformance.
 if(BUILD_TESTING)
-    find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME native_structural_tuple_v2_failclosed
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_structural_tuple_v2_gate.py"
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission tuple-types-with-main
             "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_structural_tuple_v2_failclosed PROPERTIES TIMEOUT 90)
     add_test(NAME native_structural_tuple_v2_harness_selftest
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_structural_tuple_v2_gate.py")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission tuple-types-selftest)
     set_tests_properties(native_structural_tuple_v2_harness_selftest PROPERTIES TIMEOUT 90)
 
 endif()
@@ -13883,10 +13839,9 @@ if(BUILD_TESTING AND TARGET oreslang-llvmc)
     # lowering exists, require one precise fail-closed diagnostic plus a
     # successful scalar compiler control. Rejection is not PASS parity.
     add_test(NAME native_execution_context_callback_source_expected_reject
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_execution_context_callback_source_gate.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>"
-            --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/execution-context-callbacks/v1/callback_sync_resolve.ores")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" admission callback-context
+            "$<TARGET_FILE:oreslang-llvmc>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/execution-context-callbacks/v1/callback_sync_resolve.ores")
     set_tests_properties(native_execution_context_callback_source_expected_reject
         PROPERTIES TIMEOUT 45)
     # Host callback provenance pins logical ancestry across foreign completion
@@ -14136,10 +14091,8 @@ if(BUILD_TESTING AND TARGET oreslang-llvmc)
     # Host-only actor recovery is a separate CTest and not guest parity.
     # Fail if the required compiler/Clang toolchain is unavailable.
     add_test(NAME native_atto_stack_admission_and_shallow_process
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_guest_call_stack_admission.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>"
-            --clang "${ORE_SOURCE_I64_CLANG}")
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" call-depth
+            "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_atto_stack_admission_and_shallow_process
         PROPERTIES TIMEOUT 240)
     # Linux: build a real .atto recursive scalar guest as a native shared

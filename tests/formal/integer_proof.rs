@@ -1,10 +1,13 @@
-//! Translation validation for `Integer.rem` and `Integer.mod`: reads the LLVM IR
-//! of one function, rejects anything but the exact shape it knows, and has Z3
-//! prove that shape right. Trusts LLVM's meaning and range of `srem`.
+//! Translation validation for `Integer.rem`, `Integer.mod` and `Integer.div_trunc`:
+//! reads the LLVM IR of one function, rejects anything but the exact shape it
+//! knows, and has Z3 prove that shape right. Trusts LLVM's meaning of `srem` and
+//! `sdiv`, and the range of `srem`.
 //!
-//!   remainder_proof check REPRESENTATIVE.ll               the checker itself: mutants and bad IR
-//!   remainder_proof prove EMITTED.ll REM_SYMBOL MOD_SYMBOL what the compiler emitted
-//!   remainder_proof smt   INPUT.ll SYMBOL rem|mod          print the queries
+//!   integer_proof check REM_MOD.ll DIVISION.ll   the checker itself: mutants and bad IR
+//!   integer_proof prove EMITTED.ll [SYMBOL OP]..  what the compiler emitted
+//!   integer_proof smt   INPUT.ll SYMBOL OP        print the queries
+//!
+//! OP is rem, mod or div.
 //!
 //! `$Z3` names the solver (default: z3).
 use std::collections::HashMap;
@@ -18,19 +21,33 @@ const MAX_EXPR: usize = 16_384;
 enum Op {
     Rem,
     Mod,
+    Div,
 }
 
 impl Op {
-    /// Obligations that must be unsat; three reachability checks follow, all sat.
-    fn obligations(self) -> usize {
-        if self == Op::Rem { 4 } else { 6 }
+    fn parse(word: &str) -> Res<Op> {
+        match word {
+            "rem" => Ok(Op::Rem),
+            "mod" => Ok(Op::Mod),
+            "div" => Ok(Op::Div),
+            _ => Err(format!("unknown operation {word}")),
+        }
+    }
+
+    /// Queries that must be unsat, then reachability checks that must be sat.
+    fn queries(self) -> (usize, usize) {
+        match self {
+            Op::Rem => (4, 3),
+            Op::Mod => (6, 3),
+            Op::Div => (3, 2),
+        }
     }
 }
 
 type Res<T> = Result<T, String>;
 
 fn require(ok: bool, what: &str) -> Res<()> {
-    if ok { Ok(()) } else { Err(format!("unsupported remainder/modulo IR: {what}")) }
+    if ok { Ok(()) } else { Err(format!("unsupported integer IR: {what}")) }
 }
 
 fn is_ident(s: &str) -> bool {
@@ -223,20 +240,25 @@ fn queries(ir: &str, name: &str, op: Op) -> Res<String> {
 
     require((2..=24).contains(&good.code.len()), "result block size")?;
     let (last, body) = good.code.split_last().unwrap();
-    let mut srem: Option<(&str, String)> = None;
+    let opcode = if op == Op::Div { "sdiv" } else { "srem" };
+    let mut divided: Option<(&str, String)> = None;
     for code in body {
-        if let [name, "=", "srem", "i64", x, ",", y] = code[..] {
-            require(srem.is_none() && scope.int(x)? == "a", "srem")?;
-            srem = Some((name, scope.int(y)?));
-            scope.define(name, Value::Int("r".into()))?;
-        } else {
-            scope.step(code, false)?;
+        match code[..] {
+            [name, "=", found, "i64", x, ",", y] if found == opcode => {
+                require(divided.is_none() && scope.int(x)? == "a", opcode)?;
+                // Read before `r` exists, so the divisor cannot depend on the result.
+                divided = Some((name, scope.int(y)?));
+                scope.define(name, Value::Int("r".into()))?;
+            }
+            _ => scope.step(code, false)?,
         }
     }
-    // Read before `r` exists, so the divisor cannot depend on the result.
-    let (remainder, divisor) = srem.ok_or("no srem")?;
+    let (name, divisor) = divided.ok_or(format!("no {opcode}"))?;
     let ["ret", "i64", result] = last[..] else { return Err("no i64 result".into()) };
-    require(op == Op::Mod || result == remainder, "result is not the remainder")?;
+    require(op == Op::Mod || result == name, "result is not the quotient or remainder")?;
+    if op == Op::Div {
+        return Ok(division_queries(&guard, &divisor));
+    }
     let output = scope.int(result)?;
 
     let mut text = format!("(set-logic QF_BV)
@@ -275,6 +297,23 @@ fn queries(ir: &str, name: &str, op: Op) -> Res<String> {
     Ok(text)
 }
 
+/// `sdiv` traps or is undefined for a zero divisor and for the smallest i64 by -1.
+fn division_queries(guard: &str, divisor: &str) -> String {
+    format!("(set-logic QF_BV)
+(set-option :timeout 10000)
+(declare-const a (_ BitVec 64))
+(declare-const b (_ BitVec 64))
+(define-fun invalid ((x (_ BitVec 64)) (y (_ BitVec 64))) Bool (or (= y (_ bv0 64)) (and (= x (_ bv9223372036854775808 64)) (= y (_ bv18446744073709551615 64)))))
+(define-fun guard () Bool {guard})
+(define-fun divisor () (_ BitVec 64) {divisor})
+(push) (assert (not (= guard (invalid a b)))) (check-sat) (pop)
+(push) (assert (invalid a divisor)) (check-sat) (pop)
+(push) (assert (not guard)) (assert (not (= divisor b))) (check-sat) (pop)
+(push) (assert guard) (check-sat) (pop)
+(push) (assert (not guard)) (check-sat) (pop)
+")
+}
+
 /// One answer per query: true for sat. `unknown`, an error or extra output fails.
 fn solve(text: &str, op: Op) -> Res<Vec<bool>> {
     let z3 = std::env::var("Z3").unwrap_or("z3".into());
@@ -288,12 +327,17 @@ fn solve(text: &str, op: Op) -> Res<Vec<bool>> {
     if sent.is_err() || !out.status.success() || !out.stderr.is_empty() {
         return Err(format!("solver failed: {} {said}", out.status));
     }
+    read_answers(&said, op)
+}
+
+fn read_answers(said: &str, op: Op) -> Res<Vec<bool>> {
     let answers: Vec<bool> = said.lines().map(|l| match l {
         "sat" => Ok(true),
         "unsat" => Ok(false),
         _ => Err(format!("solver said {l}")),
     }).collect::<Res<_>>()?;
-    if answers.len() != op.obligations() + 3 {
+    let (proofs, reachable) = op.queries();
+    if answers.len() != proofs + reachable {
         return Err(format!("{} solver answers", answers.len()));
     }
     Ok(answers)
@@ -301,20 +345,61 @@ fn solve(text: &str, op: Op) -> Res<Vec<bool>> {
 
 fn prove(label: &str, ir: &str, symbol: &str, op: Op) -> Res<()> {
     let answers = solve(&queries(ir, symbol, op).map_err(|e| format!("{label}: {e}"))?, op)?;
-    let n = op.obligations();
+    let (n, reachable) = op.queries();
     if answers[..n].contains(&true) || answers[n..].contains(&false) {
         return Err(format!("{label}: proof failed, sat = {answers:?}"));
     }
-    println!("PROVED {label}: {n} obligations, 3 reachability checks");
+    println!("PROVED {label}: {n} obligations, {reachable} reachability checks");
     Ok(())
 }
 
-/// Proves the representative function, then that wrong code is found out: by the
-/// solver where the shape is allowed, by the reader where it is not.
-fn check(base: &str) -> Res<()> {
-    let edit = |from: &str, to: &str| -> Res<String> {
-        if base.contains(from) { Ok(base.replace(from, to)) } else { Err(format!("nothing to edit: {from}")) }
-    };
+fn edit(base: &str, from: &str, to: &str) -> Res<String> {
+    if base.contains(from) { Ok(base.replace(from, to)) } else { Err(format!("nothing to edit: {from}")) }
+}
+
+/// The reader takes this wrong code, so the solver has to find it out.
+fn found(label: &str, ir: &str, symbol: &str, op: Op) -> Res<()> {
+    let answers = solve(&queries(ir, symbol, op)?, op)?;
+    let n = op.queries().0;
+    if !answers[..n].contains(&true) || answers[n..].contains(&false) {
+        return Err(format!("wrong {label} was not found: sat = {answers:?}"));
+    }
+    println!("FOUND wrong {label}");
+    Ok(())
+}
+
+/// The reader itself has to turn this code down.
+fn refused(label: &str, ir: &str, symbol: &str, op: Op) -> Res<()> {
+    match queries(ir, symbol, op) {
+        Ok(_) => Err(format!("accepted: {label}")),
+        Err(why) => {
+            println!("REFUSED {label}: {why}");
+            Ok(())
+        }
+    }
+}
+
+/// Only a full list of plain answers counts.
+fn check_answers() -> Res<()> {
+    let good = "unsat\nunsat\nunsat\nsat\nsat\n";
+    read_answers(good, Op::Div)?;
+    let bad = [
+        ("unknown answer", good.replacen("unsat", "unknown", 1)),
+        ("solver error", format!("(error \"line 1\")\n{good}")),
+        ("missing answer", good.replacen("unsat\n", "", 1)),
+        ("extra answer", format!("{good}sat\n")),
+        ("no answer", String::new()),
+    ];
+    for (label, said) in bad {
+        match read_answers(&said, Op::Div) {
+            Ok(_) => return Err(format!("accepted: {label}")),
+            Err(why) => println!("REFUSED {label}: {why}"),
+        }
+    }
+    Ok(())
+}
+
+fn check_rem_mod(base: &str) -> Res<()> {
     let cut = base.find("  %neg =").ok_or("no correction in the representative IR")?;
     let rem = format!("{}  ret i64 %rem\n}}\n", &base[..cut]);
     prove("representative mod", base, "modulo", Op::Mod)?;
@@ -328,14 +413,10 @@ fn check(base: &str) -> Res<()> {
         ("result", "ret i64 %result", "ret i64 %rem"),
     ];
     for (label, from, to) in wrong {
-        let answers = solve(&queries(&edit(from, to)?, "modulo", Op::Mod)?, Op::Mod)?;
-        if !answers[..6].contains(&true) || answers[6..].contains(&false) {
-            return Err(format!("wrong {label} was not found: sat = {answers:?}"));
-        }
-        println!("FOUND wrong {label}");
+        found(label, &edit(base, from, to)?, "modulo", Op::Mod)?;
     }
 
-    let refused = [
+    let bad = [
         ("unsigned", "srem i64", "urem i64"),
         ("wrong numerator", "srem i64 %x", "srem i64 %y"),
         ("poison flag", "add i64 %rem", "add nsw i64 %rem"),
@@ -361,16 +442,66 @@ fn check(base: &str) -> Res<()> {
         ("symbol defined twice", "declare void", "define i64 @modulo(i64 %a, i64 %b) {\n}\ndeclare void"),
         ("no end", "\n}", "\n"),
     ];
-    for (label, from, to) in refused {
-        match queries(&edit(from, to)?, "modulo", Op::Mod) {
-            Ok(_) => return Err(format!("accepted: {label}")),
-            Err(why) => println!("REFUSED {label}: {why}"),
-        }
+    for (label, from, to) in bad {
+        refused(label, &edit(base, from, to)?, "modulo", Op::Mod)?;
     }
-    if queries(base, "modulo", Op::Rem).is_ok() || queries(base, "modul", Op::Mod).is_ok() {
-        return Err("accepted the wrong operation or symbol".into());
+    refused("mod read as rem", base, "modulo", Op::Rem)?;
+    refused("mod read as div", base, "modulo", Op::Div)?;
+    refused("wrong symbol", base, "modul", Op::Mod)?;
+    println!("REMAINDER_CHECKER_PASS proved=2 wrong_found={} refused={}", wrong.len(), bad.len() + 3);
+    Ok(())
+}
+
+fn check_division(base: &str) -> Res<()> {
+    let right = [
+        ("division", base.to_string()),
+        ("division, four-byte accesses", edit(&edit(base, "ptr %sa, align 8", "ptr %sa, align 4")?, "ptr %sb, align 8", "ptr %sb, align 4")?),
+        ("division, mixed alignment", edit(base, "load i64, ptr %sa, align 8", "load i64, ptr %sa, align 4")?),
+        ("division, unnamed parameters", edit(&edit(base, "%a", "%0")?, "%b", "%1")?),
+    ];
+    for (label, ir) in &right {
+        prove(label, ir, "quotient", Op::Div)?;
     }
-    println!("REMAINDER_CHECKER_PASS proved=2 wrong_found={} refused={}", wrong.len(), refused.len() + 2);
+
+    let wrong = [
+        ("guard without overflow", "%z, %o", "%z, %z"),
+        ("replacement divisor", "i64 1, i64 %y", "i64 0, i64 %y"),
+        ("divisor", "i64 1, i64 %y", "i64 1, i64 1"),
+    ];
+    for (label, from, to) in wrong {
+        found(label, &edit(base, from, to)?, "quotient", Op::Div)?;
+    }
+
+    let bad = [
+        ("unsigned", "sdiv", "udiv"),
+        ("exact flag", "sdiv i64", "sdiv exact i64"),
+        ("wrong numerator", "sdiv i64 %x", "sdiv i64 %y"),
+        ("wrong result", "ret i64 %q", "ret i64 %x"),
+        ("second sdiv", "  ret i64 %q", "  %again = sdiv i64 %x, %s\n  ret i64 %q"),
+        ("swapped branch", "label %trap, label %ok", "label %ok, label %trap"),
+        ("overaligned store", "store i64 %a, ptr %sa, align 8", "store i64 %a, ptr %sa, align 16"),
+        ("overaligned load", "load i64, ptr %sa, align 8", "load i64, ptr %sa, align 16"),
+        ("volatile load", "load i64, ptr %sa", "load volatile i64, ptr %sa"),
+        ("quoted predicate", "%z", "%\"icmp eq i64 hidden\""),
+        ("quoted division", "%q", "%\"sdiv i64 hidden\""),
+        ("calling convention", "define i64", "define fastcc i64"),
+        ("result attribute", "define i64", "define noundef i64"),
+    ];
+    for (label, from, to) in bad {
+        refused(label, &edit(base, from, to)?, "quotient", Op::Div)?;
+    }
+    refused("div read as rem", base, "quotient", Op::Rem)?;
+    // Each line doubles the guard.
+    let mut wide = String::new();
+    let mut guard = "g".to_string();
+    for i in 0..19 {
+        wide += &format!("  %wide{i} = or i1 %{guard}, %{guard}\n");
+        guard = format!("wide{i}");
+    }
+    let wide = edit(base, "  br i1 %g,", &format!("{wide}  br i1 %{guard},"))?;
+    refused("huge expression", &wide, "quotient", Op::Div)?;
+    refused("huge input", &format!("{base};{}", "x".repeat(MAX_IR)), "quotient", Op::Div)?;
+    println!("DIVISION_CHECKER_PASS proved={} wrong_found={} refused={}", right.len(), wrong.len(), bad.len() + 3);
     Ok(())
 }
 
@@ -379,18 +510,24 @@ fn main() -> Res<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let read = |path: &str| std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
     match args[..] {
-        ["check", path] => check(&read(path)?),
-        ["prove", path, rem, modulo] => {
+        ["check", rem_mod, division] => {
+            check_answers()?;
+            check_rem_mod(&read(rem_mod)?)?;
+            check_division(&read(division)?)
+        }
+        ["prove", path, ref functions @ ..] if !functions.is_empty() && functions.len() % 2 == 0 => {
             let ir = read(path)?;
-            prove("emitted rem", &ir, rem, Op::Rem)?;
-            prove("emitted mod", &ir, modulo, Op::Mod)?;
-            println!("COMPILER_EMITTED_REM_MOD_IR_PROVED");
+            for function in functions.chunks(2) {
+                let [symbol, op] = function else { unreachable!() };
+                prove(&format!("emitted {op}"), &ir, symbol, Op::parse(op)?)?;
+            }
+            println!("COMPILER_EMITTED_IR_PROVED functions={}", functions.len() / 2);
             Ok(())
         }
-        ["smt", path, symbol, op @ ("rem" | "mod")] => {
-            print!("{}", queries(&read(path)?, symbol, if op == "rem" { Op::Rem } else { Op::Mod })?);
+        ["smt", path, symbol, op] => {
+            print!("{}", queries(&read(path)?, symbol, Op::parse(op)?)?);
             Ok(())
         }
-        _ => Err("usage: remainder_proof check FILE | prove FILE REM MOD | smt FILE SYMBOL rem|mod".into()),
+        _ => Err("usage: integer_proof check REM_MOD DIVISION | prove FILE [SYMBOL OP].. | smt FILE SYMBOL OP".into()),
     }
 }
