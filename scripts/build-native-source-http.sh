@@ -27,12 +27,14 @@ if [[ "${ATTO_ACTOR_UPGRADE:-0}" == 1 ]]; then
   extra=(AttoActorDeployV1 AttoDeployControlV1 AttoDeployStoreV1 AttoDeploySignatureV1)
   if [[ "$(uname -s)" != Darwin ]]; then link=(-rdynamic -ldl); fi
 fi
+code_flag=()
+if [[ "${ATTO_ACTOR_UPGRADE:-0}" == 1 ]]; then code_flag=("-DATTO_RUNTIME_CODE=\"$("$root/scripts/runtime-code.sh" http)\""); fi
 runtime=()
 for name in NativeActorScheduler ActorOwnedI64Heap NativeOresVM NativeActorFuture \
     SourceActorBootstrap NativeExecutionContextStore NativeContinuationStore \
     NativeAwaitTraceBridge NativeLogicalTrace NativeActorLogicalFramesV1 \
     NativeStringRegion SourceActorStringIngress NativeRecordRegion NativeIntArrayRegion NativeActorStringState NativeProcessValues NativeStringArrayCodec NativeStringSplit ${extra[@]+"${extra[@]}"}; do
-  "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/src/main/cpp" \
+  "$clang" "${flags[@]}" ${code_flag[@]+"${code_flag[@]}"} -std=c11 -pthread -I "$root/src/main/cpp" \
     -c "$root/src/main/cpp/oreslang/runtime/$name.c" -o "$output/$name.o"
   runtime+=("$output/$name.o")
 done
