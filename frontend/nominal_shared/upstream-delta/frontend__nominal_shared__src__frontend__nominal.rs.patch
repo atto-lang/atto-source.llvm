@@ -309,12 +309,17 @@
 +                    | Ty::Data(_)
 +                    | Ty::ActorRef(_)
              ) || self.copy_sum(ty)
-@@ -9340,2 +9351,5 @@
-                             }
+@@ -8092,3 +8103,3 @@
+                 }
+-                if let Some(value) = self.old_state(receiver, name) {
++                if let Some(value) = self.old_state(receiver, name)? {
+                     return Ok(value);
+@@ -9339,2 +9350,5 @@
+                                 self.uses_text = true;
++                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
-+                            }
-                             let value = Value::SumUnwrap(schema, 1, Box::new(receiver.value));
+                             }
 @@ -11289,3 +11303,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {

@@ -123,25 +123,43 @@
          }
 +        self.claimed_http = continuing_reply;
          if let Some(audit) = &mut self.audit {
-@@ -1193,2 +1210,17 @@
-             return TypedValue::plain(ty, Value::Product(Declarations::enum_schema(id), cells));
+@@ -1180,3 +1197,3 @@
+     }
+-    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> TypedValue {
++    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> Result<TypedValue, String> {
+         let actor = self.signature.actor.expect("mail actor state");
+@@ -1185,3 +1202,3 @@
+     }
+-    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> TypedValue {
++    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> Result<TypedValue, String> {
+         if let Ty::Data(id) = ty {
+@@ -1192,5 +1209,22 @@
+                 .collect();
+-            return TypedValue::plain(ty, Value::Product(Declarations::enum_schema(id), cells));
+-        }
+-        self.cli_value(ty, CliOp::MailStateGet(first), vec![])
++            let value = Value::Product(Declarations::enum_schema(id), cells);
++            return Ok(TypedValue::plain(ty, value));
 +        }
 +        if let Ty::Option(_) = ty {
 +            let payload = self.declarations.sum_payload(ty, true).expect("Option");
 +            let schema = Declarations::sum_schema(ty).expect("Option schema");
 +            let present = self.cli_value(Ty::Bool, CliOp::MailStateGet(first), vec![]);
-+            let some = Box::new(self.read_cells(first + 1, payload).value);
-+            // Every read makes a value of its own.
-+            return TypedValue::owned(
-+                ty,
-+                Value::Choose(
-+                    Box::new(present.value),
-+                    Box::new(Value::Sum(schema, 1, Some(some))),
-+                    Box::new(Value::Sum(schema, 0, None)),
-+                ),
++            let some = Box::new(self.read_cells(first + 1, payload)?.value);
++            // Every read makes a value of its own. Reading state is an effect,
++            // so this is a statement and not a value conditional.
++            let made = self.chosen_local(ty)?;
++            let code = Instruction::If(
++                present.value,
++                vec![Instruction::Let(made, Value::Sum(schema, 1, Some(some)))],
++                vec![Instruction::Let(made, Value::Sum(schema, 0, None))],
 +            );
-         }
-@@ -1300,2 +1332,28 @@
++            let value = Value::Block(vec![code], Box::new(Value::Local(made)));
++            return Ok(TypedValue::owned(ty, value));
++        }
++        Ok(self.cli_value(ty, CliOp::MailStateGet(first), vec![]))
+     }
+@@ -1300,2 +1334,28 @@
      }
 +    /// Copies the `Option` at `place` into its cells. `place` is only looked
 +    /// at, so an `Option` inside it keeps its one owner.
@@ -170,7 +188,7 @@
 +        ))
 +    }
      pub(super) fn write_cells(
-@@ -1308,2 +1366,8 @@
+@@ -1308,2 +1368,8 @@
          let set = |at: usize, value| Value::Cli(CliOp::MailStateSet(first + at), vec![value]);
 +        if let Ty::Option(_) = ty {
 +            let local = self.hidden_local(ty)?;
@@ -179,7 +197,7 @@
 +            return Ok(Value::Block(code, Box::new(Value::Int(0))));
 +        }
          if !matches!(ty, Ty::Data(_)) {
-@@ -1597,3 +1661,3 @@
+@@ -1597,3 +1663,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

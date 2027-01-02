@@ -56,7 +56,7 @@
 +                let cells = self.declarations.state_cells(slot.ty);
 +                let cells = cells.map_or(1, |cells| cells.len());
                  for cell in 0..cells {
-@@ -449,16 +457,27 @@
+@@ -449,16 +457,31 @@
  
 -    fn read_old(&mut self, slot: &StateSlot) -> Result<Instruction, String> {
 -        let local = self.hidden_local(slot.ty)?;
@@ -66,7 +66,7 @@
 +            (OldField::Cells(slot.ty, slot.cell), None)
 +        } else {
 +            let local = self.hidden_local(slot.ty)?;
-+            let value = self.read_cells(slot.cell, slot.ty).value;
++            let value = self.read_cells(slot.cell, slot.ty)?.value;
 +            let code = Instruction::Let(local, value);
 +            (OldField::Local(slot.ty, local), Some(code))
 +        };
@@ -80,21 +80,26 @@
      }
      /// `old.field` inside a block.
 -    pub(super) fn old_state(&self, receiver: &Expr, name: &str) -> Option<TypedValue> {
-+    pub(super) fn old_state(&mut self, receiver: &Expr, name: &str) -> Option<TypedValue> {
-         let old = self.migration_source.as_ref()?;
+-        let old = self.migration_source.as_ref()?;
 -        let (ty, local) = old.fields.get(name)?;
 -        matches!(receiver, Expr::Name(binder) if *binder == old.binder)
 -            .then(|| TypedValue::plain(*ty, Value::Local(*local)))
-+        let field = *old.fields.get(name)?;
-+        if !matches!(receiver, Expr::Name(binder) if *binder == old.binder) {
-+            return None;
-+        }
-+        Some(match field {
-+            OldField::Cells(ty, cell) => self.read_cells(cell, ty),
++    pub(super) fn old_state(
++        &mut self,
++        receiver: &Expr,
++        name: &str,
++    ) -> Result<Option<TypedValue>, String> {
++        let old = self.migration_source.as_ref();
++        let old = old.filter(|old| matches!(receiver, Expr::Name(name) if *name == old.binder));
++        let Some(field) = old.and_then(|old| old.fields.get(name).copied()) else {
++            return Ok(None);
++        };
++        Ok(Some(match field {
++            OldField::Cells(ty, cell) => self.read_cells(cell, ty)?,
 +            OldField::Local(ty, local) => TypedValue::plain(ty, Value::Local(local)),
-+        })
++        }))
      }
-@@ -494,2 +513,6 @@
+@@ -494,2 +517,6 @@
                  Expr::Call(callee, arguments) => {
 +                    if matches!(callee.as_ref(), Expr::Name(name) if name == "Some") {
 +                        work.extend(arguments);

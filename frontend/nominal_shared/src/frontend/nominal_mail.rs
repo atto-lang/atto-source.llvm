@@ -1195,36 +1195,38 @@ impl Checker<'_> {
             vec![Value::Int((nanoseconds + 999_999) / 1_000_000)],
         )
     }
-    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> TypedValue {
+    pub(super) fn mail_state_read(&mut self, index: usize, ty: Ty) -> Result<TypedValue, String> {
         let actor = self.signature.actor.expect("mail actor state");
         let first = self.declarations.mail(actor).expect("mail actor").slots[index].cell;
         self.read_cells(first, ty)
     }
-    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> TypedValue {
+    pub(super) fn read_cells(&mut self, first: usize, ty: Ty) -> Result<TypedValue, String> {
         if let Ty::Data(id) = ty {
             self.uses_cli = true;
             let count = self.declarations.enum_cells(ty).map_or(0, <[Ty]>::len);
             let cells = (0..count)
                 .map(|at| Value::Cli(CliOp::MailStateGet(first + at), vec![]))
                 .collect();
-            return TypedValue::plain(ty, Value::Product(Declarations::enum_schema(id), cells));
+            let value = Value::Product(Declarations::enum_schema(id), cells);
+            return Ok(TypedValue::plain(ty, value));
         }
         if let Ty::Option(_) = ty {
             let payload = self.declarations.sum_payload(ty, true).expect("Option");
             let schema = Declarations::sum_schema(ty).expect("Option schema");
             let present = self.cli_value(Ty::Bool, CliOp::MailStateGet(first), vec![]);
-            let some = Box::new(self.read_cells(first + 1, payload).value);
-            // Every read makes a value of its own.
-            return TypedValue::owned(
-                ty,
-                Value::Choose(
-                    Box::new(present.value),
-                    Box::new(Value::Sum(schema, 1, Some(some))),
-                    Box::new(Value::Sum(schema, 0, None)),
-                ),
+            let some = Box::new(self.read_cells(first + 1, payload)?.value);
+            // Every read makes a value of its own. Reading state is an effect,
+            // so this is a statement and not a value conditional.
+            let made = self.chosen_local(ty)?;
+            let code = Instruction::If(
+                present.value,
+                vec![Instruction::Let(made, Value::Sum(schema, 1, Some(some)))],
+                vec![Instruction::Let(made, Value::Sum(schema, 0, None))],
             );
+            let value = Value::Block(vec![code], Box::new(Value::Local(made)));
+            return Ok(TypedValue::owned(ty, value));
         }
-        self.cli_value(ty, CliOp::MailStateGet(first), vec![])
+        Ok(self.cli_value(ty, CliOp::MailStateGet(first), vec![]))
     }
     /// An array field inside a loan. Every read in the loan names one local,
     /// which the loan binds first (`bind_state_arrays`).

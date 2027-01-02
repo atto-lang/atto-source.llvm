@@ -781,6 +781,21 @@ impl Checker<'_> {
             None,
         )
     }
+    /// A local that each way through the code gives its value once, to read at the end.
+    pub(super) fn chosen_local(&mut self, ty: Ty) -> Result<usize, String> {
+        self.bind(
+            &mut Scope::new(),
+            format!("$match{}", self.locals),
+            ty,
+            if ty.owner() {
+                Access::Own
+            } else {
+                Access::Copy
+            },
+            BindingFlavor::Read,
+            None,
+        )
+    }
     pub(super) fn enum_of(&self, scope: &Scope, expr: &Expr) -> Result<Option<usize>, String> {
         let hidden = |name: &str| scope.contains_key(name);
         let ty = self
@@ -1418,18 +1433,7 @@ impl Checker<'_> {
         Self::merge_moves(scope, &moved);
         let ty = value_type(result);
         // Only the selected arm runs, so an arm may read state or send.
-        let chosen = self.bind(
-            &mut Scope::new(),
-            format!("$match{}", self.locals),
-            ty,
-            if ty.owner() {
-                Access::Own
-            } else {
-                Access::Copy
-            },
-            BindingFlavor::Read,
-            None,
-        )?;
+        let chosen = self.chosen_local(ty)?;
         // Every variant is covered, so the last arm needs no test.
         let (_, last) = lowered
             .pop()

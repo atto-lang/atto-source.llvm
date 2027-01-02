@@ -460,7 +460,7 @@ impl Checker<'_> {
             (OldField::Cells(slot.ty, slot.cell), None)
         } else {
             let local = self.hidden_local(slot.ty)?;
-            let value = self.read_cells(slot.cell, slot.ty).value;
+            let value = self.read_cells(slot.cell, slot.ty)?.value;
             let code = Instruction::Let(local, value);
             (OldField::Local(slot.ty, local), Some(code))
         };
@@ -470,16 +470,20 @@ impl Checker<'_> {
         Ok(code)
     }
     /// `old.field` inside a block.
-    pub(super) fn old_state(&mut self, receiver: &Expr, name: &str) -> Option<TypedValue> {
-        let old = self.migration_source.as_ref()?;
-        let field = *old.fields.get(name)?;
-        if !matches!(receiver, Expr::Name(binder) if *binder == old.binder) {
-            return None;
-        }
-        Some(match field {
-            OldField::Cells(ty, cell) => self.read_cells(cell, ty),
+    pub(super) fn old_state(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+    ) -> Result<Option<TypedValue>, String> {
+        let old = self.migration_source.as_ref();
+        let old = old.filter(|old| matches!(receiver, Expr::Name(name) if *name == old.binder));
+        let Some(field) = old.and_then(|old| old.fields.get(name).copied()) else {
+            return Ok(None);
+        };
+        Ok(Some(match field {
+            OldField::Cells(ty, cell) => self.read_cells(cell, ty)?,
             OldField::Local(ty, local) => TypedValue::plain(ty, Value::Local(local)),
-        })
+        }))
     }
 
     /// The fields an expression reads. No call can be checked for effects

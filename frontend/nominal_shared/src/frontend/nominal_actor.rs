@@ -248,7 +248,7 @@ impl Checker<'_> {
             if self.declarations.state_cells(ty).is_none() {
                 return self.mail_state_array(index, ty, mutable);
             }
-            return Ok(self.mail_state_read(index, ty));
+            return self.mail_state_read(index, ty);
         }
         if self.state_taken.contains(&index) {
             return Err(error("state read after take"));
