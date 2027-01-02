@@ -1,0 +1,10 @@
+// A const object cannot be lent to a parameter that writes.
+define class Tally as
+  pub let int total = 41;
+end
+pub fnc bump(mut Tally t): void { t.total = t.total + 1; }
+pub fnc main(): int {
+  const t = new Tally();
+  bump(borrow! mut t);
+  return t.total;
+}

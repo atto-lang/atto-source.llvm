@@ -68,6 +68,9 @@ than that: it would run again.
 - The table `durable_inbox_times` notes once an hour how many messages the file has
   had. Receipts that are in the file when it is first opened with this version
   therefore stay for another 7 days.
+The inbox of a saved actor has no limit. So `mailbox { capacity: ... }` does not
+compile in an actor that only a host can run, and it has no effect for another
+actor when a host runs it.
 
 ## Several processes
 

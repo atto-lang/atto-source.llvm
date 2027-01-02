@@ -6,7 +6,7 @@ AttoLang's LLVM backend can now compile a **limited, real actor program in nativ
 
 ```atto
 define actor Foo1 as
-    let int base = 0;
+    state { let int base = 0; }
     receive(ActorMail<int> mail): void {
         self.base = self.base + mail.value;
         stdio.println(self.base);
@@ -15,7 +15,7 @@ define actor Foo1 as
 end
 
 define actor Foo2 as
-    let int base = 100;
+    state { let int base = 100; }
     receive(ActorMail<int> mail): void {
         self.base = self.base + mail.value;
         stdio.println(self.base);
