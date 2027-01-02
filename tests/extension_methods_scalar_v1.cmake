@@ -83,7 +83,7 @@ fnc payload(Option<int> o): int { return o.unwrap().inc(); }
 fnc branch(int n): int { if n.even() { return 1.inc(); } else { return n.plus(0, 6); } }
 fnc loops(): int {
     let s = 0;
-    for (let int i = 0; i < 3; i = i.inc()) { s = s.plus(0, i.inc()); }
+    for (let int i = 0; i < 3; set i <- i.inc()) { set s <- s.plus(0, i.inc()); }
     return s;
 }
 fnc arrays(): int {
@@ -134,7 +134,7 @@ fnc payload(Option<string> o): string { return o.unwrap().wrap("o"); }
 fnc items(Array<int> a): int { return a.get(0).inc() + a.size; }
 fnc grow(string s): string {
     let string out = "";
-    for (let int i = 0; i < 300; i = i.inc()) { out = out.me() + s.wrap("-").me(); }
+    for (let int i = 0; i < 300; set i <- i.inc()) { set out <- out.me() + s.wrap("-").me(); }
     return out;
 }
 ]=] [=[
@@ -182,7 +182,7 @@ stdio.println("a");
 if three(6) { return 2; }
 let int k = 4;
 if k == 5 { return 3; }
-k = k + 1;
+set k <- k + 1;
 stdio.println("b");
 if k == 5 { return 6; }
 return 7;]=] "5
@@ -385,7 +385,7 @@ define class Holder as pub val Leaf inner; pub go(): int { return self.inner.twi
 fnc trace(int n): int { stdio.println(n); return n; }
 fnc look(Point p): int { return p.area() + p.scaled(1, 0); }
 fnc widen(mut Point p): int { return p.grow(1); }
-fnc again(mut Point p): void { for (let int i = 0; i < 3; i = i + 1) { p.grow(1); } return; }
+fnc again(mut Point p): void { for (let int i = 0; i < 3; set i <- i + 1) { p.grow(1); } return; }
 ]=] [=[
 let mut Point p = new Point();
 let Other o = new Other();
@@ -586,7 +586,7 @@ if crate.x != 1 { return 8; }
 val figures.Dot g = figures.Dot{x: 8, y: 9};
 if g.sum() != 17 { return 6; }
 let t = 0;
-for (let int i = 0; i < 2; i = i + 1) { let mut p = Point{x: trace(i), y: 1}; p.move_by(1); t = t + p.sum(); }
+for (let int i = 0; i < 2; set i <- i + 1) { let mut p = Point{x: trace(i), y: 1}; p.move_by(1); set t <- t + p.sum(); }
 if t != 5 { return 7; }
 return 42;]=] "1\n2\n3\n4\n0\n1\n")
 

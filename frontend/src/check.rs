@@ -4935,8 +4935,9 @@ pub fn check_target_actor_interface(program: &Program) -> R<()> {
 /// Whether `value` names an existing place whose type is neither copied as a
 /// scalar nor tracked by the class move checker. `<-` retires such a source,
 /// which this compiler cannot prove, so the caller must reject it.
+/// A string is a value, like a number: both names keep it.
 fn transfers_place(value: &Expr, ty: Type) -> bool {
-    if matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Enum(_) | Type::ActorRef(_) | Type::Class(_)) {
+    if matches!(ty, Type::Int | Type::Bool | Type::Str | Type::Float | Type::Enum(_) | Type::ActorRef(_) | Type::Class(_)) {
         return false;
     }
     match &value.kind {

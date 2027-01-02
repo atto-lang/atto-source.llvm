@@ -13,7 +13,7 @@ fnc legacy_guard(int input): int {
 pub fnc main(): int {
   let int state = 40;
   if state < 42 then
-    state = state + 2;
+    set state <- state + 2;
   fi
   if canonical_guard(state) != 42 then return 1; fi
   if legacy_guard(state) != 42 then return 2; fi

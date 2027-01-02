@@ -90,7 +90,8 @@ typedef struct {
 enum { ATTO_SOURCE_MAIL_SCHEMA_V1 = 1 };
 /* One state field, written `name:type` as in the contract. An enum value takes
  * several cells. The default is the literal that a new field starts from; it
- * is left out when a start hook would replace it. */
+ * is left out when a start hook would replace it. An array has no default; its
+ * default_word is 1 if a new one starts without elements. */
 typedef struct {
     const char *text;
     uint64_t text_bytes, cells, has_default;
@@ -102,7 +103,8 @@ typedef struct {
  * state_get(i) reads cell i of the old state and state_set(i) writes cell i of
  * the new one. `fields` is the other version's complete state, and its order
  * decides those cells: the old ones for `upgrade from`, the new ones for
- * `downgrade to`. The hook writes every cell. */
+ * `downgrade to`. The hook writes every cell, except those of an array that
+ * starts without elements. The value for another array is its old cell. */
 typedef struct {
     uint64_t reverse; /* 1 for `downgrade to` */
     const AttoSourceMailFieldV1 *fields;

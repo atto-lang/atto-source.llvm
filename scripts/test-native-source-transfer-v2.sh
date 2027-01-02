@@ -9,7 +9,7 @@ runtime=()
 for source in NativeIntArrayRegion NativeRecordRegion NativeStringRegion SourceActorStringIngress \
     NativeActorScheduler ActorOwnedI64Heap NativeOresVM NativeActorFuture SourceActorBootstrap NativeExecutionContextStore \
     NativeContinuationStore NativeAwaitTraceBridge NativeLogicalTrace NativeActorLogicalFramesV1; do
-    "${CLANG:-clang}" "${flags[@]}" -std=c11 -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$source.c" -o "$work/$source.o"
+    "${CLANG:-clang}" "${flags[@]}" -std=c11 -D_GNU_SOURCE -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$source.c" -o "$work/$source.o"
     runtime+=("$work/$source.o")
 done
 "${CXX:-clang++}" "${flags[@]}" -std=c++17 -Wall -Wextra -Wpedantic -Werror -I "$root/src/main/cpp" \

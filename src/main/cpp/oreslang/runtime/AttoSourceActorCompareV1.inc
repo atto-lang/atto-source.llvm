@@ -32,10 +32,13 @@ struct MailSample {
     MailCode code;                             // what ran it
     atto::runtime::ActorMemory::Saved before;  // the state that it started with
     std::vector<MailOutgoing> sent;            // copies; the targets are only compared
+    std::optional<ores::source_transfer::FrozenValue> reply{}; // a copy of its answer to a request
     ~MailSample() {
         wipe(message.payload);
         for (auto &out : sent)
             wipe(out.message.payload);
+        if (reply)
+            wipe(*reply);
     }
 };
 // The receive waited for something, sent a message that was refused, or cannot
@@ -95,7 +98,7 @@ std::unique_ptr<LocalActor> mail_hidden(OresSourceRootContextV1 &context, const 
     mail.hidden = true;
     mail.name = actor.mail->name;
     mail.type = actor.mail->type;
-    mail.spawned = mail.started = true;
+    mail.life.load(false);
     mail.code = sample.code;
     mail.memory = atto::runtime::ActorMemory::create(state);
     const auto &to = *sample.comparison->candidate;
@@ -163,7 +166,9 @@ void mail_compare(OresSourceRootContextV1 &context, LocalActor &actor, std::shar
         mail_begin(context, *hidden, MailRole::receive, std::move(sample->message));
         fails = !copy.completed;
         if (!fails && !failed) {
-            messages = mail_same_messages(sample->sent, hidden->outbox);
+            // The contract of the new version has the same answers.
+            messages = mail_same_messages(sample->sent, hidden->outbox) && !sample->reply == !copy.reply &&
+                       (!copy.reply || mail_same_value(*sample->reply, *copy.reply));
             const auto wanted = mail_hidden(context, actor, *sample, after);
             fails = !wanted; // the new version cannot take over what the old one made of its state
             const auto is_text = mail_is_text(copy);
@@ -175,6 +180,8 @@ void mail_compare(OresSourceRootContextV1 &context, LocalActor &actor, std::shar
         }
         for (auto &out : hidden->outbox)
             wipe(out.message.payload);
+        if (copy.reply)
+            wipe(*copy.reply);
     }
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     if (fails)

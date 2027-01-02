@@ -42,11 +42,11 @@ void mail_keep_copy(OresSourceRootContextV1 &context, LocalActor &actor) {
     mail_keep(context, actor, std::move(trial), kept);
 }
 // After a migration, which has built the new state beside the old one.
-void mail_keep_heap(OresSourceRootContextV1 &context, LocalActor &actor, std::unique_ptr<atto::runtime::ActorMemory> old) {
+void mail_keep_heap(OresSourceRootContextV1 &context, LocalActor &actor, std::unique_ptr<atto::runtime::ActorMemory> old,
+                    std::unique_ptr<MailArrays> arrays) {
     auto trial = std::make_unique<MailTrial>();
-    std::unique_ptr<MailArrays> none; // a state with an array does not migrate
     const auto *kinds = actor.mail->code.descriptor->state_kinds;
-    const bool kept = mail_take(old, none, [kinds](size_t field) { return kinds[field] == ORES_SOURCE_MAIL_STATE_TEXT; }, trial->state);
+    const bool kept = mail_take(old, arrays, [kinds](size_t field) { return kinds[field] == ORES_SOURCE_MAIL_STATE_TEXT; }, trial->state);
     mail_keep(context, actor, std::move(trial), kept);
 }
 // The actor has other code now, which has yet to prove itself.
@@ -168,7 +168,7 @@ void mail_fall_back(OresSourceRootContextV1 &context, LocalActor &actor) {
         mail_move(context, actor);
     } else
         mail_restore(context, actor, generation);
-    if (mail.ended)
+    if (mail.life.ended())
         return;
     // Messages that were on their way from a turn that has not committed yet.
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);

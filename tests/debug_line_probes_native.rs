@@ -11,14 +11,14 @@ fnc shipping(int subtotal, bool member): int {
     fi
     let fee = 500;
     if member then
-        fee = 250;
+        set fee <- 250;
     fi
     return fee;
 }
 pub fnc main(): int {
     let total = 0;
-    for (let i = 0; i < 4; i = i + 1) {
-        total = total + shipping(4990 + i * 5, i == 1);
+    for (let i = 0; i < 4; set i <- i + 1) {
+        set total <- total + shipping(4990 + i * 5, i == 1);
     }
     return total;
 }

@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <unistd.h>
 static void put_file(const char *p, const char *s) {
     int fd=open(p,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600); assert(fd>=0);
@@ -31,14 +32,12 @@ static void join_path(char *out, size_t capacity, const char *parent, const char
 }
 typedef struct revoke_reader {
     atto_fs_broker *broker;
-    pthread_barrier_t *start;
+    atomic_int reads; /* macOS has no pthread_barrier */
     int saw_revoke;
 } revoke_reader;
 
 static void *revoke_reader_run(void *arg) {
     revoke_reader *r = (revoke_reader *)arg;
-    int code = pthread_barrier_wait(r->start);
-    assert(code == 0 || code == PTHREAD_BARRIER_SERIAL_THREAD);
     for (;;) {
         unsigned char bytes[32] = {0};
         size_t used = 99u;
@@ -49,6 +48,7 @@ static void *revoke_reader_run(void *arg) {
             return NULL;
         }
         assert(code == 0 && used == 11u && memcmp(bytes, "secret-data", used) == 0);
+        atomic_fetch_add(&r->reads, 1);
     }
 }
 int main(void) {
@@ -103,6 +103,17 @@ int main(void) {
     char up[512]; join_path(up,sizeof(up),root,"out/up"); assert(symlink("../..",up)==0);
     assert(atto_fs_broker_write(&broker,42,17,"out/up/outside.txt",(const unsigned char*)"BAD",3)==-ELOOP);
     assert(atto_fs_broker_read(&broker,42,17,"data/escape.txt",output,sizeof(output),&nread)==-ELOOP);
+    assert(atto_fs_broker_read(&broker,42,17,"data/none/input.txt",output,sizeof(output),&nread)==-ENOENT);
+    assert(atto_fs_broker_read(&broker,42,17,"data/input.txt/more",output,sizeof(output),&nread)==-ENOTDIR);
+    /* And two folders down. */
+    char deep[512]; join_path(deep,sizeof(deep),data,"a"); assert(mkdir(deep,0700)==0);
+    join_path(deep,sizeof(deep),data,"a/b"); assert(mkdir(deep,0700)==0);
+    join_path(deep,sizeof(deep),data,"a/b/c.txt"); put_file(deep,"deep");
+    assert(atto_fs_broker_read(&broker,42,17,"data/a/b/c.txt",output,sizeof(output),&nread)==0 && nread==4);
+    /* Also through a folder that may be entered but not listed. */
+    join_path(deep,sizeof(deep),data,"a"); assert(chmod(deep,0100)==0);
+    assert(atto_fs_broker_read(&broker,42,17,"data/a/b/c.txt",output,sizeof(output),&nread)==0 && nread==4);
+    assert(chmod(deep,0700)==0);
     expect_file(outside,"outside");
     /* Actively race symlink replacement against the trusted openat2 reader.
      * A successful read must be solely from the in-root regular file. */
@@ -148,18 +159,14 @@ int main(void) {
     assert(atto_fs_broker_read(&broker,42,17,"data/input.txt",output,sizeof(output),&nread)==0);
     /* Host-controlled generation revocation serializes against in-flight I/O.
      * Denied post-revocation writes do not modify an already committed file. */
-    pthread_barrier_t start_gate;
-    assert(pthread_barrier_init(&start_gate, NULL, 2u)==0);
-    revoke_reader watcher = {&broker, &start_gate, 0};
+    revoke_reader watcher = {&broker, 0, 0};
     pthread_t reader;
     assert(pthread_create(&reader,NULL,revoke_reader_run,&watcher)==0);
-    int gate_code = pthread_barrier_wait(&start_gate);
-    assert(gate_code == 0 || gate_code == PTHREAD_BARRIER_SERIAL_THREAD);
+    while (atomic_load(&watcher.reads) == 0) (void)usleep(100);
     assert(atto_fs_broker_revoke(&broker,43,17)==-EACCES);
     assert(atto_fs_broker_revoke(&broker,42,18)==-EACCES);
     assert(atto_fs_broker_revoke(&broker,42,17)==0);
     assert(pthread_join(reader,NULL)==0);
-    assert(pthread_barrier_destroy(&start_gate)==0);
     assert(watcher.saw_revoke == 1);
     assert(atto_fs_broker_revoke(&broker,42,17)==-EACCES);
     assert(atto_fs_broker_read(&broker,42,17,"data/input.txt",output,sizeof(output),&nread)==-EACCES && nread==0);

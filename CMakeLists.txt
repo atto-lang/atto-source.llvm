@@ -2646,6 +2646,21 @@ if(BUILD_TESTING)
                 "CXX=${ATTO_SOURCE_CLI_CLANGXX}"
                 bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-native-source-transfer-v2.sh")
         set_tests_properties(native_source_recursive_transfer_abi PROPERTIES TIMEOUT 60)
+        add_test(NAME native_source_task_keep_abi
+            COMMAND ${CMAKE_COMMAND} -E env "CLANG=${ATTO_SOURCE_CLI_CLANG}"
+                "CXX=${ATTO_SOURCE_CLI_CLANGXX}"
+                bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-native-source-task-keep-v1.sh")
+        set_tests_properties(native_source_task_keep_abi PROPERTIES TIMEOUT 120)
+        add_test(NAME native_source_channel_handover_abi
+            COMMAND ${CMAKE_COMMAND} -E env "CLANG=${ATTO_SOURCE_CLI_CLANG}"
+                "CXX=${ATTO_SOURCE_CLI_CLANGXX}"
+                bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-native-source-channel-handover-v1.sh")
+        set_tests_properties(native_source_channel_handover_abi PROPERTIES TIMEOUT 120)
+        add_test(NAME native_source_futures_abi
+            COMMAND ${CMAKE_COMMAND} -E env "CLANG=${ATTO_SOURCE_CLI_CLANG}"
+                "CXX=${ATTO_SOURCE_CLI_CLANGXX}"
+                bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-native-source-futures-v1.sh")
+        set_tests_properties(native_source_futures_abi PROPERTIES TIMEOUT 120)
         add_test(NAME native_source_stateful_actor_task_io_abi
             COMMAND ${CMAKE_COMMAND} -E env "CLANG=${ATTO_SOURCE_CLI_CLANG}"
                 "CXX=${ATTO_SOURCE_CLI_CLANGXX}" "PYTHON=${Python3_EXECUTABLE}"
@@ -4153,7 +4168,7 @@ if(BUILD_TESTING)
     endif()
     # Executable Oreslang method fixtures, using Rust-only tooling.
     if(ORE_CLANG)
-        foreach(case IN ITEMS removed-rt-fail value-elif owned-factory-take)
+        foreach(case IN ITEMS removed-rt-fail value-elif owned-factory-take package-cycles)
             string(REPLACE "-" "_" name "native_guest_${case}")
             add_test(NAME "${name}"
                 COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" "${case}"
