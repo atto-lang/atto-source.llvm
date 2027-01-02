@@ -63,12 +63,65 @@
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -3467,3 +3470,3 @@
+@@ -872,2 +875,4 @@
+     fn single_ty(&mut self, depth: usize) -> Result<TypeSyntax, String> {
++        // Named formals, callback types and typed lambda inputs all pass here.
++        self.reject_signature_operator()?;
+         if depth > MAX_DEPTH {
+@@ -947,2 +952,12 @@
+     }
++    fn reject_signature_operator(&self) -> Result<(), String> {
++        let next = self.tokens.get(self.at + 1).map(String::as_str);
++        if let Some((operator, instead)) = signature_operator(self.peek(), next) {
++            return Err(error(format!(
++                "E_SIGNATURE: {operator} belongs at the call, not on a parameter; write {instead}"
++            )));
++        }
++        Ok(())
++    }
++
+     /// The receiver may have its own list, `(mut this)(int n)`, where it can
+@@ -985,10 +1000,3 @@
+                 self.at += usize::from(rebind);
+-                // `take! T x`, `take! x: T` and `x: take! T`.
+-                let typed = 2 * usize::from(token(self, 1) == Some(":"));
+-                let at = token(self, typed).unwrap_or_default();
+-                if let Some((operator, instead)) = signature_operator(at, token(self, typed + 1)) {
+-                    return Err(error(format!(
+-                        "E_SIGNATURE: {operator} belongs at the call, not on a parameter; write {instead}"
+-                    )));
+-                }
++                self.reject_signature_operator()?;
+                 let loan = if self.eat("mut") {
+@@ -1909,8 +1917,17 @@
+                 self.cover_guard("while", self.cover_condition(start), start);
+-                if !self.block_do()? {
+-                    self.need("do")?;
+-                }
+-                let body = self.statements(&["done"], depth + 1)?;
++                let body = if self.eat("{") {
++                    let body = self.statements(&["}"], depth + 1)?;
++                    self.need("}")?;
++                    body
++                } else {
++                    if !self.block_do()? {
++                        self.need("do")?;
++                    }
++                    let body = self.statements(&["done", "end"], depth + 1)?;
++                    if !self.eat("done") {
++                        self.need("end")?;
++                    }
++                    body
++                };
+                 self.cover_close();
+-                self.need("done")?;
+                 let mut loop_body = vec![Stmt::If(
+@@ -3467,3 +3484,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3590,6 @@
+@@ -3587,6 +3604,6 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
@@ -77,22 +130,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3670,3 @@
+@@ -3667,3 +3684,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +3678,3 @@
+@@ -3675,3 +3692,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3707,3 @@
+@@ -3704,3 +3721,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3713,9 @@
+@@ -3710,9 +3727,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -107,7 +160,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +3799,10 @@
+@@ -3796,10 +3813,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -124,17 +177,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +3812,3 @@
+@@ -3809,3 +3826,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3842,3 +3845,3 @@
+@@ -3842,3 +3859,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3852,17 +3855,17 @@
+@@ -3852,17 +3869,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -166,27 +219,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +3874,3 @@
+@@ -3871,3 +3888,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +3882,3 @@
+@@ -3879,3 +3896,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +3894,3 @@
+@@ -3891,3 +3908,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +3899,3 @@
+@@ -3896,3 +3913,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +3906,35 @@
+@@ -3903,35 +3920,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -251,7 +304,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4138,21 @@
+@@ -4135,21 +4152,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -291,18 +344,190 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -11289,3 +11292,3 @@
+@@ -5606,4 +5623,6 @@
+                 }
+-                if actor.isolated {
+-                    // Never run it on the shared carriers instead.
++                // HTTP reserves ActorMail<String> for request handlers. Their
++                // descriptor carries the isolation bit to the HTTP runtime.
++                // Other non-mail actors cannot promise a dedicated carrier.
++                if actor.isolated && !(http_graph && actor.is_mail(false)) {
+                     return Err(error(format!(
+@@ -6380,3 +6399,4 @@
+         }
+-        if let (Ty::TaskReady(payload), Ty::Future(expected_payload)) = (value.ty, expected)
++        if let (Ty::TaskReady(payload) | Ty::TaskFuture(payload), Ty::Future(expected_payload)) =
++            (value.ty, expected)
+             && payload == expected_payload
+@@ -7199,2 +7219,10 @@
+             }) {
++                if value
++                    .place
++                    .is_some_and(|index| index < self.signature.params.len())
++                {
++                    return Err(error(
++                        "E_MUTABILITY: parameter does not grant write permission",
++                    ));
++                }
+                 return Err(error(
+@@ -10508,3 +10536,5 @@
+                         if !binding.flavor.rebinds() || binding.ty.owner() {
+-                            return Err(error("set requires a rebindable scalar"));
++                            return Err(error(
++                                "E_IMMUTABLE_REBIND: set requires a rebindable scalar or owner",
++                            ));
+                         }
+@@ -10959,7 +10989,18 @@
+                         Some(value) => {
+-                            let value = self.expression_expected(
+-                                scope,
+-                                &self.returned(scope, value),
+-                                Some(self.signature.result),
+-                            )?;
++                            let value = if self.signature.name == "$task"
++                                && matches!(value, Expr::Call(..))
++                            {
++                                let call = self.expression_context(scope, value, true)?;
++                                if matches!(call.ty, Ty::CallFuture(_)) {
++                                    self.generic_await(call)?
++                                } else {
++                                    self.coerce(call, self.signature.result)?
++                                }
++                            } else {
++                                self.expression_expected(
++                                    scope,
++                                    &self.returned(scope, value),
++                                    Some(self.signature.result),
++                                )?
++                            };
+                             Some(
+@@ -11289,3 +11330,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11299,3 @@
+@@ -11296,3 +11337,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11314,3 @@
+@@ -11311,3 +11352,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
+@@ -11707,2 +11748,73 @@
+     use super::*;
++
++    #[test]
++    fn nominal_parameter_permissions_and_loop_paths() {
++        for (modifier, rebind, writes) in [
++            ("", false, false),
++            ("mut ", false, true),
++            ("rebind ", true, false),
++            ("rebind mut ", true, true),
++        ] {
++            let argument = if modifier.is_empty() { "a" } else { "take! a" };
++            for (action, allowed, code) in [
++                ("set p <- new Item(42);", rebind, "E_IMMUTABLE_REBIND"),
++                ("set p.x <- 42;", writes, "E_MUTABILITY"),
++            ] {
++                let source = format!(
++                    "define class Item as pub let int x; end
++                     fnc use_item({modifier}Item p): int {{ {action} return p.x; }}
++                     pub fnc main(): int {{ let mut Item a = new Item(41); return use_item({argument}); }}"
++                );
++                let result = check(&source, &[]);
++                if allowed {
++                    result.unwrap();
++                } else {
++                    let error = result.unwrap_err();
++                    assert!(error.contains(code), "{source}: {error}");
++                }
++            }
++        }
++        for (open, close) in [("{", "}"), ("do", "done"), ("do", "end")] {
++            let source = format!(
++                "define class Item as pub let int x; end
++                 fnc keep(rebind Item p): int {{
++                   let int n = 0;
++                   while (n < 1) {open} val saved = take! p; return saved.x; {close}
++                   return 0;
++                 }}
++                 pub fnc main(): int {{ let mut Item a = new Item(41); return keep(take! a); }}"
++            );
++            check(&source, &[]).unwrap();
++            let error = check(&source.replace("take! a", "borrow! a"), &[]).unwrap_err();
++            assert!(error.contains("E_OWNERSHIP"), "{error}");
++        }
++    }
++
++    #[test]
++    fn call_operators_cannot_declare_callable_inputs() {
++        for operator in [
++            "borrow!",
++            "borrow! mut",
++            "take!",
++            "move!",
++            "share!",
++            "copy!",
++            "copy!!",
++        ] {
++            for declaration in [
++                "fnc read(item: OP Item): int { return 1; }",
++                "fnc read(mut OP Item item): int { return 1; }",
++                "fnc read(fnc(int, OP Item) => int cb): int { return 1; }",
++                "fnc read(): int { val f = |OP Item item| -> 1; return 1; }",
++                "fnc read(): int { val f = |item: OP Item| -> 1; return 1; }",
++            ] {
++                let source = format!(
++                    "define class Item as pub let int x; end\n{}\npub fnc main(): int {{ return 0; }}",
++                    declaration.replace("OP", operator)
++                );
++                let message = check(&source, &[]).unwrap_err();
++                assert!(message.contains("E_SIGNATURE:"), "{source}: {message}");
++            }
++        }
++    }
+
+@@ -12488,2 +12600,40 @@
+         assert!(failure.contains("E_LIFETIME"), "{failure}");
++    }
++
++    #[test]
++    fn task_moves_record_fields_before_the_creator_returns() {
++        let src = r#"
++            define class Item as pub let int x; pub let int y; end
++            susp fnc later(rebind Item item): int { await process.sleep_async(5); return item.x + item.y; }
++            fnc start(): Future<int> {
++                let mut Item a = new Item(40, 2);
++                return task<int> { return later(take! a); };
++            }
++            pub susp fnc main(): int { val int n = await start(); return n; }
++        "#;
++        check(src, &[]).unwrap();
++        let stale = src
++            .replace("return task<int>", "val Future<int> result = task<int>")
++            .replace("a); };", "a); }; val stale = a.x; return result;");
++        let failure = check(&stale, &[]).unwrap_err();
++        assert!(failure.contains("E_MOVED"), "{failure}");
++        let loan = src.replace("later(take! a)", "a.x + a.y");
++        let failure = check(&loan, &[]).unwrap_err();
++        assert!(failure.contains("E_OWNERSHIP"), "{failure}");
++    }
++
++    #[test]
++    fn returned_callback_keeps_its_record() {
++        let src = r#"
++            define class Item as pub let int x; end
++            fnc save(rebind Item p): (fnc(int) => int) { return |int n| -> p.x + n; }
++            pub fnc main(): int {
++                let mut Item a = new Item(20);
++                val f = save(take! a);
++                return f(1) + f(1);
++            }
++        "#;
++        check(src, &[]).unwrap();
++        let failure = check(&src.replace("take! a", "borrow! a"), &[]).unwrap_err();
++        assert!(failure.contains("E_OWNERSHIP"), "{failure}");
+     }

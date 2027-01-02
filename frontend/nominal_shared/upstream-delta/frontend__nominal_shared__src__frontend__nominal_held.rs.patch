@@ -1,0 +1,46 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_held.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_held.rs
+@@ -339,2 +339,5 @@
+ ) -> Result<Needs, String> {
++    // A helper returning Future<T> erases the task-specific type. Once all
++    // bodies are known, classify these awaits as task operations in CLI code.
++    let has_tasks = !tasks.is_empty();
+     let parameters = functions
+@@ -359,5 +362,26 @@
+     }
++    let task_runtime = has_tasks && !runtime;
++    if task_runtime {
++        for body in &mut bodies {
++            walk(&mut body.body, &mut |_, value| {
++                if let Value::Await(_, pending) = value {
++                    match &**pending {
++                        Value::Cli(..)
++                        | Value::Http(..)
++                        | Value::SuspCall(..)
++                        | Value::HeldAwait(..) => {}
++                        _ => {
++                            let handle = std::mem::replace(&mut **pending, Value::Int(0));
++                            **pending = Value::Cli(CliOp::TaskAwait, vec![handle]);
++                        }
++                    }
++                }
++                Ok(())
++            })?;
++        }
++        runtime = true;
++    }
+     if held.is_empty() {
+         return Ok(Needs {
+-            awaits_runtime: true,
++            awaits_runtime: !task_runtime,
+             ..Needs::default()
+@@ -417,3 +441,3 @@
+                         Value::Http(..) => {
+-                            needs.awaits_runtime = true;
++                            needs.awaits_runtime = !task_runtime;
+                             return Ok(());
+@@ -432,3 +456,3 @@
+                     if origin.held.is_empty() {
+-                        needs.awaits_runtime = true;
++                        needs.awaits_runtime = !task_runtime;
+                         return Ok(());
