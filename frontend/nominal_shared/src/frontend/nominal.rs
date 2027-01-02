@@ -71,6 +71,8 @@ mod inverted;
 mod liveness;
 #[path = "nominal_mail.rs"]
 mod mail;
+#[path = "nominal_messages.rs"]
+mod messages;
 #[path = "nominal_migration.rs"]
 mod migration;
 #[path = "nominal_namespace.rs"]
@@ -90,6 +92,7 @@ pub use generic_actor::{
     PIPE_ERROR_SCHEMA, PipeActorSignature, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA,
 };
 pub use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA};
+pub use messages::actor_messages;
 pub use migration::{MailDefault, MailField};
 pub use stream::StreamStage;
 
