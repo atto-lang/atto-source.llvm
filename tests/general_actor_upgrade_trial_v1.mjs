@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { change, image, option, program, root, Running, sanitize, work } from './general_actor_harness_v1.mjs';
 
 const fixture = (name) => readFileSync(join(root, 'tests/fixtures/general-actor-upgrade-v1', `${name}.atto`), 'utf8');
-const store1 = fixture('store-v1'), store2 = fixture('store-v2'), shelf = fixture('shelf'), desk = fixture('desk-v1');
+const store1 = fixture('store-v1'), store2 = fixture('store-v2'), shelf = fixture('shelf'), desk = fixture('desk-v1'), notes = fixture('notes-v1');
 const receive = '    do match mail.value over\n      on Add { by } -> {\n        self.handle_state(critical-write |s| -> {';
 // Fails on every message while the condition holds.
 const fails = (field, condition) => [receive, `    val sum = self.handle_state(critical-read |s| -> s.${field});\n    if ${condition} do panic! new Error("bad state"); fi\n${receive}`];
@@ -53,6 +53,7 @@ const sources = {
   newerNoFail: change(store2, ...noFail, ['"v2 ', '"v3 ']),
   spoilsNoFail: change(store1, ...noFail, sendsFail, ['set s.count <- s.count + by;', 'set s.count <- 0 - 5;'], ['"v1 ', '"v3 ']),
   shelf2: change(shelf, ['v1', 'v2'], ['item.hit(1);', 'item.hit(10);']),
+  notes2: change(notes, ['v1', 'v2']),
   // Tills that take another Entry, and fail on each.
   tills: change(desk, ['desk1', 'desk2'], ['pub val int scale;', 'pub val bool scale;'], ['to_string(mail.value.cost.scale)', '(mail.value.cost.scale ? "yes" : "no")'],
     ['new Money(5, 2)', 'new Money(5, true)'], ['    stdio.println(line);', '    panic! new Error(line);']),
@@ -83,6 +84,18 @@ async function failsFor(app, store, newer) {
   await app.done(`publish ${store} ${newer} 2`, 'ok generation=3');
 }
 async function show(app, command = 'show') { const from = app.lines.length; app.send(command); return next(app, from); }
+
+// What the notes print after n adds, of which `version` made the last.
+const grown = (n, version) => `${version} last ${n}|${Array.from({ length: n }, (_, i) => `turn ${i + 1},,`).join('')}${n} ${n * 300} ` +
+  `row 0 of 1 in v1${Array.from({ length: n }, (_, i) => `+${i + 1}`).join('')} / row 299 of ${n} in ${version}`;
+async function twoNotes(app) { for (const n of [1, 2]) { app.send('add'); await app.line(grown(n, 'v1')); } }
+async function movedNotes(app, images) {
+  await twoNotes(app);
+  const id = await app.load(images.notes2), { id: notes } = await app.actor('Notes');
+  await app.done(`publish ${notes} ${id} 1`, 'ok generation=2');
+  await app.adopted('Notes', 2);
+  return notes;
+}
 
 const scenarios = {
   // The blocks turn "none" into "none+"; the kept state is exactly the old one.
@@ -308,6 +321,32 @@ const scenarios = {
     app.send('add'); await app.line('v1 10010 33');
     await app.finish();
   },
+  async 'a restart keeps lists of texts'(app) {
+    await twoNotes(app);
+    for (let i = 2; i < 5; ++i) {
+      app.send('fail'); app.send('show');
+      await app.until('the notes have changed', () => app.lines.filter((line) => line === grown(2, 'v1')).length === i);
+    }
+    app.send('add'); await app.line(grown(3, 'v1'));
+    await app.finish();
+    assert.equal(count(app.errors, 'restarted after a failure'), 3);
+  },
+  async 'lists of texts are kept too'(app, images) {
+    const notes = await movedNotes(app, images);
+    app.send('add'); await app.line(grown(3, 'v2'));
+    app.send('fail'); await errors(app, 'actor Notes restarted after a failure');
+    await app.done(`restore ${notes} 2 1`, 'ok generation=3');
+    await app.adopted('Notes', 3);
+    app.send('add'); await app.line(grown(3, 'v1'));
+    await app.finish();
+  },
+  async 'failing code goes back by itself to lists of texts'(app, images) {
+    await movedNotes(app, images);
+    for (let i = 0; i < 4; ++i) app.send('fail');
+    await errors(app, back);
+    app.send('add'); await app.line(grown(3, 'v1'));
+    await app.finish();
+  },
   // The first receive waits, so that the others are queued. Four fail.
   async 'mail that only failed code reads is lost aloud'(app, images) {
     const id = await app.load(images.tills);
@@ -376,12 +415,15 @@ const launch = {
   'nothing is kept without a trial': ['--actor-trial-ms', '0', '--actor-trial-receives', '0'],
   'kept states go when memory is short': ['--actor-heaps-total-bytes', String(1 << 20)],
 };
-const programs = { 'arrays are kept too': 'shelf', 'mail that only failed code reads is lost aloud': 'desk' };
+const programs = {
+  'a restart keeps lists of texts': 'notes', 'lists of texts are kept too': 'notes', 'failing code goes back by itself to lists of texts': 'notes',
+  'arrays are kept too': 'shelf', 'mail that only failed code reads is lost aloud': 'desk',
+};
 
 try {
   const store = await program('store', store1); // also compiles the runtime that the others share
-  const [shelfProgram, deskProgram] = await Promise.all([program('shelf', shelf), program('desk', desk)]);
-  const binaries = { store, shelf: shelfProgram, desk: deskProgram }, images = {};
+  const [shelfProgram, deskProgram, notesProgram] = await Promise.all([program('shelf', shelf), program('desk', desk), program('notes', notes)]);
+  const binaries = { store, shelf: shelfProgram, desk: deskProgram, notes: notesProgram }, images = {};
   await Promise.all(Object.entries(sources).map(async ([name, source]) => { images[name] = await image(name, source); }));
   const carriers = option('carriers', '1,2,8').split(','), rounds = Number(option('rounds', '2')), only = option('only', '');
   const names = Object.keys(scenarios).filter((name) => name.includes(only));
