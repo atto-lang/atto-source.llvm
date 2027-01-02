@@ -9,8 +9,9 @@
 -    ActorSignature, CliOp, HttpOp, NioOp, SELECT_RESULT_SCHEMA, TrapLayers,
 +    ActorSignature, CliOp, HttpOp, NioOp, TrapLayers, SELECT_RESULT_SCHEMA,
  };
-@@ -123,2 +123,13 @@
-         }
+@@ -122,3 +122,14 @@
+             );
++        }
 +        // Only what this frame can call needs room in it. Otherwise every actor
 +        // would hold slots for main, and a change there would change them all.
 +        let mut called = Vec::new();
@@ -20,7 +21,7 @@
 +            if reached.insert(index) {
 +                called.extend(&graph.edges[index]);
 +            }
-+        }
+         }
 +        inline.retain(|index| reached.contains(index));
          // A round may end after a suspension, so its marks are in the frame. Those
 @@ -326,5 +337,3 @@
@@ -65,6 +66,13 @@
 +        if let (Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args), Some(probe)) =
 +            (pending.as_ref(), self.lower.imports.channel_probe)
          {
+@@ -2213,4 +2226,4 @@
+                 }
+-                Instruction::Protect(body, kind, value, cleanup) => {
+-                    if self.lower_protect(body, *kind, *value, cleanup)? {
++                Instruction::Protect(body, kind, value, cleanup, finally) => {
++                    if self.lower_protect(body, *kind, *value, cleanup, *finally)? {
+                         return Ok(true);
 @@ -2234,3 +2247,3 @@
      fn panics_skip_cleanup(&mut self) -> Value {
 -        // The call depth says how this entry began. A scope that refuses a
@@ -125,17 +133,32 @@
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3928,3 +3943,3 @@
+@@ -3102,3 +3117,3 @@
+             }
+-            Instruction::Protect(body, kind, value, cleanup) => {
++            Instruction::Protect(body, kind, value, cleanup, _) => {
+                 // Every exit of the body runs the cleanup.
+@@ -3728,5 +3743,7 @@
+                 }
+-                Instruction::Protect(body, kind, value, cleanup) if self.invocation.is_some() => {
++                Instruction::Protect(body, kind, value, cleanup, finally)
++                    if self.invocation.is_some() =>
++                {
+                     self.initialized.extend([*kind, *value]);
+-                    if self.lower_protect(body, *kind, *value, cleanup)? {
++                    if self.lower_protect(body, *kind, *value, cleanup, *finally)? {
+                         return Ok(true);
+@@ -3928,3 +3945,3 @@
  fn emit_http_invocation_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3973,3 +3988,3 @@
+@@ -3973,3 +3990,3 @@
  fn emit_actor<'a>(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4104,8 +4119,6 @@
+@@ -4104,8 +4121,6 @@
      };
 -    let depth = constant(&mut builder, control::IN_ACTOR);
 +    let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
@@ -146,65 +169,70 @@
 -    {
 +    if let (true, Some(context)) = (invocation.is_some(), array_context) {
          init_array_context(&mut builder, context);
-@@ -4197,3 +4210,3 @@
+@@ -4197,3 +4212,3 @@
      // failure. The runtime sees the incomplete authenticated actor frame.
 -    if !persistent && let (Some(arrays), Some(context)) = (&failure_arrays, array_context) {
 +    if let (false, Some(arrays), Some(context)) = (persistent, &failure_arrays, array_context) {
          close_arrays(&mut builder, arrays, context);
-@@ -4255,3 +4268,3 @@
+@@ -4255,3 +4270,3 @@
              .collect();
 -        let depth = constant(&mut builder, control::IN_ACTOR);
 +        let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
          let mut lower = Lower {
-@@ -4636,3 +4649,3 @@
+@@ -4572,3 +4587,3 @@
+             Instruction::Loop(body, _) => http_statement_ops(body, ops),
+-            Instruction::Protect(body, _, _, cleanup) => {
++            Instruction::Protect(body, _, _, cleanup, _) => {
+                 http_statement_ops(body, ops);
+@@ -4636,3 +4651,3 @@
  fn emit_task(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4743,3 +4756,5 @@
+@@ -4743,3 +4758,5 @@
          .map(|offset| b.ins().iadd_imm_s(storage, i64::from(offset)));
 -    let (depth, cancelled) = cleanup_state(&mut b, &refs, program, context);
 +    let (in_actor, cancelled) = cleanup_state(&mut b, &refs, program, context);
 +    let depth = control::entry_depth(&mut b, &refs, 0);
 +    let depth = b.ins().bor(depth, in_actor);
      b.ins().jump(dispatch, &[]);
-@@ -4753,5 +4768,3 @@
+@@ -4753,5 +4770,3 @@
          .store(MemFlagsData::new(), one, storage, layout.initialized);
 -    if let Some(arrays) = array_context
 -        && task.layout.is_none()
 -    {
 +    if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
          init_array_context(&mut b, arrays);
-@@ -4909,3 +4922,3 @@
+@@ -4909,3 +4924,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4961,3 +4974,3 @@
+@@ -4961,3 +4976,3 @@
  pub(super) fn emit_pipe_receive(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -5021,3 +5034,3 @@
+@@ -5021,3 +5036,3 @@
      );
 -    let depth = constant(&mut b, control::IN_ACTOR);
 +    let depth = control::entry_depth(&mut b, &refs, control::IN_ACTOR);
      b.ins().jump(dispatch, &[]);
-@@ -5177,3 +5190,3 @@
+@@ -5177,3 +5192,3 @@
      fn client_capabilities_and_array_owners_survive_native_actor_continuations() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imported = LinkedUnit {
-@@ -5243,3 +5256,3 @@
+@@ -5243,3 +5258,3 @@
      #[test]
 -    fn checked_state_loan_and_timer_emit_real_native_object() {
 +    fn checked_state_loan_and_timer_emit_llvm_ir() {
          let source = actor_source(
-@@ -5258,4 +5271,5 @@
+@@ -5258,4 +5273,5 @@
          let program = nominal_frontend::parse(&source, &[]).expect("typed actor source");
 -        let object = super::super::emit(&program).expect("native actor object");
 -        assert!(object.len() > 1000);
 +        let llvm = super::super::emit(&program).expect("native actor LLVM IR");
 +        assert!(llvm.contains("define i64 @oreslang_source_http_main_init"));
 +        assert!(llvm.contains("@oreslang_source_actor_frame_http_suspend_timer"));
- 
+
