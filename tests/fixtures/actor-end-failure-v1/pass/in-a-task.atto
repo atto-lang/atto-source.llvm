@@ -1,0 +1,21 @@
+// flags: --carriers 1
+// flags: --carriers 4
+// exit: 2
+// order: error: actor Worker failed: in a task
+// never: fine
+// Nobody awaited the task, so its error became the one of the receive.
+define actor Worker as
+  susp receive(ActorMail<int> mail): void {
+    val a = task<int> { await process.sleep_async(1); throw! new Error("in a task"); };
+  }
+end
+pub susp fnc main(): int {
+  val w = await spawn Worker();
+  w.send(1);
+  w.send(2);
+  w.send(3);
+  w.send(4);
+  val outcome = trap! await w.get_done();
+  do match outcome over on Ok -> { stdio.println("fine"); } on Err(e) -> { stdio.println("error: " + e.message); } end
+  return 7;
+}

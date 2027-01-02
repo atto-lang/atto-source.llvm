@@ -734,8 +734,9 @@ impl RootLower<'_, '_, '_> {
                 .as_ref()
                 .ok_or("E_GENERIC_ACTOR_RUNTIME")?
                 .done_result;
-            let status = call(self.lower.builder, function, &[]);
-            self.lower.cli_success(status);
+            let error = self.lower.cli_stack(2);
+            let status = call(self.lower.builder, function, &[error]);
+            self.lower.receipt_status(status, error)?;
             return Ok(constant(self.lower.builder, 0));
         }
         if let Guest::Cli(op @ (CliOp::Read(..) | CliOp::Select(..)), args) = expression {
@@ -2011,8 +2012,8 @@ impl RootLower<'_, '_, '_> {
                     return Ok(true);
                 }
                 Instruction::Panic(error) => {
-                    self.lower.expression(error)?;
-                    self.lower.panic();
+                    let value = self.lower.expression(error)?;
+                    self.lower.panic_with(error, value);
                     return Ok(true);
                 }
                 Instruction::Return(value) => {
