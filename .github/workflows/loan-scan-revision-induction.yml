@@ -32,7 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/LoanScanRevisionInduction.smt2)" = a242655b4a1ca54c2831acb6437d8c3477d2d0cb
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

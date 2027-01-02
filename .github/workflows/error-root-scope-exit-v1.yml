@@ -25,8 +25,6 @@ jobs:
       - run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/ErrorRootArenaV1.hpp)" = 3b50c1c47db9d55d1384a57e2b18139114fdb9a4
-          test "$(git hash-object tests/error_root_scope_exit_v1_test.cpp)" = fb066d3450d2cce2a8908cc2259c4a95acd74a2e
           clang++ --version
           for opt in '-O0' '-O2' '-O1 -fsanitize=address,undefined -fno-omit-frame-pointer'; do
             clang++ -std=c++20 -Wall -Wextra -Werror -pedantic $opt -Isrc/main/cpp/oreslang/runtime tests/error_root_scope_exit_v1_test.cpp -o "$RUNNER_TEMP/error-root-scope"

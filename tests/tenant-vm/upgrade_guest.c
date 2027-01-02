@@ -128,7 +128,7 @@ static const OresVmGuestKind kinds[] = {
 static const TallyMessage messages[] = {{TALLY_ADD, {1}},  {TALLY_READ, {1}},          {TALLY_SEND_ADD, {1}},
                                         {TALLY_SPIN, {1}}, {TALLY_ADD_THEN_TRAP, {1}}, {TALLY_SPAWN, {1}}};
 #define MESSAGES sizeof messages / sizeof *messages, (const uint8_t*)messages
-#define NO_FIELDS 0, 0, 0, 0, 0
+#define NO_FIELDS 0, 0, 0, 0, 0, 0 /* and nothing waits */
 static const AttoVmKindContract contracts[] = {
     [KIND_TALLY] = {{1}, {VERSION == 5 ? 9 : 1}, offsetof(Instance, taken_over), MESSAGES, NO_FIELDS},
     [KIND_TOGETHER] = {{2}, {2}, offsetof(Instance, taken_over), MESSAGES, NO_FIELDS},

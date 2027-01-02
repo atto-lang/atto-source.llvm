@@ -400,37 +400,38 @@ reject_case(loop_local_ends_with_body
 reject_case(loop_local_shadows_outer
   "pub fnc main(): int { let int n = 0; loop { let int n = 1; break; } return n; }\n"
   "duplicate branch-local name 'n'")
-# A break or continue must not carry a move of an outer value out of the loop.
-reject_case(loop_break_after_outer_move
-  "pub fnc main(): int { let int score = 42; let int got = 0; loop { got = rt take score; break; } return got; }\n"
-  "break/continue must preserve outer owners and loans")
+# A loop may move an outer value and then leave. After the loop the value is moved.
+# `continue` starts the loop again, so it must not carry the move.
+reject_case(loop_use_after_move_and_break
+  "pub fnc main(): int { let int score = 42; let int got = 0; loop { set got <- rt take score; break; } return got + score; }\n"
+  "use of explicitly moved int 'score'")
 reject_case(loop_continue_after_outer_move
-  "pub fnc main(): int { let int score = 42; let int got = 0; for (let int i = 0; i < 2; set i <- i + 1) { got = rt take score; continue; } return got; }\n"
+  "pub fnc main(): int { let int score = 42; let int got = 0; for (let int i = 0; i < 2; set i <- i + 1) { set got <- rt take score; continue; } return got; }\n"
   "break/continue must preserve outer owners and loans")
 # A class owner moved in a nested scope is moved for every later use.
 reject_case(scoped_owner_used_after_one_branch_moved
-  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 3; if k > 1 { let mut P q = rt take p; k = q.x; } return p.x; }\n"
+  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 3; if k > 1 { let mut P q = rt take p; set k <- q.x; } return p.x; }\n"
   "use-after-move class field")
 reject_case(scoped_owner_moved_by_each_iteration
-  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 0; for (let int i = 0; i < 2; set i <- i + 1) { let mut P q = rt take p; k = k + q.x; } return k; }\n"
+  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 0; for (let int i = 0; i < 2; set i <- i + 1) { let mut P q = rt take p; set k <- k + q.x; } return k; }\n"
   "'p' was moved in the loop body")
 reject_case(scoped_owner_moved_then_continue
-  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 0; for (let int i = 0; i < 2; set i <- i + 1) { let mut P q = rt take p; k = k + q.x; continue; } return k; }\n"
+  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 0; for (let int i = 0; i < 2; set i <- i + 1) { let mut P q = rt take p; set k <- k + q.x; continue; } return k; }\n"
   "'p' was moved in the loop body")
 reject_case(scoped_owner_unknown_source
-  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let int k = 3; if k > 1 { let mut P q = rt take z; k = q.x; } return k; }\n"
+  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let int k = 3; if k > 1 { let mut P q = rt take z; set k <- q.x; } return k; }\n"
   "unknown class move source 'z'")
 reject_case(scoped_owner_alias
-  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 3; if k > 1 { let mut P q = p; k = q.x; } return k; }\n"
+  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 3; if k > 1 { let mut P q = p; set k <- q.x; } return k; }\n"
   "native class move requires explicit take!")
 reject_case(scoped_owner_readonly_write
   "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 3; if k > 1 { const P q = rt take p; q.x = 2; } return k; }\n"
   "class mutation requires let mut owner")
 reject_case(scoped_owner_bang_gap
-  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 3; if k > 1 { let mut P q = move !p; k = q.x; } return k; }\n"
+  "define class P as\n  pub let int x = 1;\nend\npub fnc main(): int { let mut P p = new P(); let int k = 3; if k > 1 { let mut P q = move !p; set k <- q.x; } return k; }\n"
   "E_BANG_KEYWORD_WHITESPACE")
 reject_case(scoped_owner_move_with_arrays
-  "define class P as\n  pub let int x = 1;\n  pub let mut Array<int> v = new Array<int>();\nend\npub fnc main(): int { let mut P p = new P(); let int k = 3; if k > 1 { let mut P q = rt take p; k = q.x; } return k; }\n"
+  "define class P as\n  pub let int x = 1;\n  pub let mut Array<int> v = new Array<int>();\nend\npub fnc main(): int { let mut P p = new P(); let int k = 3; if k > 1 { let mut P q = rt take p; set k <- q.x; } return k; }\n"
   "requires scoped region/drop lowering")
 reject_case(for_of_writes_borrowed_array
   "pub fnc main(): int { let mut Array<int> v = new Array<int>(); v.add(1); for (const x of v) { v.add(x); break; } return 0; }\n"
@@ -494,7 +495,7 @@ reject_case(inline_module_error_offset
 # Loop bodies (atto-spec 27): one closing word, no empty condition, no post-test
 # suffix read as a second loop, and the same purity rule for every spelling.
 reject_case(loop_body_missing_close
-  "pub fnc main(): int { let int i = 0; while i < 3 do i = i + 1; return i; }\n"
+  "pub fnc main(): int { let int i = 0; while i < 3 do set i <- i + 1; return i; }\n"
   "expected 'end'")
 reject_case(loop_body_two_closes
   "pub fnc main(): int { loop do { break; } end return 0; }\n"
@@ -503,25 +504,25 @@ reject_case(while_empty_condition
   "pub fnc main(): int { while () { } return 0; }\n"
   "while requires a condition")
 reject_case(while_integer_condition
-  "pub fnc main(): int { let int i = 0; while 1 do i = i + 1; done return i; }\n"
+  "pub fnc main(): int { let int i = 0; while 1 do set i <- i + 1; done return i; }\n"
   "native if condition")
 reject_case(while_writes_parameter
-  "fnc f(int n): int { while n > 0 do n = n - 1; done return n; }\npub fnc main(): int { return f(3); }\n"
+  "fnc f(int n): int { while n > 0 do set n <- n - 1; done return n; }\npub fnc main(): int { return f(3); }\n"
   "E_IMMUTABLE_REBIND")
 reject_case(loop_post_test_suffix
-  "pub fnc main(): int { let int i = 0; loop { i = i + 1; break; } while (i < 3); return i; }\n"
+  "pub fnc main(): int { let int i = 0; loop { set i <- i + 1; break; } while (i < 3); return i; }\n"
   "native post-test loop is unsupported")
 reject_case(break_needs_loop
   "pub fnc main(): int { let int n = 0; for (let int i = 0; i < 3; set i <- i + 1) do set n <- i; done if true do break; fi return n; }\n"
   "break/continue requires an enclosing loop")
 reject_target_case(while_denied_hard_rt
-  "pub fnc main(): int { let int i = 0; while i < 3 do i = i + 1; done return i; }\n"
+  "pub fnc main(): int { let int i = 0; while i < 3 do set i <- i + 1; done return i; }\n"
   "requires WCET/termination" "--profile=native-hard-rt")
 reject_target_case(while_denied_wasm32
-  "pub fnc main(): int { let int i = 0; while i < 3 do i = i + 1; done return i; }\n"
+  "pub fnc main(): int { let int i = 0; while i < 3 do set i <- i + 1; done return i; }\n"
   "requires WCET/termination" "--target=wasm32")
 reject_target_case(while_denied_cortex_m
-  "pub fnc main(): int { let int i = 0; while i < 3 do i = i + 1; done return i; }\n"
+  "pub fnc main(): int { let int i = 0; while i < 3 do set i <- i + 1; done return i; }\n"
   "requires WCET/termination" "--target=thumbv7m-none-eabi")
 reject_case(scalar_loop_rejects_unscoped_continue
   "pub fnc main(): int { do ifnot false then continue; fi return 0; }\n"

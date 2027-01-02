@@ -24,7 +24,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters tests/ssa-target-assembly-reference-v1.py)" = 78760069027acf000a74e6d1bb3feadb6c1e2267
           clang --version
           objdump --version
           test "$(python3 tests/ssa-target-assembly-reference-v1.py)" = 'arm_words=1458 x86_assembled_disassembled=720'

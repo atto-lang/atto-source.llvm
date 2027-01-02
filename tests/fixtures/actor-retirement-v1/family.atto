@@ -1,0 +1,80 @@
+// The actor that created two others ends after its fourth failure. With the
+// second kind of order, its children fail once as well.
+define actor Worker receives int as
+  state { val int id; }
+  init(int id): void using state.write { self.handle_state(critical-write |s| -> { s.id = id; }); return; }
+  receive(ActorMail<int> mail): void using state.read {
+    if mail.value eq 0 { panic! new Error("crash"); }
+    val int id = self.handle_state(critical-read |s| -> s.id);
+    stdio.println("child " + to_string(id) + " works " + to_string(mail.value));
+    return;
+  }
+  tear_down(): void using state.read {
+    stdio.println("child " + to_string(self.handle_state(critical-read |s| -> s.id)) + " tear_down");
+    return;
+  }
+end
+// Ends when told to, which is how main learns that something has happened.
+define actor Gate receives int as
+  receive(ActorMail<int> mail): void { return; }
+end
+define class Family as
+  pub val ActorRef<Parent> parent;
+  pub val ActorRef<Worker> first;
+  pub val ActorRef<Worker> second;
+end
+define class Order as
+  pub val int kind;
+  pub val ActorRef<Parent> parent;
+  pub val ActorRef<Watcher> watcher;
+end
+define serial actor Parent receives Order as
+  receive(ActorMail<Order> mail): void {
+    val order = mail.value;
+    if order.kind eq 0 { panic! new Error("crash"); }
+    val first = spawn Worker(0);
+    val second = spawn Worker(1);
+    if order.kind eq 2 { first.send(0); second.send(0); }
+    first.send(1);
+    second.send(1);
+    order.watcher.send(new Family(order.parent, first, second));
+    return;
+  }
+end
+define actor Watcher receives Family as
+  state { val ActorRef<Gate> gate; }
+  init(ActorRef<Gate> gate): void using state.write { self.handle_state(critical-write |s| -> { s.gate = gate; }); return; }
+  susp receive(ActorMail<Family> mail): void using state.read {
+    val parent = mail.value.parent;
+    val first = mail.value.first;
+    val second = mail.value.second;
+    val ended = trap! await parent.get_done();
+    if ended.is_err() do stdio.println("parent done"); fi
+    let bool refused = false;
+    for (let int i = 0; i < 100 && !refused; set i <- i + 1) {
+      await process.sleep_async(5);
+      val bool one = first.send(2).is_err();
+      val bool other = second.send(2).is_err();
+      set refused <- one && other;
+    }
+    if refused {
+      stdio.println("children refuse mail");
+      await first.get_done();
+      await second.get_done();
+      stdio.println("children done");
+    } else { stdio.println("children accept mail"); }
+    val gate = self.handle_state(critical-read |s| -> s.gate);
+    stop! gate;
+    return;
+  }
+end
+pub susp fnc main(): int {
+  val gate = await spawn Gate();
+  val watcher = await spawn Watcher(gate);
+  val parent = await spawn Parent();
+  parent.send(new Order(KIND, parent, watcher));
+  for (let int i = 0; i < 4; set i <- i + 1) { parent.send(new Order(0, parent, watcher)); }
+  await gate.get_done();
+  stdio.println("main ends");
+  return 0;
+}

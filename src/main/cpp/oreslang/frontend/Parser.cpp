@@ -874,26 +874,17 @@ bool native_overflow_catch_tree(const Expression& expr, bool& may_overflow, std:
 }
 
 // Restrict arithmetic to checked scalar reads. General calls, array
-// mutations, ownership transfers and suspension are excluded. The source of
-// an explicit update (`set x <- ...`) may also divide, call and read fields:
-// it is evaluated once, and the type and ownership passes check each operand.
-bool native_pure_scalar_tree(const Expression& expr, std::size_t depth = 1,
-                             bool explicit_update = false) {
+// mutations, ownership transfers and suspension are excluded.
+bool native_pure_scalar_tree(const Expression& expr, std::size_t depth = 1) {
     require_expression_depth(depth, expr);
     if (nonthrowing_protected_read(expr)) return true;
-    if (explicit_update && (expr.kind == Expression::Kind::Call ||
-                            expr.kind == Expression::Kind::String ||
-                            expr.kind == Expression::Kind::ArrayCall ||
-                            expr.kind == Expression::Kind::SumAccess ||
-                            expr.kind == Expression::Kind::Field)) return true;
     if (expr.kind == Expression::Kind::Negate ||
             expr.kind == Expression::Kind::Abs ||
             expr.kind == Expression::Kind::LogicalNot)
-        return expr.left && native_pure_scalar_tree(*expr.left, depth + 1, explicit_update);
+        return expr.left && native_pure_scalar_tree(*expr.left, depth + 1);
     if (expr.kind == Expression::Kind::Add ||
             expr.kind == Expression::Kind::Subtract ||
             expr.kind == Expression::Kind::Multiply ||
-            (explicit_update && expr.kind == Expression::Kind::Divide) ||
             expr.kind == Expression::Kind::Remainder ||
             expr.kind == Expression::Kind::ShiftLeft ||
             expr.kind == Expression::Kind::ShiftRight ||
@@ -912,17 +903,17 @@ bool native_pure_scalar_tree(const Expression& expr, std::size_t depth = 1,
             expr.kind == Expression::Kind::LogicalOr ||
             expr.kind == Expression::Kind::LogicalXor)
         return expr.left && expr.right &&
-            native_pure_scalar_tree(*expr.left, depth + 1, explicit_update) &&
-            native_pure_scalar_tree(*expr.right, depth + 1, explicit_update);
+            native_pure_scalar_tree(*expr.left, depth + 1) &&
+            native_pure_scalar_tree(*expr.right, depth + 1);
     if (expr.kind == Expression::Kind::Conditional)
         return (expr.condition ||
                 (expr.condition_lhs && expr.condition_rhs)) &&
             expr.when_true && expr.when_false &&
-            (!expr.condition || native_pure_scalar_tree(*expr.condition, depth + 1, explicit_update)) &&
-            (!expr.condition_lhs || native_pure_scalar_tree(*expr.condition_lhs, depth + 1, explicit_update)) &&
-            (!expr.condition_rhs || native_pure_scalar_tree(*expr.condition_rhs, depth + 1, explicit_update)) &&
-            native_pure_scalar_tree(*expr.when_true, depth + 1, explicit_update) &&
-            native_pure_scalar_tree(*expr.when_false, depth + 1, explicit_update);
+            (!expr.condition || native_pure_scalar_tree(*expr.condition, depth + 1)) &&
+            (!expr.condition_lhs || native_pure_scalar_tree(*expr.condition_lhs, depth + 1)) &&
+            (!expr.condition_rhs || native_pure_scalar_tree(*expr.condition_rhs, depth + 1)) &&
+            native_pure_scalar_tree(*expr.when_true, depth + 1) &&
+            native_pure_scalar_tree(*expr.when_false, depth + 1);
     return false;
 }
 
@@ -2688,8 +2679,9 @@ public:
             } else if (!locals.count(name) || !locals.at(name).writable) {
                 fail("native continuation assignment requires a mutable local");
             }
-            if (explicit_update) require_binding_arrow();
-            else require("=");
+            if (declare) require("=");
+            else if (token_.text == "=") assign_needs_arrow(name);
+            else require_binding_arrow();
             auto value = continuation_scalar(locals);
             require(";");
             if (declare) locals.emplace(name, ContinuationLocal{mutable_local});
@@ -3305,22 +3297,8 @@ public:
                 if (!module_names_.insert(selected.local_name).second)
                     fail("duplicate imported namespace binding '" + selected.local_name + "'");
                 require("from");
-                std::string builtin;
-                if (token_.kind == Kind::Identifier &&
-                        (token_.text == "core" || token_.text == "alloc" || token_.text == "std") &&
-                        peek_next().text == ".") {
-                    builtin = std::string(token_.text);
-                    advance();
-                    require(".");
-                    builtin += "." + identifier();
-                } else if (token_.kind == Kind::String &&
-                        (token_.text.rfind("core.", 0) == 0 || token_.text.rfind("alloc.", 0) == 0 || token_.text.rfind("std.", 0) == 0)) {
-                    builtin = std::string(token_.text);
-                    advance();
-                }
-                if (!builtin.empty()) {
-                    const auto dot = builtin.find('.');
-                    const std::string unit = builtin.substr(dot + 1);
+                if (std::string builtin = dotted_library_path(); !builtin.empty()) {
+                    const std::string unit = builtin.substr(builtin.find('/') + 1);
                     if (unit != selected.namespace_name || types::protected_core_identity(selected.local_name))
                         fail("compiler-owned namespace must select its registered module name");
                     if (function_import_names_.count(selected.local_name))
@@ -3329,7 +3307,7 @@ public:
                     imported.offset = selected.offset;
                     imported.selected_module = unit;
                     imported.local_name = selected.local_name;
-                    imported.path = "atto." + builtin.substr(0, dot) + "/" + unit;
+                    imported.path = std::move(builtin);
                     require(";");
                     program.imports.push_back(std::move(imported));
                     continue;
@@ -3394,6 +3372,14 @@ public:
                 if (imported.selected_class)
                     fail("E_PACKAGE_SELECTOR_UNSUPPORTED: explicit module export selector required");
                 imported.package_selector = true;
+            }
+            if (!imported.package_selector) {
+                imported.path = dotted_library_path();
+                if (!imported.path.empty()) {
+                    require(";");
+                    program.imports.push_back(std::move(imported));
+                    continue;
+                }
             }
             if (token_.kind != Kind::String) fail("native module import requires a quoted source path");
             imported.path = std::string(token_.text);
@@ -3650,7 +3636,8 @@ public:
                 do {
                     const bool visible = accept("pub");
                     require("mtd");
-                    parse_owned_method(program, visible, owner, false);
+                    // No receiver is written here, so the body decides.
+                    parse_owned_method(program, visible, owner, false, false);
                 } while (!accept("end"));
                 continue;
             }
@@ -3864,6 +3851,7 @@ public:
                 program.functions.push_back(function());
             }
         }
+        add_receiver_slots(program, true);
         for (auto& method : methods_) program.functions.push_back(std::move(method));
         if (!value_arm_helpers_.empty()) {
             // This first profile is standalone and scalar-only. No package,
@@ -5154,15 +5142,22 @@ private:
         ActorState state;
         if (!accept("{")) fail(unsupported);
         while (!accept("}")) {
-            if ((token_.text != "let" && token_.text != "val") || peek_next().text != "int") fail(unsupported);
+            if (token_.text != "let" && token_.text != "val") fail(unsupported);
             if (state.fields.size() == 16) fail("native actor field limit exceeded (16)");
             LocalBinding field;
             field.offset = token_.offset;
             field.field_mutable = token_.text == "let";
             advance();
-            require("int");
+            // Canonical `let int total = 0;` or native `let total: int = 0;`.
+            const bool type_first = token_.text == "int";
+            if (type_first) advance();
+            else if (peek_next().text != ":") fail(unsupported);
             field.name = identifier();
             if (!state.names.insert(field.name).second) fail("duplicate actor field '" + field.name + "'");
+            if (!type_first) {
+                require(":");
+                require("int");
+            }
             if (accept(";")) {
                 if (!field.field_mutable)
                     fail("E_STATE_UNINITIALIZED: val field '" + field.name + "' needs an initializer");
@@ -5173,16 +5168,7 @@ private:
                 continue;
             }
             if (!accept(":") && !accept("=")) fail(unsupported);
-            const bool negative = accept("-");
-            if (token_.kind != Kind::Integer) fail("native actor state field requires an int literal");
             field.initializer = expression();
-            if (field.initializer->kind != Expression::Kind::Integer)
-                fail("native actor state field requires an int literal");
-            if (negative) {
-                auto value = make_expression(Expression::Kind::Negate, field.offset);
-                value->left = std::move(field.initializer);
-                field.initializer = std::move(value);
-            }
             accept(";");
             state.fields.push_back(std::move(field));
         }
@@ -5853,9 +5839,19 @@ private:
         }
         if (token_.text == "state" && !string_receive) {
             advance();
-            canonical_hooks(actor, actor_state_block());
-            require(braced ? "}" : "end");
-            return actor;
+            ActorState state = actor_state_block();
+            // Hooks with ActorMail follow, or the methods of a scalar handler.
+            static const std::unordered_set<std::string_view> method_starts{
+                "pub", "private", "external", "abstract", "fnc", "mtd", "on_message"};
+            if (!method_starts.count(token_.text)) {
+                canonical_hooks(actor, std::move(state));
+                require(braced ? "}" : "end");
+                return actor;
+            }
+            if (!state.unassigned.empty())
+                fail("E_STATE_UNINITIALIZED: field '" + *state.unassigned.begin() + "' needs an initializer");
+            actor.fields = std::move(state.fields);
+            names = std::move(state.names);
         }
         if (accept("state")) {
             actor.sealed_state = true;
@@ -5877,26 +5873,10 @@ private:
             }
             require("}");
         }
-        while (token_.text == "let" || token_.text == "const" || token_.text == "val") {
-            if (actor.sealed_state) fail("sealed actor state cannot mix direct fields");
-            if (actor.fields.size() == 16) fail("native actor field limit exceeded (16)");
-            LocalBinding field;
-            field.offset = token_.offset;
-            field.field_mutable = token_.text == "let";
-            advance();
-            // Canonical type-first `let int total = 0;` or native `let total: int = 0;`.
-            const bool type_first = accept("int");
-            field.name = identifier();
-            if (!names.insert(field.name).second) fail("duplicate actor field '" + field.name + "'");
-            if (!type_first) {
-                require(":");
-                require("int");
-            }
-            require("=");
-            field.initializer = expression();
-            require(";");
-            actor.fields.push_back(std::move(field));
-        }
+        if (token_.text == "let" || token_.text == "val" || token_.text == "var")
+            fail("E_ACTOR_FIELD: an actor keeps its fields in a state block: state { let int count = 0; }");
+        if (token_.text == "const")
+            fail("native actor constants are not supported; a field that never changes is a val in the state block: state { val int limit = 40; }");
         if (token_.text == "final") {
             fail("native final actor fields require typed field initialization and ownership lowering");
         }
@@ -6145,6 +6125,8 @@ private:
                 actor.state_guards.push_back(parse_actor_state_guard(actor, names));
                 continue;
             }
+            if (token_.text == "set" ? peek_next().text == "self" : token_.text == "self")
+                fail("E_STATE_ACCESS: sealed actor state requires a scoped handle_state guard");
             if (!actor.claims_http_exchange) {
                 require("val"); accept("HttpExchange");
                 actor_http_exchange_binding_ = identifier();
@@ -6523,12 +6505,11 @@ private:
             ActorFieldWrite write;
             write.offset = token_.offset;
             const bool explicit_update = accept("set");
-            if (explicit_update) {
-                if (token_.text != "self") require_sealed_handler_field(std::string(token_.text));
-                require("self"); require(".");
-            } else if (accept("self")) require(".");
+            const bool own_field = accept("self");
+            if (own_field) require(".");
             require_sealed_handler_field(std::string(token_.text));
             write.field = identifier();
+            if (!own_field && token_.text == "=") assign_needs_arrow(write.field);
             if (explicit_update) require_binding_arrow();
             else require("=");
             write.expression = expression();
@@ -7252,9 +7233,7 @@ private:
         require(";");
         require("while"); require("("); require("true"); require(")");
         require("{");
-        if (identifier() != loop.variable)
-            fail("AOT continuation requires assignment to its sole frame-owned scalar");
-        require("=");
+        require_variable_write(loop.variable, "AOT continuation requires assignment to its sole frame-owned scalar");
         if (identifier() != loop.variable)
             fail("AOT continuation update must read its frame-owned scalar");
         require("+");
@@ -7284,29 +7263,33 @@ private:
 
         require("mtd");
         require("(");
-        // Canonical AttoLang syntax is type-first: mtd (Foo self) method().
-        // Keep self-first forms for the existing class-method migration.
-        bool mutable_receiver = false;
+        // (T self), (mut T self), (T mut self), (self: T) and (mut self: T)
+        // spell the receiver. (T) names only the class: the body decides
+        // whether the method writes, as for a method inside the class.
+        bool mutable_receiver = accept("mut");
+        bool spelled = true;
         std::string owner;
-        if (token_.text == "self" || token_.text == "mut") {
-            mutable_receiver = accept("mut");
-            require("self");
+        if (accept("self")) {
             require(":");
             owner = identifier();
         } else {
             owner = identifier();
-            mutable_receiver = accept("mut");
-            require("self");
+            if (!mutable_receiver && token_.text == ")") {
+                spelled = false;
+            } else {
+                if (!mutable_receiver) mutable_receiver = accept("mut");
+                require("self");
+            }
         }
         require(")");
-        parse_owned_method(program, exported, owner, mutable_receiver);
+        parse_owned_method(program, exported, owner, mutable_receiver, spelled);
     }
 
     void parse_owned_method(Program& program, bool exported, const std::string& owner,
-                            bool mutable_receiver) {
-        auto found = std::find_if(program.classes.begin(), program.classes.end(),
+                            bool mutable_receiver, bool spelled_receiver) {
+        const bool declared = std::any_of(program.classes.begin(), program.classes.end(),
             [&](const ClassDecl& cls) { return cls.name == owner; });
-        if (found == program.classes.end()) {
+        if (!declared) {
             // An already defined actor's state is sealed, even when the same
             // source also forward-declares it: check that first.
             const bool actor_target = std::any_of(program.actors.begin(), program.actors.end(),
@@ -7318,13 +7301,18 @@ private:
             // class slots. Reject for missing backend lowering, not grammar.
             if (actor_forwards_.count(owner))
                 fail("NATIVE_ACTOR_MTD_BACKEND_UNSUPPORTED: declaration-only actor receiver needs typed mailbox method lowering");
-            fail("NATIVE_MTD_LOCAL_CLASS_REQUIRED: typed receiver must name an already declared ordinary local class");
+            // The class may come later in this file. Its slot is added then.
+            const std::string kind = declared_nominal_kind(owner);
+            if (kind != "class" && kind != "struct")
+                fail("NATIVE_MTD_LOCAL_CLASS_REQUIRED: typed receiver must name an ordinary class of this file");
         }
         const bool prior_active = external_class_receiver_active_;
         const bool prior_mutable = external_class_receiver_mutable_;
         external_class_receiver_active_ = true;
         external_class_receiver_mutable_ = mutable_receiver;
+        const std::size_t offset = token_.offset;
         Function method = function(owner, exported);
+        method.parameters.front().implicit_receiver = !spelled_receiver;
         external_class_receiver_active_ = prior_active;
         external_class_receiver_mutable_ = prior_mutable;
         const std::string name = method.name.substr(owner.size() + 1);
@@ -7339,11 +7327,31 @@ private:
         signature.public_member = exported;
         signature.mutable_receiver =
             method.parameters.front().mode == Parameter::Mode::BorrowMut;
-        for (const auto& prior : found->methods)
-            if (!prior.static_member && prior.name == signature.name && prior.arity == signature.arity)
-                fail("NATIVE_MTD_DUPLICATE_SLOT: duplicate receiver method name/arity");
-        found->methods.push_back(std::move(signature));
         methods_.push_back(std::move(method));
+        receiver_slots_.push_back({owner, std::move(signature), offset});
+        if (declared) add_receiver_slots(program);
+    }
+
+    // Gives each method declared outside its class a slot in that class, in
+    // source order. A slot waits here while its class has not been declared.
+    void add_receiver_slots(Program& program, bool end_of_file = false) {
+        std::vector<ReceiverSlot> waiting;
+        for (auto& slot : receiver_slots_) {
+            const auto found = std::find_if(program.classes.begin(), program.classes.end(),
+                [&](const ClassDecl& cls) { return cls.name == slot.owner; });
+            if (found == program.classes.end()) {
+                if (end_of_file)
+                    throw std::runtime_error("NATIVE_MTD_LOCAL_CLASS_REQUIRED: typed receiver must name an ordinary class of this file at byte " + std::to_string(slot.offset));
+                waiting.push_back(std::move(slot));
+                continue;
+            }
+            for (const auto& prior : found->methods)
+                if (!prior.static_member && prior.name == slot.signature.name &&
+                        prior.arity == slot.signature.arity)
+                    throw std::runtime_error("NATIVE_MTD_DUPLICATE_SLOT: duplicate receiver method name/arity at byte " + std::to_string(slot.offset));
+            found->methods.push_back(std::move(slot.signature));
+        }
+        receiver_slots_ = std::move(waiting);
     }
 
     // Whether `word` is used here as an import kind, not as a selected name:
@@ -7368,6 +7376,41 @@ private:
 
     static bool relative_source_path(std::string_view path) {
         return path.rfind("./", 0) == 0 || path.rfind("../", 0) == 0;
+    }
+
+    // A library unit is named with dots: `std.fs`, or "std.fs" in quotes.
+    // Returns its registry path (atto.std/fs), or "" when the selector is not
+    // a dotted library name; a package after `pkg` never reaches this.
+    std::string dotted_library_path() {
+        const auto layer = [](std::string_view name) {
+            return name == "core" || name == "alloc" || name == "std";
+        };
+        std::string name;
+        if (token_.kind == Kind::Identifier && layer(token_.text) && peek_next().text == ".") {
+            name = std::string(token_.text);
+            advance();
+            while (accept(".")) name += "." + identifier();
+        } else if (token_.kind == Kind::String) {
+            const std::string_view text = token_.text;
+            const auto dot = text.find('.');
+            if (dot == std::string_view::npos || !layer(text.substr(0, dot))) return {};
+            // `core.x/y` and other mixed spellings are not library names.
+            for (const char ch : text)
+                if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '.'))
+                    return {};
+            name = std::string(text);
+            advance();
+        } else {
+            return {};
+        }
+        const auto dot = name.find('.');
+        std::string unit = name.substr(dot + 1);
+        std::replace(unit.begin(), unit.end(), '.', '/');
+        std::string path = "atto." + name.substr(0, dot) + "/" + unit;
+        if (reserved_unsafe_stdlib_import(path))
+            fail("native unsafe standard-library import unavailable in guest domains");
+        return path;
     }
 
     std::string source_path() {
@@ -7451,7 +7494,8 @@ private:
         require("from");
         if (!functions_only && token_.kind != Kind::String)
             fail("E_UNSUPPORTED: 'import extension' supports only quoted source file paths");
-        const std::string path = source_path();
+        std::string path = functions_only ? dotted_library_path() : std::string();
+        if (path.empty()) path = source_path();
         require(";");
         for (auto& imported : selected) {
             if (imported.namespace_file) {
@@ -8287,6 +8331,8 @@ private:
     Function function(std::string owner = {}, bool visible = false, bool static_member = false) {
         struct Restore { std::string& target; std::string prior; ~Restore() { target = std::move(prior); } } restore{method_scope_, method_scope_};
         method_scope_ = static_member ? std::string{} : owner;
+        Restore restore_receiver_name{receiver_name_, receiver_name_};
+        receiver_name_ = "self";
         struct RestoreReceivers { std::unordered_set<std::string>& target; std::unordered_set<std::string> prior; ~RestoreReceivers() { target = std::move(prior); } } restore_receivers{class_receivers_, std::move(class_receivers_)};
         class_receivers_.clear();
         struct RestoreBoxReceivers {
@@ -8335,7 +8381,14 @@ private:
         if (token_.text == "structural")
             fail("native structural callable requires verified shape constraints and ABI lowering");
         if (token_.text == "pure") {
-            fail("native pure modifier awaits transitive observable-effect verification");
+            if (!owner.empty())
+                fail("E_UNSUPPORTED: pure is supported only on free functions, not on methods");
+            if (source_async || value.foreign_import)
+                fail("E_PURE: async and extern functions cannot be pure");
+            advance();
+            if (token_.text != "fnc" && token_.text != "routine" && !scalar_return_prefix_ahead())
+                fail("expected fnc, routine or a scalar return-first callable after pure");
+            value.declared_pure = true;
         }
         if (exceptional_control(token_.text))
             fail("native exception/control effect unsupported");
@@ -8513,32 +8566,23 @@ private:
             receiver.name = "self"; receiver.class_name = owner;
             receiver.mode = external_class_receiver_mutable_ || constructing_body
                 ? Parameter::Mode::BorrowMut : Parameter::Mode::Borrow;
-            receiver.implicit_receiver = !external_class_receiver_active_ &&
-                token_.text != "self" && token_.text != "mut";
-            if (external_class_receiver_active_ &&
-                    (token_.text == "self" ||
-                    (token_.text == "mut" && peek_next().text == "self")))
+            // The receiver occupies the hidden ABI parameter exactly once.
+            // Its spelling is lexical and cannot affect the overload arity.
+            const bool spelled = token_.text == "self" || token_.text == "this" || token_.text == "mut";
+            receiver.implicit_receiver = !external_class_receiver_active_ && !spelled;
+            if (external_class_receiver_active_ && spelled)
                 fail("NATIVE_MTD_DUPLICATE_SELF: receiver is already declared in mtd header");
-            if (accept("mut")) {
-                require("self");
-                receiver.mode = Parameter::Mode::BorrowMut;
+            if (spelled) {
+                if (accept("mut")) receiver.mode = Parameter::Mode::BorrowMut;
+                if (accept("this")) receiver_name_ = "this";
+                else require("self");
                 if (accept(",")) {
                     if (token_.text == ")")
                         fail("native explicit self receiver must be followed by a parameter after ','");
                 } else if (token_.text == ")" && peek_next().text == "(") {
-                    // Keep legacy method(mut self)(params) syntax.
                     require(")"); require("(");
                 } else if (token_.text != ")") {
-                    fail("native explicitly typed mutable self receiver unsupported");
-                }
-            } else if (accept("self")) {
-                // The receiver already occupies the first hidden ABI parameter.
-                // A declaration-level self marker consumes no source argument.
-                if (accept(",")) {
-                    if (token_.text == ")")
-                        fail("native explicit self receiver must be followed by a parameter after ','");
-                } else if (token_.text != ")") {
-                    fail("native explicitly typed read self receiver unsupported");
+                    fail("native explicitly typed self receiver unsupported");
                 }
             }
             value.parameters.push_back(std::move(receiver));
@@ -9209,6 +9253,7 @@ private:
             // The scalar alias uses the existing val owner path. Do not
             // admit aggregate/capability owners through this bounded slice.
             const bool scalar_const_mut = token_.text == "const" && peek_next().text == "mut";
+            binding.declared_const = type_first_const || (token_.text == "const" && !scalar_const_mut);
             Lexer sum_look = lexer_; auto sum_first = sum_look.next();
             if (scalar_const_mut) {
                 sum_first = sum_look.next();
@@ -9909,11 +9954,13 @@ private:
                 token_.text == "string" || token_.text == "String";
             const bool mutable_slot = token_.text == "let";
             const bool mutable_referent = !default_readonly && token_.text != "const";
+            const bool declared_const = default_readonly || token_.text == "const";
             if (!default_readonly) advance();
             const bool explicit_mutable = mutable_slot && accept("mut");
             if (token_.text == "owned") fail("branch-local owned value requires destructor/drop lowering");
             auto local = std::make_unique<LocalBinding>(); local->offset = statement.offset;
             local->assignable = mutable_slot; local->owner_mutable = mutable_referent;
+            local->declared_const = declared_const;
             // Canonical AttoNATS validates early before creating token
             // arrays. This ordered, scoped lexical owner must share the
             // same checked String/Array region semantics as an initial val.
@@ -10056,10 +10103,10 @@ private:
                     loop.loop_step->right = make_expression(Expression::Kind::Integer, loop.offset);
                     loop.loop_step->right->integer = 1;
                 } else {
-                    if (explicit_update && binding_arrow_pair(token_, peek_next())) {
-                        require_binding_arrow();
-                        loop.scalar_update_arrow = true;
-                    } else require("=");
+                    if (token_.text == "=") assign_needs_arrow(loop.branch_local->name);
+                    if (!explicit_update) fail("native index loop must update its own counter");
+                    require_binding_arrow();
+                    loop.scalar_update_arrow = true;
                     loop.loop_step = expression();
                 }
                 require(")");
@@ -10501,17 +10548,11 @@ private:
                     actions.push_back(scalar_transfer_set());
                     continue;
                 }
-                // Contextual `set name = expr` shares the existing scalar-write checks.
-                // A callable named set(...) and legacy statement forms are unchanged.
                 if (token_.text == "set" && peek_next().kind == Kind::Identifier) {
                     advance();
-                    statement.kind = Statement::Kind::ScalarWrite;
-                    statement.receiver = identifier();
-                    require("=");
-                    statement.expression = expression();
-                    require(";");
-                    actions.push_back(std::move(statement));
-                    continue;
+                    const auto name = identifier();
+                    if (token_.text == "=") assign_needs_arrow(name);
+                    require_binding_arrow();
                 }
                 auto target = primary();
                 Expression::Kind compound_kind = Expression::Kind::ShiftLeft;
@@ -10535,9 +10576,8 @@ private:
                     rhs->left = std::move(target);
                     rhs->right = expression();
                     statement.expression = std::move(rhs);
-                } else if (target->kind == Expression::Kind::Variable && accept("=")) {
-                    statement.kind = Statement::Kind::ScalarWrite;
-                    statement.receiver = target->name; statement.expression = expression();
+                } else if (target->kind == Expression::Kind::Variable && token_.text == "=") {
+                    assign_needs_arrow(target->name);
                 } else if (target->kind == Expression::Kind::Field && accept("=")) {
                     if (!target->left || target->left->kind != Expression::Kind::Variable)
                         fail("native conditional requires named class field");
@@ -10995,36 +11035,12 @@ private:
             value.early_returns.clear();
             return_guards_started = false;
         };
-        // Legacy guards are emitted after the statement list. When the next
-        // conditional needs structured CFG, move the preceding guards into
-        // that list in source order instead of allowing it to leapfrog them.
-        // Restrict this bridge to closed, non-owning scalar free functions.
+        // Legacy guards are emitted after the statement list. When a conditional
+        // follows them, move them into that list in source order first, as any
+        // other statement after a guard does.
         auto promote_scalar_return_guards = [&]() {
             if (!return_guards_started) return;
-            if (!owner.empty() || value.returns_void ||
-                    value.return_type != ScalarType::I64 || !value.return_class.empty() ||
-                    !value.return_sum.empty() || !value.pending_return_type_alias.empty() ||
-                    !value.generic_parameters.empty() || value.has_declared_effects ||
-                    value.async_source_i64 || terminal_try_finally || value.scalar_while ||
-                    value.bounded_actor_churn || !value.locals.empty() ||
-                    !value.statements.empty() || !value.actor_actions.empty() ||
-                    !value.actor_spawns.empty() || !value.actor_sends.empty() ||
-                    !value.actor_stops.empty() || !value.actor_field_writes.empty() ||
-                    !value.source_tasks.empty() || !value.future_pipelines.empty() ||
-                    !value.actor_task_await_name.empty() || !value.ready_future_actor.empty() ||
-                    value.ready_await_form != NativeAwaitForm::None || value.caught_throw_value ||
-                    !value.caught_throw_defers.empty() || !value.catch_binding.empty() ||
-                    value.foreign_import || value.native_internal || !value.c_export_u32_symbol.empty() ||
-                    !value.ready_future_name.empty() || !value.ready_await_actor.empty() ||
-                    !value.done_await_actor.empty() ||
-                    !std::all_of(value.parameters.begin(), value.parameters.end(),
-                        [](const Parameter& p) {
-                            return p.mode == Parameter::Mode::Value &&
-                                p.class_name.empty() && p.sum_type.empty() &&
-                                p.generic_type.empty() && p.pending_type_alias.empty() &&
-                                (p.scalar_type == ScalarType::I64 ||
-                                 p.scalar_type == ScalarType::Bool);
-                        }))
+            if (terminal_try_finally || !value.return_class.empty())
                 fail("native conditional statements cannot follow return guards in this context");
             order_return_guards();
         };
@@ -11214,9 +11230,7 @@ private:
                 if (identifier() != loop->worker.name)
                     fail("bounded actor churn must stop its exact scoped actor");
                 require(";");
-                if (identifier() != loop->counter)
-                    fail("bounded actor churn must increment its unique counter");
-                require("=");
+                require_variable_write(loop->counter, "bounded actor churn must increment its unique counter");
                 if (identifier() != loop->counter)
                     fail("bounded actor churn increment must read its unique counter");
                 require("+");
@@ -11256,9 +11270,7 @@ private:
                 loop->upper_bound = integer_literal();
                 require(")");
                 require("{");
-                if (identifier() != loop->counter)
-                    fail("experimental scalar loop must update its counter");
-                require("=");
+                require_variable_write(loop->counter, "experimental scalar loop must update its counter");
                 if (identifier() != loop->counter)
                     fail("experimental scalar loop cannot read another owner");
                 require("+");
@@ -11798,17 +11810,11 @@ private:
                 value.statements.push_back(scalar_transfer_set());
                 continue;
             }
-            // Contextual `set name = expr` shares the existing scalar-write checks.
-            // A callable named set(...) and legacy statement forms are unchanged.
             if (token_.text == "set" && peek_next().kind == Kind::Identifier) {
                 advance();
-                statement.kind = Statement::Kind::ScalarWrite;
-                statement.receiver = identifier();
-                require("=");
-                statement.expression = expression();
-                require(";");
-                value.statements.push_back(std::move(statement));
-                continue;
+                const auto name = identifier();
+                if (token_.text == "=") assign_needs_arrow(name);
+                require_binding_arrow();
             }
             auto action = primary();
             if (action->kind == Expression::Kind::Field && action->name == "send"
@@ -11852,9 +11858,8 @@ private:
                 rhs->left = std::move(action);
                 rhs->right = expression();
                 statement.expression = std::move(rhs);
-            } else if (action->kind == Expression::Kind::Variable && accept("=")) {
-                statement.kind = Statement::Kind::ScalarWrite;
-                statement.receiver = action->name; statement.expression = expression();
+            } else if (action->kind == Expression::Kind::Variable && token_.text == "=") {
+                assign_needs_arrow(action->name);
             } else if (action->kind == Expression::Kind::Field && accept("=")) {
                 // No nested assignment may resolve through a flattened field.
                 if (!action->left || action->left->kind != Expression::Kind::Variable)
@@ -13193,15 +13198,17 @@ private:
                 auto scan=lexer_;auto tok=token_;
                 while(tok.kind!=Kind::End&&tok.text!="{")tok=scan.next();
                 if(tok.kind==Kind::End)fail("E_VERIFY_UNSUPPORTED: loop block required");
+                // `name = value` and `set name <- value` both write; an update that is
+                // not counted here would keep a range that the loop no longer has.
                 unsigned nesting=1;std::unordered_set<std::string> writes;
-                tok=scan.next();
+                tok=scan.next(); bool after_set=false;
                 while(nesting&&tok.kind!=Kind::End){
                     auto next=scan.next();
                     if(tok.text=="{")++nesting;
                     else if(tok.text=="}")--nesting;
-                    else if(tok.kind==Kind::Identifier&&next.text=="="&&mutable_types.count(std::string(tok.text)))
+                    else if(tok.kind==Kind::Identifier&&(next.text=="="||(after_set&&next.text=="<"))&&mutable_types.count(std::string(tok.text)))
                         writes.emplace(tok.text);
-                    tok=next;
+                    after_set=tok.text=="set";tok=next;
                 }
                 if(nesting)fail("E_VERIFY_UNSUPPORTED: unterminated loop");
                 auto header=verified_locals_;
@@ -13317,8 +13324,12 @@ private:
                 stmt.receiver=slot.name;stmt.expression=std::move(value.expression);
                 function.locals.push_back(std::move(slot));body.push_back(std::move(stmt));continue;
             }
-            if(token_.kind==Kind::Identifier&&peek_next().text=="="){
-                const auto key=identifier();require("=");
+            const bool arrow=token_.text=="set"&&peek_next().kind==Kind::Identifier;
+            if(arrow||(token_.kind==Kind::Identifier&&peek_next().text=="=")){
+                if(arrow)require("set");
+                const auto key=identifier();
+                if(token_.text=="=")assign_needs_arrow(key);
+                require_binding_arrow();
                 const auto found=mutable_types.find(key);
                 if(found==mutable_types.end())fail("E_VERIFY_UNSUPPORTED: assignment requires mutable scalar");
                 auto value=verified_expression(0);require(";");
@@ -13781,6 +13792,7 @@ private:
             LocalBinding local;
             local.offset = token_.offset;
             if (accept("const")) {
+                local.declared_const = true;
                 require("int");
                 local.name = identifier();
                 require("=");
@@ -16144,14 +16156,17 @@ private:
             return made;
         }
         const bool extension_self = extension_header_active_ && token_.text == "self";
+        const bool receiver = !method_scope_.empty() && token_.text == receiver_name_;
+        if (token_.text == "self" && receiver_name_ != "self")
+            fail("use the declared receiver name 'this'");
         if (token_.kind != Kind::Identifier || (reserved(token_.text) && token_.text != "pattern" &&
                 !sum_variant(token_.text) && !callable_word_ahead() &&
-                !(token_.text == "self" && (!method_scope_.empty() || extension_self)))) {
+                !receiver && !extension_self)) {
             if (token_.kind == Kind::Identifier) reject_operator_word_operand();
             fail("expected int expression");
         }
         auto expr = make_expression(Expression::Kind::Variable, offset);
-        if (token_.text == "self" && (!method_scope_.empty() || extension_self)) {
+        if (receiver || extension_self) {
             expr->name = "self";
             advance();
         }
@@ -16441,6 +16456,17 @@ private:
             first = probe.next();
         }
         return binding_arrow_pair(first, probe.next());
+    }
+    // A variable gets a new value only with `set a <- b`. Fields and elements also take `=`.
+    [[noreturn]] void assign_needs_arrow(const std::string& name) const {
+        fail("E_ASSIGN_NEEDS_ARROW: write `set " + name + " <- value` to give a variable a new value");
+    }
+    // `set NAME <-`, where the loop accepts no other variable.
+    void require_variable_write(const std::string& name, const char* other_name) {
+        const bool set = accept("set");
+        if (identifier() != name) fail(other_name);
+        if (!set || token_.text == "=") assign_needs_arrow(name);
+        require_binding_arrow();
     }
     void require_binding_arrow() {
         if (!binding_arrow_pair(token_, peek_next()))
@@ -16819,6 +16845,8 @@ private:
     }
 
     std::string identifier() {
+        if (receiver_name_ == "this" && token_.text == "this")
+            fail("named receiver cannot be shadowed");
         if (token_.kind == Kind::Identifier && boolean_operator_word(token_.text))
             fail("'" + std::string(token_.text) + "' is a Boolean operator; it may name a "
                  "function or method, not a variable, parameter, field or type");
@@ -17244,19 +17272,124 @@ private:
         return type == ScalarType::String ? "string" : type == ScalarType::Bool ? "bool" : "int";
     }
 
+    static void check_conditional_effects(const Expression& root, const NativeSignatures& functions) {
+        check_effects({&root}, nullptr, functions);
+    }
+
+    // Two contracts share one proof. Without `declared`, `pending` holds a value
+    // conditional, which may call any function whose body is proven pure. With
+    // it, the whole body of that `pure fnc` is checked: it may call only other
+    // `pure fnc`s, and may reassign its own scalar locals, which no caller sees.
+    //
     // Inspect even statically dead edges. Resolve each overload by name and
     // arity, following recursive call graphs without recursion on the host.
-    static void check_conditional_effects(const Expression& root, const NativeSignatures& functions) {
+    static void check_effects(std::vector<const Expression*> pending, const Function* declared,
+                              const NativeSignatures& functions) {
         using Kind = Expression::Kind;
-        std::vector<const Expression*> pending{&root};
         std::unordered_set<const Function*> seen;
+        auto deny = [&](std::size_t offset) {
+            if (declared)
+                throw std::runtime_error("E_PURE: pure fnc '" + declared->name +
+                    "' cannot perform I/O, use shared state, or call an impure function at byte "
+                    + std::to_string(offset));
+            throw std::runtime_error("E_IF_EFFECT: value conditional requires proven pure scalar expressions at byte "
+                + std::to_string(offset));
+        };
+        auto inspect = [&](const Function& fn, std::size_t at) {
+            const bool own_locals = &fn == declared;
+            if ((!fn.result && fn.statements.empty() && fn.early_returns.empty()) ||
+                fn.foreign_import || fn.async_source_i64 || fn.scalar_while ||
+                fn.bounded_actor_churn ||
+                !fn.actor_spawns.empty() || !fn.source_tasks.empty() || !fn.future_pipelines.empty() ||
+                !fn.actor_task_await_name.empty() || !fn.ready_await_actor.empty() ||
+                !fn.done_await_actor.empty() || !fn.ready_future_name.empty() ||
+                !fn.actor_sends.empty() || !fn.actor_stops.empty() || !fn.actor_actions.empty() ||
+                !fn.actor_field_writes.empty() || fn.caught_throw_value ||
+                !fn.caught_throw_defers.empty()) deny(at);
+            auto add = [&](const std::unique_ptr<Expression>& expression) {
+                if (expression) pending.push_back(expression.get());
+            };
+            // Immutable owner initialization and transfer are allowed; the
+            // initializer and each constructor argument must pass this same
+            // proof. No subsequent field or array write is admitted, and only a
+            // declared pure function may write its own scalar locals.
+            auto checked_local = [&](const LocalBinding& local) {
+                if (local.heap_owned || local.native_box_i64 || (local.assignable && !own_locals) ||
+                    !local.task_await_name.empty() || !local.future_await_name.empty()) deny(at);
+                if (local.new_class) {
+                    for (const auto& argument : local.constructor_arguments) add(argument);
+                    return;
+                }
+                if (local.move_class) return;
+                if (!local.initializer && !local.int_array) deny(at);
+                add(local.initializer);
+            };
+            for (const auto& local : fn.locals) checked_local(local);
+            for (const auto& guard : fn.early_returns) {
+                add(guard.condition);
+                add(guard.lhs);
+                add(guard.rhs);
+                add(guard.result);
+            }
+            // Pure helper functions may contain ordinary control flow.
+            // Inspect both arms without granting write/defer effects.
+            std::vector<const Statement*> statements;
+            for (const auto& statement : fn.statements) statements.push_back(&statement);
+            while (!statements.empty()) {
+                const auto& statement = *statements.back();
+                statements.pop_back();
+                switch (statement.kind) {
+                    case Statement::Kind::Conditional:
+                        add(statement.condition);
+                        add(statement.condition_lhs);
+                        add(statement.condition_rhs);
+                        for (const auto& child : statement.then_statements) statements.push_back(&child);
+                        for (const auto& child : statement.else_statements) statements.push_back(&child);
+                        break;
+                    case Statement::Kind::Return:
+                    case Statement::Kind::Call:
+                        add(statement.expression);
+                        break;
+                    case Statement::Kind::ScopedLocal:
+                        if (!statement.branch_local) deny(at);
+                        checked_local(*statement.branch_local);
+                        break;
+                    case Statement::Kind::ScalarWrite:
+                        // The type pass has already bound the target to an
+                        // assignable local of this function.
+                        if (!own_locals) deny(at);
+                        add(statement.expression);
+                        break;
+                    case Statement::Kind::Loop:
+                    case Statement::Kind::ForIndex:
+                        // Purity does not promise termination.
+                        if (!own_locals) deny(at);
+                        if (statement.branch_local) checked_local(*statement.branch_local);
+                        add(statement.condition);
+                        add(statement.loop_step);
+                        for (const auto& child : statement.then_statements) statements.push_back(&child);
+                        break;
+                    case Statement::Kind::Break:
+                    case Statement::Kind::Continue:
+                        if (!own_locals) deny(at);
+                        break;
+                    default:
+                        deny(at);
+                }
+            }
+            add(fn.result);
+        };
+        if (declared) {
+            if (declared->has_declared_effects)
+                throw std::runtime_error("E_UNSUPPORTED: pure fnc '" + declared->name +
+                    "' cannot also have a using clause yet at byte " + std::to_string(declared->offset));
+            seen.insert(declared);
+            inspect(*declared, declared->offset);
+        }
         while (!pending.empty()) {
             const Expression& e = *pending.back();
             pending.pop_back();
-            auto reject = [&] {
-                throw std::runtime_error("E_IF_EFFECT: value conditional requires proven pure scalar expressions at byte "
-                    + std::to_string(e.offset));
-            };
+            auto reject = [&] { deny(e.offset); };
             scalar_children(e, [&](const Expression& child) { pending.push_back(&child); });
             switch (e.kind) {
                 case Kind::Integer: case Kind::Boolean: case Kind::String: case Kind::Variable:
@@ -17308,71 +17441,16 @@ private:
             auto slot = entry->second.find(e.arguments.size());
             if (slot == entry->second.end() || !slot->second.target) reject();
             const auto& fn = *slot->second.target;
+            // The ordinary pass has checked that a pure fnc's own body is pure.
+            if (fn.declared_pure && !fn.returns_void) continue;
+            // Source names cannot contain '$'. These helpers are parts of the
+            // calling body that the parser moved out, so look inside them.
+            if (declared && !fn.declared_pure && fn.name.rfind("$atto_", 0) != 0) reject();
             if (!seen.insert(&fn).second) continue;
             if (fn.returns_void)
                 throw std::runtime_error("void call cannot be used as an int expression at byte "
                     + std::to_string(e.offset));
-            if ((!fn.result && fn.statements.empty() && fn.early_returns.empty()) ||
-                fn.foreign_import || fn.async_source_i64 || fn.scalar_while ||
-                fn.bounded_actor_churn ||
-                !fn.actor_spawns.empty() || !fn.source_tasks.empty() || !fn.future_pipelines.empty() ||
-                !fn.actor_task_await_name.empty() || !fn.ready_await_actor.empty() ||
-                !fn.done_await_actor.empty() || !fn.ready_future_name.empty() ||
-                !fn.actor_sends.empty() || !fn.actor_stops.empty() || !fn.actor_actions.empty() ||
-                !fn.actor_field_writes.empty() || fn.caught_throw_value ||
-                !fn.caught_throw_defers.empty()) reject();
-            auto add = [&](const std::unique_ptr<Expression>& expression) {
-                if (expression) pending.push_back(expression.get());
-            };
-            // Immutable owner initialization and transfer are allowed; the
-            // initializer and each constructor argument must pass this same
-            // proof. No subsequent field, array or local write is admitted.
-            auto immutable_local = [&](const LocalBinding& local) {
-                if (local.heap_owned || local.native_box_i64 || local.assignable ||
-                    !local.task_await_name.empty() || !local.future_await_name.empty()) reject();
-                if (local.new_class) {
-                    for (const auto& argument : local.constructor_arguments) add(argument);
-                    return;
-                }
-                if (local.move_class) return;
-                if (!local.initializer && !local.int_array) reject();
-                add(local.initializer);
-            };
-            for (const auto& local : fn.locals) immutable_local(local);
-            for (const auto& guard : fn.early_returns) {
-                add(guard.condition);
-                add(guard.lhs);
-                add(guard.rhs);
-                add(guard.result);
-            }
-            // Pure helper functions may contain ordinary control flow.
-            // Inspect both arms without granting write/defer/loop effects.
-            std::vector<const Statement*> statements;
-            for (const auto& statement : fn.statements) statements.push_back(&statement);
-            while (!statements.empty()) {
-                const auto& statement = *statements.back();
-                statements.pop_back();
-                switch (statement.kind) {
-                    case Statement::Kind::Conditional:
-                        add(statement.condition);
-                        add(statement.condition_lhs);
-                        add(statement.condition_rhs);
-                        for (const auto& child : statement.then_statements) statements.push_back(&child);
-                        for (const auto& child : statement.else_statements) statements.push_back(&child);
-                        break;
-                    case Statement::Kind::Return:
-                    case Statement::Kind::Call:
-                        add(statement.expression);
-                        break;
-                    case Statement::Kind::ScopedLocal:
-                        if (!statement.branch_local) reject();
-                        immutable_local(*statement.branch_local);
-                        break;
-                    default:
-                        reject();
-                }
-            }
-            add(fn.result);
+            inspect(fn, e.offset);
         }
     }
 
@@ -18798,6 +18876,16 @@ private:
                          payload_place->kind == Expression::Kind::Share) &&
                         payload_place->left)
                         payload_place = payload_place->left.get();
+                    // An ActorRef is a capability, never a record of the actor's fields.
+                    // Resolve the root before accepting a projection as a scalar message.
+                    if (payload_place->kind == Expression::Kind::Field) {
+                        const Expression* root = payload_place;
+                        while (root->kind == Expression::Kind::Field && root->left)
+                            root = root->left.get();
+                        if (root->kind == Expression::Kind::Variable && references.count(root->name))
+                            throw std::runtime_error(
+                                "E_STATE_ACCESS: an ActorRef cannot expose another actor's state");
+                    }
                     if (payload_place->kind == Expression::Kind::Variable) {
                         const auto local = std::find_if(fn.locals.begin(), fn.locals.end(),
                             [&](const LocalBinding& binding) {
@@ -19036,10 +19124,13 @@ private:
 
             using ScopedNominals = std::unordered_set<std::string>;
             ScopedNominals nonintrinsic_bindings;
+            // An Option or Result is copied as a value. Its own checks follow below.
+            ScopedNominals sum_bindings;
             for (const auto& local : fn.locals) {
                 if (local.heap_owned || local.native_box_i64 || local.int_array ||
                         local.record_view || !local.class_name.empty() || !local.sum_type.empty())
                     nonintrinsic_bindings.insert(local.name);
+                if (!local.sum_type.empty()) sum_bindings.insert(local.name);
             }
             for (const auto& parameter : fn.parameters) {
                 if (!parameter.class_name.empty() || !parameter.sum_type.empty() ||
@@ -19057,8 +19148,6 @@ private:
             };
             auto check_update_rhs = [&](const Expression& rhs, const TypeMap& env,
                                         const ScopedNominals& nominals) {
-                if (!native_pure_scalar_tree(rhs, 1, true))
-                    throw std::runtime_error("E_OWNERSHIP: native update arrow requires a scalar expression");
                 std::vector<const Expression*> pending{&rhs};
                 while (!pending.empty()) {
                     const Expression& expression = *pending.back();
@@ -19083,6 +19172,7 @@ private:
                     if (local.int_array || local.heap_owned || local.native_box_i64 ||
                             local.record_view || !local.class_name.empty() || !local.sum_type.empty())
                         scoped_nominals.insert(local.name);
+                    if (!local.sum_type.empty()) sum_bindings.insert(local.name);
                     scope.emplace(local.name, local.scalar_type);
                     permissions.emplace(local.name, local.assignable);
                     if (local.int_array) scope.emplace(local.name + ".$element", local.array_element_type);
@@ -19206,7 +19296,7 @@ private:
                     if (permission == assignable.end() || !permission->second)
                         throw std::runtime_error(
                             "E_IMMUTABLE_REBIND: cannot reassign immutable scalar local '" + stmt.receiver + "'");
-                    if (stmt.scalar_update_arrow) {
+                    if (stmt.scalar_update_arrow && !sum_bindings.count(stmt.receiver)) {
                         require_intrinsic_binding(stmt.receiver, env, nominals);
                         check_update_rhs(*stmt.expression, env, nominals);
                     }
@@ -19260,6 +19350,7 @@ private:
             if (fn.result && !fn.returns_void)
                 require_scalar(*fn.result, fn.return_type,
                     "native function return", scalar_types);
+            if (fn.declared_pure) check_effects({}, &fn, functions);
         }
     }
 
@@ -19790,8 +19881,11 @@ private:
     std::set<std::size_t> extension_only_members_;
     const Parameter* scalar_extension_self_ = nullptr; // set while parsing one
     bool extension_header_active_ = false;
+    std::string receiver_name_ = "self";
     bool external_class_receiver_active_ = false;
     bool external_class_receiver_mutable_ = false;
+    struct ReceiverSlot { std::string owner; ClassMethod signature; std::size_t offset; };
+    std::vector<ReceiverSlot> receiver_slots_;
     // Inside a native actor on_message body: `self.field` names the actor field.
     bool actor_handler_active_ = false;
     // Fields such a body may not name directly.

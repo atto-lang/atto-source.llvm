@@ -1,0 +1,32 @@
+define class Ask implements UnaryRequest<int> as pub val int n; end
+define actor Helper receives Ask sends int as
+  receive(ActorMail<Ask> mail): void { mail.respond_with(mail.value.n + 1).unwrap(); }
+end
+define serial actor Client as
+  state { let int handled = 0; }
+  susp receive(ActorMail<int> mail): void using state.write {
+    val n = mail.value;
+    val helper = await spawn Helper();
+    val got = await helper.request(new Ask(n));
+    stop! helper;
+    await helper.get_done();
+    val handled = self.handle_state(critical-write |s| -> { set s.handled <- s.handled + 1; return s.handled; });
+    stdio.println(to_string(got.unwrap()) + " after " + to_string(handled));
+  }
+end
+pub susp fnc main(): int {
+  val client = await spawn Client();
+  stdio.println("ready");
+  loop {
+    val next = readch stdio.in;
+    if next.is_err() do return 3; fi
+    val line = next.unwrap();
+    if line.is_none() do return 4; fi
+    val text = line.unwrap();
+    if text eq "end" do break; fi
+    client.send(40).unwrap();
+  }
+  stop! client;
+  await client.get_done();
+  return 0;
+}

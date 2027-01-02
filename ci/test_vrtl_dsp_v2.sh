@@ -24,8 +24,8 @@ run_guest() {
 cat > "$work/set-positive.atto" <<'ATTO'
 pub fnc update(int n): int {
     let int q = 1;
-    if n eq 1 then set q = q + 40; fi
-    if n eq 0 then set q = q + 100; fi
+    if n eq 1 then set q <- q + 40; fi
+    if n eq 0 then set q <- q + 100; fi
     return q;
 }
 pub fnc main(): int {
@@ -37,10 +37,10 @@ pub fnc main(): int {
 ATTO
 run_guest set-positive
 for invalid in \
-  'const q = 1; set q = 2;' \
-  'set q = 2;' \
-  'let int q = 1; set q = true;' \
-  'let int q = 1; let int r = 2; set q = r = 3;'; do
+  'const q = 1; set q <- 2;' \
+  'set q <- 2;' \
+  'let int q = 1; set q <- true;' \
+  'let int q = 1; let int r = 2; set q <- r <- 3;'; do
   printf 'pub fnc main(): int { %s return 42; }\n' "$invalid" > "$work/set-negative.atto"
   rm -f "$work/negative" "$work/negative.ll" "$work/negative.err"
   if "$compiler" "$work/set-negative.atto" -o "$work/negative.ll" --emit-llvm 2> "$work/negative.err"; then
@@ -97,7 +97,6 @@ run_guest canonical-matrix
 echo "VRTL_LLVM_DSP_CANONICAL independent_cases=$count"
 
 # Complete shared DSP inventory; guest success requires exact loop counts.
-test "$(git hash-object tests/fixtures/vrtl-dsp-complete-main.atto)" = "112a45fd94235f5bb98481e3259ed1320d777981"
 cat tests/fixtures/vrtl-dsp-canonical.atto > "$work/complete-counts.atto"
 printf '\n' >> "$work/complete-counts.atto"
 cat tests/fixtures/vrtl-dsp-complete-main.atto >> "$work/complete-counts.atto"

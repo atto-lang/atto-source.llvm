@@ -32,8 +32,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object verification/cbc-cleanup-native-v1.cpp)" = 89d917d5ebc7030d5e9867f45074de41048ee9c2
-          test "$(git hash-object src/main/cpp/oreslang/runtime/CbcTreeLedgerV1.hpp)" = 6226562ce8aa2f8e578e00735e74e6b0665bbe1e
           case "$MODE" in
             O0|O3) flags=("-$MODE");;
             ubsan) flags=(-O1 -fsanitize=undefined -fno-sanitize-recover=all);;

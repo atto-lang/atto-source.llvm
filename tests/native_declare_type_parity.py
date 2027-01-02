@@ -52,7 +52,7 @@ NEGATIVE = {
     "builtin-shadowing": ("define type int = bool;" + ENTRY, "identifier"),
     "string-builtin-shadowing": ("define type String = int;" + ENTRY, "TYPE_DECL_RESERVED_BUILTIN"),
     "class-collision": ("define type Crate = int; define class Crate as pub let int count = 1; end " + ENTRY, "TYPE_DECL_NAME_COLLISION"),
-    "actor-collision": ("define type Worker = int; define actor Worker as let count:int=0; pub fnc on_message(int n):int{return n;} end " + ENTRY, "TYPE_DECL_NAME_COLLISION"),
+    "actor-collision": ("define type Worker = int; define actor Worker as state { let count:int=0; } pub fnc on_message(int n):int{return n;} end " + ENTRY, "TYPE_DECL_NAME_COLLISION"),
     "borrow-bool-alias": ("declare type Flag = bool; fnc invalid(borrow Flag n):bool{return n;}" + ENTRY, "native bool borrow ABI is not yet admitted"),
     "bool-as-int-return": ("declare type Flag = bool; fnc bad(Flag n):int{return n;}" + ENTRY, "native function return requires int, got bool"),
     "int-as-bool-argument": ("declare type Code = int; fnc id(Code n):Code{return n;} pub fnc main():int{return id(true);}", "requires int, got bool"),

@@ -16,7 +16,7 @@ fnc bump(borrow mut Point p): int { p.x = p.x + 1; return p.x; }
 
 fnc declared_in_branch(int k): int {
   let int r = 0;
-  if k > 1 { let mut Point p = new Point(); p.x = 7; r = bump(rt mut borrow p); }
+  if k > 1 { let mut Point p = new Point(); p.x = 7; set r <- bump(rt mut borrow p); }
   return r;
 }
 
@@ -24,7 +24,7 @@ fnc declared_in_branch(int k): int {
 fnc moved_in_one_branch(int k): int {
   let mut Point p = new Point();
   let int r = 0;
-  if k > 1 { let mut Point q = rt take p; r = q.y; }
+  if k > 1 { let mut Point q = rt take p; set r <- q.y; }
   return r;
 }
 
@@ -38,7 +38,7 @@ fnc moved_in_returning_branch(int k): int {
 fnc moved_in_both_branches(int k): int {
   let mut Point p = new Point();
   let int r = 0;
-  if k > 1 { const Point q = take! p; r = q.x; } else { let mut Point q = move! p; r = q.y; }
+  if k > 1 { const Point q = take! p; set r <- q.x; } else { let mut Point q = move! p; set r <- q.y; }
   return r;
 }
 
@@ -49,7 +49,7 @@ fnc owner_per_iteration(int n): int {
     p.x = p.x + i;
     let mut Point q = rt take p;
     if i == 3 { continue; }
-    sum = sum + q.x;
+    set sum <- sum + q.x;
     if sum > 20 { break; }
   }
   return sum;
@@ -59,7 +59,7 @@ fnc moved_out_of_loop_by_return(): int {
   let mut Point p = new Point();
   let int k = 0;
   loop {
-    k = k + 1;
+    set k <- k + 1;
     if k > 3 { let mut Point q = rt take p; return q.x + k; }
   }
   return 0;
@@ -78,7 +78,7 @@ fnc array_owner_per_iteration(int n): int {
     let mut Bag bag = take! make_bag();
     bag.items.add(i);
     if i == 1 { continue; }
-    sum = sum + bag.items.get(1) + bag.n;
+    set sum <- sum + bag.items.get(1) + bag.n;
   }
   return sum;
 }
@@ -99,7 +99,7 @@ fnc main(): int {
   stdio.stdout.println((b.x + b.y));
   stdio.stdout.println(array_owner_per_iteration(4));
   let int k = 4;
-  k = k + 1;
+  set k <- k + 1;
   let mut Point late = new Point();
   late.x = k;
   const Point last = rt take late;

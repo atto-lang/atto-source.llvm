@@ -1,8 +1,10 @@
 //! Checks of host C and C++ code that no Atto program reaches.
 use crate::{require, run, stderr, TempDir};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
+    io::{self, BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
     path::Path,
     process::{Command, Stdio},
 };
@@ -147,4 +149,123 @@ pub fn sql_metadata(compiler: &Path, root: &Path) -> Result<(), String> {
         require(got == want, format!("frame {number}: got {got:?}, expected {want:?}"))?;
     }
     require(actual == expected, "the decoder answered a different number of frames")
+}
+
+/// The C interface of the int array region, called from handwritten LLVM IR.
+pub fn int_array_abi(clang: &Path, root: &Path) -> Result<(), String> {
+    let temp = TempDir::new("atto-int-array-").map_err(|e| e.to_string())?;
+    let program = temp.path.join("probe");
+    let sources = root.join("src/main/cpp");
+    let flags = ["-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-override-module", "-x", "ir"];
+    let linked = Command::new(clang)
+        .args(flags)
+        .arg(root.join("tests/fixtures/native-int-array-abi.ll"))
+        .args(["-x", "c"])
+        .arg(sources.join("oreslang/runtime/NativeIntArrayRegion.c"))
+        .arg("-I")
+        .arg(&sources)
+        .arg("-o")
+        .arg(&program)
+        .output()
+        .map_err(|e| format!("{}: {e}", clang.display()))?;
+    require(linked.status.success(), format!("clang: {}", stderr(&linked)))?;
+    let ran = run(&program, std::iter::empty::<&str>())?;
+    require(ran.status.success() && ran.stdout.is_empty() && ran.stderr.is_empty(), format!("probe: {ran:?}"))
+}
+
+/// Every C library function the C runtime imports is listed in CLibraryNames.hpp.
+pub fn runtime_libc_names(clang: &Path, root: &Path) -> Result<(), String> {
+    let sources = root.join("src/main/cpp");
+    let header = fs::read_to_string(sources.join("oreslang/backend/CLibraryNames.hpp")).map_err(|e| e.to_string())?;
+    let (_, list) = header.split_once("kCLibraryFunctions[] = {").ok_or("CLibraryNames.hpp has no function list")?;
+    let listed: BTreeSet<&str> = list.split('"').skip(1).step_by(2).collect();
+
+    let temp = TempDir::new("atto-libc-names-").map_err(|e| e.to_string())?;
+    let object = temp.path.join("unit.o");
+    let (mut imported, mut defined, mut compiled) = (BTreeMap::new(), BTreeSet::new(), 0);
+    for entry in fs::read_dir(sources.join("oreslang/runtime")).map_err(|e| e.to_string())? {
+        let unit = entry.map_err(|e| e.to_string())?.path();
+        if unit.extension().is_none_or(|kind| kind != "c") {
+            continue;
+        }
+        let built = Command::new(clang)
+            .args(["-std=c11", "-I"])
+            .arg(&sources)
+            .arg("-c")
+            .arg(&unit)
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .map_err(|e| format!("{}: {e}", clang.display()))?;
+        // A source for another platform does not compile here and is not linked here.
+        if !built.status.success() {
+            continue;
+        }
+        compiled += 1;
+        let symbols = run(Path::new("nm"), [&object])?;
+        require(symbols.status.success(), format!("nm: {}", stderr(&symbols)))?;
+        for line in String::from_utf8_lossy(&symbols.stdout).lines() {
+            let mut words = line.split_whitespace().rev();
+            let (Some(name), Some(kind)) = (words.next(), words.next()) else { continue };
+            let name = if cfg!(target_os = "macos") { name.strip_prefix('_').unwrap_or(name) } else { name };
+            let name = name.split(['$', '@']).next().unwrap_or(name).to_string();
+            if kind == "U" {
+                imported.entry(name).or_insert_with(|| unit.display().to_string());
+            } else {
+                defined.insert(name);
+            }
+        }
+    }
+    require(compiled >= 30, format!("only {compiled} runtime sources compiled"))?;
+    require(imported.contains_key("read"), "the runtime no longer reads through libc; check this test")?;
+    imported.retain(|name, _| {
+        !defined.contains(name)
+            && !listed.contains(name.as_str())
+            && !["_", "ores", "atto"].iter().any(|prefix| name.starts_with(prefix))
+            && !["stdout", "stderr", "stdin", "environ"].contains(&name.as_str())
+    });
+    require(imported.is_empty(), format!("add to CLibraryNames.hpp: {imported:?}"))
+}
+
+/// Answers requests on one connection, well and badly framed, as the path says.
+fn serve(stream: TcpStream) -> io::Result<()> {
+    let mut answers = stream.try_clone()?;
+    let mut lines = BufReader::new(stream).lines();
+    while let Some(request) = lines.next() {
+        let request = request?;
+        for header in lines.by_ref() {
+            if header?.is_empty() {
+                break;
+            }
+        }
+        let (answer, close) = match request.split(' ').nth(1) {
+            Some("/fixed") => ("Content-Length: 3\r\n\r\nA\0B", false),
+            Some("/chunked") => {
+                ("Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n3\r\ncde\r\n0\r\nX-Test: ok\r\n\r\n", false)
+            }
+            Some("/bad") => ("Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n", true),
+            Some("/truncated") => ("Content-Length: 5\r\n\r\nab", true),
+            Some("/close") => ("Connection: close\r\n\r\nclose", true),
+            Some("/huge") => ("Content-Length: 99999999\r\n\r\n", true),
+            _ => return Ok(()),
+        };
+        answers.write_all(format!("HTTP/1.1 200 OK\r\n{answer}").as_bytes())?;
+        if close {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Runs the HTTP client test against a server on this machine.
+pub fn http_client(test: &Path) -> Result<(), String> {
+    let server = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = server.local_addr().map_err(|e| e.to_string())?.port();
+    std::thread::spawn(move || {
+        for stream in server.incoming().flatten() {
+            std::thread::spawn(move || serve(stream));
+        }
+    });
+    let ran = run(test, [port.to_string()])?;
+    require(ran.status.success(), format!("{ran:?}"))
 }

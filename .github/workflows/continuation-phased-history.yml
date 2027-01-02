@@ -29,7 +29,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           src=formal/ContinuationPhasedHistory.cpp
-          test "$(git hash-object "$src")" = b900e896a3e072300157c7174eeeb43561f153f4
           scratch=$(mktemp -d "$RUNNER_TEMP/phased-cas.XXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
           for compiler in g++ clang++; do

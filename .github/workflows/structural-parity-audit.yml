@@ -1,8 +1,20 @@
 name: Structural parity contract audit
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  pull_request:
   push:
+    paths:
+      - .github/workflows/structural-parity-audit.yml
+      - scripts/check-structural-parity.py
+      - scripts/check-structural-v2.py
+  pull_request:
+    paths:
+      - .github/workflows/structural-parity-audit.yml
+      - scripts/check-structural-parity.py
+      - scripts/check-structural-v2.py
+  schedule:
+    - cron: 27 4 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

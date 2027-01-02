@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -105,24 +106,35 @@ class Reader {
     std::string_view name() { return raw(number(2)); }
 };
 
-/// One state cell of a running actor: a number, or a text.
+/// One state cell of a running actor: a number, or a text. A double is the number with its bits.
 struct Cell {
     std::int64_t number = 0;
     std::string text;
     bool operator==(const Cell &other) const { return number == other.number && text == other.text; }
 };
+/// The elements of an array, or of one column: numbers as in a cell, or texts.
+struct Column {
+    std::vector<std::int64_t> numbers;
+    std::vector<std::string> texts;
+    Column() = default;
+    Column(std::vector<std::int64_t> all) : numbers(std::move(all)) {}
+    Column(std::initializer_list<std::int64_t> all) : numbers(all) {}
+    explicit Column(std::vector<std::string> all) : texts(std::move(all)) {}
+    std::size_t size() const { return numbers.size() + texts.size(); } // one of them is empty
+    bool operator==(const Column &other) const { return numbers == other.numbers && texts == other.texts; }
+};
 /// The value of one field. An array has a column for each `[...]` of its contract,
 /// in that order, and no cells.
 struct Value {
     std::vector<Cell> cells;
-    std::vector<std::vector<std::int64_t>> columns;
+    std::vector<Column> columns;
     bool operator==(const Value &other) const { return cells == other.cells && columns == other.columns; }
 };
 
 /// A field's type, read from the contract that the compiler writes, for example
 /// `enum Level{Low{},High{by:int;}}` (nominal_mail.rs, contract_type).
 struct Type {
-    enum class Kind { number, flag, text, choice, array, inverted };
+    enum class Kind { number, flag, text, real, choice, array, inverted };
     struct Part {
         std::string name; // empty for a payload value without one, and for an Array
         std::shared_ptr<const Type> type;
@@ -216,7 +228,7 @@ class TypeReader {
     }
     TypeRef column(int depth) {
         const auto type = read(depth + 1);
-        if (!eat("]") || (type->kind != Type::Kind::number && type->kind != Type::Kind::flag && !type->plain()))
+        if (!eat("]") || (type->kind == Type::Kind::choice ? !type->plain() : type->kind >= Type::Kind::array))
             no("an array of this type");
         return type;
     }
@@ -275,6 +287,8 @@ class TypeReader {
             return scalar(Type::Kind::flag, "bool");
         if (word("String"))
             return scalar(Type::Kind::text, "String");
+        if (word("double"))
+            return scalar(Type::Kind::real, "double");
         if (eat("enum "))
             return choice(depth);
         if (eat("class $InvertedArray."))
@@ -363,30 +377,40 @@ inline std::vector<std::pair<std::string, std::string>> described(std::string_vi
 }
 
 namespace detail {
-inline std::size_t width(const Type &type) { return type.kind == Type::Kind::number ? 8 : type.kind == Type::Kind::flag ? 1 : 2; }
-inline std::uint8_t tag(const Type &type) { return type.kind == Type::Kind::number ? 1 : type.kind == Type::Kind::flag ? 2 : 4; }
+/// The bytes of one element of a column. A text has its length there, and its bytes behind it.
+inline std::size_t width(const Type &type) {
+    using Kind = Type::Kind;
+    return type.kind == Kind::number || type.kind == Kind::real ? 8 : type.kind == Kind::text ? 4 : type.kind == Kind::flag ? 1 : 2;
+}
+/// The number before a value or a column. 5 is a reference to an actor in Java, 6 and 7 are arrays.
+inline std::uint8_t tag(const Type &type) {
+    using Kind = Type::Kind;
+    return type.kind == Kind::number ? 1 : type.kind == Kind::flag ? 2 : type.kind == Kind::text ? 3 : type.kind == Kind::real ? 8 : 4;
+}
+inline void write_text(Writer &out, const std::string &text) {
+    if (!valid_utf8(text))
+        throw Error("a String in the actor's state is not UTF-8 and cannot be saved");
+    out.number(text.size(), 4);
+    out.raw(text.data(), text.size());
+}
 
 /// `places` are the cells of this value among those of the whole field.
 inline void write(Writer &out, const Type &type, const Value &value, const std::vector<std::size_t> &places) {
     using Kind = Type::Kind;
     switch (type.kind) {
     case Kind::number:
-        out.number(1, 1);
+    case Kind::real:
+        out.number(tag(type), 1);
         out.number(static_cast<std::uint64_t>(value.cells.at(places[0]).number), 8);
         return;
     case Kind::flag:
         out.number(2, 1);
         out.number(value.cells.at(places[0]).number != 0, 1);
         return;
-    case Kind::text: {
-        const auto &text = value.cells.at(places[0]).text;
-        if (!valid_utf8(text))
-            throw Error("a String in the actor's state is not UTF-8 and cannot be saved");
+    case Kind::text:
         out.number(3, 1);
-        out.number(text.size(), 4);
-        out.raw(text.data(), text.size());
+        write_text(out, value.cells.at(places[0]).text);
         return;
-    }
     case Kind::choice: {
         const auto at = static_cast<std::uint64_t>(value.cells.at(places[0]).number);
         if (at >= type.cases.size())
@@ -414,17 +438,20 @@ inline void write(Writer &out, const Type &type, const Value &value, const std::
         out.number(type.columns.size(), 2);
     for (const auto i : type.saved) {
         const auto &column = type.columns[i];
-        const auto &numbers = value.columns[i];
-        if (numbers.size() != value.columns[0].size())
-            throw Error("the columns of an InvertedArray differ in length");
+        const auto &[numbers, texts] = value.columns[i];
+        const auto count = value.columns[0].size();
+        if (value.columns[i].size() != count || !(column.type->kind == Kind::text ? numbers.empty() : texts.empty()))
+            throw Error("the columns of an InvertedArray differ in length, or do not fit their contract");
         if (inverted)
             out.name(column.name);
         out.number(tag(*column.type), 1);
         const auto bytes = width(*column.type);
-        if (numbers.size() > max_state_bytes) // before the product below
-            out.room(numbers.size());
-        out.room(numbers.size() * bytes);
-        out.number(numbers.size(), 4);
+        if (count > max_state_bytes) // before the product below
+            out.room(count);
+        out.room(count * bytes);
+        out.number(count, 4);
+        for (const auto &text : texts)
+            write_text(out, text);
         if (column.type->kind == Kind::choice) {
             out.number(column.type->cases.size(), 2);
             for (const auto &one : column.type->cases)
@@ -446,7 +473,8 @@ inline void read(Reader &in, const Type &type, Value &value, const std::vector<s
     const auto kind = in.number(1);
     switch (type.kind) {
     case Kind::number:
-        expect(kind == 1);
+    case Kind::real:
+        expect(kind == tag(type));
         value.cells.at(places[0]).number = static_cast<std::int64_t>(in.number(8));
         return;
     case Kind::flag:
@@ -491,7 +519,16 @@ inline void read(Reader &in, const Type &type, Value &value, const std::vector<s
                 expect(in.name() == one.name);
         }
         expect(count <= in.left() / width(column));
-        auto &numbers = value.columns[i];
+        if (column.kind == Kind::text) {
+            auto &texts = value.columns[i].texts;
+            texts.reserve(count);
+            for (std::uint64_t n = 0; n < count; ++n) {
+                texts.emplace_back(in.raw(in.number(4)));
+                expect(valid_utf8(texts.back()));
+            }
+            continue;
+        }
+        auto &numbers = value.columns[i].numbers;
         numbers.reserve(count);
         for (std::uint64_t n = 0; n < count; ++n) {
             const auto number = in.number(static_cast<int>(width(column)));

@@ -54,7 +54,13 @@ jobs:
           set -euo pipefail
           cargo test --locked --manifest-path tools/atto-library-embed/Cargo.toml
           cargo run --locked --manifest-path tools/atto-library-embed/Cargo.toml -- --check
-          c++ -std=c++17 -Isrc/main/cpp tests/atto_library_embed_cpp17_probe.cpp -o "$RUNNER_TEMP/alloc-registry"
+          # CoreLibrarySources.hpp includes this table, which CMake generates.
+          mkdir -p "$RUNNER_TEMP/library-table"
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.20)' 'project(library_table NONE)' \
+            "set(CMAKE_CURRENT_SOURCE_DIR \"$PWD\")" 'include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/AttoLibraryEmbed.cmake")' \
+            'atto_generate_library_table("${CMAKE_BINARY_DIR}/generated")' > "$RUNNER_TEMP/library-table/CMakeLists.txt"
+          cmake -S "$RUNNER_TEMP/library-table" -B "$RUNNER_TEMP/library-table/build"
+          c++ -std=c++17 -Isrc/main/cpp -I"$RUNNER_TEMP/library-table/build/generated" tests/atto_library_embed_cpp17_probe.cpp -o "$RUNNER_TEMP/alloc-registry"
           "$RUNNER_TEMP/alloc-registry"
           echo 'LLVM_ALLOC_SOURCE_EMBED_AND_REGISTRY_EXECUTED'
       - name: Build actual LLVM compiler and native IR auditor

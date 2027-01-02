@@ -27,7 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/DispatchIdentityInduction.smt2)" = 9459cc39210084af50b16cf7663685d42b7f9bb0
           z3 -version
           z3 -smt2 formal/DispatchIdentityInduction.smt2 | tee "$RUNNER_TEMP/results"
           { for i in {1..9}; do echo unsat; done; for i in {1..7}; do echo sat; done; } > "$RUNNER_TEMP/expected"

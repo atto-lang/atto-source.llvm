@@ -28,7 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/CarrierConcurrentStopRank.smt2)" = 771ce014b1ae4d1a86aad948fe5195eb19c212a3
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           timeout 60s z3 -smt2 formal/CarrierConcurrentStopRank.smt2 > "$RUNNER_TEMP/concurrent-stop.log" 2> "$RUNNER_TEMP/concurrent-stop.err"

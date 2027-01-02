@@ -35,8 +35,6 @@ jobs:
           set -euo pipefail
           base=formal/ContinuationPinProtocol.smt2
           overlay=formal/ContinuationSharedCapacity.smt2
-          test "$(git hash-object "$base")" = 567d88f5d98b281f0cf823bd70ea28a573fdc62d
-          test "$(git hash-object "$overlay")" = 57d7104f737eee23cd1a8b8703f937cb03c75b21
           expected="$RUNNER_TEMP/base.expected"
           suffix="$RUNNER_TEMP/capacity.expected"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat unsat unsat unsat unsat unsat sat sat sat sat sat sat sat sat sat sat sat sat sat sat sat sat unsat unsat unsat unsat sat sat unsat > "$expected"

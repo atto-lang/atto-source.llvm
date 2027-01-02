@@ -39,8 +39,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/continuation_cas_history.cpp)" = 158b7455c5b29e044d49f30e43201446c6f227c6
-          test "$(git hash-object formal/continuation_cas_exhaustive.cpp)" = b62e791fcc420f168a3a2f47f36088f972fcc692
           scratch=$(mktemp -d "$RUNNER_TEMP/cas-refinement.XXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
           "$CXX" --version

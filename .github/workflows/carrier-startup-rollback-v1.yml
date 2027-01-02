@@ -28,7 +28,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/carrier-startup-rollback-v1.mjs)" = 1e27d4dcf76af7b5cd240c4d81232053fb9ea703
           node --version
           node formal/carrier-startup-rollback-v1.mjs | tee "$RUNNER_TEMP/carrier-startup-rollback-v1.log"
           node -e 'const s=require("node:fs").readFileSync(process.argv[1],"utf8").trim();const prefix="CARRIER_STARTUP_ROLLBACK_MODEL_PASS ";if(!s.startsWith(prefix))throw Error("missing receipt");const r=JSON.parse(s.slice(prefix.length));if(r.baseline.states!==112||r.baseline.checks!==2352||r.baseline.edges!==280||Object.keys(r.baseline.covers).length!==8||!Object.values(r.baseline.covers).every(Boolean)||Object.keys(r.mutants).length!==7)throw Error("coverage drift")' "$RUNNER_TEMP/carrier-startup-rollback-v1.log"

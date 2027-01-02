@@ -38,6 +38,7 @@ pub mod constructor_delegation_rank;
 pub mod constructor_resources;
 mod array_slot_guest;
 mod native_scalar_c;
+mod native_struct_llvm;
 mod physical_layout;
 mod physical_placement;
 pub mod target_syntax;
@@ -64,6 +65,12 @@ pub fn compile_isolated_core(source: &str) -> Result<Vec<u8>, Diagnostic> {
 /// The caller must compile/link this text; this is not the independent C++ frontend.
 pub fn compile_struct_native_c(source: &str) -> Result<String, Diagnostic> {
     String::from_utf8(compile_target(source, true, false)?).map_err(|_| native_scalar_c::unsupported())
+}
+
+/// Emit checked LLVM IR directly from the closed struct frontend.
+pub fn compile_struct_llvm_ir(source: &str) -> Result<String, Diagnostic> {
+    let typed = check_observed(source, true, false, publish_binding_warnings)?;
+    native_struct_llvm::emit(&typed)
 }
 
 /// Explicit closed contextual scalar profile -> checked native C/Clang.

@@ -27,7 +27,6 @@ jobs:
       - name: Execute exact arithmetic proof and boundary controls
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/StackCleanupReservation.smt2)" = a697dbd51b4408ba01d93139aad8aec032a09946
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

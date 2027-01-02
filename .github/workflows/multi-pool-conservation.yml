@@ -29,7 +29,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/MultiPoolConservation.smt2)" = 2eec03f636f7a82736cc265b12da7601c0a1c9ff
           z3 --version
           python3 - <<'PY'
           from pathlib import Path

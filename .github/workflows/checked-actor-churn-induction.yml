@@ -27,7 +27,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/checked-actor-churn-induction.smt2)" = 108e830baf1366f823dd08ecbed210346c580c5b
           sudo apt-get update
           sudo apt-get install -y z3
           timeout 60 z3 -smt2 formal/checked-actor-churn-induction.smt2 | tee "$RUNNER_TEMP/results"

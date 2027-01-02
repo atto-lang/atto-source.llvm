@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
-import { change, clang, forImages, image, option, program, root, run, Running, sanitize, work } from './general_actor_harness_v1.mjs';
+import { change, clang, forImages, forProgram, image, option, program, root, run, Running, sanitize, work } from './general_actor_harness_v1.mjs';
 
 const client = resolve(option('deploy'));
 const [crew, shop] = ['crew', 'shop'].map((name) => readFileSync(join(root, `tests/fixtures/general-actor-upgrade-v1/${name}.atto`), 'utf8'));
@@ -60,7 +60,7 @@ class Crew extends Running {
     this.send('all');
     const job = ++this.jobs;
     const done = await this.until_(`job ${job} is not done`, () => {
-      const found = this.lines.map((line) => /^(\w+) worker (\d) job (\d+)$/.exec(line)).filter((match) => match && Number(match[3]) === job);
+      const found = this.lines.slice(this.forgotten).map((line) => /^(\w+) worker (\d) job (\d+)$/.exec(line)).filter((match) => match && Number(match[3]) === job);
       return found.length >= 8 && found;
     });
     assert.deepEqual(done.map((match) => match[2]).sort(), ['0', '1', '2', '3', '4', '5', '6', '7'], 'every worker did its job once and kept its count');
@@ -82,6 +82,9 @@ class Crew extends Running {
   async kill() { this.child.kill('SIGKILL'); await this.exit; }
 }
 const all = (version) => Array(8).fill(version);
+// The digest of the runtime that this checkout gives a program, as the harness builds it.
+const runtime = async (env) => (await run('bash', [join(root, 'scripts/runtime-code.sh')],
+  { encoding: 'utf8', env: { ...process.env, SANITIZE: sanitize, ATTO_ACTOR_BOUNDARY: '1', ...env } })).stdout.trim();
 const count = (versions, version) => versions.filter((each) => each === version).length;
 const digest = (name) => images[name].sha256;
 
@@ -120,6 +123,7 @@ const scenarios = {
   },
   async 'a version is built from its source'(app) {
     writeFileSync(join(work, 'broken.atto'), 'define module crew as\n');
+    assert.match(await app.deploy(0, 'inspect'), new RegExp(`^runtime_code\\t${await runtime()}$`, 'm'), 'the runtime of this checkout');
     await app.worker(2, 'stage', ...fromSource('broken'));
     await app.worker(1, 'stage', ...fromSource('otherState'));
     assert.deepEqual([(await app.inspect()).candidate, (await app.inspect()).images], ['none', '0']);
@@ -161,6 +165,62 @@ const scenarios = {
     await app.worker(1, 'rollback');
     await app.worker(0, 'promote');
     assert.deepEqual(await app.work(), all('v2'));
+    await app.finish();
+  },
+  async 'a rollback to the state from before the upgrade'(app) {
+    const back = async (code, lose, counts) => {
+      const before = await app.inspect(), said = await app.worker(code, 'rollback', '--lose-changes', String(lose));
+      if (counts) for (const [key, value] of Object.entries(counts)) assert.match(said, new RegExp(`^${key}\t${value}$`, 'm'));
+      else assert.deepEqual(await app.inspect(), before, 'a refused request changes nothing');
+      return said;
+    };
+    await app.work();
+    // The way back in the code is not needed for it.
+    await app.stage(0, images.oneWay);
+    await app.worker(0, 'traffic', '--percent', '100');
+    for (let n = 0; n < 3; ++n) assert.deepEqual(await app.work(), all('v2'));
+    await app.worker(1, 'rollback');
+    assert.match(await back(1, 2), /actor \d+ has changed its state 3 times since the upgrade/);
+    assert.deepEqual(await app.work(), all('v2'), 'none went back');
+    await back(0, 4, { restored: 8, carried: 0, moved_to_stable: 8 });
+    Object.assign(app, { jobs: 1, forgotten: app.lines.length }); // the four others
+    assert.deepEqual(await app.work(), all('v1'));
+    assert.equal((await app.inspect()).on_candidate, '0');
+    await back(0, 0, { restored: 0, carried: 0, moved_to_stable: 0 });
+    // An actor that started on the new version has no earlier state.
+    await app.worker(0, 'traffic', '--percent', '100');
+    app.send('new'); await app.line('v2 worker 8 job 1');
+    assert.match(await back(1, 9), /has none from before the upgrade/);
+    await back(1, 0);
+    await app.finish();
+  },
+  async 'the state from before the upgrade after a plain rollback'(app) {
+    await app.work();
+    await app.stage(0, images.state);
+    await app.worker(0, 'traffic', '--percent', '50');
+    const moved = Number((await app.inspect()).on_candidate);
+    await app.work();
+    await app.worker(0, 'traffic', '--percent', '100');
+    app.send('new'); await app.line('v2 worker 8 job 1');
+    await app.work();
+    await app.worker(0, 'rollback');
+    await app.worker(0, 'abort');
+    assert.deepEqual(await app.work(), all('v1'), 'the work since is kept');
+    await app.worker(1, 'rollback', '--lose-changes', '1');
+    const said = await app.worker(0, 'rollback', '--lose-changes', '3');
+    assert.match(said, /^restored\t8$/m);
+    // Those that moved first were given their state one job earlier.
+    const before = app.lines.length;
+    app.send('all');
+    const jobs = await app.until_('no jobs', () => {
+      const last = app.lines.slice(before).map((line) => /^v1 worker \d job (\d+)$/.exec(line)?.[1]).filter(Boolean);
+      return last.length === 8 && last;
+    });
+    assert.deepEqual([jobs.filter((job) => job === '2').length, jobs.filter((job) => job === '3').length], [moved, 8 - moved]);
+    await app.stage(0, images.v2);
+    await app.worker(0, 'canary', '--steps', '100', '--samples', '1000', '--step-timeout', '60', '--wait', '0');
+    assert.match(await app.worker(2, 'rollback', '--lose-changes', '3'), /a canary is running/);
+    await app.worker(0, 'rollback');
     await app.finish();
   },
   async 'a canary promotes a good version'(app) {
@@ -205,6 +265,22 @@ const scenarios = {
     await app.worker(0, 'rollback');
     await app.worker(0, 'abort');
     assert.equal((await app.inspect()).stable_unhealthy, '0');
+    await app.finish();
+  },
+  // UPGRADE-06 in atto-spec conformance/actor-hot-upgrade-v1.json.
+  async 'only actors can be deployed'(app) {
+    const main = (body) => `\npub fnc main(): int { ${body} }\n`;
+    for (const [name, source] of Object.entries({
+      functions: `pub fnc worker(int n): int { return n * 2; }\n${main('return worker(4);')}`,
+      class: `define class Worker as\n  let int n = 1;\n  pub twice(): int { return self.n * 2; }\nend\n${main('val w = new Worker(); return w.twice();')}`,
+    })) {
+      writeFileSync(join(work, `${name}.atto`), source);
+      assert.match(await app.worker(2, 'stage', ...fromSource(name)), /has no general actors to load; no action taken/, name);
+    }
+    const after = await app.inspect();
+    assert.deepEqual([after.stable, after.candidate, after.epoch, after.images], ['host', 'none', '1', '0']);
+    assert.deepEqual(await app.work(), all('v1'));
+    await app.worker(0, 'stage', ...fromSource('v2')); // the same command takes an actor
     await app.finish();
   },
   async 'what cannot be done is refused'(app) {
@@ -260,13 +336,15 @@ const scenarios = {
     assert(!existsSync(app.socket));
   },
 };
-// `changed` compares what atto-llvm emits, so a compiler without that output has no such scenario.
-if (!forImages.emit) scenarios['the types that a new source changes are found and deployed'] = async (app) => {
-  const changed = async (from, to) => {
-    const { stdout } = await run(client, ['changed', '--from', join(work, `${from}.atto`), '--source', join(work, `${to}.atto`)], { encoding: 'utf8' });
+scenarios['the types that a new source changes are found and deployed'] = async (app) => {
+  const compiler = ['--compiler', forImages.emit ? 'atto-cranelift' : 'atto-llvm'];
+  const read = async (...args) => {
+    const { stdout } = await run(client, ['changed', ...args, ...compiler], { encoding: 'utf8' });
     return Object.fromEntries(stdout.trim().split('\n').slice(1).map((line) => line.split('\t'))
-      .map(([state, name]) => (state === 'main' ? [state, name] : [name, state])));
+      .map(([state, name]) => (['main', 'runtime'].includes(state) ? [state, name] : [name, state])));
   };
+  const changed = (from, to) => read('--from', join(work, `${from}.atto`), '--source', join(work, `${to}.atto`));
+  const runs = (to) => read('--socket', app.socket, '--source', join(work, `${to}.atto`)); // compared with the process
   assert.deepEqual(await changed('crew', 'crew'), { Worker: 'unchanged', Late: 'unchanged', main: 'unchanged' });
   assert.deepEqual(await changed('crew', 'v2'), { Worker: 'changed', Late: 'changed', main: 'unchanged' });
   const renamed = await changed('crew', 'noLate');
@@ -278,17 +356,29 @@ if (!forImages.emit) scenarios['the types that a new source changes are found an
   for (const [name, source] of Object.entries(sources)) writeFileSync(join(work, `${name}.atto`), source);
   assert.deepEqual(await changed('label', 'labelWorker'), { Worker: 'changed', Late: 'unchanged', main: 'unchanged' });
   assert.deepEqual(await changed('label', 'labelBoth'), { Worker: 'changed', Late: 'changed', main: 'unchanged' });
+  // The folder of a source does not count.
+  const folder = mkdtempSync(join(work, 'folder-'));
+  writeFileSync(join(folder, 'other.atto'), crew);
+  assert.deepEqual(await read('--from', join(work, 'crew.atto'), '--source', join(folder, 'other.atto')), { Worker: 'unchanged', Late: 'unchanged', main: 'unchanged' });
+  if (forImages !== forProgram) return app.finish(); // another compiler than the program's
+  assert.deepEqual(await runs('crew'), { Worker: 'unchanged', Late: 'unchanged', main: 'unchanged' });
+  const withRuntime = async (env) => read('--socket', app.socket, '--source', join(work, 'crew.atto'), '--runtime', await runtime(env));
+  assert.deepEqual(await withRuntime(), { Worker: 'unchanged', Late: 'unchanged', main: 'unchanged', runtime: 'unchanged' });
+  assert.equal((await withRuntime({ ATTO_ACTOR_BOUNDARY: '0' })).runtime, 'changed', 'another build of the runtime');
   // Deploying what it names is the whole release.
   await app.work();
-  const release = await changed('crew', 'state');
+  const release = await runs('state');
   assert.deepEqual(release, { Worker: 'changed', Late: 'unchanged', main: 'unchanged' });
   for (const type of Object.keys(release).filter((name) => release[name] === 'changed')) {
     await app.deploy(0, 'stage', '--cohort', type, ...fromSource('state'));
     await app.deploy(0, 'traffic', '--cohort', type, '--percent', '100');
+    assert.equal((await runs('state'))[type], 'changed', 'a candidate is not yet what the type runs');
     await app.deploy(0, 'promote', '--cohort', type);
   }
   assert.deepEqual(await app.work(), all('v2'));
   assert.equal((await app.inspect('Late')).stable, 'host');
+  assert.deepEqual(await runs('state'), { Worker: 'unchanged', Late: 'unchanged', main: 'unchanged' });
+  assert.deepEqual(await runs('crew'), { Worker: 'changed', Late: 'unchanged', main: 'unchanged' });
   app.send('late'); await app.line('v1 late 8');
   await app.finish();
 };
@@ -689,7 +779,8 @@ const restarts = {
     const ended = together(apps, [apps[0]], 'canary', '--steps', '50,100', '--samples', '4', '--step-timeout', '3');
     await apps[0].until_('the first process does not wait', async () => (await apps[0].inspect()).canary_waiting === '1');
     const [waits, other] = [await apps[0].inspect(), await apps[1].inspect()];
-    assert.deepEqual([waits.canary_step, other.canary_step, other.canary_waiting], ['1/2', '1/2', '0'], 'the other process has not passed the step');
+    // One without an actor in this step has nothing to wait for. That is rare: 1 process in 256.
+    assert.deepEqual([waits.canary_step, other.canary_step, other.canary_waiting], ['1/2', '1/2', other.on_candidate === '0' ? '1' : '0'], 'the other process has not passed the step');
     ended.child.kill('SIGKILL');
     await ended.exit;
     for (const app of apps) {
@@ -862,7 +953,7 @@ const restarts = {
     await begins(ours, 'v2', digest('v2')); // a start without keys keeps the signature
     // Someone who can write to the store still cannot bring in an image.
     const record = join(store, 'Worker.record'), signed = readFileSync(record, 'utf8');
-    assert.match(signed, /\nsignature\t[0-9a-f]{128}\nend\n$/);
+    assert.match(signed, /\nsignature\t[0-9a-f]{128}\noperation\t\d+:\d+\tpromote\t\d+\nend\n$/);
     writeFileSync(join(store, `${v3.sha256}.image`), readFileSync(v3.path));
     for (const text of [signed.replace(digest('v2'), digest('v3')), signed.replace(digest('v2'), digest('v3')).replace(/signature.*\n/, '')]) {
       writeFileSync(record, text);
@@ -944,30 +1035,30 @@ try {
   const ordersV2 = change(ordersV1, ['enum Order { Old, Now }', 'enum Order { Now, Later }'], ['"v1 ', '"v2 '],
     [`on Old ${order.replace('v1', 'v2')}`, 'on Later -> { stdio.println("wrong " + line); }'], ['Order.Old', 'Order.Now']);
   [binaries.slow, binaries.release, binaries.shop, binaries.orders] = await Promise.all([program('slow', slow(crew, 'v1')), program('release', change(crew, ['"v1 worker', '"v9 worker'])), program('shop', shop), program('orders', ordersV1)]);
-  const jobs = (version, blocks) => change(crew, ['"v1 worker', `"${version} worker`], ['let int jobs = 0;', 'let int done = 0;'], ['s.jobs', 's.done'],
-    ['let int done = 0;', `let int done = 0;\n  ${blocks}`]);
-  const up = 'upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }', down = 'downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }';
+  const jobs = (version, blocks) => change(crew, ['"v1 worker', `"${version} worker`], ['let int jobs = 0;', 'let int ended = 0;'], ['s.jobs', 's.ended'],
+    ['state { let int ended = 0; }', `state { let int ended = 0; }\n  ${blocks}`]);
+  const up = 'upgrade from (int jobs) as |old, s| -> { s.ended = old.jobs; }', down = 'downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.ended; }';
   await Promise.all(Object.entries({
     v2: change(crew, ['"v1 ', '"v2 ']),
     v3: change(crew, ['"v1 ', '"v3 ']),
     state: jobs('v2', `${up}\n  ${down}`),
     oneWay: jobs('v2', up),
     v2onState: change(jobs('v4', ''), ['"v1 late', '"v4 late']),
-    fails: jobs('v2', `upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(old.jobs, old.jobs - old.jobs); }\n  ${down}`),
+    fails: jobs('v2', `upgrade from (int jobs) as |old, s| -> { s.ended = Integer.div_trunc(old.jobs, old.jobs - old.jobs); }\n  ${down}`),
     panics: change(crew, ['stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));', 'if jobs > 0 do panic! new Error("asked to fail"); fi']),
     otherState: change(crew, ['let int jobs = 0;', 'let String jobs = "";'], ['{ set s.jobs <- s.jobs + 1; return s.jobs; }', '{ set s.jobs <- "x"; return 1; }']),
     shopV2: change(shop, ['"v1 ', '"v2 ']),
     shopRenamed: change(shop, ['"v1 ', '"v3 '], ['init(String customer, int number)', 'init(String buyer, int number)'], ['copy!(customer)', 'copy!(buyer)']),
-    shopState: change(shop, ['"v1 ', '"v2 '], ['let int asked = 0;', 'let int total = 0;\n  upgrade from (int asked, String customer) as |old, s| -> { s.total = old.asked; s.customer = old.customer; }\n  downgrade to (int asked, String customer) as |cur, s| -> { s.asked = cur.total; s.customer = cur.customer; }'], ['s.asked + 1', 's.total + 1'], ['set s.asked', 'set s.total'], ['to_string(s.asked)', 'to_string(s.total)']),
+    shopState: change(shop, ['"v1 ', '"v2 '], ['let int asked = 0; let String customer = ""; }', 'let int total = 0; let String customer = ""; }\n  upgrade from (int asked, String customer) as |old, s| -> { s.total = old.asked; s.customer = old.customer; }\n  downgrade to (int asked, String customer) as |cur, s| -> { s.asked = cur.total; s.customer = cur.customer; }'], ['s.asked + 1', 's.total + 1'], ['set s.asked', 'set s.total'], ['to_string(s.asked)', 'to_string(s.total)']),
     shopMail: change(shop, ['"v1 ', '"v2 '], ['receive(ActorMail<int> mail): void using state.write', 'receive(ActorMail<String> mail): void using state.write'])
       .replace(/\b([a-f][12]|cart|other|first|second)\.send\(0\)/g, '$1.send("")'),
     ordersV2,
     slowMail: change(jobs('v2', `${up}\n  ${down}`), ['receive(ActorMail<int> mail): void using state.write', 'receive(ActorMail<String> mail): void using state.write'],
       ['to_string(mail.value) + " job', 'mail.value + " job'], ['worker.send(made)', 'worker.send(to_string(made))']).replace(/\b([a-h])\.send\((\d)\)/g, '$1.send("$2")'),
     slowV2: slow(jobs('v2', `${up}\n  ${down}`), 'v2'),
-    slowV3: slow(change(crew, ['"v1 worker', '"v3 worker'], ['let int jobs = 0;', `let int jobs = 0;
-  upgrade from (int done) as |old, s| -> { s.jobs = old.done; }
-  downgrade to (int done) as |cur, s| -> { s.done = cur.jobs; }`]), 'v3'),
+    slowV3: slow(change(crew, ['"v1 worker', '"v3 worker'], ['state { let int jobs = 0; }', `state { let int jobs = 0; }
+  upgrade from (int ended) as |old, s| -> { s.jobs = old.ended; }
+  downgrade to (int ended) as |cur, s| -> { s.ended = cur.jobs; }`]), 'v3'),
     noLate: change(crew, ['define actor Late', 'define actor Later'], ['spawn Late()', 'spawn Later()']),
   }).map(async ([name, source]) => { images[name] = await image(name, source); }));
   const carriers = option('carriers', '1,2,8').split(','), rounds = Number(option('rounds', '2')), only = option('only', '');

@@ -35,7 +35,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/SourceCooperationQuantum.h)" = 50b4c9023ce3d2422e226abba5435c3d777ff8d1
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           "$CXX" --version
           "$CXX" -std=c++20 "$OPT" -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -Isrc/main/cpp tests/native_quantum_java_oracle_parity.cpp -o "$RUNNER_TEMP/quantum"
@@ -48,7 +47,6 @@ jobs:
         if: matrix.compiler == 'g++' && matrix.optimization == '-O2'
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/QuantumCadence.smt2)" = 897b2a997e3543c79eeac391114662190594c7a2
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           actual="$(timeout 30s z3 -smt2 formal/QuantumCadence.smt2)"

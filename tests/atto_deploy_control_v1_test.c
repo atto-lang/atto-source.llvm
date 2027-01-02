@@ -2,6 +2,7 @@
  * Control endpoint v1 with compiled .atto actors.
  *   test self <dir> <v2 image> <v2 sha256> <v3 image> <v3 sha256>
  *       raw requests, hostile ones included, against an endpoint in this process
+ *   test ask <socket> <request>   one raw request to a serving process
  *   test serve <socket> [<store> <base build> [crash]]
  *       a live process for the atto-deploy CLI: 48 actors under constant load.
  *       stdin: "probe" reports what the actors' code did in one full round,
@@ -387,6 +388,13 @@ static void lifecycle(const char* v2, const char* v2_sha, const char* v3, const 
     CHECK(change(id, "stage", epoch(), drained) == ATTO_DEPLOY_INVALID_ARGUMENT && has("ran\t1\n") && images(0));
     CHECK(has("drain_policy\t1\n") && !has("drain\t"));
     issue(id);
+    /* Nor can their versions be compared. */
+    CHECK(change(id, "compare", epoch(), "\t5\t1") == ATTO_DEPLOY_INVALID_ARGUMENT && has("ran\t1\n") && has("kind\tcompare\n"));
+    issue(id);
+    /* Nor do they keep a state from before an upgrade. */
+    CHECK(change(id, "restore", epoch(), "\t5") == ATTO_DEPLOY_INVALID_ARGUMENT && has("ran\t1\n") && has("kind\trestore\n") && has("restored\t0\ncarried\t0\n"));
+    CHECK(ask("inspect") == 0 && has("restore\t1\n"));
+    issue(id);
 
     /* The reply is lost. The resend reports the first run and loads nothing. */
     atto_deploy_control_drop_replies_v1(control, 1);
@@ -436,6 +444,12 @@ static void lifecycle(const char* v2, const char* v2_sha, const char* v3, const 
 int main(int argc, char** argv) {
     if (argc >= 3 && strcmp(argv[1], "serve") == 0)
         return serve(argv[2], argc > 4 ? argv[3] : NULL, argc > 4 ? argv[4] : NULL, argc > 5);
+    if (argc == 4 && strcmp(argv[1], "ask") == 0) {
+        CHECK((size_t)snprintf(socket_path, sizeof socket_path, "%s", argv[2]) < sizeof socket_path);
+        CHECK(ask(argv[3]) >= 0);
+        fputs(reply, stdout);
+        return 0;
+    }
     CHECK(argc == 7 && strcmp(argv[1], "self") == 0);
     pthread_t thread;
     socket_rules(argv[2]);

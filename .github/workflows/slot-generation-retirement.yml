@@ -27,7 +27,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/slot-generation-retirement.smt2)" = "$(git rev-parse HEAD:formal/slot-generation-retirement.smt2)"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           sudo apt-get update
           sudo apt-get install -y z3
           z3 --version

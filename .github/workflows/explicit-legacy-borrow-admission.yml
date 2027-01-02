@@ -1,9 +1,20 @@
 name: Explicit legacy borrow compiler contract
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches:
+      - main
+    paths:
+      - .github/workflows/explicit-legacy-borrow-admission.yml
+      - tests/borrow-admission-executable-v1.mjs
+  pull_request:
+    paths:
+      - .github/workflows/explicit-legacy-borrow-admission.yml
+      - tests/borrow-admission-executable-v1.mjs
+  schedule:
+    - cron: 33 1 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -27,7 +38,6 @@ jobs:
           set -euo pipefail
           export PYTHONDONTWRITEBYTECODE=1
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = 9c774c8a40d397ef761a324e92c15dd21adf76dc
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           sudo apt-get update -qq

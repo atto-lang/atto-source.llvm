@@ -355,6 +355,7 @@ struct LocalBinding {
     bool assignable = false; // mutable lexical slot, distinct from referent capability
     bool explicit_factory_take = false; // direct owned class result, not a place move or record view loan
     bool declared_mut = false; // written `let mut`; see InferredOwners.hpp
+    bool declared_const = false; // written `const` or type-first: a constant initializer must not overflow
     std::string shared_class;
     std::uint32_t coverage_site = kNoCoverageSite;
 };
@@ -678,6 +679,7 @@ struct Function {
     std::string c_export_u32_symbol;
     FunctionEffects declared_effects{};
     bool has_declared_effects = false;
+    bool declared_pure = false; // written `pure fnc`; checked by check_effects
     std::string return_sum;
     bool has_terminal_return = false;
     std::size_t return_offset = 0; // the final return marker, if there is one

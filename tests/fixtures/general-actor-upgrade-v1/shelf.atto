@@ -1,20 +1,27 @@
 // An actor with arrays in its state. "add" adds an item and hits them all,
 // "slow" fills its own store across a wait and then puts it into the state,
-// "fail" changes both arrays and panics; "end" stops the shelf and returns.
-define enum Step { Add, Slow { ms: int }, Fail }
+// "touch" writes one element, "grow" adds 4000 numbers, "fail" changes both
+// arrays and panics; "end" stops the shelf and returns.
+define enum Step { Add, Slow { ms: int }, Touch, Grow, Fail }
 define enum Colour { Red, Blue }
 define inverted class Item as
   pub let int n;
   pub let int hits;
   pub let Colour colour;
-  pub constructor(int n, Colour colour) { self.n = n; self.hits = 0; self.colour = colour; }
-  pub hit(mut self)(int by): void { self.hits = self.hits + by; return; }
+  pub let String name;
+  pub constructor(int n, Colour colour) { self.n = n; self.hits = 0; self.colour = colour; self.name = "item " + to_string(n) + " hit 0"; }
+  pub hit(mut self)(int by): void {
+    self.hits = self.hits + by;
+    self.name = "item " + to_string(self.n) + " hit " + to_string(self.hits);
+    return;
+  }
 end
 define actor Shelf as
   state {
     let Array<int> log = new Array<int>();
     let Array<bool> flags = new Array<bool>();
     let InvertedArray<Item> items = new InvertedArray<Item>();
+    let Array<String> names = new Array<String>();
   }
   on_start(): void { stdio.println("on_start v1"); }
   susp receive(ActorMail<Step> mail): void using state.read, state.write {
@@ -26,6 +33,7 @@ define actor Shelf as
           if (n == 2) { s.items[1].colour = Colour.Blue; }
           s.log.add(n);
           s.flags.add(n == 1);
+          s.names.add("name " + to_string(s.flags.size));
           for (borrow! mut item of s.items) { item.hit(1); }
         });
       }
@@ -37,9 +45,18 @@ define actor Shelf as
         for (borrow! mut item of own) { item.hit(1); }
         self.handle_state(critical-write |s| -> { set s.items <- take! own; });
       }
+      on Touch -> {
+        self.handle_state(critical-write |s| -> { s.items[0].colour = Colour.Blue; });
+      }
+      on Grow -> {
+        self.handle_state(critical-write |s| -> {
+          for (let int i = 0; i < 4000; i++) { s.log.add(i); }
+        });
+      }
       on Fail -> {
         self.handle_state(critical-write |s| -> {
           s.log.add(1000);
+          s.names.set(0, "lost");
           for (borrow! mut item of s.items) { item.hit(1000); }
         });
         panic! new Error("asked to fail");
@@ -48,8 +65,12 @@ define actor Shelf as
     val int total = self.handle_state(critical-read |s| -> {
       let int sum = 0;
       for (const item of s.items) {
-        sum = sum + item.n * item.hits;
-        if (item.colour == Colour.Blue) { sum = sum + 10000; }
+        set sum <- sum + item.n * item.hits;
+        if (item.colour == Colour.Blue) { set sum <- sum + 10000; }
+        if item.name neq "item " + to_string(item.n) + " hit " + to_string(item.hits) do set sum <- 0 - 1; fi
+      }
+      for (let int i = 0; i < s.names.size; i++) {
+        if s.names[i] neq "name " + to_string(i + 1) do set sum <- 0 - 2; fi
       }
       return sum;
     });
@@ -70,6 +91,8 @@ pub susp fnc main(): int {
     if text eq "end" do break; fi
     if text eq "add" do shelf.send(Step.Add);
     elif text eq "slow" do shelf.send(Step.Slow { ms: 300 });
+    elif text eq "touch" do shelf.send(Step.Touch);
+    elif text eq "grow" do shelf.send(Step.Grow);
     else shelf.send(Step.Fail); fi
   }
   stop! shelf;

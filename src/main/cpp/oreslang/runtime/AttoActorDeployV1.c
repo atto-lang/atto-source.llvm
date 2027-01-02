@@ -1105,6 +1105,7 @@ static AttoDeployStatusV1 run_locked(AttoActorCohortV1* c, const AttoDeployReque
     if (q->kind == ATTO_DEPLOY_OP_CANARY_CONTINUE) return canary_continue_locked(c, q->expected_epoch);
     if (q->kind == ATTO_DEPLOY_OP_CANARY_START)
         return canary_start_locked(c, &q->policy, q->now, q->expected_epoch);
+    if (q->kind == ATTO_DEPLOY_OP_COMPARE || q->kind == ATTO_DEPLOY_OP_RESTORE) return ATTO_DEPLOY_INVALID_ARGUMENT;
     if (canary_owns_routing(c)) return ATTO_DEPLOY_BUSY;
     switch (q->kind) {
         case ATTO_DEPLOY_OP_STAGE:

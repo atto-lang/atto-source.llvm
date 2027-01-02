@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: # compiles the guests with typed messages
           repository: atto-lang/atto-source.rs
-          ref: f22335bdd0f905481ec64e2ab9ec3c635e3beb9c
+          ref: c8970a01020d8d407a979e92a86f1fe2fe8a052e
           path: build/rs
           persist-credentials: false
       - name: Build libtenantvm and run the hostile suite on it
@@ -38,9 +38,9 @@ jobs:
           cmake -S tests/tenant-vm -B build/core -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DTENANT_VM_TYPED_COMPILER="$PWD/build/rs/nominal/wasm/target/release/atto-nominal-wasm" -DTENANT_VM_REQUIRE_TLS=ON
           cmake --build build/core -j 4 --target tenant_vm_test tenant_vm_core_scheduling_test tenant_vm_predictor_flush_test tenant_vm_signal_chaining_test tenant_vm_async_calls_test tenant_vm_hostile_suite tenant_vm_host_speculation_test \
-            tenant_vm_host_speculation_mispredicted_test tenant_vm_host_speculation_unclamped_test tenant_vm_types_test tenant_vm_typed_suite tenant_vm_services_test tenant_vm_files_test tenant_vm_http_test tenant_vm_http_policy_test tenant_vm_limits_test tenant_vm_upgrade_test tenant_vm_upgrade_c_api_test tenant_vm_deploy_test tenant_vm_lowered_test tenant_vm_typed_greedy tenant_vm_typed_only_fields
+            tenant_vm_host_speculation_mispredicted_test tenant_vm_host_speculation_unclamped_test tenant_vm_types_test tenant_vm_typed_suite tenant_vm_services_test tenant_vm_files_test tenant_vm_await_files_test tenant_vm_http_test tenant_vm_http_policy_test tenant_vm_waits_test tenant_vm_limits_test tenant_vm_upgrade_test tenant_vm_upgrade_c_api_test tenant_vm_deploy_test tenant_vm_lowered_test tenant_vm_typed_greedy tenant_vm_typed_only_fields
           ctest --test-dir build/core --no-tests=error -V \
-            -R '^tenant_vm_(test|core_scheduling_test|predictor_flush_test|signal_chaining_test|async_calls_test|hostile_suite|host_speculation(_mispredicted|_unclamped)?_test|types_test|typed_suite|services_test|files_test|http_test|http_policy_test|limits_test|upgrade(_c_api)?_test|deploy_test|lowered_test|typed_greedy_is_refused|typed_only_fields_is_refused|lower_guest_unit_tests)$'
+            -R '^tenant_vm_(test|core_scheduling_test|predictor_flush_test|signal_chaining_test|async_calls_test|hostile_suite|host_speculation(_mispredicted|_unclamped)?_test|types_test|typed_suite|services_test|files_test|await_files_test|http_test|http_policy_test|waits_test|limits_test|upgrade(_c_api)?_test|deploy_test|lowered_test|typed_greedy_is_refused|typed_only_fields_is_refused|durable_actor_is_refused|lower_guest_unit_tests)$'
   thread-sanitizer:
     strategy:
       fail-fast: false
@@ -58,9 +58,9 @@ jobs:
           set -euo pipefail
           sudo sysctl -w vm.mmap_rnd_bits=28 # TSan cannot map its shadow memory with more
           cmake -S tests/tenant-vm -B build/tsan -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DTENANT_VM_TSAN=ON
-          cmake --build build/tsan -j 4 --target tenant_vm_test tenant_vm_core_scheduling_test tenant_vm_predictor_flush_test tenant_vm_async_calls_test tenant_vm_lowered_test tenant_vm_upgrade_test tenant_vm_upgrade_c_api_test tenant_vm_deploy_test
+          cmake --build build/tsan -j 4 --target tenant_vm_test tenant_vm_core_scheduling_test tenant_vm_predictor_flush_test tenant_vm_async_calls_test tenant_vm_waits_test tenant_vm_lowered_test tenant_vm_upgrade_test tenant_vm_upgrade_c_api_test tenant_vm_deploy_test
           ctest --test-dir build/tsan --no-tests=error --output-on-failure -j 2 \
-            -R '^tenant_vm_(test|core_scheduling_test|predictor_flush_test|async_calls_test|lowered_test|admission_test|upgrade(_c_api)?_test|deploy_test)$'
+            -R '^tenant_vm_(test|core_scheduling_test|predictor_flush_test|async_calls_test|waits_test|lowered_test|admission_test|upgrade(_c_api)?_test|deploy_test)$'
   predictor-flush:
     # The real kernel module. The arm64 machines offer the flush. The x86-64 ones hide it, so there the module has to refuse.
     strategy:
@@ -107,5 +107,5 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S tests/tenant-vm -B build/assembly -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DTENANT_VM_ASSEMBLY=ON
-          cmake --build build/assembly -j 4 --target tenant_vm_assembly_suite
+          cmake --build build/assembly -j 4 --target tenant_vm_assembly_suite tenant_vm_torn_start_test tenant_vm_torn_state_test
           ctest --test-dir build/assembly --no-tests=error --output-on-failure -R '^tenant_vm_assembly'

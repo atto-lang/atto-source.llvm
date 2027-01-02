@@ -439,9 +439,26 @@ struct Members {
     ctor: Option<Constructor>,
     methods: Vec<Method>,
     receive: Option<Receive>,
+    /// `init { ... }` of an actor.
+    values: Option<(Pos, Vec<String>)>,
+    /// `on_start` of an actor; its `values` are still empty.
+    start: Option<Start>,
+}
+
+/// Starting values that one actor can declare.
+const MAX_START_VALUES: usize = 256;
+
+fn take_init_error(pos: Pos) -> Diagnostic {
+    Diagnostic::new(pos, "E_INIT_TAKE",
+        "an actor with init { ... } takes its values once, in the first statement of on_start: const data = self.take_init();")
 }
 
 type R<T> = Result<T, Diagnostic>;
+
+/// A variable gets a new value only with `set a <- b`.
+pub(crate) fn assign_needs_arrow(pos: Pos, name: &str) -> Diagnostic {
+    Diagnostic::new(pos, "E_ASSIGN_NEEDS_ARROW", format!("write `set {name} <- value` to give a variable a new value"))
+}
 
 fn unsupported(pos: Pos, what: &str) -> Diagnostic {
     Diagnostic::new(pos, "E_UNSUPPORTED", format!("{what} is not supported by the browser compiler yet"))
@@ -782,11 +799,15 @@ impl Parser {
                 self.expect(Tok::Comma, "',' between Result type arguments")?;
                 let bad = self.parse_type()?;
                 self.expect(Tok::Gt, "'>' after Result types")?;
-                if good != Type::Int || bad != Type::Str {
+                let named = |t: Type, want: &str| matches!(t, Type::Named(i) if self.type_names[i as usize].0 == want);
+                if named(good, "Ack") && named(bad, "SendError") {
+                    Type::Named(self.type_name(SEND_RESULT.to_string(), pos))
+                } else if good != Type::Int || bad != Type::Str {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
-                        "browser ADT v1 admits only Result<int,string>"));
+                        "browser ADT v1 admits only Result<int,string> and Result<Ack,SendError>"));
+                } else {
+                    Type::ResultIntStr
                 }
-                Type::ResultIntStr
             },
             "bool" | "boolean" => Type::Bool,
             "void" => Type::Void,
@@ -1414,6 +1435,23 @@ impl Parser {
             return Err(Diagnostic::new(method.pos, "E_SEALED",
                 "handle_state is built into every actor and cannot be redefined"));
         }
+        if let Some(method) = m.methods.iter().find(|m| m.name == "take_init") {
+            return Err(take_init_error(method.pos));
+        }
+        if let Some(method) = m.methods.iter().find(|m| m.name == "on_start") {
+            return Err(Diagnostic::new(method.pos, "E_ACTOR",
+                "on_start runs when the actor starts; declare it as on_start(): void { ... }"));
+        }
+        let start = match (m.start, m.values) {
+            (Some(start), None) if start.data.is_none() => Some(start),
+            (Some(start), Some((_, values))) if start.data.is_some() => Some(Start { values, ..start }),
+            (Some(start), _) => return Err(take_init_error(start.pos)),
+            (None, Some((pos, _))) => return Err(take_init_error(pos)),
+            (None, None) => None,
+        };
+        if let (None, Some(f)) = (&start, m.fields.iter().find(|f| f.mode == FieldMode::ActorStart)) {
+            return Err(unsupported(f.pos, "fields without an initializer"));
+        }
         if let Some(expected) = declared_receives {
             match &m.receive {
                 Some(handler) if handler.payload == expected => {}
@@ -1432,6 +1470,7 @@ impl Parser {
             sends,
             fields: m.fields,
             receive: m.receive,
+            start,
             methods: m.methods,
         })
     }
@@ -1552,7 +1591,7 @@ impl Parser {
                         return Err(Diagnostic::new(
                             self.pos(),
                             "E_ACTOR",
-                            "actors do not declare constructors; initialize actor-local state with fields",
+                            "actors do not declare constructors; initialize its fields in a state block",
                         ));
                     }
                     if m.ctor.is_some() {
@@ -1594,29 +1633,37 @@ impl Parser {
                     let f = self.parse_type_first_field(public, FieldMode::Constructor)?;
                     m.fields.push(f.field);
                 }
-                Some(w @ ("let" | "val" | "const")) => {
-                    let mode = match (w, actor) {
-                        ("let", true) => FieldMode::ActorState,
-                        ("let", false) => FieldMode::Constructor,
-                        _ => FieldMode::Final,
-                    };
+                Some("state") if actor && *self.peek_at(1) == Tok::LBrace => {
                     self.advance();
-                    let referent_mutable = self.is_word("mut") && w != "val";
-                    if referent_mutable { self.advance(); }
-                    if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
-                        return Err(self.expected("a field type before the field name"));
+                    self.advance();
+                    while *self.peek() != Tok::RBrace {
+                        let w = match self.word_at(0) {
+                            Some(w @ ("let" | "val")) => w.to_owned(),
+                            Some("pub") => {
+                                return Err(Diagnostic::new(
+                                    self.pos(),
+                                    "E_SEALED",
+                                    "actor state is never public; a field is 'let' or 'val' in the state block",
+                                ));
+                            }
+                            _ => return Err(self.expected("'let' or 'val' in a state block")),
+                        };
+                        let f = self.parse_declared_field(&w, false, true)?;
+                        m.fields.push(f);
                     }
-                    let mut f = self.parse_type_first_field(public, mode)?;
-                    f.field.referent_mutable = referent_mutable;
-                    f.field.fixed_val = w == "val";
-                    if f.init_was_colon {
-                        return Err(Diagnostic::new(
-                            f.field.init.pos,
-                            "E_SYNTAX",
-                            "a 'let'/'val'/'const' field initializer uses '='",
-                        ));
-                    }
-                    m.fields.push(f.field);
+                    self.advance();
+                }
+                Some("let" | "val" | "var") if actor => {
+                    return Err(Diagnostic::new(
+                        mpos,
+                        "E_ACTOR_FIELD",
+                        "an actor keeps its fields in a state block: state { let int count = 0; }",
+                    ));
+                }
+                Some(w @ ("let" | "val" | "const")) => {
+                    let w = w.to_owned();
+                    let f = self.parse_declared_field(&w, public, actor)?;
+                    m.fields.push(f);
                 }
                 Some("fnc") => {
                     self.advance();
@@ -1659,6 +1706,26 @@ impl Parser {
                     let r = self.parse_receive(owner)?;
                     m.receive = Some(r);
                 }
+                Some("init") if actor && *self.peek_at(1) == Tok::LBrace => {
+                    if m.values.is_some() {
+                        return Err(Diagnostic::new(mpos, "E_INIT_DUPLICATE",
+                            format!("actor '{owner}' already declares init")));
+                    }
+                    self.advance();
+                    let values = self.parse_start_schema()?;
+                    m.values = Some((mpos, values));
+                }
+                Some("on_start") if actor && *self.peek_at(1) == Tok::LParen => {
+                    if public {
+                        return Err(Diagnostic::new(mpos, "E_ACTOR", "on_start cannot be pub"));
+                    }
+                    if m.start.is_some() {
+                        return Err(Diagnostic::new(mpos, "E_DUPLICATE",
+                            format!("actor '{owner}' already declares on_start")));
+                    }
+                    let start = self.parse_on_start()?;
+                    m.start = Some(start);
+                }
                 Some(_) if *self.peek_at(1) == Tok::LParen => {
                     let method = self.parse_method(public, false)?;
                     m.methods.push(method);
@@ -1681,6 +1748,32 @@ impl Parser {
             }
         }
         Ok(m)
+    }
+
+    /// A field that starts with `let`, `val` or `const`; the parser is at that word.
+    fn parse_declared_field(&mut self, word: &str, public: bool, actor: bool) -> R<Field> {
+        let mode = match (word, actor) {
+            ("let", true) => FieldMode::ActorState,
+            ("let", false) => FieldMode::Constructor,
+            _ => FieldMode::Final,
+        };
+        self.advance();
+        let referent_mutable = self.is_word("mut") && word != "val";
+        if referent_mutable { self.advance(); }
+        if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+            return Err(self.expected("a field type before the field name"));
+        }
+        let mut f = self.parse_type_first_field(public, mode)?;
+        f.field.referent_mutable = referent_mutable;
+        f.field.fixed_val = word == "val";
+        if f.init_was_colon {
+            return Err(Diagnostic::new(
+                f.field.init.pos,
+                "E_SYNTAX",
+                "a 'let'/'val'/'const' field initializer uses '='",
+            ));
+        }
+        Ok(f.field)
     }
 
     /// `name: type [= expr]` (immutable field).
@@ -1720,6 +1813,23 @@ impl Parser {
                     referent_mutable: false, fixed_val: false,
                     // Field requires an expression slot. This sentinel must never be lowered.
                     init: Expr { kind: ExprKind::SelfRef, pos },
+                },
+                init_was_colon: false,
+            });
+        }
+        // `let int count;` in an actor: on_start gives the first value.
+        let zero = match ty {
+            Type::Int => Some(ExprKind::Int(Some(0))),
+            Type::Bool => Some(ExprKind::Bool(false)),
+            _ => None,
+        };
+        if let (FieldMode::ActorState, Tok::Semi, Some(kind)) = (mode, self.peek(), zero) {
+            self.advance();
+            return Ok(TypeFirstField {
+                field: Field {
+                    name, pos, ty, public, mode: FieldMode::ActorStart,
+                    referent_mutable: false, fixed_val: false,
+                    init: Expr { kind, pos },
                 },
                 init_was_colon: false,
             });
@@ -1780,6 +1890,112 @@ impl Parser {
     }
 
     /// `receive ( ActorMail < T > name ) [ : void ] block`.
+    /// After `init`: `{ int a; int b; }`.
+    fn parse_start_schema(&mut self) -> R<Vec<String>> {
+        self.expect(Tok::LBrace, "'{'")?;
+        let mut values: Vec<String> = Vec::new();
+        while !self.eat(&Tok::RBrace) {
+            let tpos = self.pos();
+            if self.parse_type()? != Type::Int {
+                return Err(Diagnostic::new(tpos, "E_INIT_TYPE", "starting values may only be int yet"));
+            }
+            let (name, pos) = self.ident("the name of a starting value")?;
+            if values.contains(&name) {
+                return Err(Diagnostic::new(pos, "E_INIT_DUPLICATE",
+                    format!("init already declares '{name}'")));
+            }
+            if values.len() == MAX_START_VALUES {
+                return Err(Diagnostic::new(pos, "E_INIT_LIMIT",
+                    format!("more than {MAX_START_VALUES} starting values")));
+            }
+            values.push(name);
+            self.expect(Tok::Semi, "';' after the starting value")?;
+        }
+        if values.is_empty() {
+            return Err(Diagnostic::new(self.pos(), "E_INIT_SCHEMA", "init declares no starting value"));
+        }
+        Ok(values)
+    }
+
+    /// `on_start(): void { ... }`. A leading `const name = self.take_init();`
+    /// is part of its head here, so no other place can take the values.
+    fn parse_on_start(&mut self) -> R<Start> {
+        let pos = self.pos();
+        self.advance();
+        self.expect(Tok::LParen, "'('")?;
+        self.expect(Tok::RParen, "')' because on_start takes no parameters")?;
+        if self.parse_return_spec()? != Type::Void {
+            return Err(Diagnostic::new(pos, "E_TYPE", "on_start must return void"));
+        }
+        self.expect(Tok::LBrace, "'{'")?;
+        self.enter()?;
+        let takes = |p: &Self, at: usize| {
+            *p.peek_at(at) == Tok::Assign && p.word_at(at + 1) == Some("self")
+                && *p.peek_at(at + 2) == Tok::Dot && p.word_at(at + 3) == Some("take_init")
+        };
+        let mut data = None;
+        if (self.is_word("const") || self.is_word("val")) && takes(self, 2) {
+            self.advance();
+            data = Some(self.ident("a name for the starting values")?.0);
+            for _ in 0..4 {
+                self.advance();
+            }
+            for t in [Tok::LParen, Tok::RParen, Tok::Semi] {
+                if !self.eat(&t) {
+                    return Err(take_init_error(self.pos()));
+                }
+            }
+        }
+        let mut body = Vec::new();
+        while *self.peek() != Tok::RBrace {
+            if *self.peek() == Tok::Eof {
+                return Err(self.expected("'}'"));
+            }
+            self.parse_stmt_into(&mut body)?;
+        }
+        self.advance();
+        self.leave();
+        Ok(Start { pos, values: Vec::new(), data, body })
+    }
+
+    /// After `spawn A()`: `with { init { name = expr; ... } }`.
+    fn parse_spawn_options(&mut self) -> R<Vec<StartValue>> {
+        self.expect(Tok::LBrace, "'{' after 'with'")?;
+        let mut values: Vec<StartValue> = Vec::new();
+        let mut seen = false;
+        let duplicate = |pos, name: &str| Diagnostic::new(pos, "E_SPAWN_OPTION_DUPLICATE",
+            format!("'{name}' is given twice"));
+        while !self.eat(&Tok::RBrace) {
+            if self.is_word("schedule") || self.is_word("resources") {
+                return Err(unsupported(self.pos(), "the spawn options 'schedule' and 'resources'"));
+            }
+            let pos = self.pos();
+            self.expect_word("init")?;
+            if std::mem::replace(&mut seen, true) {
+                return Err(duplicate(pos, "init"));
+            }
+            self.expect(Tok::LBrace, "'{' after 'init'")?;
+            while !self.eat(&Tok::RBrace) {
+                let (name, pos) = self.ident("the name of a starting value")?;
+                if values.iter().any(|v| v.name == name) {
+                    return Err(duplicate(pos, &name));
+                }
+                self.expect(Tok::Assign, "'=' after the starting value's name")?;
+                if *self.peek() == Tok::LBracket {
+                    return Err(Diagnostic::new(self.pos(), "E_INIT_TYPE", "starting values may only be int yet"));
+                }
+                let value = self.parse_expr()?;
+                self.expect(Tok::Semi, "';' after the starting value")?;
+                if values.len() == MAX_START_VALUES {
+                    return Err(Diagnostic::new(pos, "E_INIT_LIMIT",
+                        format!("more than {MAX_START_VALUES} starting values")));
+                }
+                values.push(StartValue { name, pos, value });
+            }
+        }
+        Ok(values)
+    }
+
     fn parse_receive(&mut self, owner: &str) -> R<Receive> {
         let pos = self.pos();
         self.advance();
@@ -2449,12 +2665,8 @@ impl Parser {
                 && *self.peek_at(2) == Tok::Assign =>
             {
                 self.advance();
-                let stmt = self.parse_simple_assign()?;
-                if *self.peek() == Tok::Assign {
-                    return Err(unsupported(self.pos(), "chained assignment"));
-                }
-                self.terminator()?;
-                Ok(stmt)
+                let (name, _) = self.ident("a variable name")?;
+                Err(assign_needs_arrow(pos, &name))
             }
             Some("guard") => self.parse_guard(),
             Some("if") => self.parse_if(false),
@@ -2590,10 +2802,7 @@ impl Parser {
                         Ok(value)
                     };
                     return match e.kind {
-                        ExprKind::Var(name) => {
-                            let value = value_of(self)?;
-                            Ok(Stmt::Assign { name, value, arrow: false, pos })
-                        }
+                        ExprKind::Var(name) => Err(assign_needs_arrow(pos, &name)),
                         ExprKind::Member(target, field) => {
                             let value = value_of(self)?;
                             Ok(Stmt::FieldAssign {
@@ -3959,8 +4168,12 @@ impl Parser {
                 init,
                 pos,
             }))
+        } else if self.is_word("set") && self.set_arrow_ahead() {
+            Some(Box::new(self.parse_set_arrow()?))
         } else {
-            Some(Box::new(self.parse_simple_assign()?))
+            self.eat_word("set");
+            let (name, at) = self.ident("a variable name")?;
+            return Err(assign_needs_arrow(at, &name));
         };
         self.expect(Tok::Semi, "';'")?;
         let cond = if *self.peek() == Tok::Semi {
@@ -3983,9 +4196,7 @@ impl Parser {
                 } else if self.eat(&Tok::MinusMinus) {
                     Some(Box::new(incr(name, upos, BinOp::Sub)))
                 } else {
-                    self.expect(Tok::Assign, "'++', '--' or '='")?;
-                    let value = self.parse_expr()?;
-                    Some(Box::new(Stmt::Assign { name, value, arrow: false, pos: upos }))
+                    return Err(assign_needs_arrow(upos, &name));
                 }
             }
         };
@@ -4021,14 +4232,6 @@ impl Parser {
         self.expect(Tok::Minus, "'-'")?;
         let value = self.parse_expr()?;
         Ok(Stmt::Assign { name, value, arrow: true, pos })
-    }
-
-    fn parse_simple_assign(&mut self) -> R<Stmt> {
-        let pos = self.pos();
-        let (name, _) = self.ident("a variable name")?;
-        self.expect(Tok::Assign, "'='")?;
-        let value = self.parse_expr()?;
-        Ok(Stmt::Assign { name, value, arrow: false, pos })
     }
 
     // ---------------------------------------------------------- expressions
@@ -5005,7 +5208,8 @@ impl Parser {
                         ));
                     }
                     self.advance();
-                    ExprKind::Spawn(actor)
+                    let values = if self.eat_word("with") { self.parse_spawn_options()? } else { Vec::new() };
+                    ExprKind::Spawn(actor, values)
                 }
                 "sync" => {
                     self.advance();
