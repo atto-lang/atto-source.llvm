@@ -542,6 +542,8 @@ struct Cleanup {
     /// A braced `defer` may not suspend. `susp defer`, a delayed statement
     /// with its own `await`, and `finally` may.
     suspends: bool,
+    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
+    finally: bool,
 }
 /// Whether every path through a guard failure block leaves the guard. A jump that
 /// ends the block acts on a loop around the guard; an inner loop keeps its own.
@@ -2234,6 +2236,7 @@ impl Parser {
                             captures: Vec::new(),
                             body,
                             suspends: true,
+                            finally: true,
                         },
                     )
                 } else {
@@ -2333,6 +2336,7 @@ impl Parser {
                 captures: Vec::new(),
                 body,
                 suspends,
+                finally: false,
             });
         }
         self.need("{")?;
@@ -2355,6 +2359,7 @@ impl Parser {
                 .collect(),
             body,
             suspends,
+            finally: false,
         })
     }
     /// The arms of a channel write outcome or a `Result`.
@@ -4090,8 +4095,8 @@ pub enum Instruction {
     Raise(Value),
     Try(Vec<Instruction>, usize, Vec<Instruction>),
     /// Statements, then the locals that keep the pending exit and its value
-    /// while the cleanup runs, then the cleanup.
-    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
+    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
+    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
     Return(Option<Value>),
     If(Value, Vec<Instruction>, Vec<Instruction>),
     Eval(Value),
@@ -4104,7 +4109,7 @@ pub fn loop_can_exit(body: &[Instruction]) -> bool {
         Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => {
             loop_can_exit(yes) || loop_can_exit(no)
         }
-        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
+        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
         _ => false,
     })
 }
@@ -7217,9 +7222,9 @@ impl<'d> Checker<'d> {
         self.cleanup_suspends = suspends && cleanup.suspends;
         let nested = std::mem::replace(&mut self.in_cleanup, true);
         let before = on_exit.clone();
-        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
+        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
         if let Some(handle) = ends {
-            cleanup.push(Instruction::Eval(Value::Cli(
+            code.push(Instruction::Eval(Value::Cli(
                 CliOp::TaskScopeClose,
                 vec![Value::Local(handle), Value::Local(pending[0])],
             )));
@@ -7260,7 +7265,13 @@ impl<'d> Checker<'d> {
             }
         }
         self.record_exceptional_ownership(scope);
-        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
+        result.push(Instruction::Protect(
+            body,
+            pending[0],
+            pending[1],
+            code,
+            cleanup.finally,
+        ));
         Ok(body_returns || cleanup_ends)
     }
     /// A failed task stops this body like a cancellation, so only code outside
@@ -7294,6 +7305,7 @@ impl<'d> Checker<'d> {
             captures: Vec::new(),
             body: Vec::new(),
             suspends: true,
+            finally: false,
         };
         self.protect(scope, body, &cleanup, Some(handle), result)
     }
