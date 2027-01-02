@@ -1,13 +1,13 @@
 // Source ordering: finalization of First must precede Second's later sends.
 define serial actor First as {
-  let total: int = 0;
+  state { let int total = 0; }
   pub fnc on_message(int n): int {
     self.handle_state(critical-write |s| -> { s.total = s.total + n; });
     return self.handle_state(critical-read |s| -> s.total);
   }
 }
 define serial actor Second as {
-  let total: int = 0;
+  state { let int total = 0; }
   pub fnc on_message(int n): int {
     self.handle_state(critical-write |s| -> { s.total = s.total + n; });
     return self.handle_state(critical-read |s| -> s.total);
