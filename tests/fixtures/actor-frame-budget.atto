@@ -1,7 +1,7 @@
 // The native test driver orders messages by physical receipts.
 @ActorFrameBudget(0)
 define serial actor EmptyBudget as {
-  let total: int = 0;
+  state { let total: int = 0; }
   pub fnc on_message(int n): int {
     self.handle_state(critical-write |s| -> { s.total = s.total + n; });
     return self.handle_state(critical-read |s| -> s.total);
@@ -9,7 +9,7 @@ define serial actor EmptyBudget as {
 }
 @ActorFrameBudget(16) @ActorLifetimeFrameBudget(1)
 define serial actor OneTurn as {
-  let total: int = 0;
+  state { let total: int = 0; }
   pub fnc on_message(int n): int {
     self.handle_state(critical-write |s| -> { s.total = s.total + n; });
     return self.handle_state(critical-read |s| -> s.total);

@@ -1,0 +1,38 @@
+// Every receiver spelling, with and without a write. Exit 42.
+pub mtd (mut Tally self) before_class(int n): int {
+  self.total = self.total + n;
+  return self.total;
+}
+pub mtd (Tally) read_before_class(): int { return self.total; }
+
+define class Tally as
+  let int total = 0;
+end
+
+pub mtd (mut self: Tally) name_first(int n): void { self.total = self.total + n; }
+pub mtd (Tally mut self) mut_second(n: int): void { self.total = self.total + n; }
+pub mtd (mut Tally self) mut_first(int n): void { self.total = self.total + n; }
+pub mtd (Tally) owner_only(int n): void { self.total = self.total + n; }
+// Writes only through another method, so its receiver is writable as well.
+pub mtd (Tally) owner_only_twice(int n): void {
+  self.owner_only(n);
+  self.owner_only(n);
+}
+pub mtd (Tally) owner_only_read(): int { return self.total; }
+pub mtd (self: Tally) read_name_first(): int { return self.total; }
+pub mtd (Tally self) read_type_first(): int { return self.total; }
+
+pub fnc main(): int {
+  val t = new Tally();
+  t.before_class(20);
+  t.name_first(1);
+  t.mut_second(2);
+  t.mut_first(4);
+  t.owner_only(5);
+  t.owner_only_twice(5);
+  const int expected = 42;
+  if (t.read_before_class() != expected) { return 1; }
+  if (t.read_name_first() != expected) { return 2; }
+  if (t.read_type_first() != expected) { return 3; }
+  return t.owner_only_read();
+}

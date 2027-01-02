@@ -103,23 +103,27 @@
      }
 +    gaps.push(Gap::Line(0));
      tokens.push("<eof>".into());
-@@ -440,3 +470,3 @@
+@@ -372,2 +402,3 @@
+ struct RawActor {
++    mailbox_capacity: Option<u32>,
+     name: String,
+@@ -440,3 +471,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -514,2 +544,4 @@
+@@ -514,2 +545,4 @@
      suspends: bool,
 +    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
 +    finally: bool,
  }
-@@ -649,2 +681,5 @@
+@@ -649,2 +682,5 @@
  struct Parser {
 +    gaps: Vec<Gap>,
 +    named_line_end: Option<usize>,
 +    has_puns: bool,
      words: HashSet<String>,
-@@ -691,2 +726,46 @@
+@@ -691,2 +727,46 @@
  }
 +// Fill missing scalar slots after Pair keys are known, before the ordinary
 +// type and loan checker. Literal defaults have no user-visible effects.
@@ -166,13 +170,13 @@
 +}
 +
  impl Parser {
-@@ -716,3 +795,4 @@
+@@ -716,3 +796,4 @@
          let modules = modules.iter().map(String::as_str);
 -        let tokens = lex(source)?;
 +        let mut gaps = Vec::new();
 +        let (tokens, _) = lex_spaced(source, &mut gaps)?;
          // Only a namespace import asks which of its names the file uses.
-@@ -726,5 +806,19 @@
+@@ -726,5 +807,19 @@
          };
 +        let tokens = crate::module_names::normalize(tokens, modules).map_err(error)?;
 +        if tokens.len() != gaps.len() {
@@ -193,13 +197,13 @@
 +            tokens,
 +            gaps,
              ..Self::empty()
-@@ -736,2 +830,5 @@
+@@ -736,2 +831,5 @@
          Self {
 +            gaps: Vec::new(),
 +            named_line_end: None,
 +            has_puns: false,
              words: HashSet::new(),
-@@ -952,2 +1049,10 @@
+@@ -952,2 +1050,10 @@
      fn parameters(&mut self, method: bool) -> Result<(Vec<Parameter>, Receiver), String> {
 +        self.parameters_with_defaults(method, None)
 +    }
@@ -210,7 +214,7 @@
 +        mut defaults: Option<&mut Vec<(String, i64)>>,
 +    ) -> Result<(Vec<Parameter>, Receiver), String> {
          self.need("(")?;
-@@ -999,2 +1104,18 @@
+@@ -999,2 +1105,18 @@
                  let (ty, name) = self.typed_name()?;
 +                if self.eat("?") {
 +                    let out = defaults.as_deref_mut().ok_or_else(|| error("optional parameter outside ordinary free function"))?;
@@ -229,7 +233,7 @@
 +                    out.push((name.clone(), value));
 +                }
                  params.push(Parameter {
-@@ -1021,27 +1142,3 @@
+@@ -1021,27 +1143,3 @@
              loop {
 -                if self
 -                    .tokens
@@ -258,7 +262,7 @@
 -                }
 +                self.push_argument(&mut args, depth)?;
                  if !self.eat(",") {
-@@ -1054,2 +1151,137 @@
+@@ -1054,2 +1152,137 @@
      }
 +
 +    fn push_argument(&mut self, args: &mut Vec<Expr>, depth: usize) -> Result<(), String> {
@@ -396,26 +400,26 @@
 +    }
 +
      fn at_tokens(&self, expected: &[&str]) -> bool {
-@@ -1219,3 +1451,3 @@
+@@ -1219,3 +1452,3 @@
          } else if self.eat("(") {
 -            let first = self.expr(0, depth + 1)?;
 +            let first = self.root_expr(depth + 1, true)?;
              if self.peek() == "," {
-@@ -1797,3 +2029,3 @@
+@@ -1797,3 +2030,3 @@
          self.need("=")?;
 -        let value = self.expr(0, 0)?;
 +        let value = self.root_expr(0, false)?;
          Ok(Stmt::Let(name, ty, value, flavor))
-@@ -1871,3 +2103,3 @@
+@@ -1871,3 +2104,3 @@
                  let stmt = self.binding_decl()?;
 -                self.need(";")?;
 +                self.finish_root()?;
                  stmt
-@@ -2006,2 +2238,3 @@
+@@ -2006,2 +2239,3 @@
                              suspends: true,
 +                            finally: true,
                          },
-@@ -2027,6 +2260,7 @@
+@@ -2027,6 +2261,7 @@
                  } else {
 -                    Some(self.expr(0, 0)?)
 +                    Some(self.root_expr(0, false)?)
@@ -425,7 +429,7 @@
 +                if self.named_line_end.take() != Some(self.at)
 +                    && !self.eat(";")
                      && !matches!(value, Some(Expr::Match(..)))
-@@ -2042,5 +2276,5 @@
+@@ -2042,5 +2277,5 @@
              } else {
 -                let expr = self.expr(0, 0)?;
 +                let expr = self.root_expr(0, false)?;
@@ -433,15 +437,15 @@
 -                self.need(";")?;
 +                self.finish_root()?;
                  Stmt::Eval(expr)
-@@ -2104,2 +2338,3 @@
+@@ -2104,2 +2339,3 @@
                  suspends,
 +                finally: false,
              });
-@@ -2126,2 +2361,3 @@
+@@ -2126,2 +2362,3 @@
              suspends,
 +            finally: false,
          })
-@@ -2276,2 +2512,13 @@
+@@ -2276,2 +2513,13 @@
      ) -> Result<RawFunction, String> {
 +        self.function_with_defaults(name, public, method, routine, None)
 +    }
@@ -455,16 +459,60 @@
 +        defaults: Option<&mut Vec<(String, i64)>>,
 +    ) -> Result<RawFunction, String> {
          let name_at = self.at - 1;
-@@ -2328,3 +2575,3 @@
+@@ -2328,3 +2576,3 @@
          self.named_signature = !lifetimes.is_empty();
 -        let (params, receiver) = self.parameters(method)?;
 +        let (params, receiver) = self.parameters_with_defaults(method, defaults)?;
          let entry = self.cover_entry(&name, params.len(), name_at);
-@@ -2858,2 +3105,3 @@
+@@ -2658,4 +2906,39 @@
+         let mut migrations = Vec::new();
++        let mut mailbox_capacity = None;
+         let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
+         while !self.eat("end") {
++            if self.peek() == "mailbox" && self.tokens.get(self.at + 1).is_some_and(|t| t == "{") {
++                if mailbox_capacity.is_some() || contract.is_some() || pipe_contract.is_some() || unary {
++                    return Err(error("E_MAILBOX: expected one mailbox on a general actor"));
++                }
++                self.at += 2;
++                let mut reject = false;
++                while !self.eat("}") {
++                    let key = self.name()?;
++                    self.need(":")?;
++                    match key.as_str() {
++                        "capacity" if mailbox_capacity.is_none() => {
++                            let value = self.peek().parse::<u32>()
++                                .ok().filter(|v| (1..=1024).contains(v))
++                                .ok_or_else(|| error("E_MAILBOX: expected capacity 1..1024"))?;
++                            self.at += 1;
++                            mailbox_capacity = Some(value);
++                        }
++                        "overflow" if !reject => {
++                            self.need("#")?;
++                            self.need("reject")?;
++                            reject = true;
++                        }
++                        _ => return Err(error("E_MAILBOX: duplicate or unknown mailbox option")),
++                    }
++                    if !self.eat(",") {
++                        self.need("}")?;
++                        break;
++                    }
++                }
++                if mailbox_capacity.is_none() || !reject {
++                    return Err(error("E_MAILBOX: expected capacity and overflow"));
++                }
++                continue;
++            }
+             if self.at_migration() {
+@@ -2749,2 +3032,3 @@
+         Ok(RawActor {
++            mailbox_capacity,
+             name,
+@@ -2858,2 +3142,3 @@
      fn unit_body(&mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
 +        let mut defaults = HashMap::new();
          let namespace_header = if self.eat("use") {
-@@ -3023,3 +3271,10 @@
+@@ -3023,3 +3308,10 @@
                  };
 -                let mut function = self.function(name, public, false, routine)?;
 +                let mut literals = Vec::new();
@@ -476,7 +524,7 @@
 +                    defaults.insert(function.name.clone(), literals);
 +                }
                  function.suspends = suspends;
-@@ -3126,2 +3381,8 @@
+@@ -3126,2 +3418,8 @@
          };
 +        if self.has_puns {
 +            pair::resolve_puns(&mut unit)?;
@@ -485,12 +533,12 @@
 +            expand_literal_defaults(&mut unit, &defaults)?;
 +        }
          unit.apply(&exports)?;
-@@ -3467,3 +3728,3 @@
+@@ -3467,3 +3765,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -3587,6 +3848,8 @@
+@@ -3587,6 +3885,8 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +/// The schemas of `Result` types start here, those of `Option` types below.
@@ -501,22 +549,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -3667,3 +3930,3 @@
+@@ -3667,3 +3967,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -3675,3 +3938,3 @@
+@@ -3675,3 +3975,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -3704,3 +3967,3 @@
+@@ -3704,3 +4004,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -3710,9 +3973,9 @@
+@@ -3710,9 +4010,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -531,7 +579,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -3796,10 +4059,10 @@
+@@ -3796,10 +4096,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -548,29 +596,29 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -3809,3 +4072,3 @@
+@@ -3809,3 +4109,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -3834,4 +4097,4 @@
+@@ -3834,4 +4134,4 @@
      /// Statements, then the locals that keep the pending exit and its value
 -    /// while the cleanup runs, then the cleanup.
 -    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
 +    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
 +    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
      Return(Option<Value>),
-@@ -3842,3 +4105,3 @@
+@@ -3842,3 +4142,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -3848,3 +4111,3 @@
+@@ -3848,3 +4148,3 @@
          }
 -        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
 +        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
          _ => false,
-@@ -3852,17 +4115,17 @@
+@@ -3852,17 +4152,17 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -602,27 +650,27 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -3871,3 +4134,3 @@
+@@ -3871,3 +4171,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -3879,3 +4142,3 @@
+@@ -3879,3 +4179,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -3891,3 +4154,3 @@
+@@ -3891,3 +4191,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -3896,3 +4159,3 @@
+@@ -3896,3 +4196,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -3903,35 +4166,35 @@
+@@ -3903,35 +4203,35 @@
  }
 -pub(crate) struct Program {
 -    pub(crate) functions: Vec<Function>,
@@ -687,7 +735,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4135,21 +4398,21 @@
+@@ -4135,21 +4435,21 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -727,12 +775,12 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -4348,3 +4611,3 @@
+@@ -4348,3 +4648,3 @@
              Ty::Option(index) => Some((1 << 20) + index as i64),
 -            Ty::Result(index) => Some((1 << 21) + index as i64),
 +            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
              _ => None,
-@@ -6961,5 +7224,5 @@
+@@ -6961,5 +7261,5 @@
          let before = on_exit.clone();
 -        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
 +        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
@@ -740,7 +788,7 @@
 -            cleanup.push(Instruction::Eval(Value::Cli(
 +            code.push(Instruction::Eval(Value::Cli(
                  CliOp::TaskScopeClose,
-@@ -7004,3 +7267,9 @@
+@@ -7004,3 +7304,9 @@
          self.record_exceptional_ownership(scope);
 -        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
 +        result.push(Instruction::Protect(
@@ -751,11 +799,11 @@
 +            cleanup.finally,
 +        ));
          Ok(body_returns || cleanup_ends)
-@@ -7038,2 +7307,3 @@
+@@ -7038,2 +7344,3 @@
              suspends: true,
 +            finally: false,
          };
-@@ -8342,11 +8612,11 @@
+@@ -8342,11 +8649,11 @@
                      }
 -                    let values = self.call_arguments(
 -                        scope,
@@ -775,29 +823,67 @@
 -                    let value = self.row_call(constructor, values, None)?;
 +                    let value = self.row_call(constructor, values, slots)?;
                      return Ok(TypedValue::owned(ty, value));
-@@ -9339,2 +9609,5 @@
+@@ -9339,2 +9646,5 @@
                                  self.uses_text = true;
 +                            }
 +                            if let Some(audit) = &mut self.audit {
 +                                audit.may_throw(scope);
                              }
-@@ -11289,3 +11562,3 @@
+@@ -11289,3 +11599,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -11296,3 +11569,3 @@
+@@ -11296,3 +11606,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -11311,3 +11584,3 @@
+@@ -11311,3 +11621,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
-@@ -12269,2 +12542,56 @@
+@@ -11841,2 +12151,33 @@
      #[test]
++    fn actor_ask_keeps_reply_ownership_and_type_checks() {
++        let source = r#"
++            define class Add implements UnaryRequest<int> as pub val int n; end
++            define serial actor Calc receives Add sends int as
++                receive(ActorMail<Add> mail): void { mail.reply(mail.value.n + 1).unwrap(); }
++            end
++            pub susp fnc main(): int {
++                val target = await spawn Calc();
++                val answer = await target.ask(new Add(41));
++                stop! target;
++                await target.get_done();
++                return answer.unwrap();
++            }
++        "#;
++        assert_eq!(check(source, &[]), Ok(()));
++        let timed = source.replace("new Add(41)", "new Add(41), timeout_ms: 5000");
++        assert_eq!(check(&timed, &[]), Ok(()));
++        for invalid in [
++            timed.replace("timeout_ms: 5000", "5000"),
++            timed.replace("timeout_ms: 5000", "timeout_ms: false"),
++            timed.replace("target.ask", "target.request"),
++            source.replace("mail.value.n + 1", "false"),
++            source.replace("new Add(41)", "41"),
++            source.replace("mail.reply", "mail.respond_with(1).unwrap(); mail.reply"),
++            source.replace("val answer = await target.ask", "target.ask").replace("return answer.unwrap()", "return 0"),
++        ] {
++            assert!(check(&invalid, &[]).is_err(), "{invalid}");
++        }
++    }
++
++    #[test]
+     fn actor_requests_cannot_be_abandoned() {
+@@ -12265,2 +12606,56 @@
+             );
++        }
++    }
++
++    #[test]
 +    fn single_line_named_calls() {
 +        let check = |body: &str| {
 +            parse(
@@ -848,12 +934,8 @@
 +            "return f :a :b }",
 +        ] {
 +            assert!(check(body).is_err(), "{body}");
-+        }
-+    }
-+
-+    #[test]
-     fn named_arguments_bind_resolved_formals_in_source_order() {
-@@ -12488,2 +12815,48 @@
+         }
+@@ -12488,2 +12883,48 @@
          assert!(failure.contains("E_LIFETIME"), "{failure}");
 +    }
 +
