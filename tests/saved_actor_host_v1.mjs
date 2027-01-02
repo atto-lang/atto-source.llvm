@@ -127,7 +127,7 @@ try {
   const file = join(work, 'killed.db'), accepted = {}, tried = {};
   const kills = Number(option('kills', '20'));
   const hosts = [[binary], ...(option('also') ? [option('also').split(' ')] : [])];
-  const gains = hosts.map(() => 0);
+  const answers = hosts.map(() => 0), gains = hosts.map(() => 0); // each begins at message 0, so a slow one may only repeat
   for (let i = 0; i < kills; ++i) {
     const child = spawn(hosts[i % hosts.length][0], [...hosts[i % hosts.length].slice(1), 'crash', file], { stdio: ['ignore', 'pipe', 'inherit'] });
     let text = '', killer;
@@ -140,17 +140,20 @@ try {
     for (const line of text.split('\n').slice(0, -1)) {
       const [key, n] = line.replace('?', '').split(' ');
       const into = line[0] === '?' ? tried : accepted;
-      if (into === accepted && Number(n) >= (into[key] ?? 0)) ++gains[i % hosts.length];
+      if (into === accepted) {
+        ++answers[i % hosts.length];
+        if (Number(n) >= (into[key] ?? 0)) ++gains[i % hosts.length];
+      }
       into[key] = Math.max(into[key] ?? 0, Number(n) + 1);
     }
   }
-  assert(!kills || gains.every((gain) => gain > 0), `new messages by host: ${gains}`);
+  assert(!kills || answers.every((count) => count > 0), `messages accepted by each host: ${answers}`);
   const { stdout } = await run(binary, ['check', file]);
   for (const line of stdout.trim().split('\n')) {
     const [key, count] = line.split(' ');
     assert(Number(count) >= (accepted[key] ?? 0) && Number(count) <= tried[key], `${key}: ${accepted[key]} accepted, ${tried[key]} tried, ${count} ran`);
   }
-  console.log(`PASS saved actor host: ${kills} kills, ${gains.join(' + ')} new messages, by key ${stdout.trim().split('\n').join(', ')}`);
+  console.log(`PASS saved actor host: ${kills} kills, ${answers.join(' + ')} messages accepted, ${gains.join(' + ')} of them new, by key ${stdout.trim().split('\n').join(', ')}`);
   await share(binary, join(work, 'shared.db'), Number(option('sharing', '10')));
   const cuts = option('power-cuts');
   if (cuts)
