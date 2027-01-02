@@ -98,7 +98,8 @@ define pub module transaction as
     val answered = trap! await host_actors.call(request);
     return match answered over
       on Ok(text) -> result_of(text),
-      on Err(error) -> CommitResult.Unavailable { reason: error.message }
+      // The runtime can fail after the journal has stored the commands, so this is not `Unavailable`.
+      on Err(error) -> CommitResult.OutcomeUnknown
     end;
   }
 
