@@ -554,7 +554,7 @@
 +            }
 +        }
 +    }
- 
+
 @@ -12488,2 +12617,86 @@
          assert!(failure.contains("E_LIFETIME"), "{failure}");
 +    }
