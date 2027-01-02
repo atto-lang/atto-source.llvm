@@ -318,6 +318,10 @@ fn main() {
         ("ordered-immutable-record-result", r#"define class Info as pub val int code;pub get():int{return self.code;}end fnc touch():void{return;}fnc produce():Info{touch();val Info value=new Info(42);return value;}pub fnc main():int{val Info result=produce();return result.get()==42?0:1;}"#, ""),
         ("ordered-local-scopes-do-not-leak", r#"fnc touch():void{return;}pub fnc main():int{touch();let int total=0;for(let int index=0;index<2;index=index+1){let int local=index;local=local+1;total=total+local;}if total==3 do let int local=39;total=total+local;fi return total==42?0:1;}"#, ""),
         ("contextual-pattern-function-and-parameter", "fnc pattern(int pattern):int{return pattern;}pub fnc main():int{return pattern(42)==42?0:1;}", ""),
+        // The braced guard comes first in source, so it must win when both hold.
+        ("sum-legacy-guard-before-conditional-source-order", "fnc choose(bool first,bool second):Option<int>{if(first){return Some(1);}fi if second do return Some(2);fi return None;}pub fnc main():int{if choose(true,true).unwrap()==1&&choose(true,false).unwrap()==1&&choose(false,true).unwrap()==2&&choose(false,false).is_none() do return 0; fi return 1;}", ""),
+        // Each condition prints, so one that runs early or twice changes the output.
+        ("sum-mixed-guard-condition-order", r#"fnc ask(int id,bool answer):bool{stdio.print("ask");stdio.print(id.to_string());return answer;}fnc pick(int n):Option<int>{if(ask(1,n==1)){return Some(1);}fi if ask(2,n==2) do return Some(2);fi if(ask(3,n==3)){return Some(3);}fi return None;}pub fnc main():int{val Option<int> one=pick(1);stdio.print(";");val Option<int> two=pick(2);stdio.print(";");val Option<int> none=pick(4);if one.unwrap()==1&&two.unwrap()==2&&none.is_none() do return 0; fi return 1;}"#, "ask1;ask1ask2;ask1ask2ask3"),
         ("sum-mixed-guard-source-order", "fnc choose(bool first):Option<int>{if first do return Some(1);fi if(true){return Some(2);}fi return None;}pub fnc main():int{if choose(true).unwrap()==1&&choose(false).unwrap()==2 do return 0; fi return 1;}", ""),
         ("adt-conditional-option-tagged-arms",
             include_str!("fixtures/adt-conditional-v1/option-positive.atto"), ""),
@@ -1113,7 +1117,6 @@ fn main() {
         ("ordered-local-shadows-owner", "fnc touch():void{return;}pub fnc main():int{let int value=1;touch();let int value=2;return value;}".to_owned(), foo.to_owned()),
         ("sum-contract-not-int-parameter", "pub define contract Api as fnc inspect(int value)=>int;end define module Server conforms Api as pub fnc inspect(Option<int> value):int{return 0;}pub fnc main():int{return 0;}end".to_owned(), foo.to_owned()),
         ("sum-contract-not-int-result", "pub define contract Api as fnc inspect(int value)=>int;end define module Server conforms Api as pub fnc inspect(int value):Option<int>{return Some(value);}pub fnc main():int{return 0;}end".to_owned(), foo.to_owned()),
-        ("sum-cannot-reorder-legacy-return-guards", "fnc bad():Option<int>{if(true){return Some(1);}fi if true do return Some(2);fi return None;}pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
         ("sum-cannot-forge-from-int", "pub fnc main():int{val Option<int> item=1;return 0;}".to_owned(), foo.to_owned()),
         ("adt-conditional-option-scalar-false",
             include_str!("fixtures/adt-conditional-v1/option-scalar-false.atto").to_owned(),

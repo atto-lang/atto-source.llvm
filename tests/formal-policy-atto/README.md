@@ -4,8 +4,8 @@ This lane **compiles real .atto source** with `build/oreslang-llvmc`,
 passes emitted LLVM IR through the no-tracing-GC auditor and Clang at
 both O0 and O2, executes the resulting ten native binaries, and rejects
 six malformed sources at the real compiler boundary with **no IR output**.
-The negative set includes undeclared function and value references, forbidden
-legacy `async` and both orders of `critical` + `suspends` function modifiers,
+The negative set includes undeclared function and value references,
+`critical` + `suspends` function modifiers in both orders and as `susp critical`,
 and implicit string-to-integer conversion. Each negative is pinned by a Git blob,
 requires a normal nonzero compiler exit and diagnostic (not a crash), and is
 recorded in the receipt. There is no host-model fallback and no permissive "skip if

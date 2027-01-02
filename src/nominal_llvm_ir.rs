@@ -47,6 +47,12 @@ impl IrModule {
     pub(crate) fn declarations(&self) -> &ModuleDeclarations {
         &self.declarations
     }
+    pub(crate) fn functions(&self) -> &BTreeMap<FuncId, Function> {
+        &self.functions
+    }
+    pub(crate) fn data(&self) -> &BTreeMap<DataId, DataDescription> {
+        &self.data
+    }
     pub(crate) fn declare_function(
         &mut self,
         name: &str,

@@ -156,6 +156,18 @@ class ActorMemory {
         return true;
     }
 
+    // Text outside the fields, for the arrays of the state. A kept text is a
+    // number that `kept_text` reads, 0 when it is empty. False when the heap is full.
+    bool keep_text(std::string_view text, int64_t &kept) {
+        Cell cell;
+        if (!store(text, cell))
+            return false;
+        kept = static_cast<int64_t>(cell);
+        return true;
+    }
+    std::string_view kept_text(int64_t kept) const { return view(static_cast<Cell>(kept)); }
+    void free_text(int64_t kept) { release_text(static_cast<Cell>(kept)); }
+
     template <class IsText> void commit(IsText is_text) { settle(committed_, live_, is_text); }
     template <class IsText> void rollback(IsText is_text) { settle(live_, committed_, is_text); }
 

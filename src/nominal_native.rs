@@ -42,6 +42,11 @@ mod control;
 use control::{Control, Reason};
 #[path = "nominal_actor_sites.rs"]
 pub(crate) mod actor_sites;
+#[path = "nominal_actor_code.rs"]
+mod actor_code;
+#[cfg(test)]
+#[path = "nominal_actor_code_test.rs"]
+mod actor_code_test;
 #[path = "nominal_mail_native.rs"]
 mod mail;
 #[path = "nominal_mail_schema_native.rs"]
@@ -586,6 +591,8 @@ fn tail_output(function: &Function) -> Option<PreparedOutput> {
 
 struct FunctionGraph<'a> {
     program: &'a Program,
+    /// The functions that each function calls itself.
+    edges: &'a [Vec<usize>],
     lifetimes: &'a array_lifetime::ArrayLifetimes,
     handles: &'a array_lifetime::ArrayLifetimes,
     ids: &'a [Option<FuncId>],
@@ -3038,11 +3045,25 @@ pub(crate) fn emit_with_address_sanitizer(
     emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
 }
 
+/// One line for the code outside the actors and one for each actor type: its
+/// name and the SHA-256 of its code, as in `atto_source_mail_code_v1`.
+pub(crate) fn actor_code(program: &Program) -> Result<String, String> {
+    let (_, code) = build(program, |_| Ok(Counters::Refused))?;
+    Ok(code.ok_or("E_ACTOR_CODE: the program has no general actors")?.to_string())
+}
+
 fn emit_with<'a>(
     program: &Program,
     sanitize_address: bool,
     counters: impl FnOnce(&mut IrModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 ) -> Result<String, String> {
+    build(program, counters)?.0.finish_llvm(sanitize_address)
+}
+
+fn build<'a>(
+    program: &Program,
+    counters: impl FnOnce(&mut IrModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
+) -> Result<(IrModule, Option<actor_code::ActorCode>), String> {
     let mut module = IrModule::new();
     if module.target_config().pointer_type() != I64 {
         return Err("E_NOMINAL_TARGET: 64-bit hosted target required".into());
@@ -3284,6 +3305,7 @@ fn emit_with<'a>(
     let lifetimes = array_lifetime::ArrayLifetimes::new(program, array_lifetime::Kind::Arrays);
     let graph = FunctionGraph {
         program,
+        edges: &edges,
         lifetimes: &lifetimes,
         handles: &handles,
         ids: &ids,
@@ -3304,11 +3326,20 @@ fn emit_with<'a>(
                 .map_err(|error| format!("{error} in native callable {index}"))?;
         }
     }
+    let mut code = None;
     if hosted {
         http_program::emit_entries(&mut module, &imports, &graph, program, &texts)?;
         thread::emit_entries(&mut module, &imports, &graph)?;
         if !program.mail_actors.is_empty() {
             mail::emit_descriptors(&mut module, &graph, program)?;
+            let mut recorder = actor_code::Recorder::default();
+            for (id, function) in module.functions() {
+                recorder.function(*id, function, module.declarations());
+            }
+            for (id, data) in module.data() {
+                recorder.data(*id, data);
+            }
+            code = Some(mail::emit_code(&mut module, &recorder, program)?);
         }
     } else {
         emit_wrapper(
@@ -3317,5 +3348,5 @@ fn emit_with<'a>(
             ids[program.entry].ok_or("E_NOMINAL_ENTRY")?,
         )?;
     }
-    module.finish_llvm(sanitize_address)
+    Ok((module, code))
 }

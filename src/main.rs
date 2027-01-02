@@ -1813,6 +1813,17 @@ fn cli() -> Result<(), String> {
         }
     }
 
+    // What the code of each actor type is, for `atto deploy changed`.
+    #[cfg(atto_nominal_graph)]
+    if args.first().is_some_and(|a| a == "--print-actor-code-v1") {
+        let [_, src] = args.as_slice() else {
+            return Err("E_ARGS: --print-actor-code-v1 source.atto".into());
+        };
+        let program = nominal_frontend::parse_file(std::path::Path::new(src))?;
+        print!("{}", nominal_native::actor_code(&program)?);
+        return Ok(());
+    }
+
     // The same program for atto-debugger: spawns and sends name their statement.
     #[cfg(atto_nominal_graph)]
     if args.first().is_some_and(|a| a == "--emit-debug-nominal-object-v1") {
