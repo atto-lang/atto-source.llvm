@@ -189,6 +189,11 @@ void a_failure_stops_one_key() {
         need(h.tell("d", "x" + std::to_string(i), "panic") == ATTO_SAVED_OK && !h.run().empty() && atto_saved_resume(h.table, "d", 1) == ATTO_SAVED_OK, "again and again");
     need(h.tell("d", "1", "one") == ATTO_SAVED_OK && h.run().empty(), "and it still runs");
     is(file, "d", "start,one, 1 1", 0);
+    need(h.tell("e", "1", "one") == ATTO_SAVED_OK && h.tell("e", "2", "throw") == ATTO_SAVED_OK && h.tell("e", "3", "three") == ATTO_SAVED_OK, "accepted");
+    need(h.run() == std::set<std::string>{"e"} && atto_saved_key(h.table, "e") == ATTO_SAVED_STOPPED && reason("the receive failed"), "one throws, after its task has cleaned up");
+    is(file, "e", "start,one, 1 1", 2);
+    need(atto_saved_resume(h.table, "e", 1) == ATTO_SAVED_OK && h.run().empty(), "and the next message runs");
+    is(file, "e", "start,one,three, 2 0", 0);
 }
 void waiting_holds_no_thread() {
     const auto file = new_file();

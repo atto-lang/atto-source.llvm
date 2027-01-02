@@ -232,6 +232,25 @@ def verify_native_owned_ir(ir, name):
             name, "panic exit must return right after reporting", body)
 
     assert allocation_denials == 2, (name, "missing allocation failure exits")
+    # The result of each allocation must decide, at once, between going on and
+    # its failure exit.
+    allocated = re.compile(r"^\s*(%[\w.$-]+) = call i32 @ores_actor_i64_heap_scoped_try_new\(")
+    denied_exits = []
+    for number, line in enumerate(original_lines):
+        matched = allocated.match(line)
+        if matched is None:
+            continue
+        test, branch = (original_lines[number + 1:] + ["", ""])[:2]
+        compared = re.fullmatch(
+            r"\s*(%[\w.$-]+) = icmp ne i32 " + re.escape(matched.group(1)) + r", 0", test)
+        target = compared and re.fullmatch(
+            r"\s*br i1 " + re.escape(compared.group(1))
+            + r", label %(?!alloc\.denied)[\w.$-]+, label %(alloc\.denied[\w.$-]*)", branch)
+        assert target, (name, "allocation result must select its failure exit", line, test, branch)
+        denied_exits.append(target.group(1))
+    assert denied_exits == [label for label in (
+        original_lines[start].split(":")[0] for start, _ in panic_exits)
+        if label.startswith("alloc.denied")], (name, "wrong allocation failure exit", denied_exits)
 
 # Canonical source bytes are also pinned in oreslang-platform-conformance
 # fixtures/mailbox-linearizability-v1/manifest.json. This pins the actual
